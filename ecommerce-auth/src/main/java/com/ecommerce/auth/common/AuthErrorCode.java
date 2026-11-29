@@ -16,6 +16,7 @@ public enum AuthErrorCode implements ErrorCode {
     PERMISSION_DENIED(10100004, "没有操作权限"),
     PERMISSION_NOT_FOUND(10100005, "权限不存在"),
     PERMISSION_PARENT_INVALID(10100006, "父级权限不存在或会形成循环"),
+    PERMISSION_HAS_CHILDREN(10100007, "权限下仍有子级，无法删除"),
     ;
 
     private final int code;

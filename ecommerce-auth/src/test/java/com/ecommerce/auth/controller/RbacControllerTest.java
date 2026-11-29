@@ -122,6 +122,26 @@ class RbacControllerTest {
         verify(permissionMapper, never()).updateById(any(Permission.class));
     }
 
+    @Test
+    void deletePermissionShouldRejectPermissionWithChildren() {
+        when(permissionMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(1L);
+
+        assertThatThrownBy(() -> controller.deletePermission(1L))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode().getCode())
+                .isEqualTo(AuthErrorCode.PERMISSION_HAS_CHILDREN.getCode());
+        verify(permissionMapper, never()).deleteById(1L);
+    }
+
+    @Test
+    void deletePermissionShouldDeleteLeafPermission() {
+        when(permissionMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+
+        controller.deletePermission(1L);
+
+        verify(permissionMapper).deleteById(1L);
+    }
+
     private Permission permission(Long id, Long parentId) {
         Permission permission = new Permission();
         permission.setId(id);

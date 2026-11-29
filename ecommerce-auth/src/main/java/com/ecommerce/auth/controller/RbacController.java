@@ -204,6 +204,11 @@ public class RbacController {
 
     @DeleteMapping("/permissions/{id}")
     public Result<Void> deletePermission(@PathVariable Long id) {
+        long childCount = permissionMapper.selectCount(
+                new LambdaQueryWrapper<Permission>().eq(Permission::getParentId, id));
+        if (childCount > 0) {
+            throw new BusinessException(AuthErrorCode.PERMISSION_HAS_CHILDREN);
+        }
         permissionMapper.deleteById(id);
         return Result.ok();
     }
