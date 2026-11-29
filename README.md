@@ -154,6 +154,7 @@ docker compose up -d --no-build --pull never minio
   db < "$migrations/2026-11-28-checkout-operations.sql"
   db < "$migrations/2026-11-29-order-coupon-checkout.sql"
   db < "$migrations/2026-11-28-fulfillment-refund-integrity.sql"
+  db < "$migrations/2026-11-29-seckill-stock-release.sql"
   db -Nse "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ecommerce%';"
 )
 ```
@@ -194,19 +195,20 @@ Import-ProjectSql "$migrations/2026-11-28-commerce-consistency.sql"
 Import-ProjectSql "$migrations/2026-11-28-checkout-operations.sql"
 Import-ProjectSql "$migrations/2026-11-29-order-coupon-checkout.sql"
 Import-ProjectSql "$migrations/2026-11-28-fulfillment-refund-integrity.sql"
+Import-ProjectSql "$migrations/2026-11-29-seckill-stock-release.sql"
 docker compose exec -T mysql mysql -uroot -proot -Nse "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ecommerce%';"
 ```
 
 最后应列出 **16 个 `ecommerce_*` 数据库**。基础 SQL 已包含支付表的订单号唯一索引，空库无需再执行 `2026-05-29-payment-order-unique.sql`。会员等级由会员服务启动时初始化。知识库 SQL 会先建库和分类，是否启动知识库服务可以稍后决定。
 
-确认 `clusterList` 已有 Broker，再创建项目使用的 20 个 RocketMQ Topic。每个 Topic 配置 4 个读队列和 4 个写队列。
+确认 `clusterList` 已有 Broker，再创建项目使用的 21 个 RocketMQ Topic。每个 Topic 配置 4 个读队列和 4 个写队列。
 
 **Linux/macOS（Bash）**
 
 ```bash
 (
   set -e
-  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
+  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order seckill-stock-release outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
     docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$topic" -r 4 -w 4
   done
   docker compose exec -T rocketmq-broker sh mqadmin topicList -n rocketmq-namesrv:9876
@@ -216,7 +218,7 @@ docker compose exec -T mysql mysql -uroot -proot -Nse "SELECT SCHEMA_NAME FROM i
 **Windows（PowerShell）**
 
 ```powershell
-$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
+$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order seckill-stock-release outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
 foreach ($topic in $topics) {
   docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $topic -r 4 -w 4
   if ($LASTEXITCODE -ne 0) { throw "Topic creation failed: $topic" }
@@ -474,7 +476,7 @@ PC 和小程序首页都接入「猜你喜欢」。升级已有推荐库时，�
 
 买家提交订单后可以直接模拟支付。稍后也可以从待支付订单详情继续。支付与库存事件异步处理。对已支付、尚未开始发货的订单，买家可在小程序和 Web 订单详情申请一次整单退款，并查看审核结果。若这笔订单已有部分退款，买家可以申请退回剩余实付金额。单一店铺订单由该商家在「订单管理 → 售后申请」审核。平台自营或跨店订单由平台管理员处理。同意退款后，支付服务记录退款，订单状态由退款结果驱动。库存服务只释放实际扣减过的库存。退款失败时，平台管理员可重试同一申请，拒绝仍是终态。发货占用的租约为 30 分钟，过期后先核对物流和托管仓记录，再由定时任务或平台后台释放无实际发货的占用。订单无法迁移时，已成功的退款仍会显示，后台保留异常说明，库存交由人工核对。
 
-升级已有本地数据库时，为 `ecommerce_merchant` 和 `ecommerce_product` 导入 `docs/sql/migrations/2026-05-28-transactional-outbox.sql`，为 `ecommerce_user` 导入 `docs/sql/migrations/2026-11-29-address-one-default-per-user.sql`，再依次导入 `docs/sql/migrations/2026-11-28-buyer-after-sale.sql`、`docs/sql/migrations/2026-11-28-commerce-consistency.sql`、`docs/sql/migrations/2026-11-28-checkout-operations.sql`、`docs/sql/migrations/2026-11-29-order-coupon-checkout.sql`、`docs/sql/migrations/2026-11-28-fulfillment-refund-integrity.sql` 和 `docs/sql/migrations/2026-11-29-admin-rbac-route-permissions.sql`，按第 3 节创建消息主题，再重建并重启商品、购物车、订单、支付、库存、物流、会员、仓储、优惠券、推荐和秒杀服务。默认地址迁移会为每个用户保留 ID 最小的一条现存默认地址。共享 MySQL 的迁移会保留已发货记录，并从库存事件补齐未取消订单的库存确认。数据库分开部署时，启用发货前需导入已有的 `order_id` 和 `shipping_no`，并为已成功扣减且未释放的待处理订单回填 `inventory_reserved`。
+升级已有本地数据库时，为 `ecommerce_merchant` 和 `ecommerce_product` 导入 `docs/sql/migrations/2026-05-28-transactional-outbox.sql`，为 `ecommerce_user` 导入 `docs/sql/migrations/2026-11-29-address-one-default-per-user.sql`，再依次导入 `docs/sql/migrations/2026-11-28-buyer-after-sale.sql`、`docs/sql/migrations/2026-11-28-commerce-consistency.sql`、`docs/sql/migrations/2026-11-28-checkout-operations.sql`、`docs/sql/migrations/2026-11-29-order-coupon-checkout.sql`、`docs/sql/migrations/2026-11-28-fulfillment-refund-integrity.sql` 、`docs/sql/migrations/2026-11-29-admin-rbac-route-permissions.sql` 和 `docs/sql/migrations/2026-11-29-seckill-stock-release.sql`，按第 3 节创建消息主题，再重建并重启商品、购物车、订单、支付、库存、物流、会员、仓储、优惠券、推荐和秒杀服务。默认地址迁移会为每个用户保留 ID 最小的一条现存默认地址。共享 MySQL 的迁移会保留已发货记录，并从库存事件补齐未取消订单的库存确认。数据库分开部署时，启用发货前需导入已有的 `order_id` 和 `shipping_no`，并为已成功扣减且未释放的待处理订单回填 `inventory_reserved`。
 
 库存确认后才允许整单发货。交运核销已锁库存，取消或缺货发生在收款之后时自动补偿退款。平台可以在订单列表重试补偿退款。全额退款返还抵扣积分，并按原始流水撤销订单奖励和成长值。秒杀页目前提供活动展示。
 

@@ -71,6 +71,8 @@ Write-Host "[3/4] 初始化 RocketMQ Topics ..." -ForegroundColor Yellow
 $Topics = @(
     "order-created:4",
     "order-cancelled:4",
+    "seckill-order:4",
+    "seckill-stock-release:4",
     "order-paid:4",
     "order-refunded:4",
     "order-stock-reserved:4",
@@ -79,7 +81,7 @@ $Topics = @(
     "after-sale-refund-requested:4",
     "after-sale-stock-release:4",
     "product-created:4",
-    "merchant-approved:4"
+    "merchant-approved:4",
     "recommendation-signal:4"
 )
 
@@ -118,6 +120,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Checkout and operations migration failed' }
 Get-Content -LiteralPath "$ProjectDir\docs\sql\migrations\2026-11-28-fulfillment-refund-integrity.sql" -Raw |
     docker exec -i ecommerce-mysql mysql -uroot -proot
 if ($LASTEXITCODE -ne 0) { throw 'Fulfillment and refund migration failed' }
+Get-Content -LiteralPath "$ProjectDir\docs\sql\migrations\2026-11-29-seckill-stock-release.sql" -Raw |
+    docker exec -i ecommerce-mysql mysql -uroot -proot
+if ($LASTEXITCODE -ne 0) { throw 'Seckill stock release migration failed' }
 Write-Host "数据库初始化完成。" -ForegroundColor Green
 
 # --------------- Done ---------------

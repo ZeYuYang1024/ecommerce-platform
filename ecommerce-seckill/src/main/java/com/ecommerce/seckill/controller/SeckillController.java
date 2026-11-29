@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.seckill.entity.SeckillItem;
 import com.ecommerce.seckill.entity.SeckillSession;
+import com.ecommerce.seckill.dto.request.SeckillOrderRequest;
 import com.ecommerce.seckill.service.SeckillService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -31,7 +33,10 @@ public class SeckillController {
     }
 
     @PostMapping("/seckill/order")
-    public Result<String> placeOrder() {
-        return Result.fail(409, "秒杀活动暂未开放购买");
+    public Result<String> placeOrder(@RequestHeader("X-User-Id") Long userId,
+                                     @Valid @RequestBody SeckillOrderRequest request) {
+        return Result.ok(seckillService.placeOrder(request.getItemId(), userId,
+                request.getClientRequestId(), request.getReceiverName(), request.getReceiverPhone(),
+                request.getReceiverAddress()));
     }
 }

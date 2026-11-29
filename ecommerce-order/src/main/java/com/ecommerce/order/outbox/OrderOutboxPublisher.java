@@ -5,6 +5,7 @@ import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.RecommendationSignal;
+import com.ecommerce.common.dto.SeckillStockReleaseMessage;
 import com.ecommerce.common.outbox.OutboxMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import lombok.extern.slf4j.Slf4j;
@@ -44,6 +45,7 @@ public class OrderOutboxPublisher {
                     case AfterSaleRefundRequest.TOPIC -> AfterSaleRefundRequest.class;
                     case CompensationRefundRequest.TOPIC -> CompensationRefundRequest.class;
                     case CouponReleaseMessage.TOPIC -> CouponReleaseMessage.class;
+                    case SeckillStockReleaseMessage.TOPIC -> SeckillStockReleaseMessage.class;
                     default -> OrderInventoryMessage.class;
                 };
                 Object payload = jsonMapper.readValue(message.getPayloadJson(), payloadType);

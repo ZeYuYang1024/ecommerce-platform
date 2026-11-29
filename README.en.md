@@ -147,6 +147,7 @@ Use these steps with **fresh data volumes**. For an existing installation, back 
   db < "$migrations/2026-11-28-commerce-consistency.sql"
   db < "$migrations/2026-11-28-checkout-operations.sql"
   db < "$migrations/2026-11-28-fulfillment-refund-integrity.sql"
+  db < "$migrations/2026-11-29-seckill-stock-release.sql"
   db -Nse "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ecommerce%';"
 )
 ```
@@ -185,19 +186,20 @@ Import-ProjectSql "$migrations/2026-11-28-buyer-after-sale.sql"
 Import-ProjectSql "$migrations/2026-11-28-commerce-consistency.sql"
 Import-ProjectSql "$migrations/2026-11-28-checkout-operations.sql"
 Import-ProjectSql "$migrations/2026-11-28-fulfillment-refund-integrity.sql"
+Import-ProjectSql "$migrations/2026-11-29-seckill-stock-release.sql"
 docker compose exec -T mysql mysql -uroot -proot -Nse "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'ecommerce%';"
 ```
 
 The final command should list **16 `ecommerce_*` databases**. The initial schema already includes the unique payment order index, so skip `2026-05-29-payment-order-unique.sql` on a fresh install. The member service initializes membership levels at startup. The knowledge SQL creates its database and categories even if you start the knowledge service later.
 
-After `clusterList` shows the Broker, create the 20 application topics. The commands configure four read queues and four write queues per topic.
+After `clusterList` shows the Broker, create the 21 application topics. The commands configure four read queues and four write queues per topic.
 
 **Linux/macOS (Bash)**
 
 ```bash
 (
   set -e
-  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
+  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order seckill-stock-release outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
     docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$topic" -r 4 -w 4
   done
   docker compose exec -T rocketmq-broker sh mqadmin topicList -n rocketmq-namesrv:9876
@@ -207,7 +209,7 @@ After `clusterList` shows the Broker, create the 20 application topics. The comm
 **Windows (PowerShell)**
 
 ```powershell
-$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
+$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order seckill-stock-release outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
 foreach ($topic in $topics) {
   docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $topic -r 4 -w 4
   if ($LASTEXITCODE -ne 0) { throw "Topic creation failed: $topic" }
@@ -465,7 +467,7 @@ On a physical device, check that recommendation card images load. Then sign in, 
 
 Buyers can pay after submitting an order or return to a pending order later. Payment and inventory events are processed asynchronously. For a paid order whose fulfillment has yet to start, the Mini Program and Web order details let buyers submit one full-refund request and check its progress. Merchants review orders belonging to their own store through the after-sales dialog on the Orders page. Platform administrators can review platform and mixed-merchant orders. Approval records a refund and the payment outcome drives the order state. Inventory releases stock only when a successful deduction exists. Platform administrators can retry a failed request against the same application. Rejections are final. Shipping reservations have a 30-minute lease. Automated cleanup and the platform release action reconcile expired claims against logistics and managed warehouse records. When a refund succeeds but the order cannot transition, the application records the refund and leaves inventory for manual review.
 
-For an existing database, apply `docs/sql/migrations/2026-11-28-buyer-after-sale.sql` followed by `docs/sql/migrations/2026-11-28-commerce-consistency.sql`, `docs/sql/migrations/2026-11-28-checkout-operations.sql`, and `docs/sql/migrations/2026-11-28-fulfillment-refund-integrity.sql`. Create the topics in step 3, then rebuild and restart product, cart, order, payment, inventory, logistics, membership, warehouse, coupons, recommendations, and flash sale. On shared MySQL, the migrations preserve existing shipment claims and confirm inventory for open orders from committed reservations. For separate database servers, import existing shipment IDs and backfill `inventory_reserved` for open orders with successful, unreleased stock reservations before enabling fulfillment.
+For an existing database, apply `docs/sql/migrations/2026-11-28-buyer-after-sale.sql` followed by `docs/sql/migrations/2026-11-28-commerce-consistency.sql`, `docs/sql/migrations/2026-11-28-checkout-operations.sql`, `docs/sql/migrations/2026-11-28-fulfillment-refund-integrity.sql`, and `docs/sql/migrations/2026-11-29-seckill-stock-release.sql`. Create the topics in step 3, then rebuild and restart product, cart, order, payment, inventory, logistics, membership, warehouse, coupons, recommendations, and flash sale. On shared MySQL, the migrations preserve existing shipment claims and confirm inventory for open orders from committed reservations. For separate database servers, import existing shipment IDs and backfill `inventory_reserved` for open orders with successful, unreleased stock reservations before enabling fulfillment.
 
 Shipments cover the entire order and require confirmed inventory. Dispatch consumes the reservation. Payment captured before cancellation or a confirmed shortage triggers a compensation refund that platform admins can retry from the order list. Full refunds restore redeemed points and reverse the original purchase rewards and growth credit. The flash-sale pages currently display activities.
 

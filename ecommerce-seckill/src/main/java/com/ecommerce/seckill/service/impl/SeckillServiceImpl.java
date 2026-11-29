@@ -3,25 +3,34 @@ package com.ecommerce.seckill.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.dto.SeckillOrderMessage;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.tenant.MerchantTenantSupport;
+import com.ecommerce.common.util.AfterCommitExecutor;
 import com.ecommerce.seckill.common.SeckillErrorCode;
-import com.ecommerce.seckill.dto.SeckillOrderMessage;
 import com.ecommerce.seckill.entity.SeckillItem;
 import com.ecommerce.seckill.entity.SeckillSession;
+import com.ecommerce.seckill.entity.SeckillStockRelease;
 import com.ecommerce.seckill.mapper.SeckillItemMapper;
 import com.ecommerce.seckill.mapper.SeckillSessionMapper;
+import com.ecommerce.seckill.mapper.SeckillStockReleaseMapper;
 import com.ecommerce.seckill.service.SeckillService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 @Slf4j
 @Service
@@ -29,19 +38,45 @@ import java.util.List;
 public class SeckillServiceImpl implements SeckillService {
 
     private static final String STOCK_KEY_PREFIX = "seckill:stock:";
+    private static final int SESSION_ENDED = 2;
 
-    private static final String LUA_DEDUCT =
-            "local key = KEYS[1]\n" +
-            "local stock = redis.call('get', key)\n" +
-            "if not stock or tonumber(stock) <= 0 then return 0 end\n" +
-            "redis.call('decr', key)\n" +
-            "return 1";
+    private static final String LUA_DEDUCT = """
+            local existing = redis.call('get', KEYS[2])
+            if existing then
+                if existing == ARGV[1] then return 2 else return -1 end
+            end
+            if ARGV[2] == 'false' then return -2 end
+            local stock = redis.call('get', KEYS[1])
+            if not stock or tonumber(stock) <= 0 then return 0 end
+            redis.call('decr', KEYS[1])
+            redis.call('set', KEYS[2], ARGV[1])
+            return 1
+            """;
+    private static final String LUA_RESTORE_RESERVATION = """
+            local existing = redis.call('get', KEYS[2])
+            if existing ~= ARGV[1] then return 0 end
+            redis.call('incr', KEYS[1])
+            redis.call('del', KEYS[2])
+            return 1
+            """;
+    private static final String LUA_RELEASE_ORDER = """
+            if redis.call('exists', KEYS[2]) == 1 then return 0 end
+            if redis.call('exists', KEYS[1]) == 1 then
+                local stock = tonumber(redis.call('get', KEYS[1]))
+                if stock < tonumber(ARGV[1]) then redis.call('incr', KEYS[1]) end
+            end
+            redis.call('set', KEYS[2], '1')
+            return 1
+            """;
 
     private final SeckillSessionMapper sessionMapper;
     private final SeckillItemMapper itemMapper;
+    private final SeckillStockReleaseMapper stockReleaseMapper;
     private final StringRedisTemplate redisTemplate;
     private final RocketMQTemplate rocketMQTemplate;
     private final DefaultRedisScript<Long> deductScript = new DefaultRedisScript<>(LUA_DEDUCT, Long.class);
+    private final DefaultRedisScript<Long> restoreScript = new DefaultRedisScript<>(LUA_RESTORE_RESERVATION, Long.class);
+    private final DefaultRedisScript<Long> releaseOrderScript = new DefaultRedisScript<>(LUA_RELEASE_ORDER, Long.class);
 
     @Override
     public SeckillSession createSession(SeckillSession session) {
@@ -83,6 +118,8 @@ public class SeckillServiceImpl implements SeckillService {
         return sessionMapper.selectList(new LambdaQueryWrapper<SeckillSession>()
                 .le(SeckillSession::getStartTime, now)
                 .ge(SeckillSession::getEndTime, now)
+                .and(session -> session.ne(SeckillSession::getStatus, SESSION_ENDED)
+                        .or().isNull(SeckillSession::getStatus))
                 .orderByAsc(SeckillSession::getStartTime));
     }
 
@@ -90,6 +127,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Transactional
     public SeckillItem createItem(SeckillItem item) {
         validateStock(item);
+        validatePrice(item);
         item.setMerchantId(null);
         itemMapper.insert(item);
         preloadStock(item.getId());
@@ -100,6 +138,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Transactional
     public SeckillItem createItem(SeckillItem item, Long merchantId) {
         validateStock(item);
+        validatePrice(item);
         Long scopedMerchantId = MerchantTenantSupport.requireMerchantId(merchantId, SeckillErrorCode.SECKILL_FORBIDDEN);
         SeckillSession session = sessionMapper.selectById(item.getSessionId());
         if (session == null) {
@@ -139,7 +178,8 @@ public class SeckillServiceImpl implements SeckillService {
 
     @Override
     @Transactional
-    public long placeOrder(Long itemId, Long userId) {
+    public String placeOrder(Long itemId, Long userId, String clientRequestId,
+                             String receiverName, String receiverPhone, String receiverAddress) {
         SeckillItem item = itemMapper.selectById(itemId);
         if (item == null || item.getStatus() == 0) {
             throw new BusinessException(SeckillErrorCode.ITEM_NOT_FOUND);
@@ -149,44 +189,56 @@ public class SeckillServiceImpl implements SeckillService {
         if (session == null) {
             throw new BusinessException(SeckillErrorCode.SESSION_NOT_FOUND);
         }
+        validatePrice(item);
         LocalDateTime now = LocalDateTime.now();
-        if (now.isBefore(session.getStartTime()) || now.isAfter(session.getEndTime())) {
+        boolean active = !Integer.valueOf(SESSION_ENDED).equals(session.getStatus())
+                && !now.isBefore(session.getStartTime()) && !now.isAfter(session.getEndTime());
+        String stockKey = STOCK_KEY_PREFIX + itemId;
+        String requestKey = "seckill:request:" + userId + ":" + clientRequestId;
+        String requestDigest = digest(userId + ":" + clientRequestId);
+        String orderNo = "SK" + requestDigest.substring(0, 30).toUpperCase(Locale.ROOT);
+        String scopedRequestId = "sk-" + requestDigest.substring(0, 32);
+        String fingerprint = digest(itemId + "|" + receiverName + "|" + receiverPhone + "|" + receiverAddress);
+        String reservationValue = fingerprint + "|" + orderNo;
+        Long reservation = redisTemplate.execute(deductScript, List.of(stockKey, requestKey),
+                reservationValue, Boolean.toString(active));
+        if (reservation == null || reservation == 0) {
+            throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
+        }
+        if (reservation == -2) {
             throw new BusinessException(SeckillErrorCode.SESSION_NOT_ACTIVE);
         }
+        if (reservation < 0) throw new BusinessException(SeckillErrorCode.REQUEST_CONFLICT);
 
-        String stockKey = STOCK_KEY_PREFIX + itemId;
-        Long result = redisTemplate.execute(deductScript, List.of(stockKey));
-        if (result == null || result == 0) {
-            throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
+        boolean firstReservation = reservation == 1;
+        if (firstReservation) {
+            try {
+                int rows = itemMapper.update(null,
+                        new LambdaUpdateWrapper<SeckillItem>()
+                                .eq(SeckillItem::getId, itemId)
+                                .gt(SeckillItem::getRemainingCount, 0)
+                                .setSql("remaining_count = remaining_count - 1"));
+                if (rows == 0) {
+                    throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
+                }
+            } catch (RuntimeException databaseFailure) {
+                restoreRedisReservation(stockKey, requestKey, reservationValue);
+                throw databaseFailure;
+            }
         }
 
-        int rows;
-        try {
-            rows = itemMapper.update(null,
-                    new LambdaUpdateWrapper<SeckillItem>()
-                            .eq(SeckillItem::getId, itemId)
-                            .gt(SeckillItem::getRemainingCount, 0)
-                            .setSql("remaining_count = remaining_count - 1"));
-        } catch (RuntimeException databaseFailure) {
-            restoreRedisReservation(itemId, stockKey, databaseFailure);
-            throw databaseFailure;
-        }
-        if (rows == 0) {
-            restoreRedisReservation(itemId, stockKey, null);
-            throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
-        }
-
-        SeckillOrderMessage message = new SeckillOrderMessage(
-                itemId, userId, item.getSkuId(), item.getSeckillPrice());
+        SeckillOrderMessage message = new SeckillOrderMessage(orderNo, scopedRequestId, fingerprint,
+                itemId, userId, item.getSkuId(), item.getSpuId(), item.getMerchantId(), item.getName(),
+                item.getSeckillPrice(), receiverName, receiverPhone, receiverAddress);
         try {
             rocketMQTemplate.syncSend("seckill-order", message);
         } catch (RuntimeException sendFailure) {
-            restoreRedisReservation(itemId, stockKey, sendFailure);
+            if (firstReservation) restoreRedisReservation(stockKey, requestKey, reservationValue);
             throw sendFailure;
         }
         log.info("Seckill order placed: itemId={}, userId={}", itemId, userId);
 
-        return result;
+        return orderNo;
     }
 
     private void validateStock(SeckillItem item) {
@@ -197,16 +249,61 @@ public class SeckillServiceImpl implements SeckillService {
         }
     }
 
-    private void restoreRedisReservation(Long itemId, String stockKey, RuntimeException failure) {
-        try {
-            Long restored = redisTemplate.opsForValue().increment(stockKey);
-            if (restored == null) {
-                log.error("Seckill stock compensation returned no result: itemId={}", itemId);
+    private void validatePrice(SeckillItem item) {
+        if (item.getSeckillPrice() == null || item.getSeckillPrice().signum() < 0) {
+            throw new BusinessException(SeckillErrorCode.INVALID_PRICE);
+        }
+    }
+
+    @Override
+    @Transactional
+    public void releaseOrderStock(Long itemId, String orderNo) {
+        SeckillItem item = itemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(SeckillErrorCode.ITEM_NOT_FOUND);
+        }
+        if (recordStockRelease(itemId, orderNo)) {
+            itemMapper.update(null, new LambdaUpdateWrapper<SeckillItem>()
+                    .eq(SeckillItem::getId, itemId)
+                    .apply("remaining_count < stock_count")
+                    .setSql("remaining_count = remaining_count + 1"));
+        }
+        AfterCommitExecutor.run(() -> {
+            Long released = redisTemplate.execute(releaseOrderScript,
+                    List.of(STOCK_KEY_PREFIX + itemId, "seckill:released:" + orderNo), item.getStockCount());
+            if (released == null) {
+                throw new IllegalStateException("Could not release seckill Redis stock");
             }
+        });
+    }
+
+    private boolean recordStockRelease(Long itemId, String orderNo) {
+        SeckillStockRelease release = new SeckillStockRelease();
+        release.setOrderNo(orderNo);
+        release.setItemId(itemId);
+        try {
+            stockReleaseMapper.insert(release);
+            return true;
+        } catch (DuplicateKeyException duplicateRelease) {
+            return false;
+        }
+    }
+
+    private void restoreRedisReservation(String stockKey, String requestKey, String reservationValue) {
+        try {
+            redisTemplate.execute(restoreScript, List.of(stockKey, requestKey), reservationValue);
         } catch (RuntimeException compensationFailure) {
-            if (failure != null) failure.addSuppressed(compensationFailure);
-            log.error("Failed to restore seckill stock after reservation failure: itemId={}", itemId,
+            log.error("Failed to restore seckill stock reservation: requestKey={}", requestKey,
                     compensationFailure);
+        }
+    }
+
+    private String digest(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
         }
     }
 

@@ -29,7 +29,10 @@ public interface SeckillService {
 
     Page<SeckillItem> listItemsByMerchant(Long merchantId, Long sessionId, int page, int size);
 
-    long placeOrder(Long itemId, Long userId);
+    String placeOrder(Long itemId, Long userId, String clientRequestId,
+                      String receiverName, String receiverPhone, String receiverAddress);
 
     void preloadStock(Long itemId);
+
+    void releaseOrderStock(Long itemId, String orderNo);
 }

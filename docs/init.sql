@@ -268,6 +268,7 @@ USE ecommerce_order;
 CREATE TABLE IF NOT EXISTS `order` (
     id                BIGINT        NOT NULL PRIMARY KEY COMMENT '雪花ID',
     order_no          VARCHAR(32)   NOT NULL COMMENT '订单号',
+    seckill_item_id   BIGINT        NULL COMMENT '秒杀商品ID',
     user_id           BIGINT        NOT NULL COMMENT '用户ID',
     total_amount      DECIMAL(10,2) NOT NULL DEFAULT 0.00 COMMENT '订单实付金额',
     original_amount   DECIMAL(10,2) NULL COMMENT '商品原价总额',
@@ -520,6 +521,12 @@ CREATE TABLE IF NOT EXISTS seckill_item (
     deleted         TINYINT        DEFAULT 0,
     INDEX idx_session_id (session_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='秒杀商品';
+
+CREATE TABLE IF NOT EXISTS seckill_stock_release (
+    order_no VARCHAR(32) NOT NULL PRIMARY KEY,
+    item_id  BIGINT      NOT NULL,
+    created_at DATETIME  NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='秒杀库存回补幂等记录';
 
 -- ==================================================================
 -- 以下为测试数据

@@ -64,6 +64,8 @@ NS="rocketmq-namesrv:9876"
 TOPICS=(
     "order-created:4"
     "order-cancelled:4"
+    "seckill-order:4"
+    "seckill-stock-release:4"
     "order-paid:4"
     "order-refunded:4"
     "order-stock-reserved:4"
@@ -95,6 +97,7 @@ docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migr
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-28-commerce-consistency.sql"
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-28-checkout-operations.sql"
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-28-fulfillment-refund-integrity.sql"
+docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-29-seckill-stock-release.sql"
 echo "数据库初始化完成。"
 
 echo ""

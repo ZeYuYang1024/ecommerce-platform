@@ -7,6 +7,7 @@ import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.OrderInventoryMessage;
+import com.ecommerce.common.dto.SeckillStockReleaseMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.ecommerce.common.dto.RecommendationSignal;
@@ -396,6 +397,10 @@ public class OrderServiceImpl implements OrderService {
                 .map(item -> new OrderItemMessage(item.getSkuId(), item.getQuantity())).toList();
         outboxService.enqueue("order", order.getOrderNo(), "order-cancelled",
                 new OrderInventoryMessage(order.getOrderNo(), releaseItems));
+        if (order.getSeckillItemId() != null) {
+            outboxService.enqueue("order", order.getOrderNo(), SeckillStockReleaseMessage.TOPIC,
+                    new SeckillStockReleaseMessage(order.getSeckillItemId(), order.getOrderNo()));
+        }
         if (order.getUserCouponId() != null) {
             outboxService.enqueue("order", order.getOrderNo(), CouponReleaseMessage.TOPIC,
                     new CouponReleaseMessage(order.getUserCouponId(), order.getOrderNo()));

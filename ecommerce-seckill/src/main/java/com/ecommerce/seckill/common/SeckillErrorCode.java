@@ -9,7 +9,9 @@ public enum SeckillErrorCode implements ErrorCode {
     SESSION_NOT_ACTIVE(95010004, "秒杀场次未开始或已结束"),
     ITEM_DISABLED(95010005, "秒杀商品已禁用"),
     SECKILL_FORBIDDEN(95010006, "无权访问该秒杀活动"),
-    INVALID_STOCK(95010007, "秒杀库存参数无效");
+    INVALID_STOCK(95010007, "秒杀库存参数无效"),
+    REQUEST_CONFLICT(95010008, "秒杀请求编号已用于其他请求"),
+    INVALID_PRICE(95010009, "秒杀价格参数无效");
 
     private final int code;
     private final String message;

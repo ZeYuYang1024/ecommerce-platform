@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.OrderInventoryMessage;
+import com.ecommerce.common.dto.SeckillStockReleaseMessage;
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.dto.CompensationRefundRequest;
@@ -383,6 +384,7 @@ class OrderServiceImplTest {
         @Test
         void shouldCancelPendingOrderAndEnqueueReleaseMessage() {
             order.setPointsReservationNo("PR-CANCEL-1");
+            order.setSeckillItemId(71L);
             when(orderMapper.selectById(1L)).thenReturn(order);
             when(orderMapper.transitionStatus(1L, 0, 4)).thenReturn(true);
             when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(Collections.emptyList());
@@ -392,6 +394,8 @@ class OrderServiceImplTest {
             verify(orderMapper).transitionStatus(1L, 0, 4);
             verify(outboxService).enqueue(eq("order"), eq("202605091200000001"), eq("order-cancelled"),
                     any(OrderInventoryMessage.class));
+            verify(outboxService).enqueue(eq("order"), eq("202605091200000001"), eq("seckill-stock-release"),
+                    any(SeckillStockReleaseMessage.class));
             verify(memberClient, never()).releasePoints(anyString(), any());
         }
 

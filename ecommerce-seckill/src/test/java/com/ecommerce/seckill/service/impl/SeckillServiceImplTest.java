@@ -1,22 +1,27 @@
 package com.ecommerce.seckill.service.impl;
 
+import com.ecommerce.common.dto.SeckillOrderMessage;
 import com.ecommerce.common.result.BusinessException;
-import com.ecommerce.seckill.dto.SeckillOrderMessage;
+import com.ecommerce.seckill.common.SeckillErrorCode;
 import com.ecommerce.seckill.entity.SeckillItem;
 import com.ecommerce.seckill.entity.SeckillSession;
+import com.ecommerce.seckill.entity.SeckillStockRelease;
 import com.ecommerce.seckill.mapper.SeckillItemMapper;
 import com.ecommerce.seckill.mapper.SeckillSessionMapper;
+import com.ecommerce.seckill.mapper.SeckillStockReleaseMapper;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -36,6 +41,9 @@ class SeckillServiceImplTest {
 
     @Mock
     private SeckillItemMapper itemMapper;
+
+    @Mock
+    private SeckillStockReleaseMapper stockReleaseMapper;
 
     @Mock
     private StringRedisTemplate redisTemplate;
@@ -78,7 +86,9 @@ class SeckillServiceImplTest {
         item.setRemainingCount(6);
 
         assertThatThrownBy(() -> seckillService.createItem(item))
-                .isInstanceOf(BusinessException.class);
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        org.assertj.core.api.Assertions.assertThat(error.getErrorCode())
+                                .isEqualTo(SeckillErrorCode.INVALID_STOCK));
 
         verifyNoInteractions(itemMapper, redisTemplate);
     }
@@ -96,12 +106,52 @@ class SeckillServiceImplTest {
     }
 
     @Test
+    void createItem_shouldRejectNegativeSeckillPrice() {
+        SeckillItem item = new SeckillItem();
+        item.setStockCount(5);
+        item.setRemainingCount(5);
+        item.setOriginalPrice(new BigDecimal("10.00"));
+        item.setSeckillPrice(new BigDecimal("-1.00"));
+
+        assertThatThrownBy(() -> seckillService.createItem(item))
+                .isInstanceOf(BusinessException.class);
+
+        verifyNoInteractions(itemMapper, redisTemplate);
+    }
+
+    @Test
+    void placeOrder_shouldRejectEndedSessionBeforeReservingStock() {
+        SeckillItem item = new SeckillItem();
+        item.setId(71L);
+        item.setSessionId(81L);
+        item.setStatus(1);
+        item.setSeckillPrice(new BigDecimal("9.99"));
+        when(itemMapper.selectById(71L)).thenReturn(item);
+        SeckillSession session = new SeckillSession();
+        session.setId(81L);
+        session.setStatus(2);
+        session.setStartTime(LocalDateTime.now().minusMinutes(1));
+        session.setEndTime(LocalDateTime.now().plusMinutes(1));
+        when(sessionMapper.selectById(81L)).thenReturn(session);
+        when(redisTemplate.execute(any(), anyList(), any(), eq("false"))).thenReturn(-2L);
+
+        assertThatThrownBy(() -> seckillService.placeOrder(71L, 101L, "client-1", "Ada", "12345678", "address"))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        org.assertj.core.api.Assertions.assertThat(error.getErrorCode())
+                                .isEqualTo(SeckillErrorCode.SESSION_NOT_ACTIVE));
+
+        verify(itemMapper, never()).update(eq(null), any());
+        verifyNoInteractions(rocketMQTemplate);
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void placeOrder_shouldRestoreRedisStockWhenMessageSendFails() {
         SeckillItem item = new SeckillItem();
         item.setId(71L);
         item.setSessionId(81L);
         item.setSkuId(91L);
+        item.setOriginalPrice(new BigDecimal("19.99"));
         item.setSeckillPrice(new BigDecimal("9.99"));
         item.setStatus(1);
         SeckillSession session = new SeckillSession();
@@ -110,19 +160,49 @@ class SeckillServiceImplTest {
         session.setEndTime(LocalDateTime.now().plusMinutes(1));
         when(itemMapper.selectById(71L)).thenReturn(item);
         when(sessionMapper.selectById(81L)).thenReturn(session);
-        when(redisTemplate.execute(any(), anyList())).thenReturn(1L);
+        when(redisTemplate.execute(any(), anyList(), any(), eq("true"))).thenReturn(1L);
         when(itemMapper.update(eq(null), any())).thenReturn(1);
-        ValueOperations<String, String> valueOperations = org.mockito.Mockito.mock(ValueOperations.class);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.increment("seckill:stock:71")).thenReturn(1L);
         doThrow(new IllegalStateException("broker unavailable"))
                 .when(rocketMQTemplate).syncSend(eq("seckill-order"), any(SeckillOrderMessage.class));
 
-        assertThatThrownBy(() -> seckillService.placeOrder(71L, 101L))
+        assertThatThrownBy(() -> seckillService.placeOrder(71L, 101L, "client-1", "Ada", "12345678", "address"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("broker unavailable");
 
-        verify(valueOperations).increment("seckill:stock:71");
+        verify(redisTemplate).execute(any(), anyList(), any());
         verify(itemMapper).update(eq(null), any());
+    }
+
+    @Test
+    void releaseOrderStock_shouldRetryRedisWithoutRestoringDatabaseStockTwice() {
+        var release = new SeckillStockRelease();
+        release.setOrderNo("SK-1");
+        release.setItemId(71L);
+        var keys = List.of("seckill:stock:71", "seckill:released:SK-1");
+        when(stockReleaseMapper.insert(release)).thenReturn(1)
+                .thenThrow(new DuplicateKeyException("already released"));
+        SeckillItem item = new SeckillItem();
+        item.setId(71L);
+        item.setStockCount(5);
+        when(itemMapper.selectById(71L)).thenReturn(item);
+        when(redisTemplate.execute(any(), eq(keys), eq(5)))
+                .thenThrow(new IllegalStateException("redis unavailable"))
+                .thenReturn(1L);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            seckillService.releaseOrderStock(71L, "SK-1");
+
+            verifyNoInteractions(redisTemplate);
+            var synchronization = TransactionSynchronizationManager.getSynchronizations().getFirst();
+            assertThatThrownBy(synchronization::afterCommit).hasMessage("redis unavailable");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        seckillService.releaseOrderStock(71L, "SK-1");
+
+        verify(itemMapper).update(eq(null), any());
+        verify(redisTemplate, org.mockito.Mockito.times(2)).execute(any(), eq(keys), eq(5));
     }
 }

@@ -17,6 +17,8 @@ echo "Broker is ready."
 TOPICS=(
     "order-created:4"
     "order-cancelled:4"
+    "seckill-order:4"
+    "seckill-stock-release:4"
     "order-paid:4"
     "product-created:4"
     "coupon-release:4"
