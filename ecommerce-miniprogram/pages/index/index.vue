@@ -161,10 +161,11 @@ onMounted(async () => {
     ])
     if (catRes.code === 200) categories.value = (catRes.data || []).slice(0, 8)
     if (prodRes.code === 200) products.value = prodRes.data?.records || []
-    if (secRes.code === 200 && secRes.data?.length) {
-      const sid = secRes.data[0].id
+    const sessions = secRes.code === 200 ? (secRes.data?.records || secRes.data || []) : []
+    if (sessions.length) {
+      const sid = sessions[0].id
       const iRes = await request({ url: `/api/v1/seckill/items?sessionId=${sid}` })
-      if (iRes.code === 200) seckillItems.value = (iRes.data || []).slice(0, 5)
+      if (iRes.code === 200) seckillItems.value = (iRes.data?.records || iRes.data || []).slice(0, 5)
     }
   } catch {}
 })
