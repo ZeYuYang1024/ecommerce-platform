@@ -409,12 +409,12 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     private String statusText(Integer status) {
-        if (status == null) return "鏈煡";
-        if (status == 0) return "寰呮敮浠?";
-        if (status == 1) return "宸叉敮浠?";
-        if (status == 2) return "閫€娆句腑";
-        if (status == 3) return "宸查€€娆?";
-        if (status == 4) return "宸插叧闂?";
-        return "鏈煡";
+        if (status == null) return "未知";
+        if (status == 0) return "待支付";
+        if (status == 1) return "已支付";
+        if (status == 2) return "退款中";
+        if (status == 3) return "已退款";
+        if (status == 4) return "已关闭";
+        return "未知";
     }
 }

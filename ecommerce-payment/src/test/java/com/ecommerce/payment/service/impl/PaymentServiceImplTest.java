@@ -40,6 +40,7 @@ import org.springframework.dao.DuplicateKeyException;
 import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -108,6 +109,7 @@ class PaymentServiceImplTest {
 
             assertThat(vo.getPaymentNo()).isNotNull();
             assertThat(vo.getStatus()).isEqualTo(1);
+            assertThat(vo.getStatusText()).isEqualTo("已支付");
             verify(outboxService).enqueue(
                     eq("payment"),
                     eq("202605091200000001"),
@@ -246,6 +248,28 @@ class PaymentServiceImplTest {
 
             assertThat(vo.getPaymentNo()).isEqualTo("PAY202605091200000001");
             assertThat(vo.getOrderNo()).isEqualTo("202605091200000001");
+            assertThat(vo.getStatusText()).isEqualTo("已支付");
+        }
+
+        @Test
+        void shouldMapPaymentStatusesToReadableChineseText() {
+            when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            Map<Integer, String> expectedStatusTexts = Map.of(
+                    0, "待支付",
+                    1, "已支付",
+                    2, "退款中",
+                    3, "已退款",
+                    4, "已关闭");
+
+            expectedStatusTexts.forEach((status, expectedText) -> {
+                payment.setStatus(status);
+                assertThat(service.queryByOrderNo(payment.getOrderNo()).getStatusText()).isEqualTo(expectedText);
+            });
+
+            payment.setStatus(99);
+            assertThat(service.queryByOrderNo(payment.getOrderNo()).getStatusText()).isEqualTo("未知");
+            payment.setStatus(null);
+            assertThat(service.queryByOrderNo(payment.getOrderNo()).getStatusText()).isEqualTo("未知");
         }
 
         @Test
