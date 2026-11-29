@@ -99,6 +99,10 @@ public class AuthFilter implements GlobalFilter, Ordered {
                 exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
                 return exchange.getResponse().setComplete();
             }
+            if (isAdminPath && !hasAdminPermission(claims, path)) {
+                exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+                return exchange.getResponse().setComplete();
+            }
         } catch (ExpiredJwtException e) {
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
             return exchange.getResponse().setComplete();
@@ -144,5 +148,60 @@ public class AuthFilter implements GlobalFilter, Ordered {
 
     private boolean isMerchantSelfServiceMethod(String method) {
         return "GET".equalsIgnoreCase(method) || "PUT".equalsIgnoreCase(method);
+    }
+
+    private boolean hasAdminPermission(Claims claims, String path) {
+        String requiredPermission = requiredPermission(path);
+        if (requiredPermission == null) {
+            return false;
+        }
+        Object permissionsClaim = claims.get("permissions");
+        if (!(permissionsClaim instanceof List<?> permissions)) {
+            return false;
+        }
+        return permissions.contains(requiredPermission);
+    }
+
+    private String requiredPermission(String path) {
+        if (path.startsWith("/api/v1/admin/dashboard")) return "dashboard";
+        if (path.startsWith("/api/v1/admin/merchants") || path.equals("/api/v1/admin/merchant-account")) {
+            return "merchants";
+        }
+        if (path.startsWith("/api/v1/admin/products") || path.startsWith("/api/v1/admin/merchant/products")) {
+            return "products";
+        }
+        if (path.startsWith("/api/v1/admin/categories")) return "categories";
+        if (path.startsWith("/api/v1/admin/brands") || path.startsWith("/api/v1/admin/merchant/brands")) {
+            return "brands";
+        }
+        if (path.startsWith("/api/v1/admin/reviews") || path.startsWith("/api/v1/admin/merchant/reviews")) {
+            return "reviews";
+        }
+        if (path.startsWith("/api/v1/admin/inventory") || path.startsWith("/api/v1/admin/merchant/inventory")) {
+            return "inventory";
+        }
+        if (path.startsWith("/api/v1/admin/orders") || path.startsWith("/api/v1/admin/merchant/orders")) {
+            return "orders";
+        }
+        if (path.startsWith("/api/v1/admin/payment") || path.startsWith("/api/v1/admin/merchant/payment")) {
+            return "payments";
+        }
+        if (path.startsWith("/api/v1/admin/reconciliation")
+                || path.startsWith("/api/v1/admin/merchant/reconciliation")) return "reconciliation";
+        if (path.startsWith("/api/v1/admin/settlements")
+                || path.startsWith("/api/v1/admin/merchant/settlement")) return "settlement";
+        if (path.startsWith("/api/v1/admin/users/")) return "roles";
+        if (path.equals("/api/v1/admin/users")) return "users";
+        if (path.startsWith("/api/v1/admin/admin-users") || path.startsWith("/api/v1/admin/roles")) {
+            return "roles";
+        }
+        if (path.startsWith("/api/v1/admin/permissions")) return "permissions";
+        if (path.startsWith("/api/v1/admin/knowledge")
+                || path.startsWith("/api/v1/admin/merchant/knowledge")) return "knowledge";
+        if (path.startsWith("/api/v1/admin/coupons")
+                || path.startsWith("/api/v1/admin/merchant/coupons")) return "coupons";
+        if (path.startsWith("/api/v1/admin/seckill")
+                || path.startsWith("/api/v1/admin/merchant/seckill")) return "seckill";
+        return null;
     }
 }

@@ -6,6 +6,9 @@ import com.ecommerce.auth.dto.request.LoginRequest;
 import com.ecommerce.auth.dto.request.RegisterRequest;
 import com.ecommerce.auth.dto.response.LoginResponse;
 import com.ecommerce.auth.entity.AdminUser;
+import com.ecommerce.auth.mapper.AdminUserRoleMapper;
+import com.ecommerce.auth.mapper.PermissionMapper;
+import com.ecommerce.auth.mapper.RolePermissionMapper;
 import com.ecommerce.auth.entity.User;
 import com.ecommerce.auth.mapper.AdminUserMapper;
 import com.ecommerce.auth.mapper.UserMapper;
@@ -28,6 +31,9 @@ class AuthServiceImplTest {
 
     @Mock private UserMapper userMapper;
     @Mock private AdminUserMapper adminUserMapper;
+    @Mock private AdminUserRoleMapper adminUserRoleMapper;
+    @Mock private RolePermissionMapper rolePermissionMapper;
+    @Mock private PermissionMapper permissionMapper;
     @InjectMocks private AuthServiceImpl authService;
 
     private static final String TEST_USERNAME = "testuser";
@@ -514,6 +520,28 @@ class AuthServiceImplTest {
             LoginResponse resp = authService.adminLogin(req);
             String tokenType = com.ecommerce.common.util.JwtUtils.getType(resp.getToken());
             assertThat(tokenType).isEqualTo("super_admin");
+        }
+
+        @Test
+        void adminLogin_shouldIncludeAssignedRolePermissionsInToken() {
+            LoginRequest req = new LoginRequest();
+            req.setUsername("admin");
+            req.setPassword(TEST_PASSWORD);
+            when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+            var adminRole = new com.ecommerce.auth.entity.AdminUserRole();
+            adminRole.setRoleId(7L);
+            when(adminUserRoleMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(java.util.List.of(adminRole));
+            var rolePermission = new com.ecommerce.auth.entity.RolePermission();
+            rolePermission.setPermissionId(9L);
+            when(rolePermissionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(java.util.List.of(rolePermission));
+            var permission = new com.ecommerce.auth.entity.Permission();
+            permission.setCode("orders");
+            when(permissionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(java.util.List.of(permission));
+
+            LoginResponse resp = authService.adminLogin(req);
+
+            assertThat(com.ecommerce.common.util.JwtUtils.parse(resp.getToken()).get("permissions", java.util.List.class))
+                    .containsExactly("orders");
         }
 
         @Test

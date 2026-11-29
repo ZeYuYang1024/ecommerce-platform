@@ -8,6 +8,7 @@ import io.jsonwebtoken.security.Keys;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
+import java.util.Collection;
 
 public class JwtUtils {
 
@@ -27,12 +28,18 @@ public class JwtUtils {
     }
 
     public static String generate(Long userId, String username, String role, String type, Long merchantId) {
+        return generateWithPermissions(userId, username, role, type, merchantId, null);
+    }
+
+    public static String generateWithPermissions(Long userId, String username, String role, String type,
+                                                 Long merchantId, Collection<String> permissions) {
         var builder = Jwts.builder()
                 .subject(String.valueOf(userId))
                 .claim("username", username)
                 .claim("role", role)
                 .claim("type", type != null ? type : role);
         if (merchantId != null) builder.claim("merchantId", merchantId);
+        if (permissions != null) builder.claim("permissions", permissions);
         return builder.issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + EXPIRE_MS))
                 .signWith(getKey())

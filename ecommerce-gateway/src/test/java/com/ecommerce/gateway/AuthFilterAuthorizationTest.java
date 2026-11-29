@@ -24,7 +24,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeForbiddenFromKnowledgeAdminRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("POST", "/api/v1/admin/knowledge/chat",
-                JwtUtils.generate(1L, "merchant", "admin", "merchant", 100L));
+                adminToken(1L, "merchant", 100L, "knowledge"));
 
         filter.filter(exchange, chain).block();
 
@@ -36,7 +36,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/orders",
-                JwtUtils.generate(1L, "merchant", "admin", "merchant", 100L));
+                adminToken(1L, "merchant", 100L, "orders"));
 
         filter.filter(exchange, chain).block();
 
@@ -48,7 +48,7 @@ class AuthFilterAuthorizationTest {
     void opsAdminShouldBeAllowedToReachKnowledgeAdminRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("POST", "/api/v1/admin/knowledge/chat",
-                JwtUtils.generate(2L, "ops", "admin", "ops", null));
+                adminToken(2L, "ops", null, "knowledge"));
 
         filter.filter(exchange, chain).block();
 
@@ -60,7 +60,7 @@ class AuthFilterAuthorizationTest {
     void opsAdminShouldBeForbiddenFromRbacRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("PUT", "/api/v1/admin/users/1/roles",
-                JwtUtils.generate(2L, "ops", "admin", "ops", null));
+                adminToken(2L, "ops", null, "roles"));
 
         filter.filter(exchange, chain).block();
 
@@ -69,10 +69,33 @@ class AuthFilterAuthorizationTest {
     }
 
     @Test
+    void adminWithoutAssignedPermissionShouldBeForbidden() {
+        RecordingChain chain = new RecordingChain();
+        MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/orders",
+                adminToken(4L, "super_admin", null));
+
+        filter.filter(exchange, chain).block();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(chain.invoked).isFalse();
+    }
+
+    @Test
+    void superAdminWithAssignedPermissionShouldBeAllowed() {
+        RecordingChain chain = new RecordingChain();
+        MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/orders",
+                adminToken(4L, "super_admin", null, "orders"));
+
+        filter.filter(exchange, chain).block();
+
+        assertThat(chain.invoked).isTrue();
+    }
+
+    @Test
     void merchantAdminShouldBeForbiddenFromPlatformCategoryRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/categories",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "categories"));
 
         filter.filter(exchange, chain).block();
 
@@ -84,7 +107,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantInventoryRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/inventory",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "inventory"));
 
         filter.filter(exchange, chain).block();
 
@@ -96,7 +119,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantProductRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/products",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "products"));
 
         filter.filter(exchange, chain).block();
 
@@ -108,7 +131,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantReviewRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/reviews",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "reviews"));
 
         filter.filter(exchange, chain).block();
 
@@ -120,7 +143,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantCouponRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/coupons",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "coupons"));
 
         filter.filter(exchange, chain).block();
 
@@ -132,7 +155,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachMerchantSeckillRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchant/seckill/sessions",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "seckill"));
 
         filter.filter(exchange, chain).block();
 
@@ -144,7 +167,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeAllowedToReachOwnMerchantDetailRoute() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/merchants/2001",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "merchants"));
 
         filter.filter(exchange, chain).block();
 
@@ -156,7 +179,7 @@ class AuthFilterAuthorizationTest {
     void merchantAdminShouldBeForbiddenFromPlatformProductRoutes() {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/products",
-                JwtUtils.generate(3L, "merchant", "admin", "merchant", 2001L));
+                adminToken(3L, "merchant", 2001L, "products"));
 
         filter.filter(exchange, chain).block();
 
@@ -212,6 +235,11 @@ class AuthFilterAuthorizationTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .build();
         return MockServerWebExchange.from(request);
+    }
+
+    private String adminToken(Long userId, String type, Long merchantId, String... permissions) {
+        return JwtUtils.generateWithPermissions(userId, type, "admin", type, merchantId,
+                java.util.List.of(permissions));
     }
 
     private static final class RecordingChain implements GatewayFilterChain {
