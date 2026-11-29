@@ -1,6 +1,6 @@
 package com.ecommerce.search.consumer;
 
-import com.ecommerce.common.dto.ProductCreatedMessage;
+import com.ecommerce.common.dto.ProductSearchSyncMessage;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.search.client.ProductDetailVO;
 import com.ecommerce.search.client.ProductClient;
@@ -16,22 +16,26 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 @RocketMQMessageListener(
-    topic = "product-created",
+    topic = "product-search-sync",
     consumerGroup = "${rocketmq.consumer.group}"
 )
-public class ProductSyncConsumer implements RocketMQListener<ProductCreatedMessage> {
+public class ProductSyncConsumer implements RocketMQListener<ProductSearchSyncMessage> {
 
     private final SearchService searchService;
     private final ProductClient productClient;
 
     @Override
-    public void onMessage(ProductCreatedMessage msg) {
+    public void onMessage(ProductSearchSyncMessage msg) {
         log.info("Sync product to ES: spuId={}", msg.getSpuId());
         try {
+            if (msg.getAction() == ProductSearchSyncMessage.Action.DELETE) {
+                searchService.deleteProduct(String.valueOf(msg.getSpuId()));
+                return;
+            }
             Result<ProductDetailVO> result = productClient.getProductDetail(msg.getSpuId());
             if (result.getCode() != 200 || result.getData() == null) {
                 log.warn("Product detail not found: spuId={}", msg.getSpuId());
-                return;
+                throw new IllegalStateException("Product detail unavailable for spuId=" + msg.getSpuId());
             }
             ProductDetailVO detail = result.getData();
             ProductDocument doc = new ProductDocument();

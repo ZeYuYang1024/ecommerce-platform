@@ -121,7 +121,9 @@ CREATE TABLE IF NOT EXISTS address (
     created_at     DATETIME     DEFAULT CURRENT_TIMESTAMP,
     updated_at     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     deleted        TINYINT      DEFAULT 0,
-    INDEX idx_user_id (user_id)
+    default_user_id BIGINT GENERATED ALWAYS AS (CASE WHEN is_default = 1 AND deleted = 0 THEN user_id ELSE NULL END) STORED,
+    INDEX idx_user_id (user_id),
+    UNIQUE KEY uk_address_one_default_per_user (default_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='收货地址表';
 
 -- ============================

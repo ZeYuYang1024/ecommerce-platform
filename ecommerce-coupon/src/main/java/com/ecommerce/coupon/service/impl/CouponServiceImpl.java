@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -308,14 +309,20 @@ public class CouponServiceImpl implements CouponService {
     @Transactional
     public void use(Long userCouponId, String orderNo) {
         UserCoupon userCoupon = userCouponMapper.selectById(userCouponId);
-        if (userCoupon == null || userCoupon.getStatus() != 0) {
+        if (userCoupon == null) {
+            throw new BusinessException(CouponErrorCode.COUPON_ALREADY_USED);
+        }
+        if (Integer.valueOf(1).equals(userCoupon.getStatus()) && Objects.equals(orderNo, userCoupon.getOrderNo())) return;
+        if (!Integer.valueOf(0).equals(userCoupon.getStatus())) {
             throw new BusinessException(CouponErrorCode.COUPON_ALREADY_USED);
         }
         requireUsableTemplate(templateMapper.selectById(userCoupon.getTemplateId()), LocalDateTime.now());
-        userCoupon.setStatus(1);
-        userCoupon.setOrderNo(orderNo);
-        userCoupon.setUsedAt(LocalDateTime.now());
-        userCouponMapper.updateById(userCoupon);
+        if (userCouponMapper.markUsedIfAvailable(userCouponId, orderNo) == 0) {
+            UserCoupon current = userCouponMapper.selectById(userCouponId);
+            if (current != null && Integer.valueOf(1).equals(current.getStatus())
+                    && Objects.equals(orderNo, current.getOrderNo())) return;
+            throw new BusinessException(CouponErrorCode.COUPON_ALREADY_USED);
+        }
     }
 
     private void requireUsableTemplate(CouponTemplate template, LocalDateTime now) {

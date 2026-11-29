@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class CouponServiceImplTest {
@@ -35,6 +36,50 @@ class CouponServiceImplTest {
 
     @InjectMocks
     private CouponServiceImpl couponService;
+
+    @Test
+    void use_shouldMarkCouponWithConditionalAtomicUpdate() {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setId(11L);
+        coupon.setTemplateId(21L);
+        coupon.setStatus(0);
+        CouponTemplate template = new CouponTemplate();
+        template.setId(21L);
+        template.setStatus(1);
+        when(userCouponMapper.selectById(11L)).thenReturn(coupon);
+        when(templateMapper.selectById(21L)).thenReturn(template);
+        when(userCouponMapper.markUsedIfAvailable(11L, "order-1")).thenReturn(1);
+
+        couponService.use(11L, "order-1");
+
+        verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+    }
+
+    @Test
+    void use_shouldAllowRetryForSameOrder() {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setId(11L);
+        coupon.setStatus(1);
+        coupon.setOrderNo("order-1");
+        when(userCouponMapper.selectById(11L)).thenReturn(coupon);
+
+        couponService.use(11L, "order-1");
+
+        verify(userCouponMapper, never()).markUsedIfAvailable(any(), any());
+        verifyNoInteractions(templateMapper);
+    }
+
+    @Test
+    void use_shouldRejectCouponAlreadyUsedByAnotherOrder() {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setId(11L);
+        coupon.setStatus(1);
+        coupon.setOrderNo("order-1");
+        when(userCouponMapper.selectById(11L)).thenReturn(coupon);
+
+        assertThatThrownBy(() -> couponService.use(11L, "order-2"))
+                .isInstanceOf(BusinessException.class);
+    }
 
     @Test
     void updateTemplate_shouldRejectCrossTenantMerchantUpdate() {

@@ -71,6 +71,7 @@ public class SearchServiceImpl implements SearchService {
             es.delete(DeleteRequest.of(d -> d.index(INDEX).id(id)));
         } catch (Exception e) {
             log.error("Failed to delete product: id={}", id, e);
+            throw new BusinessException(SearchErrorCode.INDEX_ERROR);
         }
     }
 
@@ -89,22 +90,18 @@ public class SearchServiceImpl implements SearchService {
                 s.index(INDEX)
                  .from(from)
                  .size(req.getSize())
-                 .query(q -> {
-                     if (!hasKeyword && !hasCategory) {
-                         return q.matchAll(m -> m);
+                 .query(q -> q.bool(b -> {
+                     b.filter(f -> f.term(t -> t.field("status").value(1)));
+                     if (hasKeyword) {
+                         b.must(m -> m.multiMatch(mm -> mm
+                             .fields("name", "description")
+                             .query(req.getKeyword())));
                      }
-                     return q.bool(b -> {
-                         if (hasKeyword) {
-                             b.must(m -> m.multiMatch(mm -> mm
-                                 .fields("name", "description")
-                                 .query(req.getKeyword())));
-                         }
-                         if (hasCategory) {
-                             b.filter(f -> f.term(t -> t.field("categoryId").value(req.getCategoryId())));
-                         }
-                         return b;
-                     });
-                 });
+                     if (hasCategory) {
+                         b.filter(f -> f.term(t -> t.field("categoryId").value(req.getCategoryId())));
+                     }
+                     return b;
+                 }));
 
                 String sort = req.getSort() != null ? req.getSort() : "";
                 switch (sort) {

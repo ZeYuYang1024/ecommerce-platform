@@ -13,6 +13,8 @@ import com.ecommerce.product.entity.Spu;
 import com.ecommerce.product.mapper.CategoryMapper;
 import com.ecommerce.product.mapper.SkuMapper;
 import com.ecommerce.product.mapper.SpuMapper;
+import com.ecommerce.common.outbox.OutboxService;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,8 @@ class ProductServiceImplTest {
     @Mock private SpuMapper spuMapper;
     @Mock private SkuMapper skuMapper;
     @Mock private CategoryMapper categoryMapper;
+    @Mock private RocketMQTemplate rocketMQTemplate;
+    @Mock private OutboxService outboxService;
     @InjectMocks private ProductServiceImpl productService;
 
     private Spu spu;

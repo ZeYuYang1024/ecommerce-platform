@@ -17,6 +17,8 @@ import com.ecommerce.product.dto.response.SkuVO;
 import com.ecommerce.product.dto.response.SpuVO;
 import com.ecommerce.product.service.ProductService;
 import com.ecommerce.common.dto.ProductCreatedMessage;
+import com.ecommerce.common.dto.ProductSearchSyncMessage;
+import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.dto.RecommendationProduct;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
@@ -42,13 +44,16 @@ public class ProductServiceImpl implements ProductService {
     private final SpuMapper spuMapper;
     private final SkuMapper skuMapper;
     private final RocketMQTemplate rocketMQTemplate;
+    private final OutboxService outboxService;
 
     public ProductServiceImpl(CategoryMapper categoryMapper, SpuMapper spuMapper, SkuMapper skuMapper,
-                              RocketMQTemplate rocketMQTemplate) {
+                              RocketMQTemplate rocketMQTemplate,
+                              OutboxService outboxService) {
         this.categoryMapper = categoryMapper;
         this.spuMapper = spuMapper;
         this.skuMapper = skuMapper;
         this.rocketMQTemplate = rocketMQTemplate;
+        this.outboxService = outboxService;
     }
 
     @Override
@@ -201,6 +206,7 @@ public class ProductServiceImpl implements ProductService {
                 try { rocketMQTemplate.syncSend("product-created", new ProductCreatedMessage(spu.getId(), sku.getId())); } catch (Exception e) { log.error("MQ product-created failed", e); }
             }
         }
+        enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
         return spu;
     }
 
@@ -209,6 +215,7 @@ public class ProductServiceImpl implements ProductService {
         spu.setMainImage(normalizeObjectReference(spu.getMainImage()));
         spu.setImages(normalizeImageList(spu.getImages()));
         spuMapper.updateById(spu);
+        enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
         return spu;
     }
 
@@ -284,6 +291,7 @@ public class ProductServiceImpl implements ProductService {
         Spu spu = getSpuById(id);
         spu.setStatus(status);
         spuMapper.updateById(spu);
+        enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
     }
 
     private ProductDetailVO toProductDetailVO(Spu spu, List<Sku> skus) {
@@ -311,13 +319,14 @@ public class ProductServiceImpl implements ProductService {
     @Transactional
     @Override
     public void deleteSpu(Long id) {
-        // 尝试清理库存记录（best-effort）
-        List<Sku> skus = skuMapper.selectList(new LambdaQueryWrapper<Sku>().eq(Sku::getSpuId, id));
-        for (Sku sku : skus) {
-            try { rocketMQTemplate.syncSend("product-created", new ProductCreatedMessage(id, sku.getId())); } catch (Exception e) { log.error("MQ product-created failed", e); }
-        }
+        enqueueSearchSync(id, ProductSearchSyncMessage.Action.DELETE);
         skuMapper.delete(new LambdaQueryWrapper<Sku>().eq(Sku::getSpuId, id));
         spuMapper.deleteById(id);
+    }
+
+    private void enqueueSearchSync(Long spuId, ProductSearchSyncMessage.Action action) {
+        outboxService.enqueue("product", String.valueOf(spuId), "product-search-sync",
+                new ProductSearchSyncMessage(spuId, action));
     }
 
     @Override
