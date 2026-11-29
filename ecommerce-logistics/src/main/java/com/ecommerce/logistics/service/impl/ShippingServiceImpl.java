@@ -742,12 +742,24 @@ public class ShippingServiceImpl implements ShippingService {
         order.setLastTraceTime(traceTime);
         order.setLastTraceDesc(traceDesc);
 
-        switch (payload.getStatus()) {
-            case "SIGNED" -> {
+        switch (payload.getStatus().trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "SIGNED", "DELIVERED" -> {
                 order.setShippingStatus(ShippingStatus.SIGNED);
                 order.setSignedAt(traceTime);
                 updateShippingFromCallback(order);
                 publishOrderDeliveredIfAllSigned(order, traceTime);
+            }
+            case "PICKED_UP", "ACCEPTED", "DISPATCHED", "HANDED_OVER" -> {
+                order.setShippingStatus(ShippingStatus.DISPATCHED);
+                updateShippingFromCallback(order);
+            }
+            case "IN_TRANSIT", "TRANSIT", "DEPARTURE", "ARRIVAL" -> {
+                order.setShippingStatus(ShippingStatus.IN_TRANSIT);
+                updateShippingFromCallback(order);
+            }
+            case "DELIVERING", "OUT_FOR_DELIVERY" -> {
+                order.setShippingStatus(ShippingStatus.DELIVERING);
+                updateShippingFromCallback(order);
             }
             case "EXCEPTION" -> {
                 order.setShippingStatus(ShippingStatus.EXCEPTION);

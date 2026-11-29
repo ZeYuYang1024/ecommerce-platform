@@ -15,8 +15,8 @@ import com.ecommerce.merchant.mapper.MerchantAuditMapper;
 import com.ecommerce.merchant.mapper.MerchantMapper;
 import com.ecommerce.merchant.service.MerchantService;
 import com.ecommerce.common.dto.MerchantApprovedMessage;
+import com.ecommerce.common.outbox.OutboxService;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,13 +29,13 @@ public class MerchantServiceImpl implements MerchantService {
 
     private final MerchantMapper merchantMapper;
     private final MerchantAuditMapper auditMapper;
-    private final RocketMQTemplate rocketMQTemplate;
+    private final OutboxService outboxService;
 
     public MerchantServiceImpl(MerchantMapper merchantMapper, MerchantAuditMapper auditMapper,
-                                RocketMQTemplate rocketMQTemplate) {
+                                OutboxService outboxService) {
         this.merchantMapper = merchantMapper;
         this.auditMapper = auditMapper;
-        this.rocketMQTemplate = rocketMQTemplate;
+        this.outboxService = outboxService;
     }
 
     @Override
@@ -157,12 +157,10 @@ public class MerchantServiceImpl implements MerchantService {
         audit.setComment(request.getComment());
         auditMapper.insert(audit);
 
-        // 审核通过时发送MQ创建商家管理员账号
+        // 审核通过事件与商家状态在同一事务中写入，提交后由 Outbox 发布。
         if (request.getAction() == 1) {
-            try {
-                rocketMQTemplate.syncSend("merchant-approved",
+            outboxService.enqueue("merchant", String.valueOf(id), "merchant-approved",
                     new MerchantApprovedMessage(id, merchant.getName()));
-            } catch (Exception e) { log.error("MQ merchant-approved failed", e); }
         }
 
         return toVO(merchant);

@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -56,7 +57,7 @@ public class CartServiceImpl implements CartService {
         if (existing != null) {
             try {
                 CartItem existingItem = objectMapper.readValue(existing.toString(), CartItem.class);
-                existingItem.setQuantity(existingItem.getQuantity() + item.getQuantity());
+                existingItem.setQuantity(addQuantity(existingItem.getQuantity(), item.getQuantity()));
                 if (missingProduct(existingItem)) {
                     existingItem.setSpuId(item.getSpuId());
                     existingItem.setName(item.getName());
@@ -141,7 +142,7 @@ public class CartServiceImpl implements CartService {
 
     @Override
     public int getCount(Long userId) {
-        return readCart(userId).stream().mapToInt(CartItem::getQuantity).sum();
+        return readCart(userId).stream().map(CartItem::getQuantity).reduce(0, this::addQuantity);
     }
 
     private boolean isAvailable(SkuBatchVO sku) {
@@ -151,6 +152,14 @@ public class CartServiceImpl implements CartService {
 
     private boolean missingProduct(CartItem item) {
         return item.getSpuId() == null || item.getPrice() == null || item.getName() == null || item.getName().isBlank();
+    }
+
+    private int addQuantity(int left, int right) {
+        try {
+            return Math.addExact(left, right);
+        } catch (ArithmeticException overflow) {
+            throw new BusinessException(CartErrorCode.INVALID_QUANTITY);
+        }
     }
 
     private Map<Long, SkuBatchVO> loadSnapshots(List<Long> skuIds) {
@@ -200,6 +209,7 @@ public class CartServiceImpl implements CartService {
         String userKey = cartKey(userId);
 
         Map<Object, Object> anonEntries = redisTemplate.opsForHash().entries(anonKey);
+        Map<String, Object> mergedEntries = new LinkedHashMap<>();
         for (Map.Entry<Object, Object> entry : anonEntries.entrySet()) {
             String skuField = entry.getKey().toString();
             Object existing = redisTemplate.opsForHash().get(userKey, skuField);
@@ -207,13 +217,14 @@ public class CartServiceImpl implements CartService {
                 try {
                     CartItem anonItem = objectMapper.readValue(entry.getValue().toString(), CartItem.class);
                     CartItem userItem = objectMapper.readValue(existing.toString(), CartItem.class);
-                    userItem.setQuantity(userItem.getQuantity() + anonItem.getQuantity());
-                    redisTemplate.opsForHash().put(userKey, skuField, objectMapper.writeValueAsString(userItem));
+                    userItem.setQuantity(addQuantity(userItem.getQuantity(), anonItem.getQuantity()));
+                    mergedEntries.put(skuField, objectMapper.writeValueAsString(userItem));
                 } catch (JsonProcessingException ignored) {}
             } else {
-                redisTemplate.opsForHash().put(userKey, skuField, entry.getValue());
+                mergedEntries.put(skuField, entry.getValue());
             }
         }
+        mergedEntries.forEach((field, value) -> redisTemplate.opsForHash().put(userKey, field, value));
         // Delete anonymous cart after merge
         redisTemplate.delete(anonKey);
     }

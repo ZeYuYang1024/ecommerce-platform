@@ -206,8 +206,9 @@ public class AfterSaleService {
             return;
         }
         AfterSale application = findCase(order.getId(), true);
-        boolean manual = result.getManualRefundKey() != null;
-        if (manual && Objects.equals(result.getManualRefundKey(), order.getManualRefundKey())) {
+        boolean manual = result.getManualRefundKey() != null
+                && Objects.equals(result.getManualRefundKey(), order.getManualRefundKey());
+        if (manual) {
             orders.setManualRefundKey(order.getId(), null);
         }
         boolean correlated = result.getAfterSaleId() != null;
@@ -247,7 +248,11 @@ public class AfterSaleService {
             return;
         }
         Integer current = order.getStatus();
-        boolean migrated = (Objects.equals(current, OrderStatus.PAID) || Objects.equals(current, OrderStatus.PENDING))
+        boolean shippedManualRefund = manual && (Objects.equals(current, OrderStatus.SHIPPED)
+                || Objects.equals(current, OrderStatus.COMPLETED));
+        boolean migrated = shippedManualRefund
+                ? orders.transitionStatus(order.getId(), current, OrderStatus.REFUNDED)
+                : (Objects.equals(current, OrderStatus.PAID) || Objects.equals(current, OrderStatus.PENDING))
                 && orders.transitionStatus(order.getId(), current, OrderStatus.REFUNDED);
         if (!migrated) {
             log.error("Refund succeeded but order state could not be migrated: orderNo={}, refundNo={}, orderStatus={}",
@@ -255,7 +260,7 @@ public class AfterSaleService {
             recordRefund(application, result, "退款已成功，订单状态迁移失败，库存未自动释放");
             return;
         }
-        if (claimReaper.hasShipping(order.getId())) {
+        if (!shippedManualRefund && claimReaper.hasShipping(order.getId())) {
             log.error("Refund succeeded with a shipment claim present: orderNo={}, refundNo={}",
                     result.getOrderNo(), result.getRefundNo());
             recordRefund(application, result, "退款已成功，订单存在发货记录，库存未自动释放");
@@ -263,6 +268,7 @@ public class AfterSaleService {
         }
 
         recordRefund(application, result, null);
+        if (shippedManualRefund) return;
         List<OrderItemMessage> release = orderItems(order.getId()).stream()
                 .map(item -> new OrderItemMessage(item.getSkuId(), item.getQuantity())).toList();
         outbox.enqueue("after-sale", order.getOrderNo(), RELEASE_TOPIC,

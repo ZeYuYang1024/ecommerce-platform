@@ -142,6 +142,26 @@ class AfterSaleServiceTest {
     }
 
     @Test
+    void manualFullRefundAfterShippingTransitionsOrderWithoutReleasingReservedStock() {
+        Order shipped = paidOrder();
+        shipped.setStatus(OrderStatus.SHIPPED);
+        shipped.setManualRefundKey("manual-refund-1");
+        when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(shipped);
+        when(cases.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+        when(orders.transitionStatus(1L, OrderStatus.SHIPPED, OrderStatus.REFUNDED)).thenReturn(true);
+        OrderRefundedMessage outcome = new OrderRefundedMessage("REF-1", "ORDER-1", 9L,
+                new BigDecimal("10.00"), "FULL", "SUCCESS", LocalDateTime.now(), "manual-result",
+                null, null, null, new BigDecimal("10.00"), "manual-refund-1");
+
+        service.finish(outcome);
+
+        verify(orders).transitionStatus(1L, OrderStatus.SHIPPED, OrderStatus.REFUNDED);
+        verify(orders).setManualRefundKey(1L, null);
+        verify(items, never()).selectList(any(LambdaQueryWrapper.class));
+        verify(outbox, never()).enqueue(any(), any(), any(), any());
+    }
+
+    @Test
     void stopsOnInvalidRefundAmountAndRecordsFailure() {
         AfterSale application = application(AfterSale.Status.REFUNDING);
         when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(paidOrder());

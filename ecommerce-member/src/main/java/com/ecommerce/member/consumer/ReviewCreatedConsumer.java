@@ -1,6 +1,7 @@
 package com.ecommerce.member.consumer;
 
 import com.ecommerce.member.service.PointsService;
+import com.ecommerce.common.dto.ReviewCreatedMessage;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,7 +18,7 @@ import java.io.Serializable;
     topic = "review-created",
     consumerGroup = "${spring.application.name}-review-created"
 )
-public class ReviewCreatedConsumer implements RocketMQListener<ReviewCreatedConsumer.ReviewCreatedMessage> {
+public class ReviewCreatedConsumer implements RocketMQListener<ReviewCreatedMessage> {
 
     private final PointsService pointsService;
 
@@ -42,12 +43,4 @@ public class ReviewCreatedConsumer implements RocketMQListener<ReviewCreatedCons
         );
     }
 
-    @Data
-    public static class ReviewCreatedMessage implements Serializable {
-        private static final long serialVersionUID = 1L;
-        private Long reviewId;
-        private Long userId;
-        private Long orderId;
-        private Boolean hasImages;
-    }
 }

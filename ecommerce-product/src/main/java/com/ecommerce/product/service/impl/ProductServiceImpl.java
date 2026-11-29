@@ -166,6 +166,12 @@ public class ProductServiceImpl implements ProductService {
     @Override
     @Transactional
     public Spu createProduct(CreateProductRequest request) {
+        return createProduct(request, null);
+    }
+
+    @Override
+    @Transactional
+    public Spu createProduct(CreateProductRequest request, Long merchantId) {
         Spu spu = new Spu();
         spu.setName(request.getSpu().getName());
         spu.setCategoryId(request.getSpu().getCategoryId());
@@ -174,6 +180,7 @@ public class ProductServiceImpl implements ProductService {
         spu.setMainImage(normalizeObjectReference(request.getSpu().getMainImage()));
         spu.setImages(normalizeImageList(request.getSpu().getImages()));
         spu.setDetail(request.getSpu().getDetail());
+        spu.setMerchantId(merchantId);
 
         spu.setId(SnowflakeUtils.nextId());
         spuMapper.insert(spu);
@@ -211,6 +218,7 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Transactional
     public Spu updateSpu(Spu spu) {
         spu.setMainImage(normalizeObjectReference(spu.getMainImage()));
         spu.setImages(normalizeImageList(spu.getImages()));

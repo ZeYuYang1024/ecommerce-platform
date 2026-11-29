@@ -95,16 +95,14 @@ public class ProductController {
     public Result<Spu> create(@Valid @RequestBody CreateProductRequest request,
                                @RequestHeader(value = "X-Merchant-Id", required = false) Long merchantId,
                                @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType) {
-        if ("merchant".equals(userType) && request.getSpu().getBrandId() != null) {
-            requireMerchantId(merchantId);
-            brandService.validateMerchantBrandSelectable(merchantId, request.getSpu().getBrandId());
-        }
-        Spu spu = productService.createProduct(request);
         if ("merchant".equals(userType)) {
             requireMerchantId(merchantId);
-            spu.setMerchantId(merchantId);
-            spu = productService.updateSpu(spu);
+            if (request.getSpu().getBrandId() != null) {
+                brandService.validateMerchantBrandSelectable(merchantId, request.getSpu().getBrandId());
+            }
         }
+        Spu spu = productService.createProduct(request,
+                "merchant".equals(userType) ? merchantId : null);
         return Result.ok(spu);
     }
 

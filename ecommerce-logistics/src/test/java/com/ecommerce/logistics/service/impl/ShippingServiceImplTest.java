@@ -51,6 +51,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -851,6 +852,31 @@ class ShippingServiceImplTest {
 
     @Nested
     class CallbackTests {
+
+        @Test
+        void shouldApplyIntermediateCarrierStatuses() {
+            ShippingOrder current = buildShippingOrder(1L, ShippingStatus.DISPATCHED);
+            current.setOrderId(1001L);
+            current.setTrackingNo("SF1234567890");
+            when(shippingOrderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(current);
+            when(trackingRecordMapper.exists(any(LambdaQueryWrapper.class))).thenReturn(false);
+            when(trackingRecordMapper.insert(org.mockito.ArgumentMatchers.<TrackingRecord>any())).thenReturn(1);
+            when(shippingOrderMapper.updateById(any(ShippingOrder.class))).thenReturn(1);
+            when(aggregationProvider.verifyCallbackSignature(eq("SF"), anyString(), eq("signature-abc")))
+                    .thenReturn(true);
+
+            service.processCallback("SF", """
+                    {"trackingNo":"SF1234567890","status":"IN_TRANSIT","time":"2026-06-22 10:30:00"}
+                    """, "signature-abc");
+            assertThat(current.getShippingStatus()).isEqualTo(ShippingStatus.IN_TRANSIT);
+
+            service.processCallback("SF", """
+                    {"trackingNo":"SF1234567890","status":"DELIVERING","time":"2026-06-22 11:30:00"}
+                    """, "signature-abc");
+            assertThat(current.getShippingStatus()).isEqualTo(ShippingStatus.DELIVERING);
+            verify(shippingOrderMapper, times(2)).updateById(current);
+            verify(outboxService, never()).enqueue(eq("shipping"), any(), eq("order-delivered"), any());
+        }
 
         @Test
         void shouldLogAndIgnoreCallbackWithoutError() {

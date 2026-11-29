@@ -79,6 +79,18 @@ class CartServiceImplTest {
         }
 
         @Test
+        void shouldRejectQuantityOverflowWithoutUpdatingCart() {
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(new BigDecimal("99.00"), 1))));
+            when(hashOps.get("cart:user:1", "1")).thenReturn(
+                    "{\"skuId\":1,\"spuId\":100,\"name\":\"Test\",\"price\":99.00,\"quantity\":2147483647,\"checked\":true}");
+
+            assertThatThrownBy(() -> service.addItem(1L, createItem(1L, new BigDecimal("99.00"), 1)))
+                    .isInstanceOf(BusinessException.class);
+
+            verify(hashOps, never()).put(anyString(), anyString(), anyString());
+        }
+
+        @Test
         void shouldRejectZeroQuantity() {
             CartItem item = createItem(1L, new BigDecimal("99.00"), 0);
             assertThatThrownBy(() -> service.addItem(1L, item))
@@ -251,6 +263,35 @@ class CartServiceImplTest {
         void shouldReturnZeroWhenCartEmpty() {
             when(hashOps.entries("cart:user:1")).thenReturn(new HashMap<>());
             assertThat(service.getCount(1L)).isEqualTo(0);
+        }
+
+        @Test
+        void shouldRejectTotalQuantityOverflow() {
+            when(hashOps.entries("cart:user:1")).thenReturn(Map.of(
+                    "1", "{\"skuId\":1,\"quantity\":2147483647}",
+                    "2", "{\"skuId\":2,\"quantity\":1}"));
+
+            assertThatThrownBy(() -> service.getCount(1L))
+                    .isInstanceOf(BusinessException.class);
+        }
+    }
+
+    @Nested
+    class MergeTests {
+        @Test
+        void shouldNotPartiallyMergeOrDeleteAnonymousCartWhenQuantityOverflows() {
+            when(hashOps.entries("cart:user:anon:token")).thenReturn(Map.of(
+                    "1", "{\"skuId\":1,\"quantity\":1}",
+                    "2", "{\"skuId\":2,\"quantity\":1}"));
+            when(hashOps.get("cart:user:1", "1")).thenReturn("{\"skuId\":1,\"quantity\":1}");
+            when(hashOps.get("cart:user:1", "2")).thenReturn(
+                    "{\"skuId\":2,\"quantity\":2147483647}");
+
+            assertThatThrownBy(() -> service.mergeCart(1L, "token"))
+                    .isInstanceOf(BusinessException.class);
+
+            verify(hashOps, never()).put(anyString(), anyString(), anyString());
+            verify(redisTemplate, never()).delete("cart:user:anon:token");
         }
     }
 

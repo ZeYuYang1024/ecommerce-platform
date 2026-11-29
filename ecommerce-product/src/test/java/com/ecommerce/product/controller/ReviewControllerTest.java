@@ -1,10 +1,13 @@
 package com.ecommerce.product.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.dto.ReviewCreatedMessage;
+import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.product.entity.Review;
 import com.ecommerce.product.entity.Spu;
+import com.ecommerce.product.client.ReviewOrderClient;
 import com.ecommerce.product.mapper.ReviewMapper;
 import com.ecommerce.product.service.ProductService;
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,8 +36,35 @@ class ReviewControllerTest {
     @Mock
     private ProductService productService;
 
+    @Mock
+    private ReviewOrderClient orders;
+
+    @Mock
+    private OutboxService outbox;
+
     @InjectMocks
     private ReviewController controller;
+
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        controller = new ReviewController(reviewMapper, productService, orders, outbox);
+    }
+
+    @Test
+    void createShouldEnqueueReviewCreatedWithImageFlag() {
+        when(orders.reviewEligible(7001L, 2001L, 101L)).thenReturn(Result.ok(true));
+        when(reviewMapper.lockProduct(101L)).thenReturn(101L);
+        when(reviewMapper.insert(any(Review.class))).thenReturn(1);
+
+        Result<Review> result = controller.create(101L, 2001L,
+                new ReviewController.ReviewRequest(7001L, 5, "Great", "[\"review.jpg\"]"));
+
+        assertThat(result.getCode()).isEqualTo(200);
+        assertThat(result.getData().getVerifiedOrderId()).isEqualTo(7001L);
+        verify(outbox).enqueue(eq("review"), anyString(), eq("review-created"),
+                org.mockito.ArgumentMatchers.argThat(payload -> payload instanceof ReviewCreatedMessage message
+                        && Boolean.TRUE.equals(message.getHasImages())));
+    }
 
     @Test
     void merchantListShouldOnlyQueryCurrentMerchantSpuReviews() {

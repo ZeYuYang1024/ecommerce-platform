@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.common.dto.ReviewCreatedMessage;
+import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.product.common.ProductErrorCode;
 import com.ecommerce.product.client.ReviewOrderClient;
@@ -31,11 +33,14 @@ public class ReviewController {
     private final ProductService productService;
 
     private final ReviewOrderClient orders;
+    private final OutboxService outbox;
 
-    public ReviewController(ReviewMapper reviewMapper, ProductService productService, ReviewOrderClient orders) {
+    public ReviewController(ReviewMapper reviewMapper, ProductService productService, ReviewOrderClient orders,
+                            OutboxService outbox) {
         this.reviewMapper = reviewMapper;
         this.productService = productService;
         this.orders = orders;
+        this.outbox = outbox;
     }
 
     @GetMapping("/products/{spuId}/reviews")
@@ -75,6 +80,10 @@ public class ReviewController {
             throw new BusinessException(ProductErrorCode.REVIEW_ALREADY_SUBMITTED);
         }
         reviewMapper.refreshRating(spuId);
+        boolean hasImages = request.images() != null && !request.images().isBlank()
+                && !"[]".equals(request.images().trim());
+        outbox.enqueue("review", String.valueOf(review.getId()), "review-created",
+                new ReviewCreatedMessage(review.getId(), userId, request.orderId(), hasImages));
         return Result.ok(review);
     }
 

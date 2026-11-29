@@ -28,6 +28,7 @@ public interface ProductService {
     SpuVO toSpuVO(Spu spu);
     List<RecommendationProduct> recommendationProducts(RecommendationProduct.Query query);
     Spu createProduct(CreateProductRequest request);
+    Spu createProduct(CreateProductRequest request, Long merchantId);
     Spu updateSpu(Spu spu);
     void updateStatus(Long id, Integer status);
     void deleteSpu(Long id);

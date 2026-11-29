@@ -11,7 +11,7 @@ import com.ecommerce.merchant.entity.Merchant;
 import com.ecommerce.merchant.entity.MerchantAudit;
 import com.ecommerce.merchant.mapper.MerchantAuditMapper;
 import com.ecommerce.merchant.mapper.MerchantMapper;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import com.ecommerce.common.outbox.OutboxService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -31,7 +31,7 @@ class MerchantServiceImplTest {
 
     @Mock private MerchantMapper merchantMapper;
     @Mock private MerchantAuditMapper auditMapper;
-    @Mock private RocketMQTemplate rocketMQTemplate;
+    @Mock private OutboxService outboxService;
     @InjectMocks private MerchantServiceImpl service;
 
     private Merchant merchant;
@@ -90,6 +90,7 @@ class MerchantServiceImplTest {
 
             MerchantVO vo = service.audit(1L, req, 1L);
             assertThat(vo.getStatus()).isEqualTo(1);
+            verify(outboxService).enqueue(eq("merchant"), eq("1"), eq("merchant-approved"), any());
         }
 
         @Test

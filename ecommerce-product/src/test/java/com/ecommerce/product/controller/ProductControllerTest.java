@@ -218,7 +218,7 @@ class ProductControllerTest {
             Spu created = new Spu();
             created.setId(99L);
             created.setName("新品");
-            when(productService.createProduct(any(CreateProductRequest.class))).thenReturn(created);
+            when(productService.createProduct(any(CreateProductRequest.class), isNull())).thenReturn(created);
 
             Result<Spu> result = controller.create(req, null, "super_admin");
 
@@ -257,13 +257,17 @@ class ProductControllerTest {
             Spu created = new Spu();
             created.setId(99L);
             created.setName("鏂板搧");
-            when(productService.createProduct(any(CreateProductRequest.class))).thenReturn(created);
-            when(productService.updateSpu(any(Spu.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(productService.createProduct(any(CreateProductRequest.class), eq(88L))).thenAnswer(invocation -> {
+                Spu product = new Spu();
+                product.setId(99L);
+                product.setMerchantId(invocation.getArgument(1));
+                return product;
+            });
 
             Result<Spu> result = controller.create(req, 88L, "merchant");
 
             assertThat(result.getData().getMerchantId()).isEqualTo(88L);
-            verify(productService).updateSpu(argThat(spu -> Long.valueOf(88L).equals(spu.getMerchantId())));
+            verify(productService).createProduct(any(CreateProductRequest.class), eq(88L));
         }
 
         @Test
@@ -276,8 +280,7 @@ class ProductControllerTest {
 
             Spu created = new Spu();
             created.setId(101L);
-            when(productService.createProduct(any(CreateProductRequest.class))).thenReturn(created);
-            when(productService.updateSpu(any(Spu.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(productService.createProduct(any(CreateProductRequest.class), eq(88L))).thenReturn(created);
 
             controller.create(req, 88L, "merchant");
 
@@ -298,7 +301,18 @@ class ProductControllerTest {
             assertThatThrownBy(() -> controller.create(req, 88L, "merchant"))
                     .isInstanceOf(BusinessException.class);
 
-            verify(productService, never()).createProduct(any(CreateProductRequest.class));
+            verify(productService, never()).createProduct(any(CreateProductRequest.class), any());
+        }
+
+        @Test
+        void create_shouldRejectMerchantWithoutMerchantIdBeforePersistence() {
+            CreateProductRequest req = new CreateProductRequest();
+            req.setSpu(new CreateProductRequest.SpuRequest());
+
+            assertThatThrownBy(() -> controller.create(req, null, "merchant"))
+                    .isInstanceOf(BusinessException.class);
+
+            verify(productService, never()).createProduct(any(CreateProductRequest.class), any());
         }
 
         @Test
