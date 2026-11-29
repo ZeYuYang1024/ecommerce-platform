@@ -14,6 +14,8 @@ public enum AuthErrorCode implements ErrorCode {
     ADMIN_PASSWORD_ERROR(10100002, "管理员密码错误"),
     ADMIN_FORBIDDEN(10100003, "管理员已被禁用"),
     PERMISSION_DENIED(10100004, "没有操作权限"),
+    PERMISSION_NOT_FOUND(10100005, "权限不存在"),
+    PERMISSION_PARENT_INVALID(10100006, "父级权限不存在或会形成循环"),
     ;
 
     private final int code;

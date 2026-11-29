@@ -3,11 +3,13 @@ package com.ecommerce.auth.controller;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.auth.common.AuthErrorCode;
 import com.ecommerce.auth.dto.request.AssignRolesRequest;
 import com.ecommerce.auth.dto.response.AdminUserVO;
 import com.ecommerce.auth.dto.response.PermissionVO;
 import com.ecommerce.auth.entity.*;
 import com.ecommerce.auth.mapper.*;
+import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.common.util.SnowflakeUtils;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,6 +60,7 @@ public class RbacController {
     }
 
     @PostMapping("/roles")
+    @Transactional
     public Result<Role> createRole(@RequestBody Role role) {
         role.setId(SnowflakeUtils.nextId());
         roleMapper.insert(role);
@@ -112,7 +115,7 @@ public class RbacController {
 
     private void saveRolePermissions(Role role) {
         if (role.getPermissionIds() != null) {
-            for (Long permId : role.getPermissionIds()) {
+            for (Long permId : new HashSet<>(role.getPermissionIds())) {
                 RolePermission rp = new RolePermission();
                 rp.setId(SnowflakeUtils.nextId());
                 rp.setRoleId(role.getId());
@@ -155,15 +158,48 @@ public class RbacController {
     @PostMapping("/permissions")
     public Result<Permission> createPermission(@RequestBody Permission perm) {
         perm.setId(SnowflakeUtils.nextId());
+        validatePermissionParent(null, perm.getParentId());
         permissionMapper.insert(perm);
         return Result.ok(perm);
     }
 
     @PutMapping("/permissions/{id}")
     public Result<Permission> updatePermission(@PathVariable Long id, @RequestBody Permission perm) {
+        Permission existing = permissionMapper.selectById(id);
+        if (existing == null) {
+            throw new BusinessException(AuthErrorCode.PERMISSION_NOT_FOUND);
+        }
+        Long parentId = perm.getParentId() == null ? existing.getParentId() : perm.getParentId();
+        validatePermissionParent(id, parentId);
         perm.setId(id);
+        perm.setParentId(parentId);
         permissionMapper.updateById(perm);
         return Result.ok(perm);
+    }
+
+    private void validatePermissionParent(Long permissionId, Long parentId) {
+        if (parentId == null || parentId == 0) {
+            return;
+        }
+        if (parentId < 0) {
+            throw new BusinessException(AuthErrorCode.PERMISSION_PARENT_INVALID);
+        }
+
+        Set<Long> visited = new HashSet<>();
+        Long ancestorId = parentId;
+        while (ancestorId != null && ancestorId > 0) {
+            if ((permissionId != null && permissionId.equals(ancestorId)) || !visited.add(ancestorId)) {
+                throw new BusinessException(AuthErrorCode.PERMISSION_PARENT_INVALID);
+            }
+            Permission ancestor = permissionMapper.selectById(ancestorId);
+            if (ancestor == null) {
+                throw new BusinessException(AuthErrorCode.PERMISSION_PARENT_INVALID);
+            }
+            ancestorId = ancestor.getParentId();
+        }
+        if (ancestorId != null && ancestorId < 0) {
+            throw new BusinessException(AuthErrorCode.PERMISSION_PARENT_INVALID);
+        }
     }
 
     @DeleteMapping("/permissions/{id}")

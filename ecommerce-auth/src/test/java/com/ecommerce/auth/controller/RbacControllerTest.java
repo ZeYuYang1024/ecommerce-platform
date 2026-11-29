@@ -1,8 +1,10 @@
 package com.ecommerce.auth.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.auth.common.AuthErrorCode;
 import com.ecommerce.auth.dto.request.AssignRolesRequest;
 import com.ecommerce.auth.entity.AdminUserRole;
+import com.ecommerce.auth.entity.Permission;
 import com.ecommerce.auth.entity.Role;
 import com.ecommerce.auth.entity.RolePermission;
 import com.ecommerce.auth.mapper.AdminUserMapper;
@@ -10,14 +12,19 @@ import com.ecommerce.auth.mapper.AdminUserRoleMapper;
 import com.ecommerce.auth.mapper.PermissionMapper;
 import com.ecommerce.auth.mapper.RoleMapper;
 import com.ecommerce.auth.mapper.RolePermissionMapper;
+import com.ecommerce.common.result.BusinessException;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.Serializable;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -59,6 +66,67 @@ class RbacControllerTest {
         controller.updateRole(7L, update);
 
         verify(rolePermissionMapper).deleteById((Serializable) 11L);
+    }
+
+    @Test
+    void createRoleShouldDeduplicatePermissionIdsAndRunTransactionally() throws Exception {
+        Role role = new Role();
+        role.setPermissionIds(List.of(5L, 5L));
+
+        controller.createRole(role);
+
+        verify(roleMapper).insert(role);
+        verify(rolePermissionMapper, times(1)).insert(any(RolePermission.class));
+        assertThat(RbacController.class.getMethod("createRole", Role.class)
+                .isAnnotationPresent(Transactional.class)).isTrue();
+    }
+
+    @Test
+    void createPermissionShouldRejectMissingParent() {
+        Permission permission = new Permission();
+        permission.setParentId(99L);
+
+        assertThatThrownBy(() -> controller.createPermission(permission))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode().getCode())
+                .isEqualTo(AuthErrorCode.PERMISSION_PARENT_INVALID.getCode());
+        verify(permissionMapper, never()).insert(any(Permission.class));
+    }
+
+    @Test
+    void updatePermissionShouldRejectSelfAsParent() {
+        Permission existing = permission(1L, 0L);
+        when(permissionMapper.selectById(1L)).thenReturn(existing);
+        Permission update = new Permission();
+        update.setParentId(1L);
+
+        assertThatThrownBy(() -> controller.updatePermission(1L, update))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode().getCode())
+                .isEqualTo(AuthErrorCode.PERMISSION_PARENT_INVALID.getCode());
+        verify(permissionMapper, never()).updateById(any(Permission.class));
+    }
+
+    @Test
+    void updatePermissionShouldRejectDescendantAsParent() {
+        when(permissionMapper.selectById(1L)).thenReturn(permission(1L, 0L));
+        when(permissionMapper.selectById(2L)).thenReturn(permission(2L, 1L));
+        when(permissionMapper.selectById(3L)).thenReturn(permission(3L, 2L));
+        Permission update = new Permission();
+        update.setParentId(3L);
+
+        assertThatThrownBy(() -> controller.updatePermission(1L, update))
+                .isInstanceOf(BusinessException.class)
+                .extracting(error -> ((BusinessException) error).getErrorCode().getCode())
+                .isEqualTo(AuthErrorCode.PERMISSION_PARENT_INVALID.getCode());
+        verify(permissionMapper, never()).updateById(any(Permission.class));
+    }
+
+    private Permission permission(Long id, Long parentId) {
+        Permission permission = new Permission();
+        permission.setId(id);
+        permission.setParentId(parentId);
+        return permission;
     }
 
     @Test
