@@ -104,10 +104,10 @@ test.describe('Category Management', () => {
     await expect(page.locator('.el-dialog__title')).toContainText('新增子分类')
   })
 
-  test('P1: delete shows popconfirm with child warning', async ({ page }) => {
+  test('P1: delete explains that categories in use cannot be removed', async ({ page }) => {
     await page.locator('button:has-text("删除")').first().click()
     await expect(page.locator('.el-popconfirm')).toBeVisible()
-    await expect(page.locator('.el-popconfirm')).toContainText('子分类也会被删除')
+    await expect(page.locator('.el-popconfirm')).toContainText('仅无子分类和商品的分类可删除')
   })
 
   test('P1: cancel delete button closes popconfirm', async ({ page }) => {

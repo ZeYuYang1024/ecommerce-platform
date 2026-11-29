@@ -798,7 +798,13 @@ INSERT IGNORE INTO permission (id, name, code, type, parent_id, path, icon, sort
 -- 用户与权限
 (50, '用户管理', 'users',       'menu', 0, '/users',       'User', 12),
 (51, '角色管理', 'roles',       'menu', 0, '/roles',       'Key',  13),
-(52, '权限管理', 'permissions', 'menu', 0, '/permissions', 'Lock', 14);
+(52, '权限管理', 'permissions', 'menu', 0, '/permissions', 'Lock', 14),
+-- 系统管理 API
+(60, '物流管理', 'logistics', 'menu', 0, '/logistics', 'Van', 15),
+(61, '仓储管理', 'warehouse', 'menu', 0, '/warehouses', 'Box', 16),
+(62, '会员管理', 'member', 'menu', 0, '/member', 'UserFilled', 17),
+(63, '搜索管理', 'search', 'menu', 0, '/search', 'Search', 18),
+(64, '通知管理', 'notification', 'menu', 0, '/notifications', 'Bell', 19);
 
 -- super_admin: 所有权限
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)
@@ -807,7 +813,7 @@ SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 1, id FROM per
 -- ops: 商品/交易/财务 (不含商家管理 10-12, 用户管理 50-52)
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)
 SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 2, id FROM permission
-WHERE id NOT IN (10, 11, 12, 50, 51, 52);
+WHERE id NOT IN (10, 11, 12, 50, 51, 52, 60, 61, 62, 63, 64);
 
 -- merchant: 仅商品管理
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)

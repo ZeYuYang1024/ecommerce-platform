@@ -202,6 +202,11 @@ public class AuthFilter implements GlobalFilter, Ordered {
                 || path.startsWith("/api/v1/admin/merchant/coupons")) return "coupons";
         if (path.startsWith("/api/v1/admin/seckill")
                 || path.startsWith("/api/v1/admin/merchant/seckill")) return "seckill";
+        if (path.startsWith("/api/v1/admin/logistics")) return "logistics";
+        if (path.startsWith("/api/v1/admin/warehouse")) return "warehouse";
+        if (path.startsWith("/api/v1/admin/member")) return "member";
+        if (path.startsWith("/api/v1/admin/search")) return "search";
+        if (path.startsWith("/api/v1/admin/notification")) return "notification";
         return null;
     }
 }

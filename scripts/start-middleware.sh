@@ -89,6 +89,7 @@ done
 echo ""
 echo "[4/4] 初始化数据库 ..."
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/init.sql"
+docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-29-admin-rbac-route-permissions.sql"
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/ecommerce-recommendation/sql/init.sql"
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-28-buyer-after-sale.sql"
 docker exec -i ecommerce-mysql mysql -uroot -proot < "$PROJECT_DIR/docs/sql/migrations/2026-11-28-commerce-consistency.sql"

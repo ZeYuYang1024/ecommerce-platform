@@ -4,6 +4,7 @@ import com.ecommerce.common.util.JwtUtils;
 import com.ecommerce.gateway.filter.AuthFilter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.http.HttpHeaders;
@@ -85,6 +86,25 @@ class AuthFilterAuthorizationTest {
         RecordingChain chain = new RecordingChain();
         MockServerWebExchange exchange = exchange("GET", "/api/v1/admin/orders",
                 adminToken(4L, "super_admin", null, "orders"));
+
+        filter.filter(exchange, chain).block();
+
+        assertThat(chain.invoked).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/api/v1/admin/logistics/templates,logistics",
+            "/api/v1/admin/warehouse/list,warehouse",
+            "/api/v1/admin/warehouses/list,warehouse",
+            "/api/v1/admin/member/members,member",
+            "/api/v1/admin/search/index,search",
+            "/api/v1/admin/notification/templates,notification"
+    })
+    void superAdminCanReachMappedAdminRouteGroups(String path, String permission) {
+        RecordingChain chain = new RecordingChain();
+        MockServerWebExchange exchange = exchange("GET", path,
+                adminToken(4L, "super_admin", null, permission));
 
         filter.filter(exchange, chain).block();
 

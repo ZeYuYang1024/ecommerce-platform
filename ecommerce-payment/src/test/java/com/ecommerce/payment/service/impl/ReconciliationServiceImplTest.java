@@ -8,6 +8,7 @@ import com.ecommerce.payment.dto.response.ReconciliationVO;
 import com.ecommerce.payment.entity.Payment;
 import com.ecommerce.payment.entity.Reconciliation;
 import com.ecommerce.payment.entity.ReconciliationDetail;
+import com.ecommerce.payment.entity.Refund;
 import com.ecommerce.payment.mapper.PaymentMapper;
 import com.ecommerce.payment.mapper.ReconciliationDetailMapper;
 import com.ecommerce.payment.mapper.ReconciliationMapper;
@@ -134,6 +135,28 @@ class ReconciliationServiceImplTest {
             assertThat(result.getUnmatchedCount()).isEqualTo(1);
             verify(detailMapper).insert(argThat((ReconciliationDetail row) ->
                     "NOT_REQUIRED".equals(row.getMatchStatus())));
+        }
+
+        @Test
+        void cancelledOrderWithFullCompensationRefundShouldMatch() {
+            payment1.setStatus(3);
+            Refund refund = new Refund();
+            refund.setOrderNo("ORD001");
+            refund.setAmount(new BigDecimal("100.00"));
+            refund.setStatus(1);
+            when(paymentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(payment1));
+            when(refundMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(refund), List.of(refund));
+            when(orderClient.getOrdersForRecon(any(), any())).thenReturn(Result.ok(List.of(
+                    buildOrder("ORD001", new BigDecimal("100.00"), 4))));
+            when(reconciliationMapper.insert(any(Reconciliation.class))).thenReturn(1);
+            when(detailMapper.insert(any(ReconciliationDetail.class))).thenReturn(1);
+
+            ReconciliationVO result = service.runReconciliation();
+
+            assertThat(result.getMatchedCount()).isEqualTo(1);
+            assertThat(result.getUnmatchedCount()).isZero();
+            verify(detailMapper).insert(argThat((ReconciliationDetail detail) ->
+                    "MATCHED".equals(detail.getMatchStatus())));
         }
 
         @Test

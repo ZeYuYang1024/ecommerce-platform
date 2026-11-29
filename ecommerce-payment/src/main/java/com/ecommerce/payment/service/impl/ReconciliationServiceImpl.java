@@ -179,8 +179,9 @@ public class ReconciliationServiceImpl implements ReconciliationService {
                 || (!fullyRefunded && refunded.signum() > 0 && refunded.compareTo(payment.getAmount()) == 0)) {
             return new Match("AMOUNT_MISMATCH", "支付状态与成功退款流水金额不一致");
         }
-        boolean orderRefunded = Objects.equals(status, OrderStatus.REFUNDED);
-        if ((orderRefunded && fullyRefunded)
+        boolean refundTerminalOrder = Objects.equals(status, OrderStatus.REFUNDED)
+                || Objects.equals(status, OrderStatus.CANCELLED);
+        if ((refundTerminalOrder && fullyRefunded)
                 || (!fullyRefunded && Set.of(OrderStatus.PAID, OrderStatus.SHIPPED, OrderStatus.COMPLETED)
                 .contains(Objects.requireNonNullElse(status, -1)))) {
             return new Match("MATCHED", null);

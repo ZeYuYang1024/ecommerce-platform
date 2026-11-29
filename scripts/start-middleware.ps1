@@ -102,6 +102,9 @@ foreach ($entry in $Topics) {
 Write-Host ""
 Write-Host "[4/4] 初始化数据库 ..." -ForegroundColor Yellow
 Get-Content "$ProjectDir\docs\init.sql" | docker exec -i ecommerce-mysql mysql -uroot -proot
+Get-Content -LiteralPath "$ProjectDir\docs\sql\migrations\2026-11-29-admin-rbac-route-permissions.sql" -Raw |
+    docker exec -i ecommerce-mysql mysql -uroot -proot
+if ($LASTEXITCODE -ne 0) { throw 'Admin RBAC route permissions migration failed' }
 Get-Content "$ProjectDir\ecommerce-recommendation\sql\init.sql" | docker exec -i ecommerce-mysql mysql -uroot -proot
 Get-Content -LiteralPath "$ProjectDir\docs\sql\migrations\2026-11-28-buyer-after-sale.sql" -Raw |
     docker exec -i ecommerce-mysql mysql -uroot -proot

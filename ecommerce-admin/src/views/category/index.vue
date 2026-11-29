@@ -31,7 +31,7 @@
               <el-button size="small" @click.stop="showDialog({ parentId: data.id })">
                 <el-icon><Plus /></el-icon> 子分类
               </el-button>
-              <el-popconfirm title="确认删除？子分类也会被删除" @confirm="handleDelete(data.id)">
+              <el-popconfirm title="确认删除？仅无子分类和商品的分类可删除" @confirm="handleDelete(data.id)">
                 <template #reference><el-button size="small" class="btn-danger" @click.stop>删除</el-button></template>
               </el-popconfirm>
             </span>

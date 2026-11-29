@@ -114,6 +114,7 @@ fi
 
 migrations=docs/sql/migrations
 db < docs/init.sql
+db < "$migrations/2026-11-29-admin-rbac-route-permissions.sql"
 db < ecommerce-recommendation/sql/init.sql
 db < "$migrations/2026-05-17-merchant-marketing-tenant-columns.sql"
 db ecommerce_inventory < "$migrations/2026-05-28-inventory-event-log.sql"
