@@ -2,10 +2,10 @@
   <div>
     <div class="toolbar">
       <div class="toolbar-left">
-        <el-input v-model="keyword" placeholder="搜索商品..." style="width:300px" clearable @clear="fetchData" @keyup.enter="fetchData">
+        <el-input v-model="keyword" placeholder="搜索商品..." style="width:300px" clearable @clear="search" @keyup.enter="search">
           <template #prefix><el-icon><Search /></el-icon></template>
         </el-input>
-        <el-select v-model="status" placeholder="状态" style="width:140px" clearable @change="fetchData">
+        <el-select v-model="status" placeholder="状态" style="width:140px" clearable @change="search">
           <el-option label="上架" :value="1" />
           <el-option label="下架" :value="0" />
         </el-select>
@@ -87,6 +87,11 @@ function handleSizeChange() {
   fetchData()
 }
 
+function search() {
+  page.value = 1
+  fetchData()
+}
+
 function thumbUrl(src) {
   if (!src) return ''
   return imageMap.value[src] || ''
@@ -108,8 +113,18 @@ async function fetchData() {
 
 async function toggleStatus(row) {
   const newStatus = row.status === 1 ? 0 : 1
-  await axios.put(`/api/v1/admin/products/${row.id}/status`, { status: newStatus })
+  const { data } = await axios.put(`/api/v1/admin/products/${row.id}/status`, { status: newStatus })
+  if (data.code !== 200) return
   row.status = newStatus
+
+  if (status.value !== null && status.value !== '' && Number(status.value) !== newStatus) {
+    tableData.value = tableData.value.filter(product => product.id !== row.id)
+    total.value = Math.max(0, total.value - 1)
+    if (tableData.value.length === 0 && page.value > 1) {
+      page.value -= 1
+      await fetchData()
+    }
+  }
 }
 
 async function handleDelete(id) {

@@ -54,8 +54,18 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public List<Category> categoryList() {
-        return categoryMapper.selectList(
+        List<Category> categories = categoryMapper.selectList(
                 new LambdaQueryWrapper<Category>().orderByAsc(Category::getSort));
+        Map<Long, Category> categoryMap = categories.stream()
+                .collect(Collectors.toMap(Category::getId, category -> category));
+        for (Category category : categories) {
+            try {
+                category.setLevel(categoryDepth(category.getId(), categoryMap));
+            } catch (BusinessException invalidTree) {
+                log.warn("Unable to derive category depth for categoryId={}", category.getId());
+            }
+        }
+        return categories;
     }
 
     public List<Category> categoryTree() {
@@ -76,25 +86,39 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    @Transactional
     public Category createCategory(Category category) {
-        validateCategoryParent(null, category.getParentId());
+        Map<Long, Category> categories = loadCategoryMap();
+        validateCategoryParent(null, category.getParentId(), categories);
+        int parentDepth = categoryDepth(category.getParentId(), categories);
         category.setId(SnowflakeUtils.nextId());
-        if (category.getLevel() == null) category.setLevel(1);
+        category.setLevel(parentDepth + 1);
         if (category.getSort() == null) category.setSort(0);
         categoryMapper.insert(category);
         return category;
     }
 
     @Override
+    @Transactional
     public Category updateCategory(Category category) {
         Category existing = categoryMapper.selectById(category.getId());
         if (existing == null) {
             throw new BusinessException(ProductErrorCode.CATEGORY_NOT_FOUND);
         }
+        Map<Long, Category> categories = loadCategoryMap();
         Long parentId = category.getParentId() == null ? existing.getParentId() : category.getParentId();
-        validateCategoryParent(category.getId(), parentId);
+        validateCategoryParent(category.getId(), parentId, categories);
+        int newDepth = categoryDepth(parentId, categories) + 1;
+        Map<Long, Integer> subtreeDepths = descendantDepths(category.getId(), categories);
+
         category.setParentId(parentId);
+        category.setLevel(newDepth);
         categoryMapper.updateById(category);
+        subtreeDepths.forEach((id, depth) -> {
+            Category descendant = categories.get(id);
+            descendant.setLevel(newDepth + depth);
+            categoryMapper.updateById(descendant);
+        });
         return category;
     }
 
@@ -110,7 +134,11 @@ public class ProductServiceImpl implements ProductService {
         categoryMapper.deleteById(id);
     }
 
-    private void validateCategoryParent(Long categoryId, Long parentId) {
+    private Map<Long, Category> loadCategoryMap() {
+        return categoryList().stream().collect(Collectors.toMap(Category::getId, category -> category));
+    }
+
+    private void validateCategoryParent(Long categoryId, Long parentId, Map<Long, Category> categories) {
         if (parentId == null || parentId == 0) {
             return;
         }
@@ -124,7 +152,7 @@ public class ProductServiceImpl implements ProductService {
             if ((categoryId != null && categoryId.equals(ancestorId)) || !visited.add(ancestorId)) {
                 throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
             }
-            Category ancestor = categoryMapper.selectById(ancestorId);
+            Category ancestor = categories.get(ancestorId);
             if (ancestor == null) {
                 throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
             }
@@ -133,6 +161,51 @@ public class ProductServiceImpl implements ProductService {
         if (ancestorId != null && ancestorId < 0) {
             throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
         }
+    }
+
+    private int categoryDepth(Long categoryId, Map<Long, Category> categories) {
+        if (categoryId == null || categoryId == 0) return 0;
+        int depth = 0;
+        java.util.Set<Long> visited = new java.util.HashSet<>();
+        Long currentId = categoryId;
+        while (currentId != null && currentId > 0) {
+            if (!visited.add(currentId)) {
+                throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+            }
+            Category current = categories.get(currentId);
+            if (current == null) {
+                throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+            }
+            depth++;
+            currentId = current.getParentId();
+        }
+        if (currentId != null && currentId < 0) {
+            throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+        }
+        return depth;
+    }
+
+    private Map<Long, Integer> descendantDepths(Long categoryId, Map<Long, Category> categories) {
+        Map<Long, List<Category>> children = categories.values().stream()
+                .filter(category -> category.getParentId() != null && category.getParentId() > 0)
+                .collect(Collectors.groupingBy(Category::getParentId));
+        Map<Long, Integer> depths = new LinkedHashMap<>();
+        java.util.ArrayDeque<Map.Entry<Long, Integer>> pending = new java.util.ArrayDeque<>();
+        pending.add(Map.entry(categoryId, 0));
+        java.util.Set<Long> visited = new java.util.HashSet<>();
+        visited.add(categoryId);
+        while (!pending.isEmpty()) {
+            Map.Entry<Long, Integer> current = pending.removeFirst();
+            for (Category child : children.getOrDefault(current.getKey(), List.of())) {
+                if (!visited.add(child.getId())) {
+                    throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+                }
+                int depth = current.getValue() + 1;
+                depths.put(child.getId(), depth);
+                pending.addLast(Map.entry(child.getId(), depth));
+            }
+        }
+        return depths;
     }
 
     @Override

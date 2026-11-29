@@ -7,7 +7,7 @@
       </div>
       <div class="toolbar-right">
         <AfterSalesDialog @reviewed="fetchData" />
-        <el-select v-model="statusFilter" placeholder="订单状态" style="width:140px" clearable @change="fetchData">
+        <el-select v-model="statusFilter" placeholder="订单状态" style="width:140px" clearable @change="handleFilterChange">
           <el-option label="待支付" :value="0" />
           <el-option label="已支付" :value="1" />
           <el-option label="已发货" :value="2" />
@@ -141,6 +141,11 @@ const shipForm = reactive({
 })
 
 function handleSizeChange() {
+  page.value = 1
+  fetchData()
+}
+
+function handleFilterChange() {
   page.value = 1
   fetchData()
 }

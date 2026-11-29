@@ -35,9 +35,6 @@ public class CategoryController {
 
     @PostMapping("/admin/categories")
     public Result<CategoryVO> create(@RequestBody Category category) {
-        if (category.getParentId() != null && category.getParentId() > 0) {
-            category.setLevel(2);
-        }
         return Result.ok(toVO(productService.createCategory(category)));
     }
 

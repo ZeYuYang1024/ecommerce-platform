@@ -22,7 +22,7 @@
           <div class="tree-node">
             <span class="tree-label">
               <el-tag :type="data.level === 1 ? '' : 'info'" size="small" effect="plain" class="level-tag">
-                {{ data.level === 1 ? '一级' : '二级' }}
+                第{{ data.level }}级
               </el-tag>
               {{ data.name }}
             </span>

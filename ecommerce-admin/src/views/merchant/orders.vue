@@ -7,7 +7,7 @@
       </div>
       <div class="toolbar-right">
         <AfterSalesDialog merchant @reviewed="fetchData" />
-        <el-select v-model="statusFilter" placeholder="状态" style="width:140px" clearable @change="fetchData">
+        <el-select v-model="statusFilter" placeholder="状态" style="width:140px" clearable @change="handleFilterChange">
           <el-option label="待支付" :value="0" /><el-option label="已支付" :value="1" />
           <el-option label="已发货" :value="2" /><el-option label="已完成" :value="3" />
           <el-option label="已退款" :value="5" />
@@ -65,6 +65,11 @@ const size = ref(10)
 const total = ref(0)
 
 function handleSizeChange() {
+  page.value = 1
+  fetchData()
+}
+
+function handleFilterChange() {
   page.value = 1
   fetchData()
 }

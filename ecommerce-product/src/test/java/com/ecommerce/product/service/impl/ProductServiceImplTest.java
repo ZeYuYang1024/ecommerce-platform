@@ -304,6 +304,28 @@ class ProductServiceImplTest {
         }
 
         @Test
+        void categoryList_shouldDeriveDepthsForPreviouslyIncorrectRows() {
+            Category root = new Category();
+            root.setId(1L);
+            root.setParentId(0L);
+            root.setLevel(1);
+            Category child = new Category();
+            child.setId(2L);
+            child.setParentId(1L);
+            child.setLevel(2);
+            Category grandchild = new Category();
+            grandchild.setId(3L);
+            grandchild.setParentId(2L);
+            grandchild.setLevel(2);
+            when(categoryMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(root, child, grandchild));
+
+            List<Category> result = productService.categoryList();
+
+            assertThat(result).extracting(Category::getLevel).containsExactly(1, 2, 3);
+        }
+
+        @Test
         void categoryTree_shouldReturnEmpty_whenNoData() {
             when(categoryMapper.selectList(any(LambdaQueryWrapper.class)))
                     .thenReturn(Collections.emptyList());
@@ -384,8 +406,8 @@ class ProductServiceImplTest {
             intermediate.setId(2L);
             intermediate.setParentId(1L);
             when(categoryMapper.selectById(1L)).thenReturn(existing);
-            when(categoryMapper.selectById(3L)).thenReturn(descendant);
-            when(categoryMapper.selectById(2L)).thenReturn(intermediate);
+            when(categoryMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(existing, intermediate, descendant));
             Category update = new Category();
             update.setId(1L);
             update.setParentId(3L);
@@ -595,7 +617,7 @@ class ProductServiceImplTest {
         }
 
         @Test
-        void createCategory_shouldKeepExistingLevelAndSort() {
+        void createCategory_shouldDeriveRootLevelAndPreserveSort() {
             Category cat = new Category();
             cat.setName("二级分类");
             cat.setLevel(2);
@@ -604,8 +626,56 @@ class ProductServiceImplTest {
 
             Category result = productService.createCategory(cat);
 
-            assertThat(result.getLevel()).isEqualTo(2);
+            assertThat(result.getLevel()).isEqualTo(1);
             assertThat(result.getSort()).isEqualTo(5);
+        }
+
+        @Test
+        void createCategory_shouldDeriveLevelFromParentHierarchy() {
+            Category root = new Category();
+            root.setId(10L);
+            root.setParentId(0L);
+            when(categoryMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(root));
+
+            Category child = new Category();
+            child.setName("子分类");
+            child.setParentId(10L);
+            child.setLevel(99);
+            assertThat(productService.createCategory(child).getLevel()).isEqualTo(2);
+
+            Category existingChild = new Category();
+            existingChild.setId(11L);
+            existingChild.setParentId(10L);
+            when(categoryMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(root, existingChild));
+            Category grandchild = new Category();
+            grandchild.setName("三级分类");
+            grandchild.setParentId(11L);
+
+            assertThat(productService.createCategory(grandchild).getLevel()).isEqualTo(3);
+        }
+
+        @Test
+        void updateCategory_shouldNormalizeLevelsForItsSubtree() {
+            Category root = new Category();
+            root.setId(1L);
+            root.setParentId(0L);
+            root.setLevel(2);
+            Category child = new Category();
+            child.setId(2L);
+            child.setParentId(1L);
+            child.setLevel(1);
+            when(categoryMapper.selectById(1L)).thenReturn(root);
+            when(categoryMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(root, child));
+            when(categoryMapper.updateById(any(Category.class))).thenReturn(1);
+
+            Category update = new Category();
+            update.setId(1L);
+            update.setParentId(0L);
+            productService.updateCategory(update);
+
+            assertThat(update.getLevel()).isEqualTo(1);
+            verify(categoryMapper, times(2)).updateById(any(Category.class));
         }
 
         @Test
