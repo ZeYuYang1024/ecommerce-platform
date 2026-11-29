@@ -11,11 +11,13 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.SessionCallback;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
@@ -35,6 +37,9 @@ class CartServiceImplTest {
         redisTemplate = mock(RedisTemplate.class);
         hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        doAnswer(invocation -> ((SessionCallback) invocation.getArgument(0)).execute(redisTemplate))
+                .when(redisTemplate).execute(any(SessionCallback.class));
+        when(redisTemplate.exec()).thenReturn(new ArrayList<>());
         products = mock(ProductClient.class);
         service = new CartServiceImpl(redisTemplate, products);
     }
@@ -286,6 +291,8 @@ class CartServiceImplTest {
             when(hashOps.get("cart:user:1", "1")).thenReturn("{\"skuId\":1,\"quantity\":1}");
             when(hashOps.get("cart:user:1", "2")).thenReturn(
                     "{\"skuId\":2,\"quantity\":2147483647}");
+            when(hashOps.entries("cart:user:1")).thenReturn(Map.of(
+                    "2", "{\"skuId\":2,\"quantity\":2147483647}"));
 
             assertThatThrownBy(() -> service.mergeCart(1L, "token"))
                     .isInstanceOf(BusinessException.class);

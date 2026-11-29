@@ -26,4 +26,10 @@ public class InternalCouponController {
         couponService.use(request.getUserCouponId(), request.getOrderNo());
         return Result.ok();
     }
+
+    @PostMapping("/coupons/release")
+    public Result<Void> release(@RequestBody UseCouponRequest request) {
+        couponService.release(request.getUserCouponId(), request.getOrderNo());
+        return Result.ok();
+    }
 }

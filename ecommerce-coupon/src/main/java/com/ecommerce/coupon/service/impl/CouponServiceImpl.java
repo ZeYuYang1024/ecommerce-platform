@@ -39,6 +39,7 @@ public class CouponServiceImpl implements CouponService {
 
     @Override
     public CouponTemplate createTemplate(CouponTemplate template) {
+        validateTemplate(template);
         template.setMerchantId(null);
         template.setRemainingCount(validTotal(template.getTotalCount()));
         templateMapper.insert(template);
@@ -47,6 +48,7 @@ public class CouponServiceImpl implements CouponService {
 
     @Override
     public CouponTemplate createTemplate(CouponTemplate template, Long merchantId) {
+        validateTemplate(template);
         template.setMerchantId(MerchantTenantSupport.requireMerchantId(merchantId, CouponErrorCode.COUPON_FORBIDDEN));
         template.setRemainingCount(validTotal(template.getTotalCount()));
         templateMapper.insert(template);
@@ -78,8 +80,51 @@ public class CouponServiceImpl implements CouponService {
         template.setMerchantId(existing.getMerchantId());
         template.setTotalCount(target);
         template.setRemainingCount(target - (int) issued);
+        validateTemplate(mergedTemplate(existing, template));
         templateMapper.updateById(template);
         return template;
+    }
+
+    private CouponTemplate mergedTemplate(CouponTemplate existing, CouponTemplate update) {
+        CouponTemplate merged = new CouponTemplate();
+        merged.setType(update.getType() == null ? existing.getType() : update.getType());
+        merged.setMinAmount(update.getMinAmount() == null ? existing.getMinAmount() : update.getMinAmount());
+        merged.setDiscountAmount(update.getDiscountAmount() == null
+                ? existing.getDiscountAmount() : update.getDiscountAmount());
+        merged.setDiscountRate(update.getDiscountRate() == null
+                ? existing.getDiscountRate() : update.getDiscountRate());
+        merged.setStartTime(update.getStartTime() == null ? existing.getStartTime() : update.getStartTime());
+        merged.setEndTime(update.getEndTime() == null ? existing.getEndTime() : update.getEndTime());
+        merged.setPerUserLimit(update.getPerUserLimit() == null
+                ? existing.getPerUserLimit() : update.getPerUserLimit());
+        merged.setTotalCount(update.getTotalCount() == null ? existing.getTotalCount() : update.getTotalCount());
+        return merged;
+    }
+
+    @Override
+    public CouponTemplate getTemplateById(Long id) {
+        CouponTemplate template = templateMapper.selectById(id);
+        if (template == null) throw new BusinessException(CouponErrorCode.TEMPLATE_NOT_FOUND);
+        return template;
+    }
+
+    private void validateTemplate(CouponTemplate template) {
+        if (template == null || template.getType() == null || template.getMinAmount() != null
+                && template.getMinAmount().signum() < 0
+                || template.getStartTime() != null && template.getEndTime() != null
+                && !template.getEndTime().isAfter(template.getStartTime())
+                || template.getPerUserLimit() != null && template.getPerUserLimit() <= 0) {
+            throw new BusinessException(CouponErrorCode.INVALID_TEMPLATE);
+        }
+        boolean valid = switch (template.getType()) {
+            case "FLAT", "FULL_REDUCTION" -> template.getDiscountAmount() != null
+                    && template.getDiscountAmount().signum() > 0;
+            case "DISCOUNT" -> template.getDiscountRate() != null
+                    && template.getDiscountRate().signum() > 0
+                    && template.getDiscountRate().compareTo(BigDecimal.ONE) <= 0;
+            default -> false;
+        };
+        if (!valid) throw new BusinessException(CouponErrorCode.INVALID_TEMPLATE);
     }
 
     @Override
@@ -280,7 +325,8 @@ public class CouponServiceImpl implements CouponService {
     @Override
     public CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount) {
         UserCoupon userCoupon = userCouponMapper.selectById(userCouponId);
-        if (userCoupon == null || !userCoupon.getUserId().equals(userId)) {
+        if (userCoupon == null || !Objects.equals(userCoupon.getUserId(), userId)
+                || orderAmount == null || orderAmount.signum() < 0) {
             throw new BusinessException(CouponErrorCode.COUPON_NOT_AVAILABLE);
         }
         if (userCoupon.getStatus() != 0) {
@@ -295,7 +341,7 @@ public class CouponServiceImpl implements CouponService {
             throw new BusinessException(CouponErrorCode.MIN_AMOUNT_NOT_MET);
         }
 
-        BigDecimal discount = calculateDiscount(template, orderAmount);
+        BigDecimal discount = calculateDiscount(template, orderAmount).min(orderAmount);
 
         CouponVerifyVO vo = new CouponVerifyVO();
         vo.setValid(true);
@@ -323,6 +369,13 @@ public class CouponServiceImpl implements CouponService {
                     && Objects.equals(orderNo, current.getOrderNo())) return;
             throw new BusinessException(CouponErrorCode.COUPON_ALREADY_USED);
         }
+    }
+
+    @Override
+    @Transactional
+    public void release(Long userCouponId, String orderNo) {
+        if (userCouponId == null || orderNo == null || orderNo.isBlank()) return;
+        userCouponMapper.releaseForOrder(userCouponId, orderNo);
     }
 
     private void requireUsableTemplate(CouponTemplate template, LocalDateTime now) {

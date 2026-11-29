@@ -16,6 +16,7 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import static org.mockito.Mockito.times;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -102,6 +103,8 @@ class CouponServiceImplTest {
     @Test
     void issuanceIgnoresClientRemainingCountAndPreservesIssuedQuantityOnUpdate() {
         CouponTemplate template = new CouponTemplate();
+        template.setType("FLAT");
+        template.setDiscountAmount(new BigDecimal("5.00"));
         template.setId(1001L);
         template.setTotalCount(10);
         template.setRemainingCount(100);
@@ -114,6 +117,61 @@ class CouponServiceImplTest {
         edit.setTotalCount(5);
         edit.setRemainingCount(100);
         assertThat(couponService.updateTemplate(edit).getRemainingCount()).isEqualTo(2);
+    }
+
+    @Test
+    void createTemplate_shouldRejectDiscountRateAboveOne() {
+        CouponTemplate template = new CouponTemplate();
+        template.setType("DISCOUNT");
+        template.setDiscountRate(new BigDecimal("1.01"));
+        template.setTotalCount(10);
+
+        assertThatThrownBy(() -> couponService.createTemplate(template))
+                .isInstanceOf(BusinessException.class);
+        verify(templateMapper, never()).insert(any(CouponTemplate.class));
+    }
+
+    @Test
+    void verify_shouldCapFlatDiscountAtOrderAmount() {
+        UserCoupon userCoupon = new UserCoupon();
+        userCoupon.setId(11L);
+        userCoupon.setUserId(22L);
+        userCoupon.setTemplateId(33L);
+        userCoupon.setStatus(0);
+        CouponTemplate template = new CouponTemplate();
+        template.setId(33L);
+        template.setName("Large flat discount");
+        template.setType("FLAT");
+        template.setDiscountAmount(new BigDecimal("50.00"));
+        template.setStatus(1);
+        when(userCouponMapper.selectById(11L)).thenReturn(userCoupon);
+        when(templateMapper.selectById(33L)).thenReturn(template);
+
+        var result = couponService.verify(11L, 22L, new BigDecimal("12.00"));
+
+        assertThat(result.isValid()).isTrue();
+        assertThat(result.getDiscount()).isEqualByComparingTo("12.00");
+    }
+
+    @Test
+    void getTemplateById_shouldReturnTemplateAndRejectMissingTemplate() {
+        CouponTemplate template = new CouponTemplate();
+        template.setId(41L);
+        when(templateMapper.selectById(41L)).thenReturn(template);
+
+        assertThat(couponService.getTemplateById(41L)).isSameAs(template);
+        assertThatThrownBy(() -> couponService.getTemplateById(42L))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void release_shouldOnlyRequestConditionalReleaseForMatchingOrder() {
+        couponService.release(11L, "order-1");
+
+        verify(userCouponMapper).releaseForOrder(11L, "order-1");
+        couponService.release(null, "order-1");
+        couponService.release(11L, " ");
+        verify(userCouponMapper, times(1)).releaseForOrder(any(), any());
     }
 
     @Test

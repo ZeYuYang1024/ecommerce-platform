@@ -110,9 +110,22 @@
         <div class="text-sm text-gray-500 flex justify-between py-2">
           <span>商品金额</span><span>¥{{ totalPrice }}</span>
         </div>
+        <div v-if="auth.isLoggedIn" class="py-3 border-t border-gray-100">
+          <label for="checkout-coupon" class="block text-sm text-gray-500 mb-2">优惠券</label>
+          <select id="checkout-coupon" v-model="selectedUserCouponId" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
+            <option :value="null">不使用优惠券</option>
+            <option v-for="coupon in applicableCoupons" :key="coupon.userCouponId" :value="coupon.userCouponId">
+              {{ coupon.name }} · {{ couponDiscountText(coupon) }}
+            </option>
+          </select>
+          <p v-if="!couponsLoading && !applicableCoupons.length" class="mt-2 text-xs text-gray-400">当前订单没有可用优惠券</p>
+        </div>
+        <div v-if="couponDiscount > 0" class="text-sm text-green-600 flex justify-between py-2">
+          <span>优惠券抵扣</span><span>-¥{{ couponDiscount.toFixed(2) }}</span>
+        </div>
         <div class="border-t border-gray-100 mt-2 pt-4 flex justify-between">
-          <span class="font-medium">应付金额</span>
-          <span class="text-xl font-bold text-amber-600">¥{{ totalPrice }}</span>
+          <span class="font-medium">商品应付金额</span>
+          <span class="text-xl font-bold text-amber-600">¥{{ amountAfterCoupon }}</span>
         </div>
         <button @click="submitOrder" :disabled="!canSubmit" class="mt-6 w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
           {{ submitting ? '提交中...' : !hasAddress ? '请选择收货地址' : '提交订单' }}
@@ -152,6 +165,9 @@ const addressError = ref('')
 const emptyAddress = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '' }
 const newAddr = reactive({ ...emptyAddress })
 const acceptAvailableItems = ref(false)
+const coupons = ref<any[]>([])
+const couponsLoading = ref(false)
+const selectedUserCouponId = ref<number | null>(null)
 
 const checkedItems = computed(() => cart.items.filter(item => item.checked && item.available !== false))
 const unavailableItems = computed(() => cart.items.filter(item => item.checked && item.available === false))
@@ -159,6 +175,22 @@ watch(() => unavailableItems.value.map(item => item.skuId).sort().join(','), () 
   acceptAvailableItems.value = false
 })
 const totalPrice = computed(() => checkedItems.value.reduce((s: number, i: any) => s + i.price * i.quantity, 0).toFixed(2))
+const applicableCoupons = computed(() => coupons.value.filter(coupon => coupon.status === 0
+  && Number(totalPrice.value) >= Number(coupon.minAmount || 0)))
+const selectedCoupon = computed(() => applicableCoupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value))
+const couponDiscount = computed(() => {
+  if (!selectedCoupon.value) return 0
+  const total = Number(totalPrice.value)
+  let discount = 0
+  if (selectedCoupon.value.type === 'DISCOUNT') {
+    discount = total * (1 - Number(selectedCoupon.value.discountRate || 1))
+  } else {
+    discount = Number(selectedCoupon.value.discountAmount || 0)
+  }
+  const roundedDiscount = Math.round((discount + Number.EPSILON) * 100) / 100
+  return Math.min(total, Math.max(0, roundedDiscount))
+})
+const amountAfterCoupon = computed(() => (Number(totalPrice.value) - couponDiscount.value).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
 const hasAddress = computed(() => !!selectedAddrId.value)
 
@@ -169,12 +201,17 @@ onMounted(() => {
   if (auth.isLoggedIn) void cart.fetchCart()
 })
 watch(() => auth.token, () => {
+  coupons.value = []
+  selectedUserCouponId.value = null
   addresses.value = []
   selectedAddrId.value = null
   showAddrList.value = false
   showAddressForm.value = false
   addressError.value = ''
-  if (auth.isLoggedIn && import.meta.client) void loadAddresses()
+  if (auth.isLoggedIn && import.meta.client) {
+    void loadAddresses()
+    void loadCoupons()
+  }
 }, { immediate: true })
 watch(() => checkedItems.value, async items => {
   await primeImageUrls(items.map(item => item.image))
@@ -255,8 +292,8 @@ async function setDefaultAddress(address: Address) {
 
 const checkoutStorageKey = computed(() => `pending-checkout:${auth.username || ''}`)
 
-function checkoutRequestId(address: any, items: { skuId: string | number; quantity: number }[]) {
-  const signature = JSON.stringify([address.id, address.receiverName, address.receiverPhone, address.province, address.city, address.district, address.detail, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
+function checkoutRequestId(address: any, items: { skuId: string | number; quantity: number }[], userCouponId: number | null) {
+  const signature = JSON.stringify([address.id, address.receiverName, address.receiverPhone, address.province, address.city, address.district, address.detail, userCouponId, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
   const saved = sessionStorage.getItem(checkoutStorageKey.value)
   if (saved) {
     const previous = JSON.parse(saved)
@@ -265,6 +302,26 @@ function checkoutRequestId(address: any, items: { skuId: string | number; quanti
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
   sessionStorage.setItem(checkoutStorageKey.value, JSON.stringify({ signature, id }))
   return id
+}
+
+async function loadCoupons() {
+  const token = auth.token
+  couponsLoading.value = true
+  try {
+    const response: any = await api.get('/coupons/mine/summaries')
+    if (token !== auth.token) return
+    coupons.value = response.code === 200 && Array.isArray(response.data) ? response.data : []
+  } catch {
+    if (token === auth.token) coupons.value = []
+  } finally {
+    if (token === auth.token) couponsLoading.value = false
+  }
+}
+
+function couponDiscountText(coupon: any) {
+  if (coupon.type === 'DISCOUNT') return `${Number(coupon.discountRate) * 10} 折`
+  if (coupon.type === 'FULL_REDUCTION') return `满 ¥${coupon.minAmount} 减 ¥${coupon.discountAmount}`
+  return `立减 ¥${coupon.discountAmount}`
 }
 
 async function submitOrder() {
@@ -282,7 +339,8 @@ async function submitOrder() {
       receiverPhone: addr.receiverPhone,
       receiverAddress: `${addr.province}${addr.city}${addr.district} ${addr.detail}`,
       items,
-      clientRequestId: checkoutRequestId(addr, items)
+      clientRequestId: checkoutRequestId(addr, items, selectedCoupon.value?.userCouponId ?? null),
+      userCouponId: selectedCoupon.value?.userCouponId ?? null
     })
     if (token !== auth.token) return
     if (res.code === 200) {

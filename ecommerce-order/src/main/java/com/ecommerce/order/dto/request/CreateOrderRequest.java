@@ -22,6 +22,7 @@ public class CreateOrderRequest {
     private String receiverAddress;
     private Boolean usePoints;
     private Integer pointsToUse;
+    private Long userCouponId;
     @Pattern(regexp = "[a-z0-9_-]{1,64}")
     private String clientRequestId;
 

@@ -18,6 +18,8 @@ public class Order extends BaseEntity {
     private BigDecimal refundedAmount;
     private String manualRefundKey;
     private BigDecimal originalAmount;
+    private BigDecimal couponDiscountAmount;
+    private Long userCouponId;
     private String pointsReservationNo;
     private Integer pointsUsed;
     private BigDecimal pointsDeductionAmount;

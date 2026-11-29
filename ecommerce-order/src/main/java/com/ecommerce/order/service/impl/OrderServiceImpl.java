@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.constant.OrderStatus;
 import com.ecommerce.common.dto.CompensationRefundRequest;
+import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.OrderPaidMessage;
@@ -19,10 +20,13 @@ import com.ecommerce.common.result.Result;
 import com.ecommerce.common.transaction.DistributedTransactionContext;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.order.client.CartClient;
+import com.ecommerce.order.client.CouponClient;
 import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.client.dto.FulfillmentSummaryVO;
+import com.ecommerce.order.client.dto.CouponUseRequest;
+import com.ecommerce.order.client.dto.CouponVerifyRequest;
 import com.ecommerce.order.client.dto.MemberPointsReservationReleaseRequest;
 import com.ecommerce.order.client.dto.MemberPointsReserveRequest;
 import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
@@ -68,6 +72,7 @@ public class OrderServiceImpl implements OrderService {
     private final OrderMapper orderMapper;
     private final OrderItemMapper itemMapper;
     private final CartClient cartClient;
+    private final CouponClient couponClient;
     private final ProductSpuClient productSpuClient;
     private final MemberClient memberClient;
     private final LogisticsClient logisticsClient;
@@ -83,11 +88,12 @@ public class OrderServiceImpl implements OrderService {
     private Duration paymentWindow = Duration.ofMinutes(30);
 
     public OrderServiceImpl(OrderMapper orderMapper, OrderItemMapper itemMapper, ProductSpuClient productSpuClient,
-                            CartClient cartClient, MemberClient memberClient, LogisticsClient logisticsClient,
+                            CartClient cartClient, CouponClient couponClient, MemberClient memberClient, LogisticsClient logisticsClient,
                             OutboxService outboxService) {
         this.orderMapper = orderMapper;
         this.itemMapper = itemMapper;
         this.cartClient = cartClient;
+        this.couponClient = couponClient;
         this.productSpuClient = productSpuClient;
         this.memberClient = memberClient;
         this.logisticsClient = logisticsClient;
@@ -122,7 +128,9 @@ public class OrderServiceImpl implements OrderService {
             originalTotal = originalTotal.add(price.multiply(BigDecimal.valueOf(item.getQuantity())));
         }
 
-        PointsDeductionSnapshot deduction = calculatePointsDeduction(request, originalTotal);
+        BigDecimal couponDiscount = verifyCoupon(request.getUserCouponId(), userId, originalTotal);
+        BigDecimal amountAfterCoupon = originalTotal.subtract(couponDiscount);
+        PointsDeductionSnapshot deduction = calculatePointsDeduction(request, amountAfterCoupon);
 
         Order order = new Order();
         order.setId(SnowflakeUtils.nextId());
@@ -133,7 +141,9 @@ public class OrderServiceImpl implements OrderService {
         order.setCreatedAt(LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
         order.setUserId(userId);
         order.setOriginalAmount(originalTotal);
-        order.setTotalAmount(originalTotal.subtract(deduction.deductionAmount()));
+        order.setCouponDiscountAmount(couponDiscount);
+        order.setUserCouponId(request.getUserCouponId());
+        order.setTotalAmount(amountAfterCoupon.subtract(deduction.deductionAmount()));
         order.setPointsUsed(deduction.pointsUsed());
         order.setPointsDeductionAmount(deduction.deductionAmount());
         order.setPointsDeductionRatio(deduction.pointsDeductionRatio());
@@ -190,12 +200,45 @@ public class OrderServiceImpl implements OrderService {
                 log.warn("cart refresh failed for userId={}", userId, e);
             }
 
+            if (request.getUserCouponId() != null) {
+                Result<Void> used = couponClient.use(new CouponUseRequest(request.getUserCouponId(), order.getOrderNo()));
+                if (used == null || used.getCode() != 200) {
+                    throw remoteBusinessException(used, OrderErrorCode.ORDER_FORBIDDEN.getCode(),
+                            "coupon reservation failed");
+                }
+            }
+
             return toVO(order, Collections.emptyMap(), Collections.emptyMap());
         } catch (RuntimeException ex) {
-            if (requestId == null) {
-                releaseReservedPointsQuietly(order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
+            releaseReservedPointsQuietly(order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
+            if (request.getUserCouponId() != null) {
+                releaseCouponQuietly(request.getUserCouponId(), order.getOrderNo());
             }
             throw ex;
+        }
+    }
+
+    private BigDecimal verifyCoupon(Long userCouponId, Long userId, BigDecimal originalTotal) {
+        if (userCouponId == null) return BigDecimal.ZERO.setScale(2, RoundingMode.DOWN);
+        Result<CouponVerifyVO> result = couponClient.verify(
+                new CouponVerifyRequest(userCouponId, userId, originalTotal));
+        if (result == null || result.getCode() != 200 || result.getData() == null
+                || !result.getData().isValid()
+                || result.getData().getDiscount() == null) {
+            throw remoteBusinessException(result, OrderErrorCode.ORDER_FORBIDDEN.getCode(), "coupon verification failed");
+        }
+        BigDecimal discount = result.getData().getDiscount();
+        if (discount.signum() < 0 || discount.compareTo(originalTotal) > 0) {
+            throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
+        }
+        return discount;
+    }
+
+    private void releaseCouponQuietly(Long userCouponId, String orderNo) {
+        try {
+            couponClient.release(new CouponUseRequest(userCouponId, orderNo));
+        } catch (Exception ex) {
+            log.warn("release coupon after checkout failure failed: userCouponId={}, orderNo={}", userCouponId, orderNo, ex);
         }
     }
 
@@ -216,6 +259,7 @@ public class OrderServiceImpl implements OrderService {
         return digest(List.of(request.getReceiverName(), request.getReceiverPhone(), request.getReceiverAddress()).stream()
                 .map(value -> value.length() + ":" + value).collect(Collectors.joining())
                 + "|" + (Boolean.TRUE.equals(request.getUsePoints()) ? request.getPointsToUse() : 0)
+                + "|" + request.getUserCouponId()
                 + "|" + quantities);
     }
 
@@ -329,6 +373,9 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private void publishCancellation(Order order) {
+        if (order.getUserCouponId() != null) {
+            releaseCouponQuietly(order.getUserCouponId(), order.getOrderNo());
+        }
         List<OrderItemMessage> releaseItems = itemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
                         .eq(OrderItem::getOrderId, order.getId())).stream()
                 .map(item -> new OrderItemMessage(item.getSkuId(), item.getQuantity())).toList();
@@ -570,6 +617,7 @@ public class OrderServiceImpl implements OrderService {
         vo.setUserId(order.getUserId());
         vo.setTotalAmount(order.getTotalAmount());
         vo.setOriginalAmount(order.getOriginalAmount());
+        vo.setCouponDiscountAmount(order.getCouponDiscountAmount());
         vo.setPointsUsed(order.getPointsUsed());
         vo.setPointsDeductionAmount(order.getPointsDeductionAmount());
         vo.setPointsDeductionRatio(order.getPointsDeductionRatio());

@@ -13,6 +13,7 @@ public class OrderVO {
     private Long userId;
     private BigDecimal totalAmount;
     private BigDecimal originalAmount;
+    private BigDecimal couponDiscountAmount;
     private Integer pointsUsed;
     private BigDecimal pointsDeductionAmount;
     private Integer pointsDeductionRatio;

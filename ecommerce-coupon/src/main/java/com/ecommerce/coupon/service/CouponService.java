@@ -17,6 +17,8 @@ public interface CouponService {
 
     CouponTemplate updateTemplate(CouponTemplate template, Long merchantId);
 
+    CouponTemplate getTemplateById(Long id);
+
     void changeStatus(Long id, int status, Long merchantId);
 
     Page<CouponTemplate> listTemplates(Integer status, int page, int size);
@@ -38,4 +40,6 @@ public interface CouponService {
     CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount);
 
     void use(Long userCouponId, String orderNo);
+
+    void release(Long userCouponId, String orderNo);
 }

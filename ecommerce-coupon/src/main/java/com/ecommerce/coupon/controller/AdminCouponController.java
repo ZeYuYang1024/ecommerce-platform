@@ -36,7 +36,16 @@ public class AdminCouponController {
 
     @GetMapping("/coupons/{id}")
     public Result<CouponTemplate> detail(@PathVariable Long id) {
-        return Result.ok(null);
+        return Result.ok(couponService.getTemplateById(id));
+    }
+
+    @GetMapping("/merchant/coupons/{id}")
+    public Result<CouponTemplate> merchantDetail(@PathVariable Long id,
+                                                 @RequestHeader("X-Merchant-Id") Long merchantId) {
+        CouponTemplate template = couponService.getTemplateById(id);
+        MerchantTenantSupport.requireMerchantScope("merchant", merchantId, template.getMerchantId(),
+                CouponErrorCode.COUPON_FORBIDDEN);
+        return Result.ok(template);
     }
 
     @PostMapping("/coupons")

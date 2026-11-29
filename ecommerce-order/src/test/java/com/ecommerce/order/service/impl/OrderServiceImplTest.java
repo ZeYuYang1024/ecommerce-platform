@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.OrderInventoryMessage;
+import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.outbox.OutboxQuery;
@@ -12,6 +13,7 @@ import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.order.client.CartClient;
+import com.ecommerce.order.client.CouponClient;
 import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
@@ -69,6 +71,9 @@ class OrderServiceImplTest {
     private CartClient cartClient;
 
     @Mock
+    private CouponClient couponClient;
+
+    @Mock
     private OutboxService outboxService;
 
     @Mock
@@ -100,6 +105,30 @@ class OrderServiceImplTest {
 
     @Nested
     class CreateTests {
+        @Test
+        void shouldApplyAndConsumeCouponAtCheckout() {
+            when(orderMapper.insert(any(Order.class))).thenReturn(1);
+            when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+            when(productSpuClient.batchQuerySkus(anyList()))
+                    .thenReturn(Result.ok(List.of(buildSku(1L, 1L, "Product", "img-1", "99.00"))));
+            CouponVerifyVO verification = new CouponVerifyVO();
+            verification.setValid(true);
+            verification.setDiscount(new BigDecimal("20.00"));
+            when(couponClient.verify(any())).thenReturn(Result.ok(verification));
+            when(couponClient.use(any())).thenReturn(Result.ok());
+
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "99.00")));
+            request.setUserCouponId(900L);
+
+            OrderVO result = service.createOrder(1L, request);
+
+            assertThat(result.getOriginalAmount()).isEqualByComparingTo("198.00");
+            assertThat(result.getCouponDiscountAmount()).isEqualByComparingTo("20.00");
+            assertThat(result.getTotalAmount()).isEqualByComparingTo("178.00");
+            verify(couponClient).use(argThat(use -> Long.valueOf(900L).equals(use.getUserCouponId())
+                    && use.getOrderNo() != null));
+        }
+
         @Test
         void shouldCreateOrder() {
             when(orderMapper.insert(any(Order.class))).thenReturn(1);
