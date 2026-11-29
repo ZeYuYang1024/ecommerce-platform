@@ -139,14 +139,18 @@ public class MerchantServiceImpl implements MerchantService {
             throw new BusinessException(MerchantErrorCode.MERCHANT_NOT_PENDING);
         }
 
-        // 更新商家状态
-        merchant.setStatus(request.getAction());
-        merchant.setReason(request.getComment());
-        merchantMapper.update(null,
+        // 以待审核状态作为更新条件，避免并发审核覆盖彼此的结果。
+        int updated = merchantMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Merchant>()
                         .eq("id", id)
+                        .eq("status", 0)
                         .set("status", request.getAction())
                         .set("reason", request.getComment()));
+        if (updated == 0) {
+            throw new BusinessException(MerchantErrorCode.MERCHANT_NOT_PENDING);
+        }
+        merchant.setStatus(request.getAction());
+        merchant.setReason(request.getComment());
 
         // 记录审核日志
         MerchantAudit audit = new MerchantAudit();

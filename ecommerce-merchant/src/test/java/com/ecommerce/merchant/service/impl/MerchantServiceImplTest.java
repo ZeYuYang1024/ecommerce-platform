@@ -108,6 +108,23 @@ class MerchantServiceImplTest {
         }
 
         @Test
+        void shouldRejectConcurrentAuditWhenPendingStatusWasAlreadyChanged() {
+            when(merchantMapper.selectById(1L)).thenReturn(merchant);
+            when(merchantMapper.update(eq(null), any())).thenReturn(0);
+
+            MerchantAuditRequest req = new MerchantAuditRequest();
+            req.setAction(1);
+            req.setComment("通过");
+
+            assertThatThrownBy(() -> service.audit(1L, req, 1L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(MerchantErrorCode.MERCHANT_NOT_PENDING.getCode());
+            verify(auditMapper, never()).insert(any(MerchantAudit.class));
+            verify(outboxService, never()).enqueue(anyString(), anyString(), anyString(), any());
+        }
+
+        @Test
         void shouldRejectInvalidAction() {
             MerchantAuditRequest req = new MerchantAuditRequest();
             req.setAction(99);
