@@ -30,7 +30,7 @@
     <view class="order-bar">
       <text class="bar-title">我的订单</text>
       <view class="order-grid">
-        <view v-for="o in orderLinks" :key="o.label" class="order-item" @click="goOrder">
+        <view v-for="o in orderLinks" :key="o.label" class="order-item" @click="goOrder(o.status)">
           <text class="order-icon">{{ o.icon }}</text>
           <text>{{ o.label }}</text>
         </view>
@@ -63,10 +63,10 @@ const member = ref({ level: null, growthValue: 0, nextLevelGrowth: null, availab
 const checkedIn = ref(false)
 
 const orderLinks = [
-  { icon: '💳', label: '待付款' },
-  { icon: '📦', label: '待发货' },
-  { icon: '🚚', label: '待收货' },
-  { icon: '✅', label: '已完成' }
+  { icon: '💳', label: '待付款', status: 0 },
+  { icon: '📦', label: '待发货', status: 1 },
+  { icon: '🚚', label: '待收货', status: 2 },
+  { icon: '✅', label: '已完成', status: 3 }
 ]
 
 const menus = [
@@ -90,8 +90,8 @@ function login() {
   uni.navigateTo({ url: '/pages/login/index' })
 }
 
-function goOrder() {
-  uni.navigateTo({ url: '/pages/order/list' })
+function goOrder(status) {
+  uni.navigateTo({ url: `/pages/order/list?status=${status}` })
 }
 
 async function fetchMember() {

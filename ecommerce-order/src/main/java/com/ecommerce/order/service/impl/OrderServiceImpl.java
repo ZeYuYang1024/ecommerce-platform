@@ -318,10 +318,16 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public Page<OrderVO> listByUser(Long userId, int page, int size) {
+        return listByUser(userId, page, size, null);
+    }
+
+    @Override
+    public Page<OrderVO> listByUser(Long userId, int page, int size, Integer status) {
         Page<Order> pageReq = new Page<>(page, size);
         Page<Order> result = orderMapper.selectPage(pageReq,
                 new LambdaQueryWrapper<Order>()
                         .eq(Order::getUserId, userId)
+                        .eq(status != null, Order::getStatus, status)
                         .orderByDesc(Order::getCreatedAt));
         Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
         Map<Long, FulfillmentSummaryVO> fulfillmentMap = loadFulfillmentSummaryMap(result.getRecords());

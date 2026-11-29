@@ -27,7 +27,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 
@@ -35,8 +35,11 @@ const auth = useAuthStore()
 const sessions = ref([])
 const itemsBySession = ref({})
 const submittingItemId = ref(null)
+const now = ref(Date.now())
+let countdownTimer
 
 onMounted(async () => {
+  countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
   const res = await request({ url: '/api/v1/seckill/sessions?page=1&size=10' })
   if (res.code === 200) {
     sessions.value = res.data?.records || res.data || []
@@ -47,8 +50,10 @@ onMounted(async () => {
   }
 })
 
+onUnmounted(() => clearInterval(countdownTimer))
+
 function countdown(end) {
-  const diff = new Date(end).getTime() - Date.now()
+  const diff = new Date(end).getTime() - now.value
   if (diff <= 0) return '已结束'
   const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000), s = Math.floor((diff % 60000) / 1000)
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`

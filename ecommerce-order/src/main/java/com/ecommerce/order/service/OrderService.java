@@ -18,6 +18,7 @@ public interface OrderService {
     OrderVO getOrder(Long userId, Long id);
     OrderVO getOrderByOrderNo(Long userId, String orderNo);
     Page<OrderVO> listByUser(Long userId, int page, int size);
+    Page<OrderVO> listByUser(Long userId, int page, int size, Integer status);
     List<OrderSummaryVO> listSummariesByUser(Long userId, int limit);
     void cancelOrder(Long userId, Long id);
     LocalDateTime paymentExpiresAt(Order order);

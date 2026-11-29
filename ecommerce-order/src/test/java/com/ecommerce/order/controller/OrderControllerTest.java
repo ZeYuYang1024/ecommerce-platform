@@ -1,5 +1,6 @@
 package com.ecommerce.order.controller;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
@@ -94,6 +95,21 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.data[0].firstItemName").value("Phone"));
 
         verify(orderService).listSummariesByUser(88L, 3);
+    }
+
+    @Test
+    void shouldFilterCurrentUserOrdersByStatus() throws Exception {
+        when(orderService.listByUser(88L, 1, 10, 0)).thenReturn(new Page<>(1, 10, 0));
+
+        mockMvc.perform(get("/api/v1/orders")
+                        .header("X-User-Id", "88")
+                        .param("page", "1")
+                        .param("size", "10")
+                        .param("status", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        verify(orderService).listByUser(88L, 1, 10, 0);
     }
 
     @Test

@@ -46,8 +46,9 @@ public class OrderController {
     @GetMapping("/orders")
     public Result<Page<OrderVO>> listByUser(@RequestHeader("X-User-Id") Long userId,
                                             @RequestParam(defaultValue = "1") int page,
-                                            @RequestParam(defaultValue = "10") int size) {
-        return Result.ok(orderService.listByUser(userId, page, size));
+                                            @RequestParam(defaultValue = "10") int size,
+                                            @RequestParam(required = false) Integer status) {
+        return Result.ok(orderService.listByUser(userId, page, size, status));
     }
 
     @GetMapping("/orders/summaries")

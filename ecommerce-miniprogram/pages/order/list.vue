@@ -50,45 +50,61 @@ const size = 10
 const total = ref(0)
 const loading = ref(false)
 const noMore = ref(false)
+const filteredOrders = computed(() => orders.value)
+let requestVersion = 0
 
-const filteredOrders = computed(() => {
-  const status = statusMap[activeTab.value]
-  if (status === null) return orders.value
-  return orders.value.filter(o => o.status === status)
+onLoad((query = {}) => {
+  const status = Number(query.status)
+  const tabIndex = statusMap.findIndex(value => value === status)
+  if (tabIndex > 0) activeTab.value = tabIndex
+  fetchOrders()
 })
 
-onLoad(() => fetchOrders())
-
 async function fetchOrders() {
-  if (loading.value) return
+  const version = ++requestVersion
   loading.value = true
-  const res = await request({ url: `/api/v1/orders?page=${page.value}&size=${size}` })
-  if (res.code === 200) {
-    orders.value = res.data?.records || []
-    total.value = res.data?.total || 0
-    noMore.value = orders.value.length >= total.value
+  try {
+    const status = statusMap[activeTab.value]
+    const query = status === null ? '' : `&status=${status}`
+    const res = await request({ url: `/api/v1/orders?page=${page.value}&size=${size}${query}` })
+    if (version !== requestVersion) return
+    if (res.code === 200) {
+      orders.value = res.data?.records || []
+      total.value = res.data?.total || 0
+      noMore.value = orders.value.length >= total.value
+    }
+  } finally {
+    if (version === requestVersion) loading.value = false
   }
-  loading.value = false
 }
 
 async function loadMore() {
   if (loading.value || noMore.value) return
-  page.value++
   loading.value = true
-  const res = await request({ url: `/api/v1/orders?page=${page.value}&size=${size}` })
-  if (res.code === 200) {
-    const records = res.data?.records || []
-    orders.value.push(...records)
-    total.value = res.data?.total || 0
-    noMore.value = orders.value.length >= total.value
+  const nextPage = page.value + 1
+  const status = statusMap[activeTab.value]
+  const query = status === null ? '' : `&status=${status}`
+  const version = requestVersion
+  try {
+    const res = await request({ url: `/api/v1/orders?page=${nextPage}&size=${size}${query}` })
+    if (version !== requestVersion) return
+    if (res.code === 200) {
+      const records = res.data?.records || []
+      orders.value.push(...records)
+      page.value = nextPage
+      total.value = res.data?.total || 0
+      noMore.value = orders.value.length >= total.value
+    }
+  } finally {
+    if (version === requestVersion) loading.value = false
   }
-  loading.value = false
 }
 
 function switchTab(i) {
   activeTab.value = i
   page.value = 1
   orders.value = []
+  total.value = 0
   noMore.value = false
   fetchOrders()
 }
