@@ -890,6 +890,26 @@ class ShippingServiceImplTest {
         }
 
         @Test
+        void shouldIgnoreIntermediateCallbackAfterShipmentWasReturned() {
+            ShippingOrder returned = buildShippingOrder(1L, ShippingStatus.RETURNED);
+            returned.setOrderId(1001L);
+            returned.setTrackingNo("SF1234567890");
+            returned.setLastTraceTime(LocalDateTime.of(2026, 6, 22, 10, 30));
+            when(shippingOrderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(returned);
+            when(trackingRecordMapper.exists(any(LambdaQueryWrapper.class))).thenReturn(false);
+            when(trackingRecordMapper.insert(org.mockito.ArgumentMatchers.<TrackingRecord>any())).thenReturn(1);
+            when(aggregationProvider.verifyCallbackSignature(eq("SF"), anyString(), eq("signature-abc")))
+                    .thenReturn(true);
+
+            service.processCallback("SF", """
+                    {"trackingNo":"SF1234567890","status":"IN_TRANSIT","time":"2026-06-22 11:30:00"}
+                    """, "signature-abc");
+
+            assertThat(returned.getShippingStatus()).isEqualTo(ShippingStatus.RETURNED);
+            verify(shippingOrderMapper, never()).updateById(any(ShippingOrder.class));
+        }
+
+        @Test
         void shouldLogAndIgnoreCallbackWithoutError() {
             when(aggregationProvider.verifyCallbackSignature("SF", "{\"status\":\"delivered\"}", "signature-abc"))
                     .thenReturn(true);

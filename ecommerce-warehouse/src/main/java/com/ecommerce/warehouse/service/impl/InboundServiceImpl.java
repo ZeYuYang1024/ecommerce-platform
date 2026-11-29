@@ -3,6 +3,7 @@ package com.ecommerce.warehouse.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.constant.WarehouseStockMode;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.warehouse.common.InboundStatus;
 import com.ecommerce.warehouse.common.InboundType;
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -79,6 +81,9 @@ public class InboundServiceImpl implements InboundService {
         }
         if (warehouse.getStatus() != null && warehouse.getStatus() != 1) {
             throw new BusinessException(WarehouseErrorCode.WAREHOUSE_DISABLED);
+        }
+        if (!Objects.equals(warehouse.getStockMode(), WarehouseStockMode.MANAGED)) {
+            throw new BusinessException(WarehouseErrorCode.NOT_MANAGED_WAREHOUSE);
         }
 
         InboundOrder order = new InboundOrder();

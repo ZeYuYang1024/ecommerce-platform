@@ -742,13 +742,16 @@ public class ShippingServiceImpl implements ShippingService {
     private void updateShippingStatusFromCallback(ShippingOrder order, CallbackPayload payload) {
         LocalDateTime traceTime = payload.resolveTime();
         String traceDesc = payload.getDesc() != null ? payload.getDesc() : payload.getStatus();
+        String status = payload.getStatus().trim().toUpperCase(java.util.Locale.ROOT);
         if ((order.getLastTraceTime() != null && !traceTime.isAfter(order.getLastTraceTime()))
                 || (Integer.valueOf(ShippingStatus.SIGNED).equals(order.getShippingStatus())
-                    && !"SIGNED".equals(payload.getStatus()))) return;
+                    && !"SIGNED".equals(status))
+                || (Integer.valueOf(ShippingStatus.RETURNED).equals(order.getShippingStatus())
+                    && !"RETURNED".equals(status))) return;
         order.setLastTraceTime(traceTime);
         order.setLastTraceDesc(traceDesc);
 
-        switch (payload.getStatus().trim().toUpperCase(java.util.Locale.ROOT)) {
+        switch (status) {
             case "SIGNED", "DELIVERED" -> {
                 order.setShippingStatus(ShippingStatus.SIGNED);
                 order.setSignedAt(traceTime);

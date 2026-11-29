@@ -140,6 +140,18 @@ class InboundServiceImplTest {
                 .isEqualTo(WarehouseErrorCode.WAREHOUSE_NOT_FOUND.getCode());
     }
 
+    @Test
+    void shouldRejectInboundForLightWarehouse() {
+        warehouse.setStockMode(WarehouseStockMode.LIGHT);
+        when(warehouseMapper.selectById(1L)).thenReturn(warehouse);
+
+        assertThatThrownBy(() -> service.createInbound(buildCreateRequest()))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                .isEqualTo(WarehouseErrorCode.NOT_MANAGED_WAREHOUSE.getCode());
+        verify(inboundOrderMapper, org.mockito.Mockito.never()).insert(any(InboundOrder.class));
+    }
+
     private CreateInboundRequest buildCreateRequest() {
         CreateInboundRequest req = new CreateInboundRequest();
         req.setWarehouseId(1L);

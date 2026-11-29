@@ -212,8 +212,12 @@ public class StockServiceImpl implements StockService {
             stock.setLockedStock(0);
             stock.setAvailableStock(totalStock);
             stock.setVersion(0);
-            stockMapper.insert(stock);
-            return;
+            try {
+                stockMapper.insert(stock);
+                return;
+            } catch (DuplicateKeyException duplicate) {
+                // Another request initialized this SKU after our read. Retry against its row.
+            }
         }
         throw new BusinessException(InventoryErrorCode.STOCK_UPDATE_FAILED);
     }

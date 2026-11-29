@@ -29,9 +29,10 @@ public class LevelServiceImpl implements LevelService {
     @Override
     @Transactional
     public void checkUpgrade(Long userId, Long currentGrowthValue) {
-        // 查询所有等级按阈值降序排列，找到满足条件的最高等级
+        // 最高门槛且已满足的等级才是当前成长值对应的等级。
         List<MemberLevel> levels = memberLevelMapper.selectList(
                 new LambdaQueryWrapper<MemberLevel>()
+                        .orderByDesc(MemberLevel::getGrowthThreshold)
                         .orderByDesc(MemberLevel::getSortOrder));
 
         MemberLevel targetLevel = null;

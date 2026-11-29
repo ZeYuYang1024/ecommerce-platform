@@ -217,6 +217,19 @@ class StockServiceImplTest {
         }
 
         @Test
+        void setStock_shouldRetryAfterConcurrentFirstInsert() {
+            when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null, stock);
+            when(stockMapper.insert(any(Stock.class)))
+                    .thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate sku"));
+            when(stockMapper.update(eq(null), any())).thenReturn(1);
+
+            stockService.setStock(100L, 600);
+
+            verify(stockMapper).insert(any(Stock.class));
+            verify(stockMapper).update(isNull(), any());
+        }
+
+        @Test
         void setStock_shouldUpdateExisting() {
             when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(stock);
             when(stockMapper.update(eq(null), any())).thenReturn(1);

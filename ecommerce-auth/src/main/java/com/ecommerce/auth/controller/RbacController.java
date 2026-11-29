@@ -10,6 +10,7 @@ import com.ecommerce.auth.entity.*;
 import com.ecommerce.auth.mapper.*;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.common.util.SnowflakeUtils;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -65,14 +66,38 @@ public class RbacController {
     }
 
     @PutMapping("/roles/{id}")
+    @Transactional
     public Result<Role> updateRole(@PathVariable Long id, @RequestBody Role role) {
         role.setId(id);
         roleMapper.updateById(role);
-        // 重建权限关联
-        rolePermissionMapper.delete(
-                new LambdaQueryWrapper<RolePermission>().eq(RolePermission::getRoleId, id));
-        saveRolePermissions(role);
+        syncRolePermissions(role);
         return Result.ok(role);
+    }
+
+    private void syncRolePermissions(Role role) {
+        List<RolePermission> existing = rolePermissionMapper.selectList(
+                new LambdaQueryWrapper<RolePermission>().eq(RolePermission::getRoleId, role.getId()));
+        Set<Long> existingIds = existing.stream()
+                .map(RolePermission::getPermissionId).collect(Collectors.toSet());
+        Set<Long> desiredIds = role.getPermissionIds() == null
+                ? Collections.emptySet() : new HashSet<>(role.getPermissionIds());
+
+        for (RolePermission link : existing) {
+            if (!desiredIds.contains(link.getPermissionId())) {
+                rolePermissionMapper.deleteById(link.getId());
+            }
+        }
+        for (Long permissionId : desiredIds) {
+            if (!existingIds.contains(permissionId)) {
+                // Remove a previously soft-deleted row that still occupies the unique key.
+                rolePermissionMapper.hardDeleteByRoleAndPermission(role.getId(), permissionId);
+                RolePermission link = new RolePermission();
+                link.setId(SnowflakeUtils.nextId());
+                link.setRoleId(role.getId());
+                link.setPermissionId(permissionId);
+                rolePermissionMapper.insert(link);
+            }
+        }
     }
 
     @DeleteMapping("/roles/{id}")
@@ -174,19 +199,30 @@ public class RbacController {
     }
 
     @PutMapping("/users/{adminUserId}/roles")
+    @Transactional
     public Result<Void> assignRoles(@PathVariable Long adminUserId, @RequestBody AssignRolesRequest body) {
         List<Long> roleIds = body.getRoleIds();
-        // 删除旧关联
-        adminUserRoleMapper.delete(
+        List<AdminUserRole> existing = adminUserRoleMapper.selectList(
                 new LambdaQueryWrapper<AdminUserRole>().eq(AdminUserRole::getAdminUserId, adminUserId));
-        // 创建新关联
-        if (roleIds != null) {
-            for (Long roleId : roleIds) {
-                AdminUserRole aur = new AdminUserRole();
-                aur.setId(SnowflakeUtils.nextId());
-                aur.setAdminUserId(adminUserId);
-                aur.setRoleId(roleId);
-                adminUserRoleMapper.insert(aur);
+        Set<Long> existingIds = existing.stream()
+                .map(AdminUserRole::getRoleId).collect(Collectors.toSet());
+        Set<Long> desiredIds = roleIds == null
+                ? Collections.emptySet() : new HashSet<>(roleIds);
+
+        for (AdminUserRole link : existing) {
+            if (!desiredIds.contains(link.getRoleId())) {
+                adminUserRoleMapper.deleteById(link.getId());
+            }
+        }
+        for (Long roleId : desiredIds) {
+            if (!existingIds.contains(roleId)) {
+                // Remove a previously soft-deleted row that still occupies the unique key.
+                adminUserRoleMapper.hardDeleteByUserAndRole(adminUserId, roleId);
+                AdminUserRole link = new AdminUserRole();
+                link.setId(SnowflakeUtils.nextId());
+                link.setAdminUserId(adminUserId);
+                link.setRoleId(roleId);
+                adminUserRoleMapper.insert(link);
             }
         }
         return Result.ok();
