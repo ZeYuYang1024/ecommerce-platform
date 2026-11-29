@@ -452,6 +452,17 @@ class ShippingServiceImplTest {
         }
 
         @Test
+        void shouldReturnExceptionWhenShipmentWasReturned() {
+            ShippingOrder returned = buildShippingOrder(1L, ShippingStatus.RETURNED);
+            when(shippingOrderMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(returned));
+
+            List<FulfillmentSummaryVO> summaries = service.getFulfillmentSummary(List.of(1001L));
+
+            assertThat(summaries.get(0).getFulfillmentStatus()).isEqualTo(FulfillmentStatus.EXCEPTION);
+        }
+
+        @Test
         void shouldReturnPartiallyDispatchedWhenNotAllShipped() {
             ShippingOrder dispatched = buildShippingOrder(1L, ShippingStatus.DISPATCHED);
             ShippingOrder pending = buildShippingOrder(2L, ShippingStatus.PENDING);

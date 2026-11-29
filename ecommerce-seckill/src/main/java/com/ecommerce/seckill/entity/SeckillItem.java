@@ -2,6 +2,7 @@ package com.ecommerce.seckill.entity;
 
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.ecommerce.common.entity.BaseEntity;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
@@ -33,9 +34,11 @@ public class SeckillItem extends BaseEntity {
     private BigDecimal seckillPrice;
 
     @NotNull(message = "stockCount is required")
+    @Min(value = 0, message = "stockCount cannot be negative")
     private Integer stockCount;
 
     @NotNull(message = "remainingCount is required")
+    @Min(value = 0, message = "remainingCount cannot be negative")
     private Integer remainingCount;
     private Integer status;
 }

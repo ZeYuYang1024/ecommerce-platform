@@ -375,9 +375,15 @@ public class ShippingServiceImpl implements ShippingService {
             if (shippings.isEmpty()) {
                 vo.setFulfillmentStatus(FulfillmentStatus.WAITING_SHIP);
             } else {
-                boolean hasException = shippings.stream().anyMatch(s -> s.getShippingStatus() == ShippingStatus.EXCEPTION);
+                boolean hasException = shippings.stream().anyMatch(s ->
+                        s.getShippingStatus() == ShippingStatus.EXCEPTION
+                                || s.getShippingStatus() == ShippingStatus.RETURNED);
                 boolean allSigned = shippings.stream().allMatch(s -> s.getShippingStatus() == ShippingStatus.SIGNED);
-                boolean allDispatched = shippings.stream().allMatch(s -> s.getShippingStatus() >= ShippingStatus.DISPATCHED);
+                boolean allDispatched = shippings.stream().allMatch(s ->
+                        s.getShippingStatus() == ShippingStatus.DISPATCHED
+                                || s.getShippingStatus() == ShippingStatus.IN_TRANSIT
+                                || s.getShippingStatus() == ShippingStatus.DELIVERING
+                                || s.getShippingStatus() == ShippingStatus.SIGNED);
 
                 boolean awaitingOutbound = shippings.stream().allMatch(s -> s.getShippingStatus() == ShippingStatus.PENDING);
                 if (awaitingOutbound) vo.setFulfillmentStatus(FulfillmentStatus.PENDING_OUTBOUND);

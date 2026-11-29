@@ -81,20 +81,13 @@ public class CartServiceImpl implements CartService {
         String key = cartKey(userId);
         String field = String.valueOf(skuId);
 
-        Object existing = redisTemplate.opsForHash().get(key, field);
-        if (existing == null) {
-            throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
-        }
-
-        if (quantity == 0) {
-            redisTemplate.opsForHash().delete(key, field);
-            return;
-        }
-
         try {
-            CartItem item = objectMapper.readValue(existing.toString(), CartItem.class);
-            item.setQuantity(quantity);
-            redisTemplate.opsForHash().put(key, field, objectMapper.writeValueAsString(item));
+            updateCartAtomically(key, field, item -> {
+                if (item == null) throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
+                if (quantity == 0) return null;
+                item.setQuantity(quantity);
+                return item;
+            });
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to process cart item", e);
         }
@@ -170,14 +163,22 @@ public class CartServiceImpl implements CartService {
                     CartItem current = deserialize(raw);
                     CartItem updated = update.apply(current);
                     String serialized;
-                    try {
-                        serialized = objectMapper.writeValueAsString(updated);
-                    } catch (JsonProcessingException e) {
-                        throw new CartSerializationException(e);
+                    if (updated == null) {
+                        serialized = null;
+                    } else {
+                        try {
+                            serialized = objectMapper.writeValueAsString(updated);
+                        } catch (JsonProcessingException e) {
+                            throw new CartSerializationException(e);
+                        }
                     }
                     operations.multi();
-                    operations.opsForHash().put(key, field, serialized);
-                    operations.expire(key, CART_TTL_DAYS, TimeUnit.DAYS);
+                    if (updated == null) {
+                        operations.opsForHash().delete(key, field);
+                    } else {
+                        operations.opsForHash().put(key, field, serialized);
+                        operations.expire(key, CART_TTL_DAYS, TimeUnit.DAYS);
+                    }
                     return operations.exec() != null;
                 }
                 });
@@ -232,14 +233,12 @@ public class CartServiceImpl implements CartService {
     public void toggleCheck(Long userId, Long skuId) {
         String key = cartKey(userId);
         String field = String.valueOf(skuId);
-        Object existing = redisTemplate.opsForHash().get(key, field);
-        if (existing == null) {
-            throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
-        }
         try {
-            CartItem item = objectMapper.readValue(existing.toString(), CartItem.class);
-            item.setChecked(!Boolean.TRUE.equals(item.getChecked()));
-            redisTemplate.opsForHash().put(key, field, objectMapper.writeValueAsString(item));
+            updateCartAtomically(key, field, item -> {
+                if (item == null) throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
+                item.setChecked(!Boolean.TRUE.equals(item.getChecked()));
+                return item;
+            });
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to process cart item", e);
         }

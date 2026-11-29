@@ -136,6 +136,7 @@ class CartServiceImplTest {
                     .thenReturn("{\"skuId\":1,\"spuId\":100,\"name\":\"Test\",\"price\":99.00,\"quantity\":1,\"checked\":true}");
             service.updateQuantity(1L, 1L, 0);
             verify(hashOps).delete("cart:user:1", "1");
+            verify(redisTemplate).watch("cart:user:1");
         }
 
         @Test
@@ -188,6 +189,7 @@ class CartServiceImplTest {
                     .thenReturn("{\"skuId\":1,\"spuId\":100,\"name\":\"Test\",\"price\":99.00,\"quantity\":1,\"checked\":false}");
             service.toggleCheck(1L, 1L);
             verify(hashOps).put(eq("cart:user:1"), eq("1"), anyString());
+            verify(redisTemplate).watch("cart:user:1");
         }
 
         @Test

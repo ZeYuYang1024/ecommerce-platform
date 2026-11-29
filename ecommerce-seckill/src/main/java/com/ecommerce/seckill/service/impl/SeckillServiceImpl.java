@@ -89,6 +89,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Override
     @Transactional
     public SeckillItem createItem(SeckillItem item) {
+        validateStock(item);
         item.setMerchantId(null);
         itemMapper.insert(item);
         preloadStock(item.getId());
@@ -98,6 +99,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Override
     @Transactional
     public SeckillItem createItem(SeckillItem item, Long merchantId) {
+        validateStock(item);
         Long scopedMerchantId = MerchantTenantSupport.requireMerchantId(merchantId, SeckillErrorCode.SECKILL_FORBIDDEN);
         SeckillSession session = sessionMapper.selectById(item.getSessionId());
         if (session == null) {
@@ -136,6 +138,7 @@ public class SeckillServiceImpl implements SeckillService {
     }
 
     @Override
+    @Transactional
     public long placeOrder(Long itemId, Long userId) {
         SeckillItem item = itemMapper.selectById(itemId);
         if (item == null || item.getStatus() == 0) {
@@ -157,21 +160,54 @@ public class SeckillServiceImpl implements SeckillService {
             throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
         }
 
-        SeckillOrderMessage message = new SeckillOrderMessage(
-                itemId, userId, item.getSkuId(), item.getSeckillPrice());
-        rocketMQTemplate.syncSend("seckill-order", message);
-        log.info("Seckill order placed: itemId={}, userId={}", itemId, userId);
-
-        int rows = itemMapper.update(null,
-                new LambdaUpdateWrapper<SeckillItem>()
-                        .eq(SeckillItem::getId, itemId)
-                        .gt(SeckillItem::getRemainingCount, 0)
-                        .setSql("remaining_count = remaining_count - 1"));
+        int rows;
+        try {
+            rows = itemMapper.update(null,
+                    new LambdaUpdateWrapper<SeckillItem>()
+                            .eq(SeckillItem::getId, itemId)
+                            .gt(SeckillItem::getRemainingCount, 0)
+                            .setSql("remaining_count = remaining_count - 1"));
+        } catch (RuntimeException databaseFailure) {
+            restoreRedisReservation(itemId, stockKey, databaseFailure);
+            throw databaseFailure;
+        }
         if (rows == 0) {
-            log.warn("DB stock deduct failed for itemId={}", itemId);
+            restoreRedisReservation(itemId, stockKey, null);
+            throw new BusinessException(SeckillErrorCode.STOCK_INSUFFICIENT);
         }
 
+        SeckillOrderMessage message = new SeckillOrderMessage(
+                itemId, userId, item.getSkuId(), item.getSeckillPrice());
+        try {
+            rocketMQTemplate.syncSend("seckill-order", message);
+        } catch (RuntimeException sendFailure) {
+            restoreRedisReservation(itemId, stockKey, sendFailure);
+            throw sendFailure;
+        }
+        log.info("Seckill order placed: itemId={}, userId={}", itemId, userId);
+
         return result;
+    }
+
+    private void validateStock(SeckillItem item) {
+        if (item == null || item.getStockCount() == null || item.getRemainingCount() == null
+                || item.getStockCount() < 0 || item.getRemainingCount() < 0
+                || item.getRemainingCount() > item.getStockCount()) {
+            throw new BusinessException(SeckillErrorCode.INVALID_STOCK);
+        }
+    }
+
+    private void restoreRedisReservation(Long itemId, String stockKey, RuntimeException failure) {
+        try {
+            Long restored = redisTemplate.opsForValue().increment(stockKey);
+            if (restored == null) {
+                log.error("Seckill stock compensation returned no result: itemId={}", itemId);
+            }
+        } catch (RuntimeException compensationFailure) {
+            if (failure != null) failure.addSuppressed(compensationFailure);
+            log.error("Failed to restore seckill stock after reservation failure: itemId={}", itemId,
+                    compensationFailure);
+        }
     }
 
     @Override
