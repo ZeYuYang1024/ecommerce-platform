@@ -5,6 +5,8 @@ import com.ecommerce.common.result.ErrorCode;
 public enum ProductErrorCode implements ErrorCode {
     PRODUCT_NOT_FOUND(20010001, "商品不存在"),
     CATEGORY_NOT_FOUND(20010002, "分类不存在"),
+    CATEGORY_PARENT_INVALID(20010011, "上级分类不存在或会形成循环"),
+    CATEGORY_IN_USE(20010012, "分类下仍有子分类或商品"),
     SKU_NOT_FOUND(20010003, "SKU 不存在"),
     INVALID_PRICE_FORMAT(20010004, "价格格式不正确"),
     PRODUCT_FORBIDDEN(20010005, "无权操作该商品"),

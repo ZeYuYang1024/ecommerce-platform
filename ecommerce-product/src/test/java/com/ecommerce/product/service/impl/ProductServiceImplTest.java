@@ -331,6 +331,10 @@ class ProductServiceImplTest {
         void updateCategory_shouldUpdate() {
             Category cat = new Category();
             cat.setId(1L); cat.setName("更新分类");
+            Category existing = new Category();
+            existing.setId(1L);
+            existing.setParentId(0L);
+            when(categoryMapper.selectById(1L)).thenReturn(existing);
             when(categoryMapper.updateById(cat)).thenReturn(1);
 
             Category result = productService.updateCategory(cat);
@@ -339,12 +343,92 @@ class ProductServiceImplTest {
         }
 
         @Test
+        void createCategory_shouldRejectMissingParent() {
+            Category category = new Category();
+            category.setName("子分类");
+            category.setParentId(99L);
+
+            assertThatThrownBy(() -> productService.createCategory(category))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.CATEGORY_PARENT_INVALID.getCode());
+            verify(categoryMapper, never()).insert(any(Category.class));
+        }
+
+        @Test
+        void updateCategory_shouldRejectSelfAsParent() {
+            Category existing = new Category();
+            existing.setId(1L);
+            existing.setParentId(0L);
+            when(categoryMapper.selectById(1L)).thenReturn(existing);
+            Category update = new Category();
+            update.setId(1L);
+            update.setParentId(1L);
+
+            assertThatThrownBy(() -> productService.updateCategory(update))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.CATEGORY_PARENT_INVALID.getCode());
+            verify(categoryMapper, never()).updateById(any(Category.class));
+        }
+
+        @Test
+        void updateCategory_shouldRejectDescendantAsParent() {
+            Category existing = new Category();
+            existing.setId(1L);
+            existing.setParentId(0L);
+            Category descendant = new Category();
+            descendant.setId(3L);
+            descendant.setParentId(2L);
+            Category intermediate = new Category();
+            intermediate.setId(2L);
+            intermediate.setParentId(1L);
+            when(categoryMapper.selectById(1L)).thenReturn(existing);
+            when(categoryMapper.selectById(3L)).thenReturn(descendant);
+            when(categoryMapper.selectById(2L)).thenReturn(intermediate);
+            Category update = new Category();
+            update.setId(1L);
+            update.setParentId(3L);
+
+            assertThatThrownBy(() -> productService.updateCategory(update))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.CATEGORY_PARENT_INVALID.getCode());
+            verify(categoryMapper, never()).updateById(any(Category.class));
+        }
+
+        @Test
         void deleteCategory_shouldDelete() {
+            when(categoryMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+            when(spuMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
             when(categoryMapper.deleteById(1L)).thenReturn(1);
 
             productService.deleteCategory(1L);
 
             verify(categoryMapper).deleteById(1L);
+        }
+
+        @Test
+        void deleteCategory_shouldRejectCategoryWithChildren() {
+            when(categoryMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(1L);
+
+            assertThatThrownBy(() -> productService.deleteCategory(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.CATEGORY_IN_USE.getCode());
+            verify(categoryMapper, never()).deleteById(1L);
+        }
+
+        @Test
+        void deleteCategory_shouldRejectCategoryWithProducts() {
+            when(categoryMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+            when(spuMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(2L);
+
+            assertThatThrownBy(() -> productService.deleteCategory(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.CATEGORY_IN_USE.getCode());
+            verify(categoryMapper, never()).deleteById(1L);
         }
     }
 

@@ -77,6 +77,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public Category createCategory(Category category) {
+        validateCategoryParent(null, category.getParentId());
         category.setId(SnowflakeUtils.nextId());
         if (category.getLevel() == null) category.setLevel(1);
         if (category.getSort() == null) category.setSort(0);
@@ -86,13 +87,52 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public Category updateCategory(Category category) {
+        Category existing = categoryMapper.selectById(category.getId());
+        if (existing == null) {
+            throw new BusinessException(ProductErrorCode.CATEGORY_NOT_FOUND);
+        }
+        Long parentId = category.getParentId() == null ? existing.getParentId() : category.getParentId();
+        validateCategoryParent(category.getId(), parentId);
+        category.setParentId(parentId);
         categoryMapper.updateById(category);
         return category;
     }
 
     @Override
     public void deleteCategory(Long id) {
+        long childCount = categoryMapper.selectCount(
+                new LambdaQueryWrapper<Category>().eq(Category::getParentId, id));
+        long productCount = spuMapper.selectCount(
+                new LambdaQueryWrapper<Spu>().eq(Spu::getCategoryId, id));
+        if (childCount > 0 || productCount > 0) {
+            throw new BusinessException(ProductErrorCode.CATEGORY_IN_USE);
+        }
         categoryMapper.deleteById(id);
+    }
+
+    private void validateCategoryParent(Long categoryId, Long parentId) {
+        if (parentId == null || parentId == 0) {
+            return;
+        }
+        if (parentId < 0) {
+            throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+        }
+
+        java.util.Set<Long> visited = new java.util.HashSet<>();
+        Long ancestorId = parentId;
+        while (ancestorId != null && ancestorId > 0) {
+            if ((categoryId != null && categoryId.equals(ancestorId)) || !visited.add(ancestorId)) {
+                throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+            }
+            Category ancestor = categoryMapper.selectById(ancestorId);
+            if (ancestor == null) {
+                throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+            }
+            ancestorId = ancestor.getParentId();
+        }
+        if (ancestorId != null && ancestorId < 0) {
+            throw new BusinessException(ProductErrorCode.CATEGORY_PARENT_INVALID);
+        }
     }
 
     @Override
