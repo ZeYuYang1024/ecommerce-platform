@@ -428,7 +428,7 @@ public class ShippingServiceImpl implements ShippingService {
                         .ne(ShippingOrder::getShippingStatus, ShippingStatus.CANCELLED)
                         .eq(ShippingOrder::getProviderCode, carrierCode)
                         .orderByDesc(ShippingOrder::getCreatedAt)
-                        .last("LIMIT 1"));
+                        .last("LIMIT 1 FOR UPDATE"));
         if (order == null) {
             log.warn("Ignore callback for unknown shipping: aggregationProvider={}, carrierCode={}, trackingNo={}",
                     aggregationProviderCode, carrierCode, payload.getTrackingNo());
@@ -736,7 +736,7 @@ public class ShippingServiceImpl implements ShippingService {
     private void updateShippingStatusFromCallback(ShippingOrder order, CallbackPayload payload) {
         LocalDateTime traceTime = payload.resolveTime();
         String traceDesc = payload.getDesc() != null ? payload.getDesc() : payload.getStatus();
-        if ((order.getLastTraceTime() != null && traceTime.isBefore(order.getLastTraceTime()))
+        if ((order.getLastTraceTime() != null && !traceTime.isAfter(order.getLastTraceTime()))
                 || (Integer.valueOf(ShippingStatus.SIGNED).equals(order.getShippingStatus())
                     && !"SIGNED".equals(payload.getStatus()))) return;
         order.setLastTraceTime(traceTime);

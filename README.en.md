@@ -190,14 +190,14 @@ docker compose exec -T mysql mysql -uroot -proot -Nse "SELECT SCHEMA_NAME FROM i
 
 The final command should list **16 `ecommerce_*` databases**. The initial schema already includes the unique payment order index, so skip `2026-05-29-payment-order-unique.sql` on a fresh install. The member service initializes membership levels at startup. The knowledge SQL creates its database and categories even if you start the knowledge service later.
 
-After `clusterList` shows the Broker, create the 16 application topics. The commands configure four read queues and four write queues per topic.
+After `clusterList` shows the Broker, create the 20 application topics. The commands configure four read queues and four write queues per topic.
 
 **Linux/macOS (Bash)**
 
 ```bash
 (
   set -e
-  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
+  for topic in order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal; do
     docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$topic" -r 4 -w 4
   done
   docker compose exec -T rocketmq-broker sh mqadmin topicList -n rocketmq-namesrv:9876
@@ -207,7 +207,7 @@ After `clusterList` shows the Broker, create the 16 application topics. The comm
 **Windows (PowerShell)**
 
 ```powershell
-$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
+$topics = 'order-created order-cancelled order-paid order-refunded order-stock-reserved order-stock-consumed order-refund-required after-sale-refund-requested after-sale-stock-release product-created coupon-release merchant-approved review-created seckill-order outbound-shipped shipping-dispatched shipping-exception order-delivered warehouse-stock-changed recommendation-signal'.Split(' ')
 foreach ($topic in $topics) {
   docker compose exec -T rocketmq-broker sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t $topic -r 4 -w 4
   if ($LASTEXITCODE -ne 0) { throw "Topic creation failed: $topic" }

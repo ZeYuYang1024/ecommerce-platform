@@ -40,7 +40,7 @@ public class AddressServiceImpl implements AddressService {
         List<Address> addresses = addressMapper.selectList(
                 new LambdaQueryWrapper<Address>()
                         .eq(Address::getUserId, userId)
-                        .orderByDesc(Address::getIsDefault)
+                        .eq(Address::getIsDefault, 1)
                         .last("limit 1"));
         if (addresses == null || addresses.isEmpty()) {
             return null;
@@ -82,19 +82,27 @@ public class AddressServiceImpl implements AddressService {
     @Transactional
     public AddressVO update(String token, Long id, AddressRequest request) {
         Address address = getOwnedAddress(token, id);
+        boolean wasDefault = Integer.valueOf(1).equals(address.getIsDefault());
         applyRequest(address, request);
         if (Integer.valueOf(1).equals(request.getIsDefault())) {
             clearDefaultForUser(address.getUserId());
             address.setIsDefault(1);
         }
         addressMapper.updateById(address);
+        if (wasDefault && Integer.valueOf(0).equals(request.getIsDefault())) {
+            promoteLowestIdAddress(address.getUserId());
+        }
         return toVO(address);
     }
 
     @Override
+    @Transactional
     public void delete(String token, Long id) {
         Address address = getOwnedAddress(token, id);
         addressMapper.deleteById(address.getId());
+        if (Integer.valueOf(1).equals(address.getIsDefault())) {
+            promoteLowestIdAddress(address.getUserId());
+        }
     }
 
     @Transactional
@@ -144,6 +152,17 @@ public class AddressServiceImpl implements AddressService {
                 new LambdaUpdateWrapper<Address>()
                         .eq(Address::getUserId, userId)
                         .set(Address::getIsDefault, 0));
+    }
+
+    private void promoteLowestIdAddress(Long userId) {
+        Address nextDefault = addressMapper.selectOne(new LambdaQueryWrapper<Address>()
+                .eq(Address::getUserId, userId)
+                .orderByAsc(Address::getId)
+                .last("limit 1"));
+        if (nextDefault != null) {
+            nextDefault.setIsDefault(1);
+            addressMapper.updateById(nextDefault);
+        }
     }
 
     private AddressVO toVO(Address address) {

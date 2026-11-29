@@ -81,7 +81,7 @@ public class ProductController {
 
     @GetMapping("/products/{id}")
     public Result<ProductDetailVO> detail(@PathVariable Long id) {
-        return Result.ok(productService.getProductDetail(id));
+        return Result.ok(productService.getPublishedProductDetail(id));
     }
 
     @GetMapping("/admin/merchant/products/{id}")

@@ -122,8 +122,8 @@ class AddressServiceImplTest {
             assertThat(vo.getUserId()).isEqualTo(1L);
             assertThat(vo.getIsDefault()).isEqualTo(1);
             assertThat(queryCaptor.getValue().getSqlSegment())
-                    .contains("user_id", "ORDER BY is_default DESC", "limit 1");
-            assertThat(queryCaptor.getValue().getParamNameValuePairs()).containsValue(1L);
+                    .contains("user_id", "is_default", "limit 1");
+            assertThat(queryCaptor.getValue().getParamNameValuePairs()).containsValues(1L, 1);
         }
 
         @Test

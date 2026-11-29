@@ -25,6 +25,7 @@ public interface ProductService {
     Spu getSpuById(Long id);
     List<Spu> getSpusByIds(List<Long> ids);
     ProductDetailVO getProductDetail(Long id);
+    ProductDetailVO getPublishedProductDetail(Long id);
     SpuVO toSpuVO(Spu spu);
     List<RecommendationProduct> recommendationProducts(RecommendationProduct.Query query);
     Spu createProduct(CreateProductRequest request);

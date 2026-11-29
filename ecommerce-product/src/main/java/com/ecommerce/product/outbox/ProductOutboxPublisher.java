@@ -1,6 +1,7 @@
 package com.ecommerce.product.outbox;
 
 import com.ecommerce.common.dto.ProductSearchSyncMessage;
+import com.ecommerce.common.dto.ProductCreatedMessage;
 import com.ecommerce.common.dto.ReviewCreatedMessage;
 import com.ecommerce.common.outbox.OutboxMessage;
 import com.ecommerce.common.outbox.OutboxService;
@@ -41,6 +42,8 @@ public class ProductOutboxPublisher {
                             message.getPayloadJson(), ProductSearchSyncMessage.class);
                     case "review-created" -> jsonMapper.readValue(
                             message.getPayloadJson(), ReviewCreatedMessage.class);
+                    case "product-created" -> jsonMapper.readValue(
+                            message.getPayloadJson(), ProductCreatedMessage.class);
                     default -> throw new IllegalStateException("Unknown product outbox topic " + message.getTopic());
                 };
                 rocketMQTemplate.syncSend(message.getTopic(), payload);

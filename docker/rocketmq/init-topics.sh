@@ -19,6 +19,7 @@ TOPICS=(
     "order-cancelled:4"
     "order-paid:4"
     "product-created:4"
+    "coupon-release:4"
     "merchant-approved:4"
     "recommendation-signal:4"
 )

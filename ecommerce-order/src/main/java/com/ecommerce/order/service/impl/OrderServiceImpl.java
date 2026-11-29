@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.constant.OrderStatus;
 import com.ecommerce.common.dto.CompensationRefundRequest;
+import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
@@ -30,6 +31,7 @@ import com.ecommerce.order.client.dto.CouponVerifyRequest;
 import com.ecommerce.order.client.dto.MemberPointsReservationReleaseRequest;
 import com.ecommerce.order.client.dto.MemberPointsReserveRequest;
 import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
+import com.ecommerce.order.outbox.CouponReleaseOutboxService;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
@@ -77,6 +79,7 @@ public class OrderServiceImpl implements OrderService {
     private final MemberClient memberClient;
     private final LogisticsClient logisticsClient;
     private final OutboxService outboxService;
+    private final CouponReleaseOutboxService couponReleaseOutboxService;
 
     @Value("${member.points.deduction.enabled:true}")
     private boolean pointsDeductionEnabled;
@@ -89,7 +92,7 @@ public class OrderServiceImpl implements OrderService {
 
     public OrderServiceImpl(OrderMapper orderMapper, OrderItemMapper itemMapper, ProductSpuClient productSpuClient,
                             CartClient cartClient, CouponClient couponClient, MemberClient memberClient, LogisticsClient logisticsClient,
-                            OutboxService outboxService) {
+                            OutboxService outboxService, CouponReleaseOutboxService couponReleaseOutboxService) {
         this.orderMapper = orderMapper;
         this.itemMapper = itemMapper;
         this.cartClient = cartClient;
@@ -98,6 +101,7 @@ public class OrderServiceImpl implements OrderService {
         this.memberClient = memberClient;
         this.logisticsClient = logisticsClient;
         this.outboxService = outboxService;
+        this.couponReleaseOutboxService = couponReleaseOutboxService;
     }
 
     @Override
@@ -212,7 +216,7 @@ public class OrderServiceImpl implements OrderService {
         } catch (RuntimeException ex) {
             releaseReservedPointsQuietly(order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
             if (request.getUserCouponId() != null) {
-                releaseCouponQuietly(request.getUserCouponId(), order.getOrderNo());
+                enqueueCouponReleaseQuietly(request.getUserCouponId(), order.getOrderNo());
             }
             throw ex;
         }
@@ -234,11 +238,11 @@ public class OrderServiceImpl implements OrderService {
         return discount;
     }
 
-    private void releaseCouponQuietly(Long userCouponId, String orderNo) {
+    private void enqueueCouponReleaseQuietly(Long userCouponId, String orderNo) {
         try {
-            couponClient.release(new CouponUseRequest(userCouponId, orderNo));
+            couponReleaseOutboxService.enqueue(userCouponId, orderNo);
         } catch (Exception ex) {
-            log.warn("release coupon after checkout failure failed: userCouponId={}, orderNo={}", userCouponId, orderNo, ex);
+            log.warn("enqueue coupon release after checkout failure failed: userCouponId={}, orderNo={}", userCouponId, orderNo, ex);
         }
     }
 
@@ -373,14 +377,15 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private void publishCancellation(Order order) {
-        if (order.getUserCouponId() != null) {
-            releaseCouponQuietly(order.getUserCouponId(), order.getOrderNo());
-        }
         List<OrderItemMessage> releaseItems = itemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
                         .eq(OrderItem::getOrderId, order.getId())).stream()
                 .map(item -> new OrderItemMessage(item.getSkuId(), item.getQuantity())).toList();
         outboxService.enqueue("order", order.getOrderNo(), "order-cancelled",
                 new OrderInventoryMessage(order.getOrderNo(), releaseItems));
+        if (order.getUserCouponId() != null) {
+            outboxService.enqueue("order", order.getOrderNo(), CouponReleaseMessage.TOPIC,
+                    new CouponReleaseMessage(order.getUserCouponId(), order.getOrderNo()));
+        }
     }
 
     @Override

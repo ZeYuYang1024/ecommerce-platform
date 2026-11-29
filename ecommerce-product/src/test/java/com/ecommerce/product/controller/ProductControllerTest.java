@@ -102,7 +102,7 @@ class ProductControllerTest {
 
         @Test
         void detail_shouldReturnProductDetail() {
-            when(productService.getProductDetail(1L)).thenReturn(detailVO);
+            when(productService.getPublishedProductDetail(1L)).thenReturn(detailVO);
 
             Result<ProductDetailVO> result = controller.detail(1L);
 

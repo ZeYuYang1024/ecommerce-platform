@@ -117,7 +117,8 @@ class OrderSagaFlowContractTest {
         OutboxService recommendationOutbox = mock(OutboxService.class);
         OrderService consumerOrderService = new OrderServiceImpl(consumerOrderMapper, consumerItems,
                 mock(ProductSpuClient.class), mock(CartClient.class), mock(CouponClient.class), mock(MemberClient.class),
-                mock(LogisticsClient.class), recommendationOutbox);
+                mock(LogisticsClient.class), recommendationOutbox,
+                mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
         Order pendingOrder = new Order();
         pendingOrder.setId(1L);
         pendingOrder.setUserId(1L);
@@ -184,7 +185,7 @@ class OrderSagaFlowContractTest {
                 mock(CouponClient.class),
                 mock(MemberClient.class),
                 mock(LogisticsClient.class),
-                mock(OutboxService.class));
+                mock(OutboxService.class), mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
 
         orderService.applyInventoryCompensation(compensationMessage);
         orderService.applyInventoryCompensation(compensationMessage);
@@ -205,7 +206,8 @@ class OrderSagaFlowContractTest {
 
         OrderServiceImpl orderService = new OrderServiceImpl(
                 orderMapper, itemMapper, productSpuClient, cartClient, mock(CouponClient.class), mock(MemberClient.class),
-                mock(LogisticsClient.class), orderOutboxService);
+                mock(LogisticsClient.class), orderOutboxService,
+                mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
         orderService.createOrder(1L, orderRequest());
 
         ArgumentCaptor<OrderInventoryMessage> inventoryCaptor = ArgumentCaptor.forClass(OrderInventoryMessage.class);

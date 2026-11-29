@@ -27,6 +27,7 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
+import com.ecommerce.order.outbox.CouponReleaseOutboxService;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -75,6 +76,9 @@ class OrderServiceImplTest {
 
     @Mock
     private OutboxService outboxService;
+
+    @Mock
+    private CouponReleaseOutboxService couponReleaseOutboxService;
 
     @Mock
     private MemberClient memberClient;

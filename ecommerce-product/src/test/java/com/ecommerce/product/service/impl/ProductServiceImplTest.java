@@ -133,6 +133,18 @@ class ProductServiceImplTest {
         }
 
         @Test
+        void getPublishedProductDetail_shouldRejectOffSaleProduct() {
+            spu.setStatus(0);
+            when(spuMapper.selectById(1L)).thenReturn(spu);
+
+            assertThatThrownBy(() -> productService.getPublishedProductDetail(1L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(ProductErrorCode.PRODUCT_NOT_FOUND.getCode());
+            verify(skuMapper, never()).selectList(any(LambdaQueryWrapper.class));
+        }
+
+        @Test
         void createProduct_shouldInsertSpuAndSkus() {
             CreateProductRequest request = new CreateProductRequest();
             CreateProductRequest.SpuRequest spuReq = new CreateProductRequest.SpuRequest();
@@ -153,6 +165,8 @@ class ProductServiceImplTest {
             assertThat(result.getName()).isEqualTo("新品");
             verify(spuMapper).insert(any(Spu.class));
             verify(skuMapper).insert(any(Sku.class));
+            verify(outboxService).enqueue(eq("product"), any(String.class), eq("product-created"),
+                    any(com.ecommerce.common.dto.ProductCreatedMessage.class));
         }
 
         @Test

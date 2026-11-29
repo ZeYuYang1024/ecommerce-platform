@@ -21,7 +21,6 @@ import com.ecommerce.common.dto.ProductSearchSyncMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.dto.RecommendationProduct;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -43,16 +42,13 @@ public class ProductServiceImpl implements ProductService {
     private final CategoryMapper categoryMapper;
     private final SpuMapper spuMapper;
     private final SkuMapper skuMapper;
-    private final RocketMQTemplate rocketMQTemplate;
     private final OutboxService outboxService;
 
     public ProductServiceImpl(CategoryMapper categoryMapper, SpuMapper spuMapper, SkuMapper skuMapper,
-                              RocketMQTemplate rocketMQTemplate,
                               OutboxService outboxService) {
         this.categoryMapper = categoryMapper;
         this.spuMapper = spuMapper;
         this.skuMapper = skuMapper;
-        this.rocketMQTemplate = rocketMQTemplate;
         this.outboxService = outboxService;
     }
 
@@ -164,6 +160,15 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    public ProductDetailVO getPublishedProductDetail(Long id) {
+        Spu spu = getSpuById(id);
+        if (!Integer.valueOf(1).equals(spu.getStatus())) {
+            throw new BusinessException(ProductErrorCode.PRODUCT_NOT_FOUND);
+        }
+        return toProductDetailVO(spu, getSkusBySpuId(id));
+    }
+
+    @Override
     @Transactional
     public Spu createProduct(CreateProductRequest request) {
         return createProduct(request, null);
@@ -209,8 +214,8 @@ public class ProductServiceImpl implements ProductService {
                 sku.setImage(normalizeObjectReference(sr.getImage()));
                 skuMapper.insert(sku);
 
-                // 初始化库存为 0（best-effort）
-                try { rocketMQTemplate.syncSend("product-created", new ProductCreatedMessage(spu.getId(), sku.getId())); } catch (Exception e) { log.error("MQ product-created failed", e); }
+                outboxService.enqueue("product", String.valueOf(spu.getId()), "product-created",
+                        new ProductCreatedMessage(spu.getId(), sku.getId()));
             }
         }
         enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
