@@ -36,6 +36,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -131,6 +133,32 @@ class OrderServiceImplTest {
             assertThat(result.getTotalAmount()).isEqualByComparingTo("178.00");
             verify(couponClient).use(argThat(use -> Long.valueOf(900L).equals(use.getUserCouponId())
                     && use.getOrderNo() != null));
+        }
+
+        @Test
+        void shouldReleaseCouponWhenCheckoutTransactionRollsBackAfterCouponUse() {
+            when(orderMapper.insert(any(Order.class))).thenReturn(1);
+            when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+            when(productSpuClient.batchQuerySkus(anyList()))
+                    .thenReturn(Result.ok(List.of(buildSku(1L, 1L, "Product", "img-1", "99.00"))));
+            CouponVerifyVO verification = new CouponVerifyVO();
+            verification.setValid(true);
+            verification.setDiscount(BigDecimal.ZERO);
+            when(couponClient.verify(any())).thenReturn(Result.ok(verification));
+            when(couponClient.use(any())).thenReturn(Result.ok());
+
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
+            request.setUserCouponId(900L);
+            TransactionSynchronizationManager.initSynchronization();
+            try {
+                service.createOrder(1L, request);
+                TransactionSynchronizationManager.getSynchronizations().forEach(synchronization ->
+                        synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+            } finally {
+                TransactionSynchronizationManager.clearSynchronization();
+            }
+
+            verify(couponReleaseOutboxService).enqueue(eq(900L), anyString());
         }
 
         @Test

@@ -21,7 +21,7 @@ public class InventoryInitStockListener implements RocketMQListener<ProductCreat
     @Override
     public void onMessage(ProductCreatedMessage msg) {
         log.info("MQ init-stock: skuId={}", msg.getSkuId());
-        stockService.setStock(msg.getSkuId(), 0);
+        stockService.initializeStockIfAbsent(msg.getSkuId());
         log.info("Stock initialized: skuId={}", msg.getSkuId());
     }
 }

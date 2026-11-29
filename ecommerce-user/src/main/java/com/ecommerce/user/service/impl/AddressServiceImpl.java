@@ -89,8 +89,9 @@ public class AddressServiceImpl implements AddressService {
             address.setIsDefault(1);
         }
         addressMapper.updateById(address);
-        if (wasDefault && Integer.valueOf(0).equals(request.getIsDefault())) {
-            promoteLowestIdAddress(address.getUserId());
+        if (wasDefault && request.getIsDefault() != null
+                && !Integer.valueOf(1).equals(normalizeDefaultFlag(request.getIsDefault()))) {
+            promoteLowestIdAddress(address.getUserId(), address.getId());
         }
         return toVO(address);
     }
@@ -101,7 +102,7 @@ public class AddressServiceImpl implements AddressService {
         Address address = getOwnedAddress(token, id);
         addressMapper.deleteById(address.getId());
         if (Integer.valueOf(1).equals(address.getIsDefault())) {
-            promoteLowestIdAddress(address.getUserId());
+            promoteLowestIdAddress(address.getUserId(), null);
         }
     }
 
@@ -154,9 +155,10 @@ public class AddressServiceImpl implements AddressService {
                         .set(Address::getIsDefault, 0));
     }
 
-    private void promoteLowestIdAddress(Long userId) {
+    private void promoteLowestIdAddress(Long userId, Long excludedAddressId) {
         Address nextDefault = addressMapper.selectOne(new LambdaQueryWrapper<Address>()
                 .eq(Address::getUserId, userId)
+                .ne(excludedAddressId != null, Address::getId, excludedAddressId)
                 .orderByAsc(Address::getId)
                 .last("limit 1"));
         if (nextDefault != null) {

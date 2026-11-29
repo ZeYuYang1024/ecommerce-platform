@@ -13,6 +13,7 @@ import com.ecommerce.inventory.dto.response.StockVO;
 import com.ecommerce.inventory.entity.Stock;
 import com.ecommerce.inventory.mapper.StockMapper;
 import com.ecommerce.inventory.service.StockService;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -215,6 +216,29 @@ public class StockServiceImpl implements StockService {
             return;
         }
         throw new BusinessException(InventoryErrorCode.STOCK_UPDATE_FAILED);
+    }
+
+    @Transactional
+    @Override
+    public void initializeStockIfAbsent(Long skuId) {
+        if (stockMapper.selectOne(new LambdaQueryWrapper<Stock>().eq(Stock::getSkuId, skuId)) != null) {
+            return;
+        }
+
+        Stock stock = new Stock();
+        stock.setId(SnowflakeUtils.nextId());
+        stock.setSkuId(skuId);
+        stock.setTotalStock(0);
+        stock.setLockedStock(0);
+        stock.setAvailableStock(0);
+        stock.setVersion(0);
+        try {
+            stockMapper.insert(stock);
+        } catch (DuplicateKeyException duplicate) {
+            if (stockMapper.selectOne(new LambdaQueryWrapper<Stock>().eq(Stock::getSkuId, skuId)) == null) {
+                throw duplicate;
+            }
+        }
     }
 
     @Transactional

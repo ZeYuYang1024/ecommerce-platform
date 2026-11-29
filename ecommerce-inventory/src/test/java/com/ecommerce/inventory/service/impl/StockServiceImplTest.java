@@ -170,6 +170,43 @@ class StockServiceImplTest {
     class SetStockTests {
 
         @Test
+        void initializeStockIfAbsent_shouldPreserveExistingInventory() {
+            when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(stock);
+
+            stockService.initializeStockIfAbsent(100L);
+
+            verify(stockMapper, never()).insert(any(Stock.class));
+            verify(stockMapper, never()).update(any(), any());
+            assertThat(stock.getTotalStock()).isEqualTo(500);
+            assertThat(stock.getAvailableStock()).isEqualTo(450);
+        }
+
+        @Test
+        void initializeStockIfAbsent_shouldCreateZeroStockWhenMissing() {
+            when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
+            when(stockMapper.insert(any(Stock.class))).thenReturn(1);
+
+            stockService.initializeStockIfAbsent(100L);
+
+            verify(stockMapper).insert(argThat((Stock created) -> created.getSkuId().equals(100L)
+                    && created.getTotalStock() == 0
+                    && created.getLockedStock() == 0
+                    && created.getAvailableStock() == 0));
+        }
+
+        @Test
+        void initializeStockIfAbsent_shouldAcceptConcurrentInitialization() {
+            when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null, stock);
+            when(stockMapper.insert(any(Stock.class)))
+                    .thenThrow(new org.springframework.dao.DuplicateKeyException("duplicate sku"));
+
+            stockService.initializeStockIfAbsent(100L);
+
+            verify(stockMapper).insert(any(Stock.class));
+            assertThat(stock.getTotalStock()).isEqualTo(500);
+        }
+
+        @Test
         void setStock_shouldCreateNew_whenNotExists() {
             when(stockMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
             when(stockMapper.insert(any(Stock.class))).thenReturn(1);

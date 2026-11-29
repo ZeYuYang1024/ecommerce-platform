@@ -48,6 +48,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -205,6 +207,7 @@ public class OrderServiceImpl implements OrderService {
             }
 
             if (request.getUserCouponId() != null) {
+                releaseCouponIfCheckoutRollsBack(request.getUserCouponId(), order.getOrderNo());
                 Result<Void> used = couponClient.use(new CouponUseRequest(request.getUserCouponId(), order.getOrderNo()));
                 if (used == null || used.getCode() != 200) {
                     throw remoteBusinessException(used, OrderErrorCode.ORDER_FORBIDDEN.getCode(),
@@ -215,9 +218,6 @@ public class OrderServiceImpl implements OrderService {
             return toVO(order, Collections.emptyMap(), Collections.emptyMap());
         } catch (RuntimeException ex) {
             releaseReservedPointsQuietly(order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
-            if (request.getUserCouponId() != null) {
-                enqueueCouponReleaseQuietly(request.getUserCouponId(), order.getOrderNo());
-            }
             throw ex;
         }
     }
@@ -244,6 +244,20 @@ public class OrderServiceImpl implements OrderService {
         } catch (Exception ex) {
             log.warn("enqueue coupon release after checkout failure failed: userCouponId={}, orderNo={}", userCouponId, orderNo, ex);
         }
+    }
+
+    private void releaseCouponIfCheckoutRollsBack(Long userCouponId, String orderNo) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                    enqueueCouponReleaseQuietly(userCouponId, orderNo);
+                }
+            }
+        });
     }
 
     private LambdaQueryWrapper<Order> checkoutScope(Long userId, String requestId) {

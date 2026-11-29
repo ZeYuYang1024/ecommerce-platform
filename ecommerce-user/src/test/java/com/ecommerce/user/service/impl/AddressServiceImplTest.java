@@ -296,6 +296,42 @@ class AddressServiceImplTest {
             assertThat(addressCaptor.getValue().getIsDefault()).isEqualTo(0);
             assertThat(vo.getIsDefault()).isEqualTo(0);
         }
+
+        @Test
+        void shouldPromoteAnotherAddressWhenClearingDefault() {
+            Address currentDefault = address(1L, 1L, 1);
+            Address remaining = address(2L, 1L, 0);
+            AddressRequest request = req("Updated", "13700001111", "detail");
+            request.setIsDefault(0);
+            when(addressMapper.selectById(1L)).thenReturn(currentDefault);
+            when(addressMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(remaining);
+            when(addressMapper.updateById(any(Address.class))).thenReturn(1);
+
+            AddressVO result = service.update(token, 1L, request);
+
+            assertThat(result.getIsDefault()).isEqualTo(0);
+            ArgumentCaptor<LambdaQueryWrapper<Address>> queryCaptor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+            verify(addressMapper).selectOne(queryCaptor.capture());
+            assertThat(queryCaptor.getValue().getSqlSegment()).contains("id <>");
+            assertThat(queryCaptor.getValue().getParamNameValuePairs()).containsValue(1L);
+            assertThat(remaining.getIsDefault()).isEqualTo(1);
+        }
+
+        @Test
+        void shouldPromoteAnotherAddressForNormalizedNonDefaultFlag() {
+            Address currentDefault = address(1L, 1L, 1);
+            Address remaining = address(2L, 1L, 0);
+            AddressRequest request = req("Updated", "13700001111", "detail");
+            request.setIsDefault(-1);
+            when(addressMapper.selectById(1L)).thenReturn(currentDefault);
+            when(addressMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(remaining);
+            when(addressMapper.updateById(any(Address.class))).thenReturn(1);
+
+            service.update(token, 1L, request);
+
+            verify(addressMapper).selectOne(any(LambdaQueryWrapper.class));
+            assertThat(remaining.getIsDefault()).isEqualTo(1);
+        }
     }
 
     @Nested

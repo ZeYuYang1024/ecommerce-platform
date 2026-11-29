@@ -15,6 +15,7 @@ public interface StockService {
     void release(Long skuId, int quantity);
     void consume(Long skuId, int quantity);
     void setStock(Long skuId, int totalStock);
+    void initializeStockIfAbsent(Long skuId);
     void setStockForMerchant(Long merchantId, Long skuId, int totalStock);
     StockVO toVO(Stock stock);
 }
