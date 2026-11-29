@@ -52,9 +52,11 @@ public class RefundCompensationServiceImpl implements RefundCompensationService 
             result.setDuplicate(true);
             return result;
         }
-        if ("FULL".equalsIgnoreCase(request.getRefundType())) {
-            applyBenefits(orderNo, request.getUserId(), null, null, true, result);
-            finance.markFullyRefunded(orderNo);
+        boolean fullRefund = "FULL".equalsIgnoreCase(request.getRefundType());
+        boolean partialRefund = "PARTIAL".equalsIgnoreCase(request.getRefundType());
+        if (!fullRefund && !partialRefund) {
+            log.error("Invalid member refund type: orderNo={}, refundNo={}, type={}",
+                    orderNo, request.getRefundNo(), request.getRefundType());
             return result;
         }
 
@@ -64,7 +66,21 @@ public class RefundCompensationServiceImpl implements RefundCompensationService 
         }
         OrderMemberVO order = reply.getData();
         BigDecimal cumulative = request.cumulativeAmount();
-        if (!Objects.equals(order.getUserId(), request.getUserId()) || cumulative == null || cumulative.signum() <= 0
+        if (fullRefund) {
+            if (!isValidFullRefund(request, order, cumulative)) {
+                log.error("Invalid full refund for member benefits: orderNo={}, refundNo={}",
+                        orderNo, request.getRefundNo());
+                return result;
+            }
+            applyBenefits(orderNo, order.getUserId(), null, null, true, result);
+            finance.markFullyRefunded(orderNo);
+            return result;
+        }
+
+        if (!Objects.equals(order.getOrderNo(), orderNo) || !Objects.equals(order.getUserId(), request.getUserId())
+                || request.getRefundAmount() == null || request.getRefundAmount().signum() <= 0
+                || cumulative == null || cumulative.signum() <= 0
+                || cumulative.compareTo(request.getRefundAmount()) < 0
                 || order.getTotalAmount() == null || cumulative.compareTo(order.getTotalAmount()) >= 0) {
             log.error("Invalid partial refund for member benefits: orderNo={}, refundNo={}", orderNo, request.getRefundNo());
             return result;
@@ -78,6 +94,19 @@ public class RefundCompensationServiceImpl implements RefundCompensationService 
         finance.recordPartialRefund(orderNo, cumulative);
         applyBenefits(orderNo, order.getUserId(), order.getTotalAmount(), cumulative, false, result);
         return result;
+    }
+
+    private boolean isValidFullRefund(RefundCompensationRequest request, OrderMemberVO order, BigDecimal cumulative) {
+        BigDecimal total = order.getTotalAmount();
+        BigDecimal refundAmount = request.getRefundAmount();
+        return Objects.equals(order.getOrderNo(), request.getOrderNo())
+                && Objects.equals(order.getUserId(), request.getUserId())
+                && total != null && total.signum() >= 0
+                && cumulative != null && cumulative.compareTo(total) == 0
+                && refundAmount != null && refundAmount.signum() >= 0
+                && refundAmount.compareTo(cumulative) <= 0
+                && (total.signum() == 0 || refundAmount.signum() > 0)
+                && request.getRefundNo() != null && !request.getRefundNo().isBlank();
     }
 
     @Override

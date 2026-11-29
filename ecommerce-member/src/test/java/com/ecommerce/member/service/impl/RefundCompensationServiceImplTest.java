@@ -25,7 +25,9 @@ import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -62,6 +64,7 @@ class RefundCompensationServiceImplTest {
 
     @Test
     void compensateShouldReverseFullRefundExactlyOnce() {
+        mockOrder("ORD-1", 10001L, "199.00");
         PointsReservation reservation = new PointsReservation();
         reservation.setId(10L);
         reservation.setReservationNo("PR1");
@@ -95,6 +98,7 @@ class RefundCompensationServiceImplTest {
 
     @Test
     void fullRefundShouldReverseOriginalBenefitsWithoutAnyReservation() {
+        mockOrder("ORD-1", 10001L, "100.00");
         PointsTransaction reward = new PointsTransaction();
         reward.setAmount(150);
         when(pointsTransactionMapper.selectOne(any())).thenReturn(reward);
@@ -109,6 +113,37 @@ class RefundCompensationServiceImplTest {
         verify(pointsService).reverseEarn(reward, "ORD-1", 150, "ORDER:ORD-1:EARN_REVERSED:150");
         verify(growthService).add(10001L, -100, "ORDER_REFUND", "ORD-1",
                 "ORDER:ORD-1:GROWTH_REVERSED:100", "退款扣回成长值");
+    }
+
+    @Test
+    void fullRefundShouldRejectOrderOwnedByAnotherUser() {
+        mockOrder("ORD-1", 20002L, "100.00");
+
+        RefundCompensationResult result = service.compensate(new RefundCompensationRequest(
+                "RF3", "ORD-1", 10001L, new BigDecimal("100.00"), "FULL", "refund:ORD-1:RF3"));
+
+        assertThat(result.isDuplicate()).isFalse();
+        verify(pointsReservationMapper, never()).selectOne(any());
+        verify(pointsService, never()).reverseSpend(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(pointsService, never()).reverseEarn(any(), anyString(), anyInt(), anyString());
+        verify(growthService, never()).add(anyLong(), anyInt(), anyString(), anyString(), anyString(), anyString());
+        verify(finance, never()).markFullyRefunded("ORD-1");
+    }
+
+    @Test
+    void fullRefundShouldRejectCumulativeAmountBelowOrderTotal() {
+        mockOrder("ORD-1", 10001L, "100.00");
+
+        RefundCompensationResult result = service.compensate(new RefundCompensationRequest(
+                "RF4", "ORD-1", 10001L, new BigDecimal("40.00"), "FULL", "refund:ORD-1:RF4",
+                new BigDecimal("90.00")));
+
+        assertThat(result.isDuplicate()).isFalse();
+        verify(pointsReservationMapper, never()).selectOne(any());
+        verify(pointsService, never()).reverseSpend(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(pointsService, never()).reverseEarn(any(), anyString(), anyInt(), anyString());
+        verify(growthService, never()).add(anyLong(), anyInt(), anyString(), anyString(), anyString(), anyString());
+        verify(finance, never()).markFullyRefunded("ORD-1");
     }
 
     @Test
@@ -145,5 +180,13 @@ class RefundCompensationServiceImplTest {
         assertThat(result.getRestoredPoints()).isEqualTo(1006);
         verify(pointsService).reverseSpend(10001L, 1006, "REFUND", "ORD-1",
                 "ORDER:ORD-1:RESTORE_POINTS:1677", "退款退回积分", "PR1", null);
+    }
+
+    private void mockOrder(String orderNo, Long userId, String totalAmount) {
+        OrderMemberVO order = new OrderMemberVO();
+        order.setOrderNo(orderNo);
+        order.setUserId(userId);
+        order.setTotalAmount(new BigDecimal(totalAmount));
+        when(orderClient.getOrderForMember(orderNo)).thenReturn(Result.ok(order));
     }
 }
