@@ -64,7 +64,7 @@
         </el-form-item>
         <el-form-item label="权限分配">
           <el-tree
-            ref="permTree"
+            ref="permTreeRef"
             :data="permTree"
             :props="{ children: 'children', label: 'name' }"
             node-key="id"
@@ -83,7 +83,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, nextTick, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
@@ -98,6 +98,12 @@ const isEdit = ref(false)
 const permTreeRef = ref(null)
 const form = ref({ name: '', code: '', description: '', permissionIds: [] })
 let editId = null
+
+watch([visible, permTree], async ([isVisible]) => {
+  if (!isVisible) return
+  await nextTick()
+  permTreeRef.value?.setCheckedKeys(form.value.permissionIds)
+})
 
 function handleSizeChange() {
   page.value = 1

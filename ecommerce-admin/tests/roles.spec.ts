@@ -1,0 +1,72 @@
+import { test, expect } from '@playwright/test'
+
+test('role permissions load for the selected role and are saved', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('username', 'admin')
+  })
+
+  await page.route('**/api/v1/admin/roles**', async (route) => {
+    if (route.request().method() === 'PUT') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200 }) })
+      return
+    }
+
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 200,
+        data: {
+          records: [
+            { id: 1, name: '订单管理员', code: 'order_admin', permissionIds: [2] },
+            { id: 2, name: '商品管理员', code: 'product_admin', permissionIds: [3] },
+          ],
+          total: 2,
+        },
+      }),
+    })
+  })
+
+  await page.route('**/api/v1/admin/permissions', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 200,
+        data: [
+          { id: 2, name: '查看订单' },
+          { id: 3, name: '管理商品' },
+        ],
+      }),
+    })
+  })
+
+  let savedPermissions: number[] = []
+  await page.route('**/api/v1/admin/roles/2', async (route) => {
+    if (route.request().method() === 'PUT') {
+      savedPermissions = route.request().postDataJSON().permissionIds
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200 }) })
+      return
+    }
+    await route.fallback()
+  })
+
+  await page.goto('/roles')
+  const orderRole = page.locator('.el-table__body tr').filter({ hasText: '订单管理员' })
+  const productRole = page.locator('.el-table__body tr').filter({ hasText: '商品管理员' })
+
+  await orderRole.getByRole('button', { name: '编辑' }).click()
+  const orderPermission = page.locator('.el-tree-node').filter({ hasText: '查看订单' }).locator('.el-checkbox__input')
+  const productPermission = page.locator('.el-tree-node').filter({ hasText: '管理商品' }).locator('.el-checkbox__input')
+  await expect(orderPermission).toHaveClass(/is-checked/)
+  await expect(productPermission).not.toHaveClass(/is-checked/)
+  await page.getByRole('button', { name: '取消' }).click()
+
+  await productRole.getByRole('button', { name: '编辑' }).click()
+  await expect(orderPermission).not.toHaveClass(/is-checked/)
+  await expect(productPermission).toHaveClass(/is-checked/)
+  await page.getByRole('button', { name: '保存' }).click()
+
+  await expect.poll(() => savedPermissions).toEqual([3])
+})
