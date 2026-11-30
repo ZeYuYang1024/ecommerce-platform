@@ -1,10 +1,74 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import {
+  ElAlert,
+  ElButton,
+  ElCard,
+  ElDescriptions,
+  ElDescriptionsItem,
+  ElDialog,
+  ElDivider,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElIcon,
+  ElInput,
+  ElInputNumber,
+  ElLoadingDirective,
+  ElOption,
+  ElPagination,
+  ElPopconfirm,
+  ElProgress,
+  ElResult,
+  ElSelect,
+  ElSwitch,
+  ElTabPane,
+  ElTable,
+  ElTableColumn,
+  ElTabs,
+  ElTag,
+  ElTree,
+  provideGlobalConfig,
+} from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import './styles/theme.css'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Avatar,
+  Box,
+  ChatDotRound,
+  ChatLineRound,
+  Clock,
+  Close,
+  Coin,
+  Collection,
+  DataAnalysis,
+  Delete,
+  Document,
+  Edit,
+  Goods,
+  Grid,
+  InfoFilled,
+  Key,
+  Lightning,
+  Lock,
+  Medal,
+  Money,
+  Notebook,
+  Plus,
+  Picture,
+  Present,
+  RefreshRight,
+  Search,
+  Select,
+  Setting,
+  Shop,
+  SwitchButton,
+  TrendCharts,
+  User,
+} from '@element-plus/icons-vue'
 import axios from 'axios'
 import App from './App.vue'
 import router from './router'
@@ -52,9 +116,81 @@ axios.interceptors.response.use(
 const app = createApp(App)
 app.use(createPinia())
 app.use(router)
-app.use(ElementPlus, { locale: zhCn })
+provideGlobalConfig({ locale: zhCn }, app, true)
 
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+const components = {
+  ElAlert,
+  ElButton,
+  ElCard,
+  ElDescriptions,
+  ElDescriptionsItem,
+  ElDialog,
+  ElDivider,
+  ElEmpty,
+  ElForm,
+  ElFormItem,
+  ElIcon,
+  ElInput,
+  ElInputNumber,
+  ElOption,
+  ElPagination,
+  ElPopconfirm,
+  ElProgress,
+  ElResult,
+  ElSelect,
+  ElSwitch,
+  ElTabPane,
+  ElTable,
+  ElTableColumn,
+  ElTabs,
+  ElTag,
+  ElTree,
+}
+
+for (const [name, component] of Object.entries(components)) {
+  app.component(name, component)
+}
+
+app.directive('loading', ElLoadingDirective)
+
+const icons = {
+  ArrowLeft,
+  ArrowRight,
+  Avatar,
+  Box,
+  ChatDotRound,
+  ChatLineRound,
+  Clock,
+  Close,
+  Coin,
+  Collection,
+  DataAnalysis,
+  Delete,
+  Document,
+  Edit,
+  Goods,
+  Grid,
+  InfoFilled,
+  Key,
+  Lightning,
+  Lock,
+  Medal,
+  Money,
+  Notebook,
+  Plus,
+  Picture,
+  Present,
+  RefreshRight,
+  Search,
+  Select,
+  Setting,
+  Shop,
+  SwitchButton,
+  TrendCharts,
+  User,
+}
+
+for (const [key, component] of Object.entries(icons)) {
   app.component(key, component)
 }
 

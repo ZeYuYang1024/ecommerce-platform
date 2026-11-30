@@ -14,6 +14,7 @@
             <el-option label="派送中" :value="3" />
             <el-option label="已签收" :value="4" />
             <el-option label="异常" :value="5" />
+            <el-option label="已退回" :value="6" />
             <el-option label="已取消" :value="7" />
           </el-select>
         </el-form-item>

@@ -82,6 +82,7 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
+import { ElTreeSelect } from 'element-plus'
 import axios from 'axios'
 
 const categories = ref([])

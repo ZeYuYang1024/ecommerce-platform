@@ -165,18 +165,42 @@ function checkoutStorageKey() {
   return `${legacyCheckoutStorageKey}:${buyer?.userId ?? buyer?.username ?? ''}`
 }
 
+function checkoutSignature(recipient, items) {
+  const itemQuantities = new Map()
+  for (const item of items) {
+    const skuId = String(item.skuId)
+    itemQuantities.set(skuId, (itemQuantities.get(skuId) || 0) + Number(item.quantity))
+  }
+  const normalizedItems = [...itemQuantities.entries()].sort(([firstSku], [secondSku]) => firstSku.localeCompare(secondSku))
+  return JSON.stringify([
+    recipient.receiverName,
+    recipient.receiverPhone,
+    fullAddress(recipient),
+    normalizedItems
+  ])
+}
+
 function checkoutRequestId(key, recipient, items) {
+  const signature = checkoutSignature(recipient, items)
   const saved = uni.getStorageSync(key)
-  if (saved?.id) return saved.id
+  if (saved?.id) {
+    if (!saved.signature) {
+      uni.setStorageSync(key, { id: saved.id, signature })
+      return saved.id
+    }
+    if (saved.signature === signature) return saved.id
+  }
+
   const legacy = uni.getStorageSync(legacyCheckoutStorageKey)
-  const signature = JSON.stringify([recipient.id, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
-  if (legacy?.id && legacy.signature === signature) {
-    uni.setStorageSync(key, { id: legacy.id })
+  const legacySignature = JSON.stringify([recipient.id, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
+  if (legacy?.id && legacy.signature === legacySignature) {
+    uni.setStorageSync(key, { id: legacy.id, signature })
     uni.removeStorageSync(legacyCheckoutStorageKey)
     return legacy.id
   }
+
   const id = [Date.now(), Math.random(), Math.random()].map(value => value.toString(36).replace('.', '')).join('-')
-  uni.setStorageSync(key, { id })
+  uni.setStorageSync(key, { id, signature })
   return id
 }
 

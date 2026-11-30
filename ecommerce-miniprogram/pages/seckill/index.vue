@@ -216,13 +216,23 @@ function progress(item) { return `${((item.stockCount - item.remainingCount) / i
 function requestId(item, address) {
   const signature = [item.id, address.id, address.receiverName, address.receiverPhone,
     address.province, address.city, address.district, address.detail].join('|')
-  const storageKey = 'pending-seckill-order'
+  const owner = auth.userInfo?.userId ?? auth.userInfo?.username ?? auth.token
+  const storageKey = `pending-seckill-order:${encodeURIComponent(String(owner))}:${encodeURIComponent(String(item.id))}`
   const saved = uni.getStorageSync(storageKey)
-  if (saved?.signature === signature) return saved.id
+  if (saved?.signature === signature && saved?.id) return { id: saved.id, storageKey }
+
+  const legacyStorageKey = 'pending-seckill-order'
+  const legacy = uni.getStorageSync(legacyStorageKey)
+  if (legacy?.signature === signature && legacy?.id) {
+    uni.setStorageSync(storageKey, legacy)
+    uni.removeStorageSync(legacyStorageKey)
+    return { id: legacy.id, storageKey }
+  }
+
   const id = [Date.now(), Math.random(), Math.random()]
     .map(value => value.toString(36).replace('.', '')).join('-')
   uni.setStorageSync(storageKey, { signature, id })
-  return id
+  return { id, storageKey }
 }
 
 async function placeOrder(item, session) {
@@ -258,12 +268,13 @@ async function placeOrder(item, session) {
       uni.showToast({ title: '当前场次已无法下单', icon: 'none' })
       return
     }
+    const pendingRequest = requestId(item, address)
     const result = await request({
       url: '/api/v1/seckill/order',
       method: 'POST',
       data: {
         itemId: item.id,
-        clientRequestId: requestId(item, address),
+        clientRequestId: pendingRequest.id,
         receiverName: address.receiverName,
         receiverPhone: address.receiverPhone,
         receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
@@ -274,7 +285,7 @@ async function placeOrder(item, session) {
       uni.showToast({ title: result.message || '秒杀失败，请重试', icon: 'none' })
       return
     }
-    uni.removeStorageSync('pending-seckill-order')
+    uni.removeStorageSync(pendingRequest.storageKey)
     uni.showToast({ title: '抢购成功，订单生成中', icon: 'success' })
     await waitForOrder(result.data, token)
   } finally {

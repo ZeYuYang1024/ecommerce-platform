@@ -6,7 +6,7 @@
         <p class="page-desc">查看用户等级、成长值与积分余额</p>
       </div>
       <div class="toolbar-right">
-        <el-select v-model="filterLevel" placeholder="筛选等级" clearable style="width: 140px" @change="fetchData">
+        <el-select v-model="filterLevel" placeholder="筛选等级" clearable style="width: 140px" @change="handleFilterChange">
           <el-option label="普通会员" value="REGULAR" />
           <el-option label="银卡会员" value="SILVER" />
           <el-option label="金卡会员" value="GOLD" />
@@ -97,6 +97,11 @@ function tagType(order) {
 }
 
 function handleSizeChange() {
+  page.value = 1
+  fetchData()
+}
+
+function handleFilterChange() {
   page.value = 1
   fetchData()
 }

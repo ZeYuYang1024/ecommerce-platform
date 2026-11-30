@@ -178,7 +178,7 @@
 <script setup>
 import { computed, ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElTreeSelect, ElUpload } from 'element-plus'
 import axios from 'axios'
 import { resolveImageUrl, resolveImageUrls } from '@/utils/image'
 

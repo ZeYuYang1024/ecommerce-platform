@@ -27,7 +27,6 @@
         </view>
       </view>
       <view class="empty" v-else>
-        <image src="/static/empty_state.png" mode="aspectFit" class="empty-img" />
         <text class="empty-text">暂无物流轨迹</text>
       </view>
     </template>
@@ -94,7 +93,6 @@ onLoad(options => {
 .time { font-size: 22rpx; color: #999; margin-top: 6rpx; display: block; }
 .location { font-size: 22rpx; color: #999; margin-top: 2rpx; display: block; }
 .empty { text-align: center; padding: 100rpx 0; }
-.empty-img { width: 200rpx; height: 200rpx; }
 .empty-text { color: #999; font-size: 28rpx; margin-top: 20rpx; }
 .retry { display: block; width: fit-content; margin: 24rpx auto 0; }
 .loading { text-align: center; padding: 100rpx; color: #999; }

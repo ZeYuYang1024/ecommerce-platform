@@ -135,16 +135,33 @@ const submitForm = async () => {
 
 const toggleStatus = async (row) => {
   const newStatus = row.status === 1 ? 0 : 1
-  await axios.put(`/api/v1/admin/logistics/providers/${row.id}/status`, null, { params: { status: newStatus } })
-  ElMessage.success(newStatus === 1 ? '已启用' : '已停用')
-  fetchData()
+  try {
+    const { data } = await axios.put(`/api/v1/admin/logistics/providers/${row.id}/status`, null, {
+      params: { status: newStatus }
+    })
+    if (data?.code !== 200) throw new Error(data?.message || '物流公司状态更新失败')
+    ElMessage.success(newStatus === 1 ? '已启用' : '已停用')
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '物流公司状态更新失败')
+  }
 }
 
 const deleteProvider = async (row) => {
-  await ElMessageBox.confirm(`确定删除 ${row.providerName}？`, '确认删除', { type: 'warning' })
-  await axios.delete(`/api/v1/admin/logistics/providers/${row.id}`)
-  ElMessage.success('已删除')
-  fetchData()
+  try {
+    await ElMessageBox.confirm(`确定删除 ${row.providerName}？`, '确认删除', { type: 'warning' })
+  } catch {
+    return
+  }
+
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/logistics/providers/${row.id}`)
+    if (data?.code !== 200) throw new Error(data?.message || '物流公司删除失败')
+    ElMessage.success('已删除')
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '物流公司删除失败')
+  }
 }
 
 onMounted(fetchData)

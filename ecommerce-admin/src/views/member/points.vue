@@ -11,8 +11,8 @@
     </div>
 
     <div class="filter-row">
-      <el-input v-model="filterUserId" placeholder="用户ID" clearable style="width:200px" @change="fetchData" />
-      <el-select v-model="filterSource" placeholder="来源类型" clearable style="width:140px" @change="fetchData">
+      <el-input v-model="filterUserId" placeholder="用户ID" clearable style="width:200px" @change="handleFilterChange" />
+      <el-select v-model="filterSource" placeholder="来源类型" clearable style="width:140px" @change="handleFilterChange">
         <el-option label="订单" value="ORDER" />
         <el-option label="签到" value="CHECKIN" />
         <el-option label="评价" value="REVIEW" />
@@ -125,6 +125,11 @@ function dirLabel(d) {
 }
 
 function handleSizeChange() {
+  page.value = 1
+  fetchData()
+}
+
+function handleFilterChange() {
   page.value = 1
   fetchData()
 }
