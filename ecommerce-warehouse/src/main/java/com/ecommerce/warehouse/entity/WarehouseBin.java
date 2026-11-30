@@ -11,6 +11,8 @@ import lombok.EqualsAndHashCode;
 public class WarehouseBin extends BaseEntity {
     private Long zoneId;
     private Long warehouseId;
+    private String binName;
     private String binCode;
     private Integer binType;
+    private Integer capacity;
 }

@@ -187,7 +187,7 @@ const router = useRouter()
 const isEdit = computed(() => !!route.params.id)
 const isMerchantMode = computed(() => route.path.startsWith('/merchant/products'))
 const productBaseUrl = computed(() => (isMerchantMode.value ? '/api/v1/admin/merchant/products' : '/api/v1/admin/products'))
-const detailUrl = computed(() => (isMerchantMode.value ? `/api/v1/admin/merchant/products/${route.params.id}` : `/api/v1/products/${route.params.id}`))
+const detailUrl = computed(() => (isMerchantMode.value ? `/api/v1/admin/merchant/products/${route.params.id}` : `/api/v1/admin/products/${route.params.id}`))
 const listRoute = computed(() => (isMerchantMode.value ? '/merchant/products' : '/products'))
 const saving = ref(false)
 const categories = ref([])
@@ -324,6 +324,7 @@ onMounted(async () => {
         }
         if (pairs.length === 0) pairs = [{ key: '', value: '' }]
         return {
+          id: s.id,
           name: s.name || '',
           spec: typeof s.spec === 'string' ? s.spec : JSON.stringify(s.spec || {}),
           specPairs: pairs,
@@ -350,6 +351,7 @@ async function submit() {
         detail: form.spu.detail
       },
       skus: form.skus.map((s) => ({
+        id: s.id,
         name: s.name,
         spec: s.spec,
         price: s.price,
@@ -359,7 +361,7 @@ async function submit() {
     }
 
     if (isEdit.value) {
-      await axios.put(`${productBaseUrl.value}/${route.params.id}`, payload.spu)
+      await axios.put(`${productBaseUrl.value}/${route.params.id}`, { ...payload.spu, skus: payload.skus })
     } else {
       await axios.post(productBaseUrl.value, payload)
     }

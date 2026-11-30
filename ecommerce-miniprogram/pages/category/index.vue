@@ -47,8 +47,8 @@ let requestVersion = 0
 onShow(loadCategories)
 
 async function loadCategories() {
-  const selectedId = uni.getStorageSync('browseCategoryId')
   if (!categories.value.length) {
+    if (loading.value) return
     loading.value = true
     error.value = ''
     const res = await request({ url: '/api/v1/categories' })
@@ -59,6 +59,7 @@ async function loadCategories() {
     }
     categories.value = res.data || []
   }
+  const selectedId = uni.getStorageSync('browseCategoryId')
   if (selectedId) uni.removeStorageSync('browseCategoryId')
   const selected = categories.value.find(item => String(item.id) === String(selectedId))
   const id = selected?.id ?? activeId.value ?? categories.value[0]?.id

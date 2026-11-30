@@ -45,13 +45,13 @@
           <el-input v-model="form.customerAccount" placeholder="月结账号/客户号" />
         </el-form-item>
         <el-form-item label="API Key">
-          <el-input v-model="form.apiKey" placeholder="快递鸟API Key" />
+          <el-input v-model="form.apiKey" :placeholder="isEdit ? '留空保留现有配置' : '快递鸟API Key'" />
         </el-form-item>
         <el-form-item label="API Secret">
-          <el-input v-model="form.apiSecret" type="password" show-password placeholder="快递鸟API Secret" />
+          <el-input v-model="form.apiSecret" type="password" show-password :placeholder="isEdit ? '留空保留现有配置' : '快递鸟API Secret'" />
         </el-form-item>
         <el-form-item label="聚合编码">
-          <el-input v-model="form.aggregationCode" placeholder="聚合平台快递公司编码" />
+          <el-input v-model="form.aggregationCode" :placeholder="isEdit ? '留空保留现有配置' : '聚合平台快递公司编码'" />
         </el-form-item>
         <el-form-item label="电子面单">
           <el-switch v-model="form.supportWaybill" :active-value="1" :inactive-value="0" />
@@ -117,15 +117,20 @@ const showEditDialog = (row) => {
 
 const submitForm = async () => {
   try {
+    const payload = { ...form }
     if (isEdit.value) {
-      await axios.put(`/api/v1/admin/logistics/providers/${form.id}`, form)
-    } else {
-      await axios.post('/api/v1/admin/logistics/providers', form)
+      for (const field of ['apiKey', 'apiSecret', 'aggregationCode']) {
+        if (!payload[field]?.trim()) delete payload[field]
+      }
     }
+    const { data } = isEdit.value
+      ? await axios.put(`/api/v1/admin/logistics/providers/${form.id}`, payload)
+      : await axios.post('/api/v1/admin/logistics/providers', payload)
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(isEdit.value ? '编辑成功' : '新增成功')
     dialogVisible.value = false
     fetchData()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '保存物流公司失败') }
 }
 
 const toggleStatus = async (row) => {

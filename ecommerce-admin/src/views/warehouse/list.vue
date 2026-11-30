@@ -16,12 +16,12 @@
             <el-table-column prop="warehouseCode" label="仓库编码" width="120" />
             <el-table-column prop="warehouseTypeText" label="仓库类型" width="100">
               <template #default="{ row }">
-                <el-tag :type="row.warehouseType === 'MAIN' ? 'primary' : 'warning'">{{ row.warehouseTypeText }}</el-tag>
+                <el-tag :type="row.warehouseType === 0 ? 'primary' : 'warning'">{{ row.warehouseTypeText }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column prop="stockModeText" label="库存模式" width="100">
               <template #default="{ row }">
-                <el-tag :type="row.stockMode === 'MANAGED' ? 'success' : 'info'">{{ row.stockModeText }}</el-tag>
+                <el-tag :type="row.stockMode === 1 ? 'success' : 'info'">{{ row.stockModeText }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column prop="merchantId" label="商家ID" width="100" />
@@ -46,7 +46,8 @@
         </el-card>
 
         <!-- 仓库新增/编辑弹窗 -->
-        <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑仓库' : '新增仓库'" width="600px">
+        <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑仓库' : '新增仓库'" width="600px"
+          :show-close="!savingWarehouse" :close-on-click-modal="!savingWarehouse" :close-on-press-escape="!savingWarehouse">
           <el-form :model="form" label-width="100px">
             <el-form-item label="仓库名称" required>
               <el-input v-model="form.warehouseName" placeholder="如 上海中心仓" />
@@ -56,14 +57,14 @@
             </el-form-item>
             <el-form-item label="仓库类型" required>
               <el-select v-model="form.warehouseType" placeholder="请选择">
-                <el-option label="平台仓" value="MAIN" />
-                <el-option label="商家仓" value="MERCHANT" />
+                <el-option label="平台仓" :value="0" />
+                <el-option label="商家仓" :value="1" />
               </el-select>
             </el-form-item>
             <el-form-item label="库存模式" required>
               <el-select v-model="form.stockMode" placeholder="请选择">
-                <el-option label="自管" value="SELF" />
-                <el-option label="托管" value="MANAGED" />
+                <el-option label="轻仓" :value="0" />
+                <el-option label="托管" :value="1" />
               </el-select>
             </el-form-item>
             <el-form-item label="所属商家">
@@ -80,8 +81,8 @@
             </el-form-item>
           </el-form>
           <template #footer>
-            <el-button @click="dialogVisible = false">取消</el-button>
-            <el-button type="primary" @click="submitForm">确认</el-button>
+            <el-button :disabled="savingWarehouse" @click="dialogVisible = false">取消</el-button>
+            <el-button type="primary" :loading="savingWarehouse" @click="submitForm">确认</el-button>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -115,8 +116,9 @@
         </el-card>
 
         <!-- 库区新增/编辑弹窗 -->
-        <el-dialog v-model="zoneDialogVisible" :title="zoneIsEdit ? '编辑库区' : '新增库区'" width="500px">
-          <el-form :model="zoneForm" label-width="100px">
+        <el-dialog v-model="zoneDialogVisible" :title="zoneIsEdit ? '编辑库区' : '新增库区'" width="500px"
+          :show-close="!savingZone" :close-on-click-modal="!savingZone" :close-on-press-escape="!savingZone">
+          <el-form :model="zoneForm" label-width="100px" :disabled="savingZone">
             <el-form-item label="库区名称" required>
               <el-input v-model="zoneForm.zoneName" placeholder="如 A区" />
             </el-form-item>
@@ -136,8 +138,8 @@
             </el-form-item>
           </el-form>
           <template #footer>
-            <el-button @click="zoneDialogVisible = false">取消</el-button>
-            <el-button type="primary" @click="submitZoneForm">确认</el-button>
+            <el-button :disabled="savingZone" @click="zoneDialogVisible = false">取消</el-button>
+            <el-button type="primary" :loading="savingZone" @click="submitZoneForm">确认</el-button>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -171,8 +173,9 @@
         </el-card>
 
         <!-- 库位新增/编辑弹窗 -->
-        <el-dialog v-model="binDialogVisible" :title="binIsEdit ? '编辑库位' : '新增库位'" width="500px">
-          <el-form :model="binForm" label-width="100px">
+        <el-dialog v-model="binDialogVisible" :title="binIsEdit ? '编辑库位' : '新增库位'" width="500px"
+          :show-close="!savingBin" :close-on-click-modal="!savingBin" :close-on-press-escape="!savingBin">
+          <el-form :model="binForm" label-width="100px" :disabled="savingBin">
             <el-form-item label="库位名称" required>
               <el-input v-model="binForm.binName" placeholder="如 A-01-01" />
             </el-form-item>
@@ -189,8 +192,8 @@
             </el-form-item>
           </el-form>
           <template #footer>
-            <el-button @click="binDialogVisible = false">取消</el-button>
-            <el-button type="primary" @click="submitBinForm">确认</el-button>
+            <el-button :disabled="savingBin" @click="binDialogVisible = false">取消</el-button>
+            <el-button type="primary" :loading="savingBin" @click="submitBinForm">确认</el-button>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -212,6 +215,7 @@ const pageSize = ref(20)
 const total = ref(0)
 const dialogVisible = ref(false)
 const isEdit = ref(false)
+const savingWarehouse = ref(false)
 const warehouseOptions = ref([])
 const form = reactive({
   id: null, warehouseName: '', warehouseCode: '', warehouseType: null,
@@ -253,17 +257,25 @@ const showEditDialog = (row) => {
 }
 
 const submitForm = async () => {
+  if (savingWarehouse.value) return
+  savingWarehouse.value = true
   try {
-    if (isEdit.value) {
-      await axios.put(`/api/v1/admin/warehouses/${form.id}`, form)
-    } else {
-      await axios.post('/api/v1/admin/warehouses', form)
+    const { data } = isEdit.value
+      ? await axios.put(`/api/v1/admin/warehouses/${form.id}`, form)
+      : await axios.post('/api/v1/admin/warehouses', form)
+    if (data?.code !== 200) {
+      ElMessage.error(data?.message || '仓库保存失败')
+      return
     }
     ElMessage.success(isEdit.value ? '编辑成功' : '新增成功')
     dialogVisible.value = false
     fetchData()
     fetchWarehouseOptions()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '仓库保存失败')
+  } finally {
+    savingWarehouse.value = false
+  }
 }
 
 const toggleStatus = async (row) => {
@@ -287,6 +299,7 @@ const zoneLoading = ref(false)
 const zoneTableData = ref([])
 const zoneDialogVisible = ref(false)
 const zoneIsEdit = ref(false)
+const savingZone = ref(false)
 const zoneOptions = ref([])
 const zoneForm = reactive({
   id: null, zoneName: '', zoneCode: '', zoneType: 1, capacity: 0
@@ -316,16 +329,22 @@ const showZoneEditDialog = (row) => {
 }
 
 const submitZoneForm = async () => {
+  if (savingZone.value) return
+  savingZone.value = true
   try {
-    if (zoneIsEdit.value) {
-      await axios.put(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones/${zoneForm.id}`, zoneForm)
-    } else {
-      await axios.post(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones`, zoneForm)
-    }
+    const url = `/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones`
+    const { data } = zoneIsEdit.value
+      ? await axios.put(`${url}/${zoneForm.id}`, zoneForm)
+      : await axios.post(url, zoneForm)
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(zoneIsEdit.value ? '编辑成功' : '新增成功')
     zoneDialogVisible.value = false
     fetchZones()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '库区保存失败')
+  } finally {
+    savingZone.value = false
+  }
 }
 
 const deleteZone = async (row) => {
@@ -341,6 +360,7 @@ const binLoading = ref(false)
 const binTableData = ref([])
 const binDialogVisible = ref(false)
 const binIsEdit = ref(false)
+const savingBin = ref(false)
 const binForm = reactive({
   id: null, binName: '', binCode: '', zoneId: null, capacity: 0
 })
@@ -380,16 +400,22 @@ const showBinEditDialog = (row) => {
 }
 
 const submitBinForm = async () => {
+  if (savingBin.value) return
+  savingBin.value = true
   try {
-    if (binIsEdit.value) {
-      await axios.put(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${binForm.id}`, binForm)
-    } else {
-      await axios.post(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins`, binForm)
-    }
+    const url = `/api/v1/admin/warehouses/${binWarehouseId.value}/bins`
+    const { data } = binIsEdit.value
+      ? await axios.put(`${url}/${binForm.id}`, binForm)
+      : await axios.post(url, binForm)
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(binIsEdit.value ? '编辑成功' : '新增成功')
     binDialogVisible.value = false
     fetchBins()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '库位保存失败')
+  } finally {
+    savingBin.value = false
+  }
 }
 
 const deleteBin = async (row) => {

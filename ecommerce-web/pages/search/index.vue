@@ -19,6 +19,11 @@
       <div v-for="i in 8" :key="i" class="bg-white rounded-2xl border border-gray-100 aspect-square animate-pulse" />
     </div>
 
+    <div v-else-if="searchError" class="text-center py-16 text-red-600">
+      <p role="alert">{{ searchError }}</p>
+      <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
+    </div>
+
     <div v-else-if="products.length === 0" class="text-center py-16 text-gray-400">
       未找到相关商品
       <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
@@ -37,6 +42,7 @@
 
 <script setup lang="ts">
 const route = useRoute()
+const api = useApi()
 const keyword = ref((route.query.keyword as string) || '')
 const categoryId = ref((route.query.categoryId as string) || '')
 const sort = ref((route.query.sort as string) || '')
@@ -46,30 +52,38 @@ const loading = ref(true)
 const page = ref(1)
 const size = ref(12)
 const total = ref(0)
+const searchError = ref('')
+let searchRequestVersion = 0
 
 onMounted(async () => {
+  void fetchData()
   try {
-    const api = useApi()
     const catRes: any = await api.get('/categories')
     if (catRes.code === 200) categories.value = catRes.data || []
   } catch {}
-  fetchData()
 })
 
 async function fetchData() {
+  const version = ++searchRequestVersion
   loading.value = true
+  searchError.value = ''
   try {
-    const api = useApi()
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
     if (keyword.value) params.set('keyword', keyword.value)
     if (categoryId.value) params.set('categoryId', categoryId.value)
     if (sort.value) params.set('sort', sort.value)
     const res: any = await api.get(`/search?${params}`)
-    if (res.code === 200) {
-      products.value = res.data?.records || []
-      total.value = res.data?.total || 0
+    if (version !== searchRequestVersion) return
+    if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
+    products.value = res.data?.records || []
+    total.value = res.data?.total || 0
+  } catch (error) {
+    if (version === searchRequestVersion) {
+      searchError.value = error instanceof Error ? error.message : '搜索失败，请重试'
     }
-  } finally { loading.value = false }
+  } finally {
+    if (version === searchRequestVersion) loading.value = false
+  }
 }
 
 function search() {

@@ -257,11 +257,12 @@ public class AdminWarehouseController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) Long warehouseId,
+            @RequestParam(required = false) Integer status,
             @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType,
             @RequestHeader(value = "X-Merchant-Id", required = false) Long merchantId) {
         return Result.ok(outboundService.listOutbounds(
                 page, size, warehouseId, MerchantTenantSupport.resolveRequestMerchantId(
-                        userType, merchantId, WarehouseErrorCode.WAREHOUSE_FORBIDDEN)));
+                        userType, merchantId, WarehouseErrorCode.WAREHOUSE_FORBIDDEN), status));
     }
 
     @GetMapping("/warehouse/outbounds/{id}")

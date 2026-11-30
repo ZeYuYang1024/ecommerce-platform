@@ -23,9 +23,8 @@ test.describe('PC Login', () => {
   test('P1: login success redirects to home', async ({ page }) => {
     await page.fill('input[placeholder="用户名"]', 'testuser')
     await page.fill('input[placeholder="密码"]', '123456')
-    await page.click('button:has-text("登 录")')
-    await page.waitForTimeout(1000)
-    expect(page.url()).not.toContain('/login')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page).toHaveURL(new URL('/', page.url()).href)
   })
 
   test('P1: login shows register link', async ({ page }) => {

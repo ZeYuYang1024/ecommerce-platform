@@ -7,6 +7,7 @@ import com.ecommerce.warehouse.common.WarehouseErrorCode;
 import com.ecommerce.warehouse.dto.request.CreateWarehouseRequest;
 import com.ecommerce.warehouse.dto.request.UpdateWarehouseRequest;
 import com.ecommerce.warehouse.dto.response.InboundOrderVO;
+import com.ecommerce.warehouse.dto.response.OutboundOrderVO;
 import com.ecommerce.warehouse.dto.response.WarehouseVO;
 import com.ecommerce.warehouse.service.CheckService;
 import com.ecommerce.warehouse.service.InboundService;
@@ -72,6 +73,23 @@ class AdminWarehouseControllerTest {
                 .andExpect(jsonPath("$.code").value(200));
 
         verify(warehouseService).listWarehouses(1, 20, 88L);
+    }
+
+    @Test
+    void forwardsPendingStatusAndWarehouseToOutboundQuery() throws Exception {
+        IPage<OutboundOrderVO> page = new Page<>(2, 20, 0);
+        when(outboundService.listOutbounds(2, 20, 7L, 88L, 0)).thenReturn(page);
+
+        mockMvc.perform(get("/api/v1/admin/warehouse/outbounds")
+                        .param("page", "2")
+                        .param("warehouseId", "7")
+                        .param("status", "0")
+                        .header("X-User-Type", "merchant")
+                        .header("X-Merchant-Id", "88"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        verify(outboundService).listOutbounds(2, 20, 7L, 88L, 0);
     }
 
     @Test

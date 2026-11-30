@@ -11,7 +11,7 @@
         </view>
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
-          <text class="action" @click="setDefault(item)">设为默认</text>
+          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="settingDefault" @click="setDefault(item)">设为默认</button>
           <text class="action danger" @click="removeAddress(item)">删除</text>
         </view>
       </view>
@@ -48,6 +48,7 @@ import { request } from '@/utils/api'
 
 const loading = ref(false)
 const submitting = ref(false)
+const settingDefault = ref(false)
 const addresses = ref([])
 const form = ref({
   receiverName: '',
@@ -59,19 +60,25 @@ const form = ref({
   isDefault: 0
 })
 let fromCheckout = false
+let addressRequest = 0
 onLoad(options => { fromCheckout = options?.fromCheckout === '1' })
 
 onMounted(fetchAddresses)
 
 async function fetchAddresses() {
+  const currentRequest = ++addressRequest
   loading.value = true
-  const res = await request({ url: '/api/v1/users/addresses' })
-  if (res.code === 200) {
-    addresses.value = res.data || []
-  } else {
-    uni.showToast({ title: res.message || '获取地址失败', icon: 'none' })
+  try {
+    const res = await request({ url: '/api/v1/users/addresses' })
+    if (currentRequest !== addressRequest) return
+    if (res.code === 200) {
+      addresses.value = res.data || []
+    } else {
+      uni.showToast({ title: res.message || '获取地址失败', icon: 'none' })
+    }
+  } finally {
+    if (currentRequest === addressRequest) loading.value = false
   }
-  loading.value = false
 }
 
 function fullAddress(item) {
@@ -108,13 +115,19 @@ async function createAddress() {
 }
 
 async function setDefault(item) {
-  if (item.isDefault === 1) return
-  const res = await request({ url: `/api/v1/users/addresses/${item.id}/default`, method: 'PUT' })
-  if (res.code === 200) {
-    uni.showToast({ title: '设置成功', icon: 'success' })
-    fetchAddresses()
-  } else {
-    uni.showToast({ title: res.message || '设置失败', icon: 'none' })
+  if (item.isDefault === 1 || settingDefault.value) return
+  settingDefault.value = true
+  try {
+    const res = await request({ url: `/api/v1/users/addresses/${item.id}/default`, method: 'PUT' })
+    if (res.code === 200) {
+      addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
+      uni.showToast({ title: '设置成功', icon: 'success' })
+      void fetchAddresses()
+    } else {
+      uni.showToast({ title: res.message || '设置失败', icon: 'none' })
+    }
+  } finally {
+    settingDefault.value = false
   }
 }
 
@@ -140,8 +153,10 @@ async function removeAddress(item) {
 .phone { font-size: 26rpx; color: #6B7280; }
 .tag { padding: 4rpx 12rpx; border-radius: 999rpx; background: #FEF3C7; color: #D97706; font-size: 22rpx; }
 .detail { display: block; font-size: 26rpx; line-height: 40rpx; color: #374151; }
-.actions { display: flex; justify-content: flex-end; gap: 28rpx; margin-top: 20rpx; padding-top: 18rpx; border-top: 1px solid #F3F4F6; }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 28rpx; margin-top: 20rpx; padding-top: 18rpx; border-top: 1px solid #F3F4F6; }
 .action { font-size: 24rpx; color: #F59E0B; }
+.default-action { margin: 0; padding: 0; line-height: inherit; background: transparent; }
+.default-action::after { border: 0; }
 .danger { color: #EF4444; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 220rpx; color: #9CA3AF; font-size: 28rpx; }
 .empty-tip { margin-top: 12rpx; font-size: 24rpx; }

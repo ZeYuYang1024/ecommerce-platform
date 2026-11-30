@@ -5,6 +5,7 @@ import com.ecommerce.logistics.dto.request.ShippingFeeRequest;
 import com.ecommerce.logistics.dto.response.FulfillmentSummaryVO;
 import com.ecommerce.logistics.dto.response.ShippingFeeResponse;
 import com.ecommerce.logistics.dto.response.ShippingOrderVO;
+import com.ecommerce.logistics.dto.response.TrackingVO;
 import com.ecommerce.logistics.service.ShippingService;
 import com.ecommerce.logistics.service.ShippingTemplateService;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +25,11 @@ public class InternalLogisticsController {
     @GetMapping("/shipping/by-order/{orderId}")
     public Result<ShippingOrderVO> getByOrderId(@PathVariable Long orderId) {
         return Result.ok(shippingService.getShippingByOrderId(orderId));
+    }
+
+    @GetMapping("/tracking/shipping/{shippingId}")
+    public Result<TrackingVO> getTracking(@PathVariable Long shippingId) {
+        return Result.ok(shippingService.getTracking(shippingId, null));
     }
 
     @PostMapping("/fulfillment-summary")

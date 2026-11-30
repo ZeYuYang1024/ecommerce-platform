@@ -1,17 +1,23 @@
 package com.ecommerce.member.controller.admin;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.member.dto.request.PointsGrantRequest;
 import com.ecommerce.member.dto.response.MemberLevelVO;
 import com.ecommerce.member.dto.response.MemberProfileVO;
 import com.ecommerce.member.entity.MemberLevel;
 import com.ecommerce.member.entity.MemberProfile;
+import com.ecommerce.member.entity.PointsTransaction;
 import com.ecommerce.member.mapper.MemberLevelMapper;
 import com.ecommerce.member.mapper.MemberProfileMapper;
 import com.ecommerce.member.mapper.PointsTransactionMapper;
 import com.ecommerce.member.service.LevelService;
 import com.ecommerce.member.service.PointsService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -23,6 +29,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -45,6 +53,37 @@ class MemberAdminControllerTest {
 
     @InjectMocks
     private MemberAdminController controller;
+
+    @Test
+    void grantsSameCampaignToDifferentRecipients() {
+        when(pointsTransactionMapper.exists(any())).thenReturn(false);
+        assertThat(controller.grantPoints(grant(2001L)).getCode()).isEqualTo(200);
+        assertThat(controller.grantPoints(grant(2002L)).getCode()).isEqualTo(200);
+        verify(pointsService).earn(2001L, 10, "CAMPAIGN", "november", "GRANT:2001:november", "后台发放积分");
+        verify(pointsService).earn(2002L, 10, "CAMPAIGN", "november", "GRANT:2002:november", "后台发放积分");
+    }
+
+    @Test
+    void skipsLegacyGrantOnlyForItsOriginalRecipient() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "points"), PointsTransaction.class);
+        when(pointsTransactionMapper.exists(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<PointsTransaction> query = call.getArgument(0);
+            assertThat(query.getSqlSegment()).contains("biz_key", "user_id");
+            assertThat(query.getParamNameValuePairs()).containsValue("CAMPAIGN:november:EARN").containsValue(2001L);
+            return true;
+        });
+
+        assertThat(controller.grantPoints(grant(2001L)).getCode()).isEqualTo(200);
+        verifyNoInteractions(pointsService);
+    }
+
+    private PointsGrantRequest grant(long userId) {
+        PointsGrantRequest request = new PointsGrantRequest();
+        request.setUserId(userId);
+        request.setAmount(10);
+        request.setSourceId("november");
+        return request;
+    }
 
     @Test
     void getProfileShouldReturnCompleteLevelBenefits() {

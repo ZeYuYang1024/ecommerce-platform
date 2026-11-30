@@ -10,6 +10,7 @@
       <text class="muted">订单号 {{ order.orderNo }}</text>
       <text class="amount">¥{{ Number(order.totalAmount).toFixed(2) }}</text>
       <text v-if="!paid && payable" class="muted">演示环境使用模拟支付，无需付款。</text>
+      <text v-else-if="!paid && expired && !error" class="muted">订单已超过支付时限。</text>
       <text v-else-if="!paid" class="muted">当前订单不可支付。</text>
       <text v-if="error" class="error" role="alert">{{ error }}</text>
       <button v-if="payable && !paid" class="primary" :disabled="submitting" @click="pay">
@@ -22,21 +23,41 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { parsePlatformTime } from '@/utils/platformTime'
 
 const order = ref(null)
 const loading = ref(true)
 const submitting = ref(false)
 const paid = ref(false)
 const error = ref('')
-const payable = computed(() => Number(order.value?.status) === 0)
+const now = ref(Date.now())
+const expiredByServer = ref(false)
+const pending = computed(() => Number(order.value?.status) === 0)
+const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
+const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
+const payable = computed(() => pending.value && !expired.value)
+const paymentExpiredCode = 50010020
 let orderNo = ''
+let clock
 
 onLoad(options => {
   orderNo = options?.orderNo || ''
   void load()
 })
+
+onShow(() => {
+  stopClock()
+  now.value = Date.now()
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
+})
+onHide(stopClock)
+onUnload(stopClock)
+
+function stopClock() {
+  clearInterval(clock)
+}
 
 async function checkPayment() {
   const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
@@ -57,13 +78,14 @@ async function load() {
       return
     }
     order.value = result.data
-    paid.value = [1, 2, 3].includes(Number(order.value.status)) || (payable.value && await checkPayment())
+    paid.value = [1, 2, 3].includes(Number(order.value.status)) || (pending.value && await checkPayment())
   } finally {
     loading.value = false
   }
 }
 
 async function pay() {
+  now.value = Date.now()
   if (!payable.value || paid.value || submitting.value) return
   submitting.value = true
   error.value = ''
@@ -74,6 +96,7 @@ async function pay() {
       timeout: 10000,
       data: { orderNo, orderId: order.value.id, amount: order.value.totalAmount, payMethod: 'mock' }
     })
+    if (result.code === paymentExpiredCode) expiredByServer.value = true
     paid.value = result.code === 200 || await checkPayment()
     if (!paid.value) {
       error.value = result.code === -1

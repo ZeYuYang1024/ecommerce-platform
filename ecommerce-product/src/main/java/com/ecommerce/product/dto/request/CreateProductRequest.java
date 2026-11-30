@@ -31,6 +31,7 @@ public class CreateProductRequest {
 
     @Data
     public static class SkuRequest {
+        private Long id;
         private String name;
         private String spec;
         private String price;

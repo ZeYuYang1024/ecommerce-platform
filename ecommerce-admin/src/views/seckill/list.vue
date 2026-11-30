@@ -95,7 +95,8 @@
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showItemDialog" title="添加秒杀商品" width="520px">
+    <el-dialog v-model="showItemDialog" title="添加秒杀商品" width="520px"
+      :show-close="!savingItem" :close-on-click-modal="!savingItem" :close-on-press-escape="!savingItem">
       <el-form :model="itemForm" label-width="90px">
         <el-form-item label="场次">
           <el-select v-model="itemForm.sessionId" style="width: 100%">
@@ -106,10 +107,10 @@
           <el-input v-model="itemForm.name" />
         </el-form-item>
         <el-form-item label="SPU ID">
-          <el-input-number v-model="itemForm.spuId" :min="1" style="width: 100%" />
+          <el-input v-model.trim="itemForm.spuId" inputmode="numeric" />
         </el-form-item>
         <el-form-item label="SKU ID">
-          <el-input-number v-model="itemForm.skuId" :min="1" style="width: 100%" />
+          <el-input v-model.trim="itemForm.skuId" inputmode="numeric" />
         </el-form-item>
         <el-form-item label="原价">
           <el-input-number v-model="itemForm.originalPrice" :min="0" :precision="2" style="width: 100%" />
@@ -122,8 +123,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showItemDialog = false">取消</el-button>
-        <el-button type="primary" @click="saveItem">保存</el-button>
+        <el-button :disabled="savingItem" @click="showItemDialog = false">取消</el-button>
+        <el-button type="primary" :loading="savingItem" @click="saveItem">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -135,6 +136,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import { formatDateTime } from '@/utils/dateTime'
+import { isPositiveLongId } from '@/utils/ids'
 
 const route = useRoute()
 const isMerchantView = computed(() => route.path.startsWith('/merchant/seckill'))
@@ -154,6 +156,7 @@ const itemTotal = ref(0)
 const activeTab = ref('session')
 const showSessionDialog = ref(false)
 const showItemDialog = ref(false)
+const savingItem = ref(false)
 const loadingSessions = ref(false)
 const loadingItems = ref(false)
 const sessionForm = ref({})
@@ -167,8 +170,8 @@ function defaultItemForm() {
   return {
     sessionId: null,
     name: '',
-    spuId: 1,
-    skuId: 1,
+    spuId: '',
+    skuId: '',
     originalPrice: 0,
     seckillPrice: 0,
     stockCount: 100,
@@ -254,14 +257,31 @@ async function saveSession() {
 }
 
 async function saveItem() {
-  await axios.post(itemUrl.value, {
-    ...itemForm.value,
-    remainingCount: itemForm.value.stockCount
-  })
-  ElMessage.success('秒杀商品已保存')
-  showItemDialog.value = false
-  itemForm.value = defaultItemForm()
-  fetchAll()
+  if (savingItem.value) return
+  const { spuId, skuId } = itemForm.value
+  if (!isPositiveLongId(spuId) || !isPositiveLongId(skuId)) {
+    ElMessage.error('请输入有效的 SPU ID 和 SKU ID')
+    return
+  }
+  savingItem.value = true
+  try {
+    const { data } = await axios.post(itemUrl.value, {
+      ...itemForm.value,
+      remainingCount: itemForm.value.stockCount
+    })
+    if (data?.code !== 200) {
+      ElMessage.error(data?.message || '秒杀商品保存失败')
+      return
+    }
+    ElMessage.success('秒杀商品已保存')
+    showItemDialog.value = false
+    itemForm.value = defaultItemForm()
+    fetchAll()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '秒杀商品保存失败')
+  } finally {
+    savingItem.value = false
+  }
 }
 
 onMounted(() => {

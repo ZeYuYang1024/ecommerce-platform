@@ -134,6 +134,12 @@ public class OrderController {
         return Result.ok(orderService.getOrderByOrderNo(userId, orderNo));
     }
 
+    @GetMapping("/orders/checkout/{requestId}")
+    public Result<OrderVO> detailByCheckoutRequest(@RequestHeader("X-User-Id") Long userId,
+                                                   @PathVariable String requestId) {
+        return Result.ok(orderService.getOrderByCheckoutRequest(userId, requestId));
+    }
+
     @GetMapping("/orders/{id}")
     public Result<OrderVO> detail(@RequestHeader("X-User-Id") Long userId, @PathVariable Long id) {
         return Result.ok(orderService.getOrder(userId, id));

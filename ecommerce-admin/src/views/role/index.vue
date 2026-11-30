@@ -63,20 +63,27 @@
           <el-input v-model="form.description" type="textarea" :rows="2" placeholder="角色说明" />
         </el-form-item>
         <el-form-item label="权限分配">
+          <span v-if="permissionsLoading">正在加载权限…</span>
+          <div v-else-if="permissionsError">
+            <span role="alert">{{ permissionsError }}</span>
+            <el-button link type="primary" @click="fetchPerms">重试</el-button>
+          </div>
           <el-tree
+            v-else-if="permissionsReady"
             ref="permTreeRef"
             :data="permTree"
             :props="{ children: 'children', label: 'name' }"
             node-key="id"
             show-checkbox
             :default-checked-keys="form.permissionIds || []"
+            @check="permissionsChanged = true"
             style="max-height:300px;overflow:auto"
           />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="visible = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <el-button type="primary" :disabled="!permissionsReady" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -93,6 +100,11 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const permTree = ref([])
+const permissionsLoading = ref(false)
+const permissionsReady = ref(false)
+const permissionsError = ref('')
+const permissionsChanged = ref(false)
+const saving = ref(false)
 const visible = ref(false)
 const isEdit = ref(false)
 const permTreeRef = ref(null)
@@ -124,35 +136,55 @@ async function fetchRoles() {
 }
 
 async function fetchPerms() {
-  const { data } = await axios.get('/api/v1/admin/permissions')
-  if (data.code === 200) permTree.value = data.data || []
+  if (permissionsLoading.value) return
+  permissionsLoading.value = true
+  permissionsError.value = ''
+  try {
+    const { data } = await axios.get('/api/v1/admin/permissions')
+    if (data?.code !== 200 || !Array.isArray(data.data)) {
+      throw new Error(data?.message || '权限列表加载失败')
+    }
+    permTree.value = data.data
+    permissionsReady.value = true
+  } catch (error) {
+    permissionsError.value = error.response?.data?.message || error.message || '权限列表加载失败'
+  } finally {
+    permissionsLoading.value = false
+  }
 }
 
 function openCreate() {
+  permissionsChanged.value = false
   isEdit.value = false; editId = null
   form.value = { name: '', code: '', description: '', permissionIds: [] }
   visible.value = true
 }
 
 function openEdit(row) {
+  permissionsChanged.value = false
   isEdit.value = true; editId = row.id
   form.value = { name: row.name, code: row.code, description: row.description || '', permissionIds: row.permissionIds || [] }
   visible.value = true
 }
 
 async function save() {
+  if (!permissionsReady.value || !permTreeRef.value || saving.value) return
+  saving.value = true
   try {
-    const checked = permTreeRef.value?.getCheckedKeys() || []
-    const payload = { ...form.value, permissionIds: checked }
-    if (isEdit.value) {
-      await axios.put(`/api/v1/admin/roles/${editId}`, payload)
-    } else {
-      await axios.post('/api/v1/admin/roles', payload)
-    }
+    const permissionIds = permissionsChanged.value ? permTreeRef.value.getCheckedKeys() : form.value.permissionIds
+    const payload = { ...form.value, permissionIds }
+    const { data } = isEdit.value
+      ? await axios.put(`/api/v1/admin/roles/${editId}`, payload)
+      : await axios.post('/api/v1/admin/roles', payload)
+    if (data?.code !== 200) throw new Error(data?.message || '保存角色失败')
     ElMessage.success(isEdit.value ? '更新成功' : '创建成功')
     visible.value = false
     fetchRoles()
-  } catch { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '保存角色失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 async function doDelete(id) {

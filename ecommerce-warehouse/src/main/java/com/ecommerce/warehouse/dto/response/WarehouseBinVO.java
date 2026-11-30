@@ -7,7 +7,9 @@ public class WarehouseBinVO {
     private Long id;
     private Long zoneId;
     private Long warehouseId;
+    private String binName;
     private String binCode;
     private Integer binType;
     private String binTypeText;
+    private Integer capacity;
 }

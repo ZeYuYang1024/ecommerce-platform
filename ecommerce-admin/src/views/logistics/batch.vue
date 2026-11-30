@@ -1,6 +1,6 @@
 <template>
   <div class="batch-ship-page">
-    <el-card>
+    <el-card v-loading="submitting">
       <template #header><span>批量发货</span></template>
 
       <el-tabs v-model="inputMode">
@@ -30,18 +30,24 @@
           <el-option v-for="warehouse in warehouses" :key="warehouse.id"
             :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
         </el-select>
-        <el-button type="primary" @click="parseInput">解析数据</el-button>
+        <el-button type="primary" :loading="parsing" @click="parseInput">解析数据</el-button>
+      </div>
+      <div v-if="parseErrors.length && parsedSource === rawText" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
+        <p>请修正以下行后重新解析</p>
+        <ul>
+          <li v-for="error in parseErrors" :key="error">{{ error }}</li>
+        </ul>
       </div>
     </el-card>
 
-    <el-card v-if="parsedItems.length > 0" style="margin-top: 16px;">
+    <el-card v-if="parsedItems.length > 0 && parsedSource === rawText" v-loading="submitting" style="margin-top: 16px;">
       <template #header>
         <span>预览数据</span>
         <span style="margin-left: 8px; color: #909399; font-size: 13px;">共 {{ parsedItems.length }} 条</span>
       </template>
 
       <el-table :data="parsedItems" stripe max-height="400">
-        <el-table-column type="index" label="#" width="50" />
+        <el-table-column prop="lineNumber" label="行号" width="65" />
         <el-table-column prop="orderId" label="订单ID" width="120" />
         <el-table-column label="物流公司" width="180">
           <template #default="{ row }">
@@ -66,7 +72,7 @@
         </el-table-column>
         <el-table-column prop="packageWeight" label="重量(克)" width="120">
           <template #default="{ row }">
-            <el-input-number v-model="row.packageWeight" :min="0" :max="50000" size="small" controls-position="right" />
+            <el-input v-model.trim="row.packageWeight" inputmode="numeric" size="small" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="80">
@@ -103,6 +109,7 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
+import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
 const rawText = ref('')
@@ -110,6 +117,9 @@ const defaultProviderId = ref(null)
 const defaultRoute = ref(null)
 const warehouses = ref([])
 const parsedItems = ref([])
+const parsedSource = ref('')
+const parseErrors = ref([])
+const parsing = ref(false)
 const providers = ref([])
 const results = ref(null)
 const submitting = ref(false)
@@ -143,61 +153,82 @@ const handleFileChange = (file) => {
 }
 
 const parseInput = async () => {
-  await loadProviders()
-  const lines = rawText.value.split('\n').filter(l => l.trim())
-  const items = []
-  for (const line of lines) {
-    const parts = line.split(/[,\t]/).map(s => s.trim())
-    if (parts.length < 3) continue
-    const orderId = parts[0]
-    const providerId = parts[1] || defaultProviderId.value
-    const trackingNo = parts[2]
-    const packageWeight = parts.length >= 4 ? parseInt(parts[3]) : 0
-    if (!/^\d+$/.test(orderId) || (providerId && !/^\d+$/.test(String(providerId))) || !trackingNo) continue
-    items.push({
-      orderId,
-      providerId: providerId ? (providers.value.find(p => String(p.id) === String(providerId))?.id ?? providerId) : null,
-      route: defaultRoute.value,
-      clientRequestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
-      trackingNo,
-      packageWeight: isNaN(packageWeight) ? 0 : packageWeight
+  if (parsing.value || submitting.value) return
+  parsing.value = true
+  try {
+    await loadProviders()
+    const source = rawText.value
+    const items = []
+    const errors = []
+    source.split('\n').forEach((line, index) => {
+      if (!line.trim()) return
+      const parts = line.split(/[,\t]/).map(field => field.trim())
+      const [orderId, providerIdInput, trackingNo, weight] = parts
+      const providerId = providerIdInput || defaultProviderId.value
+      const packageWeight = weight || '0'
+      const lineNumber = index + 1
+      const problems = []
+      if (parts.length < 3 || parts.length > 4) problems.push('应为 3 或 4 列')
+      if (!isPositiveLongId(orderId)) problems.push('订单 ID 无效')
+      if (providerId && !isPositiveLongId(providerId)) problems.push('物流公司 ID 无效')
+      if (!trackingNo) problems.push('运单号不能为空')
+      if (!validWeight(packageWeight)) problems.push('重量须为 0 到 2147483647 克的整数')
+      if (problems.length) {
+        errors.push(`第 ${lineNumber} 行：${problems.join('、')}`)
+        return
+      }
+      items.push({
+        lineNumber,
+        orderId,
+        providerId: providers.value.find(provider => String(provider.id) === String(providerId))?.id ?? providerId,
+        route: defaultRoute.value,
+        clientRequestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
+        trackingNo,
+        packageWeight
+      })
     })
+    parsedSource.value = source
+    parseErrors.value = errors
+    parsedItems.value = errors.length ? [] : items
+    results.value = null
+    if (!errors.length && items.length) ElMessage.success(`解析完成，共 ${items.length} 条`)
+    if (!errors.length && !items.length) ElMessage.warning('没有可解析的数据')
+  } finally {
+    parsing.value = false
   }
+}
 
-  // apply default provider for rows without one
-  if (defaultProviderId.value) {
-    items.forEach(item => { if (!item.providerId) item.providerId = defaultProviderId.value })
-  }
-
-  parsedItems.value = items
-  results.value = null
-  ElMessage.success(`解析完成，共 ${items.length} 条`)
+function validWeight(weight) {
+  return /^\d+$/.test(weight) && Number(weight) <= 2147483647
 }
 
 const submitBatch = async () => {
+  if (submitting.value || parsing.value || parsedSource.value !== rawText.value) return
   if (parsedItems.value.length === 0) {
     ElMessage.warning('没有可提交的数据')
     return
   }
 
-  // validate
-  const invalid = parsedItems.value.filter(i => !i.orderId || !i.providerId || !i.trackingNo || !i.route)
+  const invalid = parsedItems.value.filter(item => !item.providerId || !item.trackingNo.trim() || !item.route
+    || !validWeight(item.packageWeight))
   if (invalid.length > 0) {
-    ElMessage.error(`有 ${invalid.length} 条数据不完整，请检查`)
+    ElMessage.error(`请检查第 ${invalid.map(item => item.lineNumber).join('、')} 行的物流公司、发货方式、运单号和重量`)
     return
   }
 
   submitting.value = true
   try {
+    const submittedItems = parsedItems.value
     const { data } = await axios.post('/api/v1/admin/logistics/shipping/batch', {
-      items: parsedItems.value.map(({ route, ...item }) => ({
-        ...item, warehouseId: route === 'self' ? null : route
+      items: submittedItems.map(({ route, lineNumber, packageWeight, trackingNo, ...item }) => ({
+        ...item, trackingNo: trackingNo.trim(), packageWeight: Number(packageWeight),
+        warehouseId: route === 'self' ? null : route
       }))
     })
     if (data.code === 200) {
       const list = data.data || []
       const successList = list.filter(v => v.id)
-      const errorList = parsedItems.value.flatMap((item, i) => list[i]?.id ? [] : [{
+      const errorList = submittedItems.flatMap((item, i) => list[i]?.id ? [] : [{
         orderId: item.orderId, reason: list[i]?.outboundError || '发货失败，请检查参数'
       }])
       results.value = {

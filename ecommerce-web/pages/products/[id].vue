@@ -42,8 +42,8 @@
             >
               <div class="font-medium text-gray-900 text-sm">{{ sku.name }}</div>
               <!-- Spec tags: parsed JSON → readable -->
-              <div v-if="parseSpec(sku.spec).length > 0" class="flex flex-wrap gap-1.5 mt-2">
-                <span v-for="(v, k) in parseSpec(sku.spec)" :key="k" class="text-xs bg-gray-100 text-gray-500 px-2 py-0.5 rounded-md">
+              <div v-if="sku.specEntries.length" class="flex flex-wrap gap-1.5 mt-2">
+                <span v-for="[k, v] in sku.specEntries" :key="k" class="text-xs bg-gray-100 text-gray-500 px-2 py-0.5 rounded-md">
                   <span class="text-gray-400">{{ k }}</span>
                   <span class="ml-1 text-gray-700 font-medium">{{ v }}</span>
                 </span>
@@ -58,11 +58,11 @@
         <div v-if="selectedSku" class="mt-6 p-4 bg-amber-50 rounded-xl border border-amber-200">
           <div class="text-sm font-medium text-gray-700 mb-2">已选规格</div>
           <div class="flex flex-wrap gap-2">
-            <span v-for="(v, k) in parseSpec(selectedSku.spec)" :key="k" class="text-sm">
+            <span v-for="[k, v] in selectedSku.specEntries" :key="k" class="text-sm">
               <span class="text-gray-400">{{ k }}:</span>
               <span class="text-gray-900 font-medium ml-1">{{ v }}</span>
             </span>
-            <span v-if="parseSpec(selectedSku.spec).length === 0" class="text-gray-400 text-sm">默认规格</span>
+            <span v-if="!selectedSku.specEntries.length" class="text-gray-400 text-sm">默认规格</span>
           </div>
         </div>
 
@@ -75,12 +75,22 @@
         </div>
       </div>
     </div>
+    <div v-else class="py-16 text-center">
+      <p role="alert" class="text-gray-600">{{ loadError }}</p>
+      <div class="mt-4 flex justify-center gap-4 text-sm text-amber-700">
+        <button v-if="!unavailable" type="button" class="hover:underline" @click="loadProduct">重新加载</button>
+        <NuxtLink to="/products" class="hover:underline">返回商品列表</NuxtLink>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
 const route = useRoute()
+const api = useApi()
 const loading = ref(true)
+const loadError = ref('')
+const unavailable = ref(false)
 const product = ref<any>(null)
 const selectedSku = ref<any>(null)
 const cart = useCartStore()
@@ -89,33 +99,67 @@ const recommendation = useRecommendation()
 const { useResolvedImage, primeImageUrls, resolveImageUrl } = useImageUrl()
 const mainImage = useResolvedImage(() => product.value?.spu?.mainImage)
 const subImages = ref<string[]>([])
+let loadVersion = 0
 
-function parseSpec(spec: string): Record<string, string> {
-  if (!spec) return {}
-  try { return JSON.parse(spec) }
-  catch { return {} }
+function parseSpec(spec: unknown): [string, string][] {
+  try {
+    const parsed = typeof spec === 'string' ? JSON.parse(spec) : spec
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+    return Object.entries(parsed).map(([key, value]) => [key, String(value)])
+  } catch {
+    return []
+  }
 }
 
-onMounted(async () => {
+async function loadProduct() {
+  const version = ++loadVersion
+  const id = String(route.params.id)
+  loading.value = true
+  product.value = null
+  selectedSku.value = null
+  subImages.value = []
+  cartError.value = ''
+  loadError.value = ''
+  unavailable.value = false
   try {
-    const api = useApi()
-    const res: any = await api.get(`/products/${route.params.id}`)
-    if (res.code === 200) {
-      product.value = res.data
-      recommendation.record([{ type: 'VIEW', spuId: String(route.params.id) }])
-
-      let rawSubImages: string[] = []
-      try { rawSubImages = JSON.parse(res.data?.spu?.images || '[]') } catch { rawSubImages = [] }
-      // 详情页首屏会同时展示主图、附图、SKU 图，先统一解析成真实访问地址。
-      await primeImageUrls([
-        res.data?.spu?.mainImage,
-        ...rawSubImages,
-        ...(res.data?.skus || []).map((sku: any) => sku.image),
-      ])
-      subImages.value = await Promise.all(rawSubImages.map((img) => resolveImageUrl(img)))
+    const res: any = await api.get(`/products/${encodeURIComponent(id)}`)
+    if (version !== loadVersion) return
+    if (res.code === 20010001) {
+      unavailable.value = true
+      loadError.value = '商品已下架或不存在'
+      return
     }
-  } finally { loading.value = false }
+    if (res.code !== 200 || !res.data?.spu) throw new Error(res.message || '商品详情加载失败')
+
+    const skus = (res.data.skus || []).map((sku: any) => ({ ...sku, specEntries: parseSpec(sku.spec) }))
+    let rawSubImages: string[] = []
+    try {
+      const images: unknown = JSON.parse(res.data.spu.images || '[]')
+      if (Array.isArray(images)) rawSubImages = images.filter((image): image is string => typeof image === 'string')
+    } catch {}
+    await primeImageUrls([res.data.spu.mainImage, ...rawSubImages, ...skus.map((sku: any) => sku.image)])
+    const images = await Promise.all(rawSubImages.map(resolveImageUrl))
+    if (version === loadVersion) {
+      subImages.value = images
+      product.value = { ...res.data, skus }
+      recommendation.record([{ type: 'VIEW', spuId: id }])
+    }
+  } catch (error) {
+    if (version === loadVersion) {
+      unavailable.value = (error as { status?: number })?.status === 404
+      loadError.value = unavailable.value ? '商品已下架或不存在' : error instanceof Error ? error.message : '商品详情加载失败'
+    }
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
+
+onMounted(() => {
+  watch(() => route.params.id, () => {
+    if (route.params.id) void loadProduct()
+  }, { immediate: true })
 })
+onUnmounted(() => { loadVersion++ })
 
 async function addToCart() {
   if (!selectedSku.value || product.value.spu.status !== 1) return

@@ -27,6 +27,9 @@ test.describe('PC Checkout', () => {
         body: JSON.stringify({ code: 200, data: MOCK_CART_ITEMS })
       })
     })
+    await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({
+      json: { code: 200, data: [] },
+    }))
     await page.route('**/api/v1/users/addresses**', async (route) => {
       if (route.request().method() === 'GET') {
         await route.fulfill({

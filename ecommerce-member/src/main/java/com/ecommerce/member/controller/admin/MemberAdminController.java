@@ -172,9 +172,16 @@ public class MemberAdminController {
 
     @PostMapping("/points/grant")
     public Result<Void> grantPoints(@Valid @RequestBody PointsGrantRequest request) {
-        pointsService.earn(request.getUserId(), request.getAmount(), "CAMPAIGN",
-                request.getSourceId(),
-                "CAMPAIGN:" + request.getSourceId() + ":EARN",
+        Long userId = request.getUserId();
+        String sourceId = request.getSourceId();
+        String legacyKey = "CAMPAIGN:" + sourceId + ":EARN";
+        if (pointsTransactionMapper.exists(new LambdaQueryWrapper<PointsTransaction>()
+                .eq(PointsTransaction::getBizKey, legacyKey)
+                .eq(PointsTransaction::getUserId, userId))) {
+            return Result.ok();
+        }
+        pointsService.earn(userId, request.getAmount(), "CAMPAIGN", sourceId,
+                "GRANT:" + userId + ":" + sourceId,
                 request.getRemark() != null ? request.getRemark() : "后台发放积分");
         return Result.ok();
     }

@@ -47,8 +47,9 @@
     </el-card>
 
     <!-- 创建盘点单弹窗 -->
-    <el-dialog v-model="dialogVisible" title="新增盘点单" width="500px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" title="新增盘点单" width="500px"
+      :show-close="!creating" :close-on-click-modal="!creating" :close-on-press-escape="!creating">
+      <el-form :model="form" label-width="100px" :disabled="creating">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -59,8 +60,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitCreate">确认创建</el-button>
+        <el-button :disabled="creating" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="creating" @click="submitCreate">确认创建</el-button>
       </template>
     </el-dialog>
 
@@ -88,7 +89,7 @@
         </el-table-column>
         <el-table-column label="操作" width="120">
           <template #default="{ row }">
-            <el-button v-if="currentCheckStatus === 0" size="small" @click="showRecordDialog(row)">录入实盘</el-button>
+            <el-button v-if="currentCheckStatus === 0" size="small" :disabled="detailLoading || recording" @click="showRecordDialog(row)">录入实盘</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -109,7 +110,7 @@
       </el-form>
       <template #footer>
         <el-button @click="recordVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitRecord">确认</el-button>
+        <el-button type="primary" :loading="recording" @click="submitRecord">确认</el-button>
       </template>
     </el-dialog>
   </div>
@@ -129,6 +130,7 @@ const warehouseOptions = ref([])
 const query = reactive({ warehouseId: null, status: null })
 
 const dialogVisible = ref(false)
+const creating = ref(false)
 const form = reactive({ warehouseId: null, remark: '' })
 
 const detailVisible = ref(false)
@@ -137,8 +139,10 @@ const detailItems = ref([])
 const currentCheckNo = ref('')
 const currentCheckId = ref(null)
 const currentCheckStatus = ref(null)
+let detailRequestVersion = 0
 
 const recordVisible = ref(false)
+const recording = ref(false)
 const recordForm = reactive({ checkId: null, itemId: null, skuId: '', skuName: '', systemQty: 0, actualQty: 0 })
 
 const checkStatusText = (status) => {
@@ -177,30 +181,53 @@ const showCreateDialog = () => {
 }
 
 const submitCreate = async () => {
+  if (creating.value) return
+  if (!form.warehouseId) {
+    ElMessage.warning('请选择仓库')
+    return
+  }
+  creating.value = true
   try {
-    await axios.post('/api/v1/admin/warehouse/checks', form)
+    const { data } = await axios.post('/api/v1/admin/warehouse/checks', form)
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('盘点单创建成功，已自动生成盘点明细')
     dialogVisible.value = false
     fetchData()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '盘点单创建失败')
+  } finally {
+    creating.value = false
+  }
 }
 
-const showDetail = async (row) => {
+const showDetail = (row) => {
   currentCheckNo.value = row.checkNo
   currentCheckId.value = row.id
   currentCheckStatus.value = row.status
+  detailItems.value = []
   detailVisible.value = true
+  return loadDetail(row.id)
+}
+
+async function loadDetail(checkId) {
+  const version = ++detailRequestVersion
   detailLoading.value = true
   try {
-    const { data } = await axios.get(`/api/v1/admin/warehouse/checks/${row.id}`)
-    if (data.code === 200) {
-      detailItems.value = data.data.items || data.data || []
+    const { data } = await axios.get(`/api/v1/admin/warehouse/checks/${checkId}`)
+    if (version !== detailRequestVersion || !detailVisible.value) return
+    if (data.code !== 200) throw new Error(data.message)
+    detailItems.value = data.data?.items || data.data || []
+  } catch (error) {
+    if (version === detailRequestVersion && detailVisible.value) {
+      ElMessage.error(error.response?.data?.message || error.message || '获取明细失败')
     }
-  } catch { ElMessage.error('获取明细失败') }
-  finally { detailLoading.value = false }
+  } finally {
+    if (version === detailRequestVersion) detailLoading.value = false
+  }
 }
 
 const showRecordDialog = (row) => {
+  if (detailLoading.value || recording.value) return
   Object.assign(recordForm, {
     checkId: currentCheckId.value,
     itemId: row.id,
@@ -213,19 +240,24 @@ const showRecordDialog = (row) => {
 }
 
 const submitRecord = async () => {
+  if (recording.value) return
+  const { checkId, itemId, actualQty } = recordForm
+  recording.value = true
   try {
-    const response = await axios.put(`/api/v1/admin/warehouse/checks/${recordForm.checkId}/items/${recordForm.itemId}`, null, {
-      params: { actualQty: recordForm.actualQty }
+    const response = await axios.put(`/api/v1/admin/warehouse/checks/${checkId}/items/${itemId}`, null, {
+      params: { actualQty }
     })
     if (response.data.code !== 200) throw new Error(response.data.message)
     ElMessage.success('盘点录入成功')
     recordVisible.value = false
-    // 重新加载明细
-    const { data } = await axios.get(`/api/v1/admin/warehouse/checks/${recordForm.checkId}`)
-    if (data.code === 200) {
-      detailItems.value = data.data.items || data.data || []
+    if (detailVisible.value && currentCheckId.value === checkId) {
+      await loadDetail(checkId)
     }
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '录入实盘失败')
+  } finally {
+    recording.value = false
+  }
 }
 
 const completeCheck = (row) => submitCheckAction(row, 'complete', '提交盘点', '确认提交已录入的实盘数量？')

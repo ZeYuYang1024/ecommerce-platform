@@ -25,14 +25,14 @@
           <span>订单金额</span><span>¥{{ order.totalAmount }}</span>
         </div>
         <div class="border-t border-gray-100 mt-2 pt-4 flex justify-between">
-          <span class="font-medium">待支付</span>
-          <span class="text-xl font-bold text-amber-600">¥{{ order.totalAmount }}</span>
+          <span class="font-medium">{{ paymentStatus }}</span>
+          <span v-if="canPay" class="text-xl font-bold text-amber-600">¥{{ order.totalAmount }}</span>
         </div>
-        <button @click="doPay" :disabled="paying" class="mt-6 w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors">
+        <button v-if="canPay" @click="doPay" :disabled="paying" class="mt-6 w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors">
           {{ paying ? '支付中...' : '确认支付' }}
         </button>
-        <div v-if="paid" class="mt-4 text-center">
-          <div class="text-green-600 text-lg font-bold">支付成功！</div>
+        <div v-else class="mt-4 text-center">
+          <div v-if="paid" class="text-green-600 text-lg font-bold">支付成功！</div>
           <NuxtLink to="/user/orders" class="text-sm text-amber-600 hover:text-amber-700 mt-2 inline-block">查看订单 →</NuxtLink>
         </div>
         <div v-if="errorMsg" class="mt-4 text-center text-red-500 text-sm">{{ errorMsg }}</div>
@@ -51,20 +51,54 @@
 </template>
 
 <script setup lang="ts">
+import { parsePlatformTime } from '~/utils/platformTime'
+
 const route = useRoute()
 const api = useApi()
 const order = ref<any>(null)
 const paying = ref(false)
 const paid = ref(false)
+const checkingPayment = ref(false)
+const alreadyPaidCode = 50010002
+const paymentExpiredCode = 50010020
+const now = ref(0)
+const expiredByServer = ref(false)
+const orderStatus = computed(() => order.value?.status)
+const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
+const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
+const canPay = computed(() => orderStatus.value === 0 && !paid.value && !checkingPayment.value && !expired.value)
+const paymentStatus = computed(() => {
+  if (checkingPayment.value) return '正在确认支付状态…'
+  if (paid.value) return '已支付'
+  if (expired.value) return '订单已超过支付时限'
+  return ({ 0: '待支付', 4: '已取消', 5: '已退款' } as Record<number, string>)[orderStatus.value] || '当前订单不可支付'
+})
 const errorMsg = ref('')
 const loadError = ref('')
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
+let paymentClock: ReturnType<typeof setInterval> | undefined
+
+onUnmounted(() => clearInterval(paymentClock))
+
 onMounted(async () => {
+  now.value = Date.now()
+  paymentClock = setInterval(() => { now.value = Date.now() }, 1000)
   try {
     const res: any = await api.get(`/orders/no/${route.params.orderNo}`)
-    if (res.code === 200) {
+    if (res.code === 200 && res.data) {
+      paid.value = [1, 2, 3].includes(res.data.status)
+      checkingPayment.value = res.data.status === 0
       order.value = res.data
+      if (checkingPayment.value) {
+        try {
+          paid.value = await hasPayment(res.data.orderNo)
+        } catch {
+          // The payment endpoint will still validate the order on submission.
+        } finally {
+          checkingPayment.value = false
+        }
+      }
       const items = order.value?.items || []
       await primeImageUrls(items.map((item: any) => item.image))
       await Promise.all(items.map(async (item: any) => {
@@ -78,7 +112,16 @@ onMounted(async () => {
   }
 })
 
+async function hasPayment(orderNo: string) {
+  const res = await api.get<{ code: number; data?: { status: number } }>(
+    `/payment/orders/${encodeURIComponent(orderNo)}`, undefined, { signal: AbortSignal.timeout(5000) }
+  )
+  return res?.code === 200 && res.data?.status === 1
+}
+
 async function doPay() {
+  now.value = Date.now()
+  if (!canPay.value || paying.value) return
   paying.value = true
   errorMsg.value = ''
   try {
@@ -88,13 +131,19 @@ async function doPay() {
       amount: order.value.totalAmount,
       payMethod: 'wx_jsapi'
     })
-    if (res.code === 200) {
+    if (res.code === 200 || res.code === alreadyPaidCode) {
       paid.value = true
+    } else if (res.code === paymentExpiredCode) {
+      expiredByServer.value = true
     } else {
       errorMsg.value = res.message || '支付失败'
     }
-  } catch {
-    errorMsg.value = '支付请求失败，请重试'
+  } catch (error) {
+    if ((error as { body?: { code?: number } })?.body?.code === paymentExpiredCode) {
+      expiredByServer.value = true
+    } else {
+      errorMsg.value = '支付请求失败，请重试'
+    }
   } finally {
     paying.value = false
   }

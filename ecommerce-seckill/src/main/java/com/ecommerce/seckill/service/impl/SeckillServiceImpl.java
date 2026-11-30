@@ -101,7 +101,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Override
     public Page<SeckillSession> listSessions(int page, int size) {
         return sessionMapper.selectPage(new Page<>(page, size), new LambdaQueryWrapper<SeckillSession>()
-                .orderByDesc(SeckillSession::getStartTime));
+                .orderByDesc(SeckillSession::getStartTime, SeckillSession::getId));
     }
 
     @Override
@@ -114,13 +114,29 @@ public class SeckillServiceImpl implements SeckillService {
 
     @Override
     public List<SeckillSession> activeSessions() {
+        return sessionMapper.selectList(activeSessionQuery());
+    }
+
+    @Override
+    public Page<SeckillSession> activeSessions(int page, int size) {
+        return sessionMapper.selectPage(new Page<>(page, size), activeSessionQuery());
+    }
+
+    private LambdaQueryWrapper<SeckillSession> activeSessionQuery() {
         LocalDateTime now = LocalDateTime.now();
-        return sessionMapper.selectList(new LambdaQueryWrapper<SeckillSession>()
+        return new LambdaQueryWrapper<SeckillSession>()
                 .le(SeckillSession::getStartTime, now)
                 .ge(SeckillSession::getEndTime, now)
                 .and(session -> session.ne(SeckillSession::getStatus, SESSION_ENDED)
                         .or().isNull(SeckillSession::getStatus))
-                .orderByAsc(SeckillSession::getStartTime));
+                .orderByAsc(SeckillSession::getStartTime, SeckillSession::getId);
+    }
+
+    @Override
+    public SeckillSession getSession(Long id) {
+        SeckillSession session = sessionMapper.selectById(id);
+        if (session == null) throw new BusinessException(SeckillErrorCode.SESSION_NOT_FOUND);
+        return session;
     }
 
     @Override
@@ -164,7 +180,17 @@ public class SeckillServiceImpl implements SeckillService {
         return itemMapper.selectPage(new Page<>(page, size), new LambdaQueryWrapper<SeckillItem>()
                 .eq(sessionId != null, SeckillItem::getSessionId, sessionId)
                 .eq(SeckillItem::getStatus, 1)
-                .orderByDesc(SeckillItem::getCreatedAt));
+                .orderByDesc(SeckillItem::getCreatedAt, SeckillItem::getId));
+    }
+
+    @Override
+    public SeckillItem getItem(Long sessionId, Long itemId) {
+        SeckillItem item = itemMapper.selectOne(new LambdaQueryWrapper<SeckillItem>()
+                .eq(SeckillItem::getId, itemId)
+                .eq(SeckillItem::getSessionId, sessionId)
+                .eq(SeckillItem::getStatus, 1));
+        if (item == null) throw new BusinessException(SeckillErrorCode.ITEM_NOT_FOUND);
+        return item;
     }
 
     @Override

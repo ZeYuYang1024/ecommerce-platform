@@ -5,15 +5,23 @@ export const useCartStore = defineStore('cart', () => {
   const count = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
   const ready = ref(false)
   const loadError = ref('')
+  const mutationError = ref('')
+  const pendingMutations = ref(0)
   const auth = useAuthStore()
   const api = useApi()
   let fetchSequence = 0
+  let sessionVersion = 0
+  let mutationQueue = Promise.resolve()
 
   watch(() => auth.token, token => {
     fetchSequence++
+    sessionVersion++
     items.value = []
     ready.value = false
     loadError.value = ''
+    mutationError.value = ''
+    pendingMutations.value = 0
+    mutationQueue = Promise.resolve()
     if (token && import.meta.client) void fetchCart()
   }, { flush: 'sync' })
 
@@ -49,22 +57,49 @@ export const useCartStore = defineStore('cart', () => {
     await fetchCart()
   }
 
-  async function updateQuantity(skuId: number, quantity: number) {
-    const api = useApi()
-    await api.put(`/cart/items/${skuId}`, { quantity })
-    await fetchCart()
+  function enqueueMutation(change: () => Promise<{ code: number; message?: string } | undefined>) {
+    if (!auth.isLoggedIn) return
+    const session = sessionVersion
+    if (!pendingMutations.value) mutationError.value = ''
+    pendingMutations.value++
+    mutationQueue = mutationQueue.then(async () => {
+      if (session !== sessionVersion) return
+      try {
+        if (!ready.value && !await fetchCart()) return
+        if (session !== sessionVersion) return
+        try {
+          const result = await change()
+          if (result && result.code !== 200) throw new Error(result.message || '购物车更新失败')
+        } finally {
+          if (session === sessionVersion) await fetchCart()
+        }
+      } catch (error) {
+        if (session === sessionVersion) {
+          mutationError.value = error instanceof Error ? error.message : '购物车更新失败'
+        }
+      } finally {
+        if (session === sessionVersion) pendingMutations.value--
+      }
+    })
   }
 
-  async function removeItem(skuId: number) {
-    const api = useApi()
-    await api.delete(`/cart/items/${skuId}`)
-    await fetchCart()
+  function changeQuantity(skuId: string | number, delta: number) {
+    enqueueMutation(async () => {
+      const item = items.value.find(item => item.skuId === skuId)
+      if (!item) throw new Error('购物车商品不存在')
+      if (delta > 0 && item.available === false) throw new Error('商品当前不可购买')
+      const quantity = Math.max(1, item.quantity + delta)
+      if (quantity === item.quantity) return
+      return api.put(`/cart/items/${encodeURIComponent(skuId)}`, { quantity })
+    })
   }
 
-  async function toggleCheck(skuId: number) {
-    const api = useApi()
-    await api.put(`/cart/items/${skuId}/check`)
-    await fetchCart()
+  function removeItem(skuId: string | number) {
+    enqueueMutation(() => api.delete(`/cart/items/${encodeURIComponent(skuId)}`))
+  }
+
+  function toggleCheck(skuId: string | number) {
+    enqueueMutation(() => api.put(`/cart/items/${encodeURIComponent(skuId)}/check`))
   }
 
   async function removePurchased(purchased: { skuId: string | number; quantity: number }[]) {
@@ -97,5 +132,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loadError, fetchCart, addItem, updateQuantity, removeItem, toggleCheck, clearCart, removePurchased }
+  return { items, count, ready, loadError, mutationError, pendingMutations, fetchCart, addItem, changeQuantity, removeItem, toggleCheck, clearCart, removePurchased }
 })

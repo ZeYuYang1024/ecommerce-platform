@@ -236,6 +236,7 @@ class WarehouseServiceImplTest {
             zone.setZoneCode("Z-STO");
             zone.setZoneName("存储区");
             zone.setZoneType(WarehouseZoneType.STORAGE);
+            zone.setCapacity(500);
             when(warehouseZoneMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(zone));
 
             List<WarehouseZoneVO> result = service.listZonesByWarehouse(1L);
@@ -243,6 +244,7 @@ class WarehouseServiceImplTest {
             assertThat(result).hasSize(1);
             assertThat(result.get(0).getZoneType()).isEqualTo(WarehouseZoneType.STORAGE);
             assertThat(result.get(0).getZoneTypeText()).isEqualTo("存储区");
+            assertThat(result.get(0).getCapacity()).isEqualTo(500);
         }
 
         @Test
@@ -256,10 +258,14 @@ class WarehouseServiceImplTest {
             vo.setZoneCode("Z-PICK");
             vo.setZoneName("拣货区");
             vo.setZoneType(WarehouseZoneType.PICKING);
+            vo.setCapacity(300);
 
             WarehouseZoneVO result = service.createZone(vo);
 
             assertThat(result.getZoneTypeText()).isEqualTo("拣货区");
+            org.mockito.ArgumentCaptor<WarehouseZone> saved = org.mockito.ArgumentCaptor.forClass(WarehouseZone.class);
+            verify(warehouseZoneMapper).insert(saved.capture());
+            assertThat(saved.getValue().getCapacity()).isEqualTo(300);
         }
     }
 
@@ -274,6 +280,8 @@ class WarehouseServiceImplTest {
             bin.setWarehouseId(1L);
             bin.setBinCode("B-A01");
             bin.setBinType(WarehouseBinType.STANDARD);
+            bin.setBinName("A-01-01");
+            bin.setCapacity(80);
             when(warehouseBinMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(bin));
 
             List<WarehouseBinVO> result = service.listBinsByWarehouse(1L);
@@ -281,6 +289,8 @@ class WarehouseServiceImplTest {
             assertThat(result).hasSize(1);
             assertThat(result.get(0).getBinType()).isEqualTo(WarehouseBinType.STANDARD);
             assertThat(result.get(0).getBinTypeText()).isEqualTo("普通货位");
+            assertThat(result.get(0).getBinName()).isEqualTo("A-01-01");
+            assertThat(result.get(0).getCapacity()).isEqualTo(80);
         }
 
         @Test
@@ -297,10 +307,16 @@ class WarehouseServiceImplTest {
             vo.setWarehouseId(1L);
             vo.setBinCode("B-A01");
             vo.setBinType(WarehouseBinType.COLD);
+            vo.setBinName("冷藏位-01");
+            vo.setCapacity(40);
 
             WarehouseBinVO result = service.createBin(vo);
 
             assertThat(result.getBinTypeText()).isEqualTo("冷藏货位");
+            org.mockito.ArgumentCaptor<WarehouseBin> saved = org.mockito.ArgumentCaptor.forClass(WarehouseBin.class);
+            verify(warehouseBinMapper).insert(saved.capture());
+            assertThat(saved.getValue().getBinName()).isEqualTo("冷藏位-01");
+            assertThat(saved.getValue().getCapacity()).isEqualTo(40);
         }
     }
 

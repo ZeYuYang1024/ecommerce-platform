@@ -65,7 +65,7 @@
       <template #header>
         <span class="card-title">商品详情</span>
       </template>
-      <div class="detail-html" v-html="detail.spu.detail"></div>
+      <div class="detail-html" v-html="sanitizedDetail"></div>
     </el-card>
 
     <!-- SKU List -->
@@ -106,12 +106,14 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
+import DOMPurify from 'dompurify'
 import { resolveImageUrls } from '@/utils/image'
 
 const route = useRoute()
 const loading = ref(false)
 const detail = ref(null)
 const imageMap = ref({})
+const sanitizedDetail = computed(() => DOMPurify.sanitize(detail.value?.spu?.detail || ''))
 
 const allImages = computed(() => {
   if (!detail.value) return []

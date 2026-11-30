@@ -3,26 +3,23 @@
     <el-card>
       <template #header><span>库存查询</span></template>
       <el-form :inline="true" :model="query" @submit.prevent="fetchData">
-        <el-form-item label="仓库">
-          <el-select v-model="query.warehouseId" placeholder="全部" clearable>
+        <el-form-item label="仓库" required>
+          <el-select v-model="query.warehouseId" placeholder="请选择仓库" clearable>
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="SKU ID">
+        <el-form-item label="SKU ID" required>
           <el-input v-model="query.skuId" placeholder="SKU ID" clearable />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="fetchData">查询</el-button>
+          <el-button type="primary" native-type="submit" :loading="loading">查询</el-button>
         </el-form-item>
       </el-form>
 
-      <el-table :data="tableData" v-loading="loading" stripe :row-class-name="tableRowClassName">
-        <el-table-column prop="warehouseId" label="仓库ID" width="100" />
-        <el-table-column prop="warehouseName" label="仓库名称" width="150" />
-        <el-table-column prop="skuId" label="SKU ID" width="100" />
-        <el-table-column prop="skuName" label="SKU名称" width="150" />
-        <el-table-column prop="binId" label="库位ID" width="100" />
-        <el-table-column prop="binName" label="库位名称" width="120" />
+      <el-table :data="tableData" :empty-text="emptyText" v-loading="loading" stripe :row-class-name="tableRowClassName">
+        <el-table-column prop="warehouseId" label="仓库ID" min-width="180" />
+        <el-table-column prop="skuId" label="SKU ID" min-width="180" />
+        <el-table-column prop="binId" label="库位ID" min-width="180" />
         <el-table-column prop="quantity" label="库存数量" width="100" />
         <el-table-column prop="lockedQty" label="锁定数量" width="100" />
         <el-table-column prop="availableQty" label="可用数量" width="100" />
@@ -34,8 +31,6 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-        :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
     </el-card>
   </div>
 </template>
@@ -43,25 +38,35 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
+import { ElMessage } from 'element-plus'
+import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
 const tableData = ref([])
-const currentPage = ref(1)
-const pageSize = ref(20)
-const total = ref(0)
+const emptyText = ref('请选择仓库并输入 SKU ID')
 const warehouseOptions = ref([])
 const query = reactive({ warehouseId: null, skuId: '' })
 
 const fetchData = async () => {
+  if (loading.value) return
+  const { warehouseId } = query
+  const skuId = query.skuId.trim()
+  if (!warehouseId || !isPositiveLongId(skuId)) {
+    ElMessage.warning('请选择仓库并输入有效的 SKU ID')
+    return
+  }
   loading.value = true
+  tableData.value = []
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/stock', {
-      params: { page: currentPage.value, size: pageSize.value, ...query }
+      params: { warehouseId, skuId }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = data.data.total || 0
-    }
+    if (data.code !== 200 || !Array.isArray(data.data)) throw new Error(data.message || '库存查询失败')
+    tableData.value = data.data
+    emptyText.value = '未查询到实物库存'
+  } catch (error) {
+    emptyText.value = '库存查询失败'
+    ElMessage.error(error.response?.data?.message || error.message || emptyText.value)
   } finally { loading.value = false }
 }
 
@@ -81,10 +86,7 @@ const tableRowClassName = ({ row }) => {
   return ''
 }
 
-onMounted(() => {
-  fetchData()
-  fetchWarehouseOptions()
-})
+onMounted(fetchWarehouseOptions)
 </script>
 
 <style scoped>

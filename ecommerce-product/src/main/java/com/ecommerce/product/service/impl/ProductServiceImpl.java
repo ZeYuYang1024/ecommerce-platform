@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -338,11 +339,70 @@ public class ProductServiceImpl implements ProductService {
     @Override
     @Transactional
     public Spu updateSpu(Spu spu) {
+        return updateProduct(spu, null);
+    }
+
+    @Override
+    @Transactional
+    public Spu updateProduct(Spu spu, List<CreateProductRequest.SkuRequest> skuRequests) {
         spu.setMainImage(normalizeObjectReference(spu.getMainImage()));
         spu.setImages(normalizeImageList(spu.getImages()));
         spuMapper.updateById(spu);
+
+        if (skuRequests != null) {
+            List<Sku> existingSkus = getSkusBySpuId(spu.getId());
+            Map<Long, Sku> skusById = existingSkus.stream()
+                    .collect(Collectors.toMap(Sku::getId, Function.identity()));
+            List<Long> retainedIds = new ArrayList<>();
+
+            for (CreateProductRequest.SkuRequest request : skuRequests) {
+                Sku sku;
+                if (request.getId() == null) {
+                    sku = new Sku();
+                    sku.setId(SnowflakeUtils.nextId());
+                    sku.setSpuId(spu.getId());
+                } else {
+                    sku = skusById.get(request.getId());
+                    if (sku == null) {
+                        throw new BusinessException(ProductErrorCode.SKU_NOT_FOUND);
+                    }
+                    retainedIds.add(sku.getId());
+                }
+                sku.setName(request.getName());
+                sku.setSpec(request.getSpec());
+                sku.setPrice(parsePrice(request.getPrice()));
+                sku.setOriginalPrice(parseOptionalPrice(request.getOriginalPrice()));
+                sku.setImage(normalizeObjectReference(request.getImage()));
+
+                if (request.getId() == null) {
+                    skuMapper.insert(sku);
+                    outboxService.enqueue("product", String.valueOf(spu.getId()), "product-created",
+                            new ProductCreatedMessage(spu.getId(), sku.getId()));
+                } else {
+                    skuMapper.updateById(sku);
+                }
+            }
+
+            existingSkus.stream()
+                    .filter(existing -> !retainedIds.contains(existing.getId()))
+                    .forEach(existing -> skuMapper.deleteById(existing.getId()));
+        }
+
         enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
         return spu;
+    }
+
+    private BigDecimal parsePrice(String value) {
+        if (value == null || value.isEmpty()) return null;
+        try {
+            return new BigDecimal(value);
+        } catch (NumberFormatException e) {
+            throw new BusinessException(ProductErrorCode.INVALID_PRICE_FORMAT);
+        }
+    }
+
+    private BigDecimal parseOptionalPrice(String value) {
+        return value == null || value.isEmpty() ? null : parsePrice(value);
     }
 
     @Override

@@ -31,3 +31,39 @@ test('signed-in shoppers can claim a public coupon and see it in their personal 
   await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
   await expect(available.getByText(coupon.name, { exact: true })).toBeVisible()
 })
+
+test('优惠券分页只显示最新请求，两组列表独立设置每页条数', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  let releasePageTwo!: () => void
+  const delayPageTwo = new Promise<void>(resolve => { releasePageTwo = resolve })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available?*', async route => {
+    const params = new URL(route.request().url()).searchParams
+    const pageNumber = params.get('page')
+    if (pageNumber === '2') await delayPageTwo
+    const record = { id: pageNumber, name: `可领券第 ${pageNumber} 页，每页 ${params.get('size')} 条`, type: 'FLAT', discountAmount: 5 }
+    await route.fulfill({ json: { code: 200, data: { records: [record], total: 40 } } })
+  })
+  await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ userCouponId: '29', name: '我的测试券', status: 0 }], total: 21 } },
+  }))
+
+  await page.goto('/coupon')
+  const available = page.locator('section').filter({ has: page.getByRole('heading', { name: '可领取优惠券' }) })
+  const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
+  const pageTwoRequest = page.waitForRequest('**/api/v1/coupons/available?page=2&size=10')
+  await available.getByRole('button', { name: '2', exact: true }).click()
+  await pageTwoRequest
+  await available.getByRole('button', { name: '3', exact: true }).click()
+  await expect(available.getByText('可领券第 3 页，每页 10 条')).toBeVisible()
+  const pageTwoResponse = page.waitForResponse('**/api/v1/coupons/available?page=2&size=10')
+  releasePageTwo()
+  await (await pageTwoResponse).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(available.getByText('可领券第 3 页，每页 10 条')).toBeVisible()
+
+  await expect(mine.getByText('我的测试券')).toBeVisible()
+  await available.getByRole('combobox').selectOption('20')
+  await expect(available.getByText('可领券第 1 页，每页 20 条')).toBeVisible()
+  await expect(mine.getByRole('combobox')).toHaveValue('10')
+})

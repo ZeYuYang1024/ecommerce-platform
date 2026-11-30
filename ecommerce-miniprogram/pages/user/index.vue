@@ -24,7 +24,7 @@
     </view>
 
     <view v-if="auth.isLogin" class="checkin-bar" @click="doCheckIn">
-      <text>{{ checkedIn ? '今日已签到' : '每日签到领积分' }}</text>
+      <text>{{ checkedIn ? '今日已签到' : checkingIn ? '签到中…' : '每日签到领积分' }}</text>
     </view>
 
     <view class="order-bar">
@@ -54,6 +54,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
+import { onHide, onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 
@@ -61,6 +62,11 @@ const auth = useAuthStore()
 
 const member = ref({ level: null, growthValue: 0, nextLevelGrowth: null, availablePoints: 0 })
 const checkedIn = ref(false)
+const checkingIn = ref(false)
+const alreadyCheckedInCode = 10020003
+let checkInStatusVersion = 0
+let memberVersion = 0
+let visible = false
 
 const orderLinks = [
   { icon: '💳', label: '待付款', status: 0 },
@@ -70,7 +76,7 @@ const orderLinks = [
 ]
 
 const menus = [
-  { label: '积分明细', action: () => uni.showToast({ title: '积分明细页开发中', icon: 'none' }) },
+  { label: '积分明细', action: () => uni.navigateTo({ url: '/pages/user/points' }) },
   { label: '优惠券', action: () => uni.navigateTo({ url: '/pages/coupon/index' }) },
   { label: '收货地址', action: () => uni.navigateTo({ url: '/pages/address/index' }) },
   { label: '关于我们', action: () => uni.showToast({ title: '品质商城 v1.0', icon: 'none' }) }
@@ -95,9 +101,10 @@ function goOrder(status) {
 }
 
 async function fetchMember() {
+  const version = ++memberVersion
   try {
     const res = await request({ url: '/api/v1/member/profile', method: 'GET' })
-    if (res.code === 200) {
+    if (version === memberVersion && res.code === 200) {
       member.value = res.data || member.value
     }
   } catch (e) {
@@ -106,9 +113,10 @@ async function fetchMember() {
 }
 
 async function fetchCheckInStatus() {
+  const version = ++checkInStatusVersion
   try {
     const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET' })
-    if (res.code === 200) {
+    if (version === checkInStatusVersion && res.code === 200) {
       checkedIn.value = res.data?.checkedToday || false
     }
   } catch (e) {
@@ -117,28 +125,52 @@ async function fetchCheckInStatus() {
 }
 
 async function doCheckIn() {
-  if (checkedIn.value) return
+  if (!auth.isLogin || checkedIn.value || checkingIn.value) return
+  const sessionToken = auth.token
+  checkingIn.value = true
   try {
     const res = await request({ url: '/api/v1/member/check-in', method: 'POST' })
-    if (res.code === 200) {
+    if (sessionToken !== auth.token) return
+    if (res.code === 200 || res.code === alreadyCheckedInCode) {
+      checkInStatusVersion++
       checkedIn.value = true
       fetchMember()
-      uni.showToast({ title: `签到成功 +${res.data.pointsAwardedToday}积分`, icon: 'none' })
     }
-  } catch (e) {
-    // ignore
+    if (res.code === 200) {
+      uni.showToast({ title: `签到成功 +${res.data.pointsAwardedToday}积分`, icon: 'none' })
+    } else {
+      uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
+    }
+  } catch {
+    if (sessionToken === auth.token) uni.showToast({ title: '签到失败，请重试', icon: 'none' })
+  } finally {
+    if (sessionToken === auth.token) checkingIn.value = false
   }
 }
 
-watch(() => auth.isLogin, loggedIn => {
-  if (loggedIn) {
-    fetchMember()
-    fetchCheckInStatus()
-  } else {
-    member.value = { level: null, growthValue: 0, nextLevelGrowth: null, availablePoints: 0 }
-    checkedIn.value = false
-  }
-}, { immediate: true })
+function refreshMemberPage() {
+  if (!auth.isLogin) return
+  void fetchMember()
+  void fetchCheckInStatus()
+}
+
+onShow(() => {
+  visible = true
+  refreshMemberPage()
+})
+
+onHide(() => {
+  visible = false
+})
+
+watch(() => auth.token, () => {
+  memberVersion++
+  checkInStatusVersion++
+  member.value = { level: null, growthValue: 0, nextLevelGrowth: null, availablePoints: 0 }
+  checkedIn.value = false
+  checkingIn.value = false
+  if (visible) refreshMemberPage()
+}, { flush: 'sync' })
 </script>
 
 <style scoped>

@@ -113,6 +113,18 @@ class OrderControllerTest {
     }
 
     @Test
+    void shouldRecoverOrderByCheckoutRequestForCurrentBuyer() throws Exception {
+        OrderVO order = new OrderVO();
+        order.setOrderNo("ORD-NEW-001");
+        when(orderService.getOrderByCheckoutRequest(88L, "submit-ord-1")).thenReturn(order);
+
+        mockMvc.perform(get("/api/v1/orders/checkout/submit-ord-1").header("X-User-Id", "88"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.orderNo").value("ORD-NEW-001"));
+    }
+
+    @Test
     void shouldCreateOrderWithOptionalPointsFields() throws Exception {
         OrderVO orderVO = new OrderVO();
         orderVO.setOrderNo("ORD-NEW-001");

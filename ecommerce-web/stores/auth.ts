@@ -28,7 +28,7 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = res.data
       return true
     }
-    return false
+    throw new Error(res.message || '注册失败，请重试')
   }
 
   function clearSession() {

@@ -227,6 +227,42 @@ class ProductServiceImplTest {
         }
 
         @Test
+        void updateProduct_shouldUpdateExistingSkuAndInitializeNewSku() {
+            CreateProductRequest.SkuRequest existingRequest = new CreateProductRequest.SkuRequest();
+            existingRequest.setId(100L);
+            existingRequest.setName("更新后的 SKU");
+            existingRequest.setPrice("109.00");
+
+            CreateProductRequest.SkuRequest newRequest = new CreateProductRequest.SkuRequest();
+            newRequest.setName("新增 SKU");
+            newRequest.setPrice("129.00");
+
+            when(spuMapper.updateById(any(Spu.class))).thenReturn(1);
+            when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
+            when(skuMapper.insert(any(Sku.class))).thenReturn(1);
+
+            productService.updateProduct(spu, List.of(existingRequest, newRequest));
+
+            assertThat(sku.getName()).isEqualTo("更新后的 SKU");
+            assertThat(sku.getPrice()).isEqualByComparingTo("109.00");
+            verify(skuMapper).updateById(sku);
+            verify(skuMapper).insert(any(Sku.class));
+            verify(skuMapper, never()).deleteById(100L);
+            verify(outboxService).enqueue(eq("product"), eq("1"), eq("product-created"),
+                    any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+        }
+
+        @Test
+        void updateProduct_shouldLogicallyDeleteRemovedSkus() {
+            when(spuMapper.updateById(any(Spu.class))).thenReturn(1);
+            when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
+
+            productService.updateProduct(spu, List.of());
+
+            verify(skuMapper).deleteById(100L);
+        }
+
+        @Test
         void updateStatus_shouldUpdateStatus() {
             when(spuMapper.selectById(1L)).thenReturn(spu);
             when(spuMapper.updateById(any(Spu.class))).thenReturn(1);

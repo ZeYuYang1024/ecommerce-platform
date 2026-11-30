@@ -18,7 +18,7 @@ async function gotoEditForm(page) {
   const categoriesResponse = waitForCategories(page)
   const detailResponse = page.waitForResponse((response) => (
     response.request().method() === 'GET'
-    && response.url().includes('/api/v1/products/1')
+    && response.url().includes('/api/v1/admin/products/1')
   ))
 
   await page.goto('/products/1/edit')
@@ -147,14 +147,6 @@ test.describe('Product Form', () => {
   })
 
   test('P2: edit mode route loads successfully', async ({ page }) => {
-    await page.route('**/api/v1/products/1', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
-      })
-    })
-
     await page.route('**/api/v1/admin/products/1', async (route) => {
       if (route.request().method() === 'PUT') {
         await route.fulfill({
@@ -163,7 +155,11 @@ test.describe('Product Form', () => {
           body: JSON.stringify({ code: 200, message: 'success', data: {} }),
         })
       } else {
-        await route.continue()
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
+        })
       }
     })
 
@@ -174,14 +170,6 @@ test.describe('Product Form', () => {
   })
 
   test('P2: edit mode pre-fills form fields', async ({ page }) => {
-    await page.route('**/api/v1/products/1', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
-      })
-    })
-
     await page.route('**/api/v1/admin/products/1', async (route) => {
       if (route.request().method() === 'PUT') {
         await route.fulfill({
@@ -190,7 +178,11 @@ test.describe('Product Form', () => {
           body: JSON.stringify({ code: 200, message: 'success', data: {} }),
         })
       } else {
-        await route.continue()
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
+        })
       }
     })
 
@@ -201,14 +193,6 @@ test.describe('Product Form', () => {
   })
 
   test('P2: edit mode resolves stored object-name images for preview', async ({ page }) => {
-    await page.route('**/api/v1/products/1', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
-      })
-    })
-
     await page.route('**/api/v1/admin/products/1', async (route) => {
       if (route.request().method() === 'PUT') {
         await route.fulfill({
@@ -217,7 +201,11 @@ test.describe('Product Form', () => {
           body: JSON.stringify({ code: 200, message: 'success', data: {} }),
         })
       } else {
-        await route.continue()
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 200, data: MOCK_PRODUCT_DETAIL }),
+        })
       }
     })
 
@@ -240,5 +228,34 @@ test.describe('Product Form', () => {
 
     await expect(page.locator('.sku-block')).toHaveCount(1)
     await expect(page.locator('.sku-block-header .el-button')).toHaveCount(0)
+  })
+
+  test('P1: editing an unpublished product loads its admin details and saves existing SKU ids', async ({ page }) => {
+    let updateBody
+    await page.route('**/api/v1/admin/products/1', async (route) => {
+      if (route.request().method() === 'PUT') {
+        updateBody = JSON.parse(route.request().postData() || '{}')
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 200, message: 'success', data: {} }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 200, data: {
+          ...MOCK_PRODUCT_DETAIL,
+          spu: { ...MOCK_PRODUCT_DETAIL.spu, status: 0 },
+        } }),
+      })
+    })
+
+    await gotoEditForm(page)
+    await page.locator('.sku-name input').first().fill('128GB 黑色改名')
+    await page.locator('.submit-bar .el-button--primary').click()
+
+    await expect.poll(() => updateBody?.skus?.[0]).toMatchObject({ id: 101, name: '128GB 黑色改名' })
   })
 })

@@ -4,9 +4,9 @@
       <view v-for="(t,i) in tabs" :key="i" :class="['tab', activeTab === i ? 'active' : '']" @click="switchTab(i)">{{ t }}</view>
     </view>
 
-    <scroll-view v-if="filteredOrders.length" scroll-y class="order-scroll" @scrolltolower="loadMore">
+    <scroll-view v-if="orders.length" scroll-y class="order-scroll" @scrolltolower="!loadError && loadMore()">
       <view class="total-info">共 {{ total }} 笔订单</view>
-      <view v-for="o in filteredOrders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
+      <view v-for="o in orders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
         <view class="order-header">
           <text class="order-no">{{ o.orderNo }}</text>
           <text :class="['status', statusClass(o.status)]">{{ o.status === 5 ? '已退款' : o.statusText }}</text>
@@ -25,9 +25,18 @@
       </view>
       <view class="load-tip">
         <text v-if="loading" class="text-muted">加载中...</text>
+        <view v-else-if="loadError">
+          <text class="text-muted">{{ loadError }}</text>
+          <button size="mini" class="retry-button" @click="loadMore">重试</button>
+        </view>
         <text v-else-if="noMore" class="text-muted">没有更多了</text>
       </view>
     </scroll-view>
+    <view v-else-if="loading" class="empty">加载中...</view>
+    <view v-else-if="loadError" class="empty">
+      <text>{{ loadError }}</text>
+      <button size="mini" class="retry-button" @click="refreshOrders">重试</button>
+    </view>
     <view v-else class="empty">
       <image src="/static/empty_order.png" mode="aspectFit" class="empty-img" />
       <text>暂无订单</text>
@@ -36,8 +45,8 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { ref } from 'vue'
+import { onLoad, onShow } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import ProductImage from '@/components/ProductImage.vue'
 
@@ -48,65 +57,57 @@ const orders = ref([])
 const page = ref(1)
 const size = 10
 const total = ref(0)
-const loading = ref(false)
+const loading = ref(true)
+const loadError = ref('')
 const noMore = ref(false)
-const filteredOrders = computed(() => orders.value)
 let requestVersion = 0
 
 onLoad((query = {}) => {
   const status = Number(query.status)
   const tabIndex = statusMap.findIndex(value => value === status)
   if (tabIndex > 0) activeTab.value = tabIndex
-  fetchOrders()
 })
+onShow(refreshOrders)
 
-async function fetchOrders() {
+async function fetchOrderPage(nextPage) {
   const version = ++requestVersion
   loading.value = true
+  loadError.value = ''
   try {
     const status = statusMap[activeTab.value]
     const query = status === null ? '' : `&status=${status}`
-    const res = await request({ url: `/api/v1/orders?page=${page.value}&size=${size}${query}` })
-    if (version !== requestVersion) return
-    if (res.code === 200) {
-      orders.value = res.data?.records || []
-      total.value = res.data?.total || 0
-      noMore.value = orders.value.length >= total.value
-    }
-  } finally {
-    if (version === requestVersion) loading.value = false
-  }
-}
-
-async function loadMore() {
-  if (loading.value || noMore.value) return
-  loading.value = true
-  const nextPage = page.value + 1
-  const status = statusMap[activeTab.value]
-  const query = status === null ? '' : `&status=${status}`
-  const version = requestVersion
-  try {
     const res = await request({ url: `/api/v1/orders?page=${nextPage}&size=${size}${query}` })
     if (version !== requestVersion) return
-    if (res.code === 200) {
-      const records = res.data?.records || []
-      orders.value.push(...records)
-      page.value = nextPage
-      total.value = res.data?.total || 0
-      noMore.value = orders.value.length >= total.value
-    }
+    if (res.code !== 200) throw new Error(res.message || '订单加载失败，请重试')
+    const records = res.data?.records || []
+    if (nextPage === 1) orders.value = records
+    else orders.value.push(...records)
+    page.value = nextPage
+    total.value = res.data?.total || 0
+    noMore.value = orders.value.length >= total.value
+  } catch (error) {
+    if (version === requestVersion) loadError.value = error.message || '订单加载失败，请重试'
   } finally {
     if (version === requestVersion) loading.value = false
   }
 }
 
-function switchTab(i) {
-  activeTab.value = i
+function loadMore() {
+  if (loading.value || noMore.value) return
+  return fetchOrderPage(page.value + 1)
+}
+
+function refreshOrders() {
   page.value = 1
   orders.value = []
   total.value = 0
   noMore.value = false
-  fetchOrders()
+  return fetchOrderPage(1)
+}
+
+function switchTab(i) {
+  activeTab.value = i
+  return refreshOrders()
 }
 
 function statusClass(s) { return { 0: 'amber', 1: 'green', 2: 'blue', 3: 'gray', 4: 'red' }[s] || '' }
@@ -130,6 +131,7 @@ function goDetail(orderNo) { uni.navigateTo({ url: `/pages/order-detail/index?or
 .amount { font-weight: bold; }
 .order-scroll { height: calc(100vh - 160rpx); }
 .load-tip { text-align: center; padding: 24rpx; }
+.retry-button { display: block; margin: 16rpx auto 0; }
 .text-muted { font-size: 24rpx; color: #9CA3AF; }
 .empty { text-align: center; padding: 150rpx 0; color: #9CA3AF; }
 .empty-img { width: 300rpx; height: 200rpx; margin-bottom: 24rpx; }

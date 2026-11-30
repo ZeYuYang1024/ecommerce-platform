@@ -52,9 +52,10 @@ public class OutboundServiceImpl implements OutboundService {
     }
 
     @Override
-    public IPage<OutboundOrderVO> listOutbounds(int page, int size, Long warehouseId, Long merchantId) {
+    public IPage<OutboundOrderVO> listOutbounds(int page, int size, Long warehouseId, Long merchantId, Integer status) {
         Page<OutboundOrder> p = new Page<>(page, size);
         LambdaQueryWrapper<OutboundOrder> wrapper = new LambdaQueryWrapper<OutboundOrder>()
+                .eq(status != null, OutboundOrder::getStatus, status)
                 .orderByDesc(OutboundOrder::getCreatedAt);
         if (warehouseId != null) {
             wrapper.eq(OutboundOrder::getWarehouseId, warehouseId);

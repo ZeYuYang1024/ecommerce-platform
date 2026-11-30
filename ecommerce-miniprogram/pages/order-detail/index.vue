@@ -1,6 +1,7 @@
 <template>
   <view v-if="loading" class="page text-muted">加载订单中…</view>
   <view v-else-if="!order" class="page">
+    <text v-if="actionError" class="error" role="alert">{{ actionError }}</text>
     <text>{{ loadError || '订单不存在' }}</text>
     <button class="btn-cancel" @click="load">重试</button>
   </view>
@@ -54,8 +55,8 @@
     </view>
     <text v-if="actionError" class="error" role="alert">{{ actionError }}</text>
     <view v-if="order.status === 0" class="actions">
-      <button class="btn-primary" @click="pay">去支付</button>
-      <button class="btn-cancel" @click="cancel">取消订单</button>
+      <button class="btn-primary" :disabled="cancelling" @click="pay">去支付</button>
+      <button class="btn-cancel" :disabled="cancelling" @click="cancel">{{ cancelling ? '取消中…' : '取消订单' }}</button>
     </view>
     <view v-if="[2, 3].includes(order.status)" class="actions">
       <button class="btn-primary" @click="viewLogistics">查看物流</button>
@@ -76,6 +77,7 @@ const loadError = ref('')
 const afterSaleError = ref('')
 const applying = ref(false)
 const submitting = ref(false)
+const cancelling = ref(false)
 const reason = ref('')
 const actionError = ref('')
 const orderStatuses = ['待支付', '已支付', '已发货', '已完成', '已取消', '已退款']
@@ -139,19 +141,31 @@ async function submitAfterSale() {
   } finally { submitting.value = false }
 }
 
-function pay() { uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` }) }
-async function cancel() {
-  const res = await request({ url: `/api/v1/orders/${order.value.id}/cancel`, method: 'PUT' })
-  if (res.code === 200) { order.value.status = 4; order.value.statusText = '已取消' }
+function pay() {
+  if (cancelling.value) return
+  uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
 }
 
-async function viewLogistics() {
-  const res = await request({ url: `/api/v1/internal/logistics/shipping/by-order/${order.value.id}` })
-  if (res.code === 200 && res.data) {
-    uni.navigateTo({ url: `/pages/logistics/detail?shippingId=${res.data.id}` })
-  } else {
-    uni.showToast({ title: '暂无物流信息', icon: 'none' })
+async function cancel() {
+  if (cancelling.value || order.value?.status !== 0) return
+  cancelling.value = true
+  actionError.value = ''
+  try {
+    const res = await request({ url: `/api/v1/orders/${order.value.id}/cancel`, method: 'PUT' })
+    if (res.code === 200) {
+      order.value.status = 4
+      order.value.statusText = '已取消'
+      return
+    }
+    actionError.value = res.message || '取消订单失败'
+    await load()
+  } finally {
+    cancelling.value = false
   }
+}
+
+function viewLogistics() {
+  uni.navigateTo({ url: `/pages/logistics/detail?orderNo=${encodeURIComponent(orderNo)}` })
 }
 </script>
 

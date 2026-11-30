@@ -12,6 +12,11 @@
       <div v-for="i in 8" :key="i" class="bg-white rounded-2xl border border-gray-100 aspect-square animate-pulse" />
     </div>
 
+    <div v-else-if="loadError" class="text-center py-16 text-red-600">
+      <p role="alert">{{ loadError }}</p>
+      <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
+    </div>
+
     <div v-else-if="products.length === 0" class="text-center py-16 text-gray-400">
       未找到相关商品
     </div>
@@ -26,6 +31,7 @@
 
 <script setup lang="ts">
 const route = useRoute()
+const api = useApi()
 const keyword = ref((route.query.keyword as string) || '')
 const categoryId = ref((route.query.categoryId as string) || '')
 const categories = ref<any[]>([])
@@ -34,29 +40,35 @@ const loading = ref(true)
 const page = ref(1)
 const size = ref(12)
 const total = ref(0)
+const loadError = ref('')
+let requestVersion = 0
 
 onMounted(async () => {
+  void fetchData()
   try {
-    const api = useApi()
     const catRes: any = await api.get('/categories')
     if (catRes.code === 200) categories.value = catRes.data || []
   } catch {}
-  fetchData()
 })
 
 async function fetchData() {
+  const version = ++requestVersion
   loading.value = true
+  loadError.value = ''
   try {
-    const api = useApi()
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
     if (keyword.value) params.set('keyword', keyword.value)
     if (categoryId.value) params.set('categoryId', categoryId.value)
     const res: any = await api.get(`/products?${params}`)
-    if (res.code === 200) {
-      products.value = res.data?.records || []
-      total.value = res.data?.total || 0
-    }
-  } finally { loading.value = false }
+    if (version !== requestVersion) return
+    if (res?.code !== 200) throw new Error(res?.message || '商品加载失败')
+    products.value = res.data?.records || []
+    total.value = res.data?.total || 0
+  } catch (error) {
+    if (version === requestVersion) loadError.value = error instanceof Error ? error.message : '商品加载失败'
+  } finally {
+    if (version === requestVersion) loading.value = false
+  }
 }
 
 function search() {

@@ -6,6 +6,7 @@ import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.product.common.ProductErrorCode;
 import com.ecommerce.product.dto.request.CreateProductRequest;
+import com.ecommerce.product.dto.request.UpdateProductRequest;
 import com.ecommerce.product.dto.request.UpdateStatusRequest;
 import com.ecommerce.product.dto.response.ProductDetailVO;
 import com.ecommerce.product.dto.response.SkuVO;
@@ -322,13 +323,13 @@ class ProductControllerTest {
             existing.setMerchantId(99L);
             when(productService.getSpuById(1L)).thenReturn(existing);
 
-            Spu incoming = new Spu();
+            UpdateProductRequest incoming = new UpdateProductRequest();
             incoming.setName("hack");
 
             assertThatThrownBy(() -> controller.update(1L, incoming, "merchant", 88L))
                     .isInstanceOf(BusinessException.class);
 
-            verify(productService, never()).updateSpu(any(Spu.class));
+            verify(productService, never()).updateProduct(any(Spu.class), any());
         }
 
         @Test
@@ -337,16 +338,15 @@ class ProductControllerTest {
             existing.setId(1L);
             existing.setMerchantId(88L);
             when(productService.getSpuById(1L)).thenReturn(existing);
-            when(productService.updateSpu(any(Spu.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(productService.updateProduct(any(Spu.class), any())).thenAnswer(invocation -> invocation.getArgument(0));
 
-            Spu incoming = new Spu();
-            incoming.setMerchantId(999L);
+            UpdateProductRequest incoming = new UpdateProductRequest();
             incoming.setName("updated");
 
             Result<Spu> result = controller.update(1L, incoming, "merchant", 88L);
 
             assertThat(result.getData().getMerchantId()).isEqualTo(88L);
-            verify(productService).updateSpu(argThat(spu -> Long.valueOf(88L).equals(spu.getMerchantId())));
+            verify(productService).updateProduct(argThat(spu -> Long.valueOf(88L).equals(spu.getMerchantId())), any());
         }
 
         @Test
@@ -356,7 +356,7 @@ class ProductControllerTest {
             existing.setMerchantId(88L);
             when(productService.getSpuById(1L)).thenReturn(existing);
 
-            Spu incoming = new Spu();
+            UpdateProductRequest incoming = new UpdateProductRequest();
             incoming.setName("updated");
             incoming.setBrandId(3001L);
 
@@ -366,7 +366,7 @@ class ProductControllerTest {
             assertThatThrownBy(() -> controller.update(1L, incoming, "merchant", 88L))
                     .isInstanceOf(BusinessException.class);
 
-            verify(productService, never()).updateSpu(any(Spu.class));
+            verify(productService, never()).updateProduct(any(Spu.class), any());
         }
 
         @Test

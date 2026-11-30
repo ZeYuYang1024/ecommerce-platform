@@ -1,9 +1,22 @@
 <template>
   <view class="page">
-    <view v-if="sessions.length" v-for="s in sessions" :key="s.id" class="session">
+    <view class="session-filters">
+      <button v-if="target" size="mini" @click="browseSessions(true)">查看秒杀场次</button>
+      <template v-else>
+        <button size="mini" :disabled="activeOnly" @click="browseSessions(true)">进行中</button>
+        <button size="mini" :disabled="!activeOnly" @click="browseSessions(false)">全部场次</button>
+      </template>
+    </view>
+    <view v-if="loading" class="empty">加载中…</view>
+    <view v-else-if="loadError" class="empty">
+      <text>{{ loadError }}</text>
+      <button v-if="!targetUnavailable" size="mini" @click="loadSessions">重试</button>
+    </view>
+    <view v-else-if="!sessions.length" class="empty">{{ activeOnly ? '暂无进行中的秒杀活动' : '暂无秒杀活动' }}</view>
+    <view v-for="s in sessions" :key="s.id" class="session">
       <view class="session-header">
         <text class="session-title">{{ s.name }}</text>
-        <text class="countdown">距结束 {{ countdown(s.endTime) }}</text>
+        <text class="countdown">{{ sessionTiming(s) }}</text>
       </view>
       <view v-for="item in itemsBySession[s.id]" :key="item.id" class="seckill-card">
         <view class="card-left">
@@ -17,46 +30,185 @@
           </view>
           <text class="stock">剩余 {{ item.remainingCount }} 件</text>
         </view>
-        <button class="purchase-button" :disabled="submittingItemId === item.id" @click="placeOrder(item)">
-          {{ submittingItemId === item.id ? '提交中…' : '立即秒杀' }}
+        <button class="purchase-button" :disabled="submittingItemId !== null || !canPurchase(s, item, now)" @click="placeOrder(item, s)">
+          {{ purchaseLabel(s, item) }}
         </button>
       </view>
+      <view v-if="!target" class="item-pagination">
+        <text v-if="itemPages[s.id]?.error">{{ itemPages[s.id].error }}</text>
+        <button v-if="itemPages[s.id]?.error || itemPages[s.id]?.hasMore" size="mini"
+          :loading="itemPages[s.id]?.loading" :disabled="itemPages[s.id]?.loading" @click="loadItems(s.id)">
+          {{ itemPages[s.id]?.error ? '重试' : '加载更多商品' }}
+        </button>
+        <text v-else-if="itemPages[s.id]?.loading">商品加载中…</text>
+        <text v-else-if="!itemsBySession[s.id]?.length">暂无秒杀商品</text>
+      </view>
     </view>
-    <view v-else class="empty">暂无秒杀活动</view>
+    <view v-if="!target && sessionPages > 1" class="session-pagination">
+      <button size="mini" :disabled="loading || sessionPage <= 1" @click="changeSessionPage(-1)">上一页</button>
+      <text>{{ sessionPage }} / {{ sessionPages }}</text>
+      <button size="mini" :disabled="loading || sessionPage >= sessionPages" @click="changeSessionPage(1)">下一页</button>
+    </view>
   </view>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, onUnmounted } from 'vue'
+import { onLoad } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
+import { parsePlatformTime } from '@/utils/platformTime'
 
 const auth = useAuthStore()
 const sessions = ref([])
 const itemsBySession = ref({})
+const itemPages = ref({})
+const activeOnly = ref(true)
+const sessionPage = ref(1)
+const sessionPages = ref(0)
+const loading = ref(true)
+const loadError = ref('')
+const target = ref(null)
+const targetUnavailable = ref(false)
 const submittingItemId = ref(null)
 const now = ref(Date.now())
+const sessionPageSize = 10
+const itemPageSize = 20
+let loadVersion = 0
 let countdownTimer
 
-onMounted(async () => {
-  countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
-  const res = await request({ url: '/api/v1/seckill/sessions?page=1&size=10' })
-  if (res.code === 200) {
-    sessions.value = res.data?.records || res.data || []
-    for (const s of sessions.value) {
-      const iRes = await request({ url: `/api/v1/seckill/items?sessionId=${s.id}&page=1&size=20` })
-      if (iRes.code === 200) itemsBySession.value[s.id] = iRes.data?.records || iRes.data || []
-    }
+onLoad(options => {
+  if (options?.sessionId && options?.itemId) {
+    target.value = { sessionId: options.sessionId, itemId: options.itemId }
   }
+  countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
+  void loadSessions()
 })
 
-onUnmounted(() => clearInterval(countdownTimer))
+onUnmounted(() => {
+  loadVersion++
+  clearInterval(countdownTimer)
+})
 
-function countdown(end) {
-  const diff = new Date(end).getTime() - now.value
-  if (diff <= 0) return '已结束'
+function browseSessions(onlyActive) {
+  target.value = null
+  activeOnly.value = onlyActive
+  sessionPage.value = 1
+  sessionPages.value = 0
+  void loadSessions()
+}
+
+function changeSessionPage(delta) {
+  const page = sessionPage.value + delta
+  if (loading.value || page < 1 || page > sessionPages.value) return
+  sessionPage.value = page
+  void loadSessions()
+}
+
+async function loadSessions() {
+  const version = ++loadVersion
+  loading.value = true
+  loadError.value = ''
+  targetUnavailable.value = false
+  sessions.value = []
+  itemsBySession.value = {}
+  itemPages.value = {}
+  try {
+    if (target.value) {
+      const { sessionId, itemId } = target.value
+      const result = await request({
+        url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`
+      })
+      if (version !== loadVersion) return
+      if (result.code !== 200 || !result.data?.session || !result.data?.item) {
+        targetUnavailable.value = [95010001, 95010002].includes(result.code)
+        throw new Error(result.message || '秒杀商品加载失败')
+      }
+      const { session, item } = result.data
+      itemsBySession.value[session.id] = [item]
+      sessions.value = [session]
+      return
+    }
+
+    const result = await request({
+      url: `/api/v1/seckill/sessions?page=${sessionPage.value}&size=${sessionPageSize}&activeOnly=${activeOnly.value}`
+    })
+    if (version !== loadVersion) return
+    if (result.code !== 200) throw new Error(result.message || '秒杀场次加载失败')
+    const records = result.data?.records || []
+    sessionPages.value = Math.ceil(Number(result.data?.total || 0) / sessionPageSize)
+    if (sessionPage.value > Math.max(1, sessionPages.value)) {
+      sessionPage.value = Math.max(1, sessionPages.value)
+      return loadSessions()
+    }
+    sessions.value = records
+    for (const session of records) void loadItems(session.id)
+  } catch (error) {
+    if (version === loadVersion) loadError.value = error.message || '秒杀场次加载失败'
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
+
+async function loadItems(sessionId) {
+  const version = loadVersion
+  itemPages.value[sessionId] ??= { page: 0, hasMore: true, loading: false, error: '' }
+  const state = itemPages.value[sessionId]
+  if (state.loading || !state.hasMore) return
+  const page = state.page + 1
+  state.loading = true
+  state.error = ''
+  try {
+    const result = await request({
+      url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}`
+    })
+    if (version !== loadVersion) return
+    if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
+    const records = result.data?.records || []
+    itemsBySession.value[sessionId] = [...(itemsBySession.value[sessionId] || []), ...records]
+    state.page = page
+    state.hasMore = page * itemPageSize < Number(result.data?.total || 0)
+  } catch (error) {
+    if (version === loadVersion) state.error = error.message || '秒杀商品加载失败'
+  } finally {
+    if (version === loadVersion) state.loading = false
+  }
+}
+
+function countdown(diff) {
   const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000), s = Math.floor((diff % 60000) / 1000)
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+function sessionPhase(session, time) {
+  const start = parsePlatformTime(session.startTime)
+  const end = parsePlatformTime(session.endTime)
+  if (Number(session.status) === 2 || time > end) return 'ended'
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 'unavailable'
+  return time < start ? 'upcoming' : 'active'
+}
+
+function sessionTiming(session) {
+  switch (sessionPhase(session, now.value)) {
+    case 'upcoming': return `距开始 ${countdown(parsePlatformTime(session.startTime) - now.value)}`
+    case 'active': return `距结束 ${countdown(parsePlatformTime(session.endTime) - now.value)}`
+    case 'ended': return '已结束'
+    default: return '场次时间不可用'
+  }
+}
+
+function canPurchase(session, item, time) {
+  return Number(item.remainingCount) > 0 && sessionPhase(session, time) === 'active'
+}
+
+function purchaseLabel(session, item) {
+  if (submittingItemId.value === item.id) return '提交中…'
+  switch (sessionPhase(session, now.value)) {
+    case 'upcoming': return '未开始'
+    case 'ended': return '已结束'
+    case 'active': return Number(item.remainingCount) > 0 ? '立即秒杀' : '已售罄'
+    default: return '暂不可参与'
+  }
 }
 
 function progress(item) { return `${((item.stockCount - item.remainingCount) / item.stockCount * 100).toFixed(0)}%` }
@@ -73,16 +225,24 @@ function requestId(item, address) {
   return id
 }
 
-async function placeOrder(item) {
-  if (submittingItemId.value != null) return
+async function placeOrder(item, session) {
+  now.value = Date.now()
+  if (submittingItemId.value !== null || !canPurchase(session, item, now.value)) return
   if (!auth.isLogin) {
     uni.navigateTo({ url: '/pages/login/index' })
     return
   }
+  const token = auth.token
   submittingItemId.value = item.id
   try {
     const addressResult = await request({ url: '/api/v1/users/addresses' })
-    if (addressResult.code !== 200 || !addressResult.data?.length) {
+    if (auth.token !== token) return
+    if (addressResult.code !== 200) {
+      uni.showToast({ title: addressResult.message || '收货地址加载失败，请重试', icon: 'none' })
+      return
+    }
+    const addresses = addressResult.data || []
+    if (!addresses.length) {
       uni.showModal({
         title: '需要收货地址',
         content: '请先添加收货地址，再参加秒杀。',
@@ -92,8 +252,12 @@ async function placeOrder(item) {
       })
       return
     }
-    const addresses = addressResult.data
     const address = addresses.find(row => row.isDefault === 1) || addresses[0]
+    now.value = Date.now()
+    if (!canPurchase(session, item, now.value)) {
+      uni.showToast({ title: '当前场次已无法下单', icon: 'none' })
+      return
+    }
     const result = await request({
       url: '/api/v1/seckill/order',
       method: 'POST',
@@ -105,34 +269,38 @@ async function placeOrder(item) {
         receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
       }
     })
+    if (auth.token !== token) return
     if (result.code !== 200 || !result.data) {
       uni.showToast({ title: result.message || '秒杀失败，请重试', icon: 'none' })
       return
     }
     uni.removeStorageSync('pending-seckill-order')
     uni.showToast({ title: '抢购成功，订单生成中', icon: 'success' })
-    await waitForOrder(result.data)
+    await waitForOrder(result.data, token)
   } finally {
     submittingItemId.value = null
   }
 }
 
-async function waitForOrder(orderNo) {
-  for (let attempt = 0; attempt < 10; attempt += 1) {
+async function waitForOrder(orderNo, token) {
+  for (let attempt = 0; attempt < 10 && auth.token === token; attempt += 1) {
     const result = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
+    if (auth.token !== token) return
     if (result.code === 200 && result.data?.orderNo) {
       uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
       return
     }
     await new Promise(resolve => setTimeout(resolve, 500))
   }
-  uni.navigateTo({ url: '/pages/order/list' })
+  if (auth.token === token) uni.navigateTo({ url: '/pages/order/list' })
 }
 
 </script>
 
 <style scoped>
 .page { padding: 24rpx; }
+.session-filters, .session-pagination, .item-pagination { display: flex; justify-content: center; align-items: center; gap: 16rpx; margin-bottom: 24rpx; }
+.session-filters button, .session-pagination button, .item-pagination button { margin: 0; }
 .session { margin-bottom: 32rpx; }
 .session-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16rpx; }
 .session-title { font-size: 34rpx; font-weight: bold; }

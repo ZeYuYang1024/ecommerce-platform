@@ -53,7 +53,8 @@
                 <span class="h-2 w-2 animate-bounce rounded-full bg-gray-400" style="animation-delay: 0.3s"></span>
               </div>
               <template v-else>
-                <div v-html="msg.role === 'assistant' ? marked.parse(msg.content) : msg.content" />
+                <div v-if="msg.role === 'assistant'" v-html="renderAssistantMessage(msg.content)" />
+                <div v-else>{{ msg.content }}</div>
               </template>
             </div>
           </div>
@@ -98,6 +99,7 @@
 
 <script setup lang="ts">
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { createStreamingAssistantMessage } from '../../frontend-shared/chatMessageState.mjs'
 
 definePageMeta({
@@ -121,6 +123,10 @@ const showDebugMeta = ref(false)
 const { streamKnowledgeChat } = useChatStream()
 
 const quickQuestions = ['如何退换货？', '优惠券怎么用？', '支付方式有哪些？', '订单多久发货？']
+
+function renderAssistantMessage(content: string) {
+  return DOMPurify.sanitize(marked.parse(content) as string)
+}
 
 onMounted(() => {
   sessionId.value = localStorage.getItem('kb_session') || ''

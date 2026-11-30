@@ -2,7 +2,7 @@
   <div class="outbound-page">
     <el-card>
       <template #header><span>出库单管理</span></template>
-      <el-form :inline="true" :model="query" @submit.prevent="fetchData">
+      <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -18,7 +18,7 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="fetchData">查询</el-button>
+          <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
 
@@ -40,7 +40,11 @@
           </template>
         </el-table-column>
         <el-table-column prop="outboundNo" label="出库单号" width="180" />
-        <el-table-column prop="warehouseName" label="仓库" width="150" />
+        <el-table-column label="仓库" width="150">
+          <template #default="{ row }">
+            {{ warehouseOptions.find(warehouse => warehouse.id === row.warehouseId)?.warehouseName || row.warehouseId }}
+          </template>
+        </el-table-column>
         <el-table-column prop="outboundTypeText" label="出库类型" width="100" />
         <el-table-column prop="shippingId" label="发货单ID" width="100" />
         <el-table-column label="状态" width="100">
@@ -56,8 +60,8 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-        :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
+      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+        :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
   </div>
 </template>
@@ -74,22 +78,45 @@ const pageSize = ref(20)
 const total = ref(0)
 const warehouseOptions = ref([])
 const query = reactive({ warehouseId: null, status: null })
+const filters = ref({ ...query })
+let requestVersion = 0
 
 const outboundStatusTag = (status) => {
   return status === 0 ? 'warning' : status === 1 ? 'primary' : status === 2 ? 'success' : 'info'
 }
 
 const fetchData = async () => {
+  const version = ++requestVersion
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/outbounds', {
-      params: { page: currentPage.value, size: pageSize.value, ...query }
+      params: { page: currentPage.value, size: pageSize.value, ...filters.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = data.data.total || 0
+    if (version !== requestVersion) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data.records || []
+    total.value = Number(data.data.total) || 0
+  } catch (error) {
+    if (version === requestVersion) {
+      tableData.value = []
+      total.value = 0
+      ElMessage.error(error.response?.data?.message || error.message || '出库单查询失败')
     }
-  } finally { loading.value = false }
+  } finally {
+    if (version === requestVersion) loading.value = false
+  }
+}
+
+function search() {
+  filters.value = { ...query }
+  currentPage.value = 1
+  return fetchData()
+}
+
+function changePage(page) {
+  if (page === currentPage.value) return
+  currentPage.value = page
+  return fetchData()
 }
 
 const fetchWarehouseOptions = async () => {

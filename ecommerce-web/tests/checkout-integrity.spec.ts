@@ -9,6 +9,39 @@ const addresses = Array.from({ length: 20 }, (_, index) => ({
   isDefault: Number(index === 0)
 }))
 
+test('优惠券查询失败时暂停结算，重试后可使用优惠券下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const userCouponId = '1987654321098765432'
+  let couponQueries = 0
+  let submittedCoupon: unknown
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/coupons/mine/summaries')) {
+      return route.fulfill({ json: ++couponQueries === 1
+        ? { code: 503, message: '优惠券服务暂不可用' }
+        : { code: 200, data: [{ userCouponId, name: '新人券', status: 0, type: 'FLAT', discountAmount: 5 }] }
+      })
+    }
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submittedCoupon = request.postDataJSON().userCouponId
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'TEST-COUPON', status: 0 } } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单' })
+  await expect(page.getByRole('alert')).toHaveText('优惠券服务暂不可用')
+  await expect(page.getByText('当前订单没有可用优惠券')).toHaveCount(0)
+  await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '重试优惠券查询' }).click()
+  await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
+  await submit.click()
+  await expect.poll(() => submittedCoupon).toBe(userCouponId)
+})
+
 test('切换账号后丢弃旧购物车响应，结算使用当前账号', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'buyer-a-token', url: baseURL! },

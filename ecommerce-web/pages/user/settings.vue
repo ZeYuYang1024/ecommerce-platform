@@ -25,6 +25,7 @@
         {{ saving ? '保存中...' : '保存' }}
       </button>
       <p v-if="saved" class="text-center text-green-600 text-sm">保存成功</p>
+      <p v-if="saveError" role="alert" class="text-center text-red-600 text-sm">{{ saveError }}</p>
     </div>
   </div>
 </template>
@@ -36,6 +37,7 @@ const phone = ref('')
 const avatar = ref('')
 const saving = ref(false)
 const saved = ref(false)
+const saveError = ref('')
 
 onMounted(async () => {
   try {
@@ -49,11 +51,21 @@ onMounted(async () => {
 })
 
 async function save() {
+  if (saving.value) return
   saving.value = true
   saved.value = false
+  saveError.value = ''
   try {
-    await api.put('/auth/me', { phone: phone.value, avatar: avatar.value })
+    const res = await api.put<{ code: number; message?: string }>('/auth/me', {
+      phone: phone.value,
+      avatar: avatar.value,
+    })
+    if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
     saved.value = true
-  } finally { saving.value = false }
+  } catch (error) {
+    saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
+  } finally {
+    saving.value = false
+  }
 }
 </script>

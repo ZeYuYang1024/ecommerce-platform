@@ -265,6 +265,15 @@ public class OrderServiceImpl implements OrderService {
         return new LambdaQueryWrapper<Order>().eq(Order::getUserId, userId).eq(Order::getClientRequestId, requestId);
     }
 
+    @Override
+    public OrderVO getOrderByCheckoutRequest(Long userId, String requestId) {
+        Order order = orderMapper.selectOne(checkoutScope(userId, requestId));
+        if (order == null) {
+            throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
+        }
+        return getOrder(userId, order.getId());
+    }
+
     private OrderVO existingCheckout(Order order, String fingerprint) {
         if (!Objects.equals(fingerprint, order.getCheckoutFingerprint())) {
             throw new BusinessException(OrderErrorCode.CHECKOUT_CONFLICT);

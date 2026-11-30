@@ -84,7 +84,8 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="updateVisible" title="更新库存" width="440px">
+    <el-dialog v-model="updateVisible" title="更新库存" width="440px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
       <div class="update-info">
         <div class="update-row"><span class="update-label">SKU ID</span><span class="font-mono">{{ updateForm.skuId }}</span></div>
         <div class="update-row" v-if="updateForm.skuName"><span class="update-label">SKU 名称</span><span>{{ updateForm.skuName }}</span></div>
@@ -92,10 +93,10 @@
       </div>
       <div style="margin-top:20px">
         <label class="update-label" style="margin-bottom:8px;display:block">新总库存</label>
-        <el-input-number v-model="newStock" :min="0" size="large" :precision="0" style="width:100%" />
+        <el-input-number v-model="newStock" :min="0" size="large" :precision="0" :disabled="saving" style="width:100%" />
       </div>
       <template #footer>
-        <el-button @click="updateVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="updateVisible = false">取消</el-button>
         <el-button type="primary" @click="doUpdate" :loading="saving">确认更新</el-button>
       </template>
     </el-dialog>
@@ -170,14 +171,16 @@ function openUpdate(row) {
 }
 
 async function doUpdate() {
+  if (saving.value) return
   saving.value = true
   try {
-    await axios.post(`${updateUrl.value}/${updateForm.value.skuId}`, { totalStock: newStock.value })
+    const { data } = await axios.post(`${updateUrl.value}/${updateForm.value.skuId}`, { totalStock: newStock.value })
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('库存更新成功')
     updateVisible.value = false
     fetchData()
-  } catch {
-    ElMessage.error('更新失败')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '库存更新失败')
   } finally { saving.value = false }
 }
 

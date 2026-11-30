@@ -123,6 +123,7 @@ const statusFilter = ref(null)
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+let latestOrderRequest = 0
 
 // 发货弹窗状态
 const shipDialogVisible = ref(false)
@@ -182,16 +183,21 @@ async function releaseExpiredShipping(row) {
 }
 
 async function fetchData() {
+  const requestId = ++latestOrderRequest
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/orders', {
       params: { page: page.value, size: size.value, status: statusFilter.value ?? undefined }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = Number(data.data.total) || tableData.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestOrderRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data.records || []
+    total.value = Number(data.data.total) || tableData.value.length
+  } catch (error) {
+    if (requestId === latestOrderRequest) ElMessage.error(error.message || '订单加载失败')
+  } finally {
+    if (requestId === latestOrderRequest) loading.value = false
+  }
 }
 
 const openShipDialog = async (row) => {

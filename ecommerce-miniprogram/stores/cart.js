@@ -37,8 +37,12 @@ async function addToCart(item) {
 
 async function updateQuantity(skuId, quantity) {
   if (quantity <= 0) return removeItem(skuId)
+  const requestToken = token.value
   const res = await request({ url: `/api/v1/cart/items/${skuId}`, method: 'PUT', data: { quantity } })
-  if (res.code === 200) await fetchCart()
+  if (res.code === 200 && requestToken === token.value) {
+    items.value = items.value.map(item => item.skuId === skuId ? { ...item, quantity } : item)
+    await fetchCart()
+  }
   return res
 }
 

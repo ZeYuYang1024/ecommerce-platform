@@ -70,3 +70,29 @@ test('role permissions load for the selected role and are saved', async ({ page 
 
   await expect.poll(() => savedPermissions).toEqual([3])
 })
+
+test('editing a role waits for the permission tree and keeps its existing permissions', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/roles?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: 1, name: '订单管理员', permissionIds: [2] }], total: 1 } },
+  }))
+  let permissionRequests = 0
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({
+    json: ++permissionRequests === 1
+      ? { code: 503, message: '权限列表暂不可用' }
+      : { code: 200, data: [{ id: 2, name: '订单管理', children: [{ id: 3, name: '取消订单' }] }] },
+  }))
+  await page.route('**/api/v1/admin/roles/1', route => route.fulfill({ json: { code: 200 } }))
+
+  await page.goto('/roles')
+  await page.getByRole('row').filter({ hasText: '订单管理员' }).getByRole('button', { name: '编辑' }).click()
+  await page.getByPlaceholder('角色说明').fill('只修改描述')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await expect(page.getByRole('alert')).toHaveText('权限列表暂不可用')
+  await expect(save).toBeDisabled()
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(save).toBeEnabled()
+  const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/roles/1'))
+  await save.click()
+  expect((await saved).postDataJSON()).toMatchObject({ permissionIds: [2], description: '只修改描述' })
+})

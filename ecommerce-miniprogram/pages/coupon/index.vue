@@ -49,27 +49,35 @@ const myCoupons = ref([])
 const pages = [0, 0]
 const totals = [0, 0]
 const busy = [false, false]
+const requests = [0, 0]
 const size = 20
 
 async function load(kind, reset = false) {
   const list = kind === 0 ? templates : myCoupons
-  if (kind === 1 && !auth.isLogin) {
+  const token = kind === 1 ? auth.token : ''
+  if (kind === 1 && !token) {
+    requests[kind]++
+    busy[kind] = false
     list.value = []
+    pages[kind] = 0
+    totals[kind] = 0
     return
   }
-  if (busy[kind] || (!reset && list.value.length >= totals[kind])) return
+  if (!reset && (busy[kind] || list.value.length >= totals[kind])) return
+  const currentRequest = ++requests[kind]
   busy[kind] = true
   try {
     const page = reset ? 1 : pages[kind] + 1
     const route = kind === 0 ? 'available' : 'mine'
     const res = await request({ url: `/api/v1/coupons/${route}?page=${page}&size=${size}`, auth: kind === 1 })
+    if (requests[kind] !== currentRequest || (kind === 1 && auth.token !== token)) return
     if (res.code !== 200) { uni.showToast({ title: res.message || '优惠券加载失败', icon: 'none' }); return }
     const rows = res.data?.records || []
     list.value = reset ? rows : [...list.value, ...rows]
     pages[kind] = page
     totals[kind] = Number(res.data?.total || 0)
   } finally {
-    busy[kind] = false
+    if (requests[kind] === currentRequest) busy[kind] = false
   }
 }
 

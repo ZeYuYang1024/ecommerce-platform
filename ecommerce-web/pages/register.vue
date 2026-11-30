@@ -7,6 +7,7 @@
       <button @click="doRegister" :disabled="loading" class="w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors">
         {{ loading ? '注册中...' : '注 册' }}
       </button>
+      <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
       <p class="text-sm text-gray-400 text-center">
         已有账号？<NuxtLink to="/login" class="text-amber-600">去登录</NuxtLink>
       </p>
@@ -18,13 +19,18 @@
 const auth = useAuthStore()
 const router = useRouter()
 const loading = ref(false)
+const error = ref('')
 const form = reactive({ username: '', password: '' })
 
 async function doRegister() {
+  if (loading.value) return
+  error.value = ''
   loading.value = true
   try {
     const ok = await auth.register(form)
     if (ok) router.push('/')
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : '注册失败，请重试'
   } finally { loading.value = false }
 }
 </script>

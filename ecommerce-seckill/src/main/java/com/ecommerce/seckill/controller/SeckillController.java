@@ -20,9 +20,17 @@ public class SeckillController {
     @GetMapping("/seckill/sessions")
     public Result<Page<SeckillSession>> activeSessions(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int size) {
-        return Result.ok(seckillService.listSessions(page, size));
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "false") boolean activeOnly) {
+        return Result.ok(activeOnly ? seckillService.activeSessions(page, size) : seckillService.listSessions(page, size));
     }
+
+    @GetMapping("/seckill/sessions/{sessionId}/items/{itemId}")
+    public Result<ItemDetail> itemDetail(@PathVariable Long sessionId, @PathVariable Long itemId) {
+        return Result.ok(new ItemDetail(seckillService.getSession(sessionId), seckillService.getItem(sessionId, itemId)));
+    }
+
+    public record ItemDetail(SeckillSession session, SeckillItem item) {}
 
     @GetMapping("/seckill/items")
     public Result<Page<SeckillItem>> items(

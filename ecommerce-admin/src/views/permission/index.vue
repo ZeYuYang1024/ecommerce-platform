@@ -89,7 +89,7 @@
       </el-form>
       <template #footer>
         <el-button @click="visible = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -107,6 +107,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const visible = ref(false)
+const saving = ref(false)
 
 function flattenTree(nodes, level) {
   level = level || 0
@@ -163,22 +164,33 @@ function openEdit(row) {
 }
 
 async function save() {
+  if (saving.value) return
+  saving.value = true
   try {
     const payload = { ...form.value }
-    if (isEdit.value) {
-      await axios.put(`/api/v1/admin/permissions/${editId}`, payload)
-    } else {
-      await axios.post('/api/v1/admin/permissions', payload)
-    }
+    const { data } = isEdit.value
+      ? await axios.put(`/api/v1/admin/permissions/${editId}`, payload)
+      : await axios.post('/api/v1/admin/permissions', payload)
+    if (data?.code !== 200) throw new Error(data?.message || '保存权限失败')
     ElMessage.success(isEdit.value ? '更新成功' : '创建成功')
     visible.value = false
     fetchData()
-  } catch { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '保存权限失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 async function doDelete(id) {
-  await axios.delete(`/api/v1/admin/permissions/${id}`)
-  fetchData()
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/permissions/${id}`)
+    if (data?.code !== 200) throw new Error(data?.message || '删除权限失败')
+    ElMessage.success('删除成功')
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '删除权限失败')
+  }
 }
 
 onMounted(fetchData)

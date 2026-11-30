@@ -19,6 +19,10 @@ public interface SeckillService {
 
     List<SeckillSession> activeSessions();
 
+    Page<SeckillSession> activeSessions(int page, int size);
+
+    SeckillSession getSession(Long id);
+
     SeckillItem createItem(SeckillItem item);
 
     SeckillItem createItem(SeckillItem item, Long merchantId);
@@ -26,6 +30,8 @@ public interface SeckillService {
     List<SeckillItem> listItems(Long sessionId);
 
     Page<SeckillItem> listItems(Long sessionId, int page, int size);
+
+    SeckillItem getItem(Long sessionId, Long itemId);
 
     Page<SeckillItem> listItemsByMerchant(Long merchantId, Long sessionId, int page, int size);
 

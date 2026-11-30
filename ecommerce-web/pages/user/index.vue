@@ -31,12 +31,13 @@
     <div class="mt-3 flex justify-end">
       <button
         class="text-sm px-4 py-2 rounded-lg border border-amber-300 text-amber-700 hover:bg-amber-50 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-        :disabled="checkedIn"
+        :disabled="!auth.isLoggedIn || checkedIn || checkingIn"
         @click="doCheckIn"
       >
-        {{ checkedIn ? '今日已签到' : `每日签到 +${checkInPoints} 积分` }}
+        {{ checkedIn ? '今日已签到' : checkingIn ? '签到中…' : `每日签到 +${checkInPoints} 积分` }}
       </button>
     </div>
+    <p v-if="checkInError" role="alert" class="mt-2 text-right text-sm text-red-600">{{ checkInError }}</p>
 
     <div class="mt-6 bg-white rounded-2xl border border-gray-100 p-6 space-y-4">
       <div class="flex items-center justify-between py-2">
@@ -69,14 +70,20 @@ interface MemberProfile {
   availablePoints: number
 }
 
-const member = ref<MemberProfile>({
+const emptyMember: MemberProfile = {
   growthValue: 0,
   totalGrowthValue: 0,
   nextLevelGrowth: null,
   availablePoints: 0
-})
+}
+const member = ref<MemberProfile>(emptyMember)
 const checkedIn = ref(false)
 const checkInPoints = ref(1)
+const checkingIn = ref(false)
+const checkInError = ref('')
+const alreadyCheckedInCode = 10020003
+let memberVersion = 0
+let checkInStatusVersion = 0
 
 const levelIcon = computed(() => {
   const map: Record<string, string> = {
@@ -94,9 +101,10 @@ const progressPercent = computed(() => {
 })
 
 async function fetchMember() {
+  const version = ++memberVersion
   try {
     const data = await api.get<any>('/member/profile')
-    if (data.code === 200) {
+    if (version === memberVersion && data.code === 200) {
       member.value = data.data || member.value
     }
   } catch {
@@ -105,9 +113,10 @@ async function fetchMember() {
 }
 
 async function fetchCheckInStatus() {
+  const version = ++checkInStatusVersion
   try {
     const data = await api.get<any>('/member/check-in/status')
-    if (data.code === 200) {
+    if (version === checkInStatusVersion && data.code === 200) {
       checkedIn.value = data.data?.checkedToday || false
       if (data.data?.pointsAwardedToday) {
         checkInPoints.value = data.data.pointsAwardedToday
@@ -119,20 +128,41 @@ async function fetchCheckInStatus() {
 }
 
 async function doCheckIn() {
+  const token = auth.token
+  if (!token || checkedIn.value || checkingIn.value) return
+  checkingIn.value = true
+  checkInError.value = ''
   try {
     const data = await api.post<any>('/member/check-in')
-    if (data.code === 200) {
+    if (auth.token !== token) return
+    if (data.code === 200 || data.code === alreadyCheckedInCode) {
+      checkInStatusVersion++
       checkedIn.value = true
-      checkInPoints.value = data.data?.pointsAwardedToday || 1
-      await fetchMember()
+      checkInPoints.value = data.data?.pointsAwardedToday ?? checkInPoints.value
+      void fetchMember()
+    } else {
+      checkInError.value = data.message || '签到失败，请重试'
     }
-  } catch {
-    // ignore
+  } catch (error) {
+    if (auth.token === token) checkInError.value = error instanceof Error ? error.message : '签到失败，请重试'
+  } finally {
+    if (auth.token === token) checkingIn.value = false
   }
 }
 
-if (auth.isLoggedIn) {
-  fetchMember()
-  fetchCheckInStatus()
-}
+onMounted(() => {
+  watch(() => auth.token, token => {
+    memberVersion++
+    checkInStatusVersion++
+    member.value = emptyMember
+    checkedIn.value = false
+    checkInPoints.value = 1
+    checkingIn.value = false
+    checkInError.value = ''
+    if (token) {
+      void fetchMember()
+      void fetchCheckInStatus()
+    }
+  }, { immediate: true, flush: 'sync' })
+})
 </script>

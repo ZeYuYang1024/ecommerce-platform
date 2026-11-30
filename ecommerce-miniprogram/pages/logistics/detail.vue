@@ -1,57 +1,65 @@
 <template>
   <view class="tracking-page">
-    <view class="header-card">
-      <view class="provider-info">
-        <text class="provider-name">{{ tracking.providerName || '物流公司' }}</text>
-        <text class="tracking-no">运单号: {{ tracking.trackingNo }}</text>
-      </view>
-      <view class="status-tag" :class="'status-' + (tracking.shippingStatus || 0)">
-        {{ tracking.shippingStatusText || '查询中' }}
-      </view>
+    <view v-if="loading" class="loading"><text>查询中...</text></view>
+    <view v-else-if="loadError" class="empty">
+      <text class="empty-text">{{ loadError }}</text>
+      <button v-if="orderNo" class="retry" size="mini" @click="fetchTracking">重试</button>
     </view>
-
-    <view class="timeline" v-if="tracks.length > 0">
-      <view class="timeline-item" v-for="(node, idx) in tracks" :key="idx"
-        :class="{ active: idx === 0 }">
-        <view class="dot" :class="{ active: idx === 0 }" />
-        <view class="timeline-content">
-          <text class="desc" :class="{ active: idx === 0 }">{{ node.desc }}</text>
-          <text class="time">{{ formatTime(node.time) }}</text>
-          <text class="location" v-if="node.location">{{ node.location }}</text>
+    <template v-else-if="tracking">
+      <view class="header-card">
+        <view class="provider-info">
+          <text class="provider-name">{{ tracking.providerName || '物流公司' }}</text>
+          <text class="tracking-no">运单号: {{ tracking.trackingNo }}</text>
+        </view>
+        <view class="status-tag" :class="'status-' + (tracking.shippingStatus || 0)">
+          {{ tracking.shippingStatusText || '状态待更新' }}
         </view>
       </view>
-    </view>
-
-    <view class="empty" v-else-if="!loading">
-      <image src="/static/empty_state.png" mode="aspectFit" class="empty-img" />
-      <text class="empty-text">暂无物流轨迹</text>
-    </view>
-
-    <view class="loading" v-if="loading">
-      <text>查询中...</text>
-    </view>
+      <view class="timeline" v-if="tracks.length">
+        <view class="timeline-item" v-for="(node, idx) in tracks" :key="idx"
+          :class="{ active: idx === 0 }">
+          <view class="dot" :class="{ active: idx === 0 }" />
+          <view class="timeline-content">
+            <text class="desc" :class="{ active: idx === 0 }">{{ node.desc }}</text>
+            <text class="time">{{ formatTime(node.time) }}</text>
+            <text class="location" v-if="node.location">{{ node.location }}</text>
+          </view>
+        </view>
+      </view>
+      <view class="empty" v-else>
+        <image src="/static/empty_state.png" mode="aspectFit" class="empty-img" />
+        <text class="empty-text">暂无物流轨迹</text>
+      </view>
+    </template>
   </view>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref } from 'vue'
+import { onLoad } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 
-const props = defineProps({ shippingId: { type: [String, Number], required: true } })
-const loading = ref(true)
-const tracking = ref({})
+const loading = ref(false)
+const tracking = ref(null)
 const tracks = ref([])
+const loadError = ref('')
+const orderNo = ref('')
 
 const fetchTracking = async () => {
+  if (loading.value) return
+  if (!orderNo.value) {
+    loadError.value = '缺少订单号'
+    return
+  }
   loading.value = true
+  loadError.value = ''
   try {
-    const res = await request({ url: `/api/v1/logistics/tracking/shipping/${props.shippingId}` })
-    if (res.code === 200 && res.data) {
-      tracking.value = res.data
-      tracks.value = res.data.tracks || []
-    }
-  } catch (e) {
-    uni.showToast({ title: '查询失败', icon: 'none' })
+    const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo.value)}/logistics` })
+    if (res.code !== 200 || !res.data) throw new Error(res.message || '物流查询失败')
+    tracking.value = res.data
+    tracks.value = res.data.tracks || []
+  } catch (error) {
+    loadError.value = error.message || '物流查询失败'
   } finally { loading.value = false }
 }
 
@@ -60,7 +68,10 @@ const formatTime = (time) => {
   return time.replace('T', ' ').substring(0, 19)
 }
 
-onMounted(fetchTracking)
+onLoad(options => {
+  orderNo.value = options?.orderNo || ''
+  void fetchTracking()
+})
 </script>
 
 <style scoped>
@@ -85,5 +96,6 @@ onMounted(fetchTracking)
 .empty { text-align: center; padding: 100rpx 0; }
 .empty-img { width: 200rpx; height: 200rpx; }
 .empty-text { color: #999; font-size: 28rpx; margin-top: 20rpx; }
+.retry { display: block; width: fit-content; margin: 24rpx auto 0; }
 .loading { text-align: center; padding: 100rpx; color: #999; }
 </style>

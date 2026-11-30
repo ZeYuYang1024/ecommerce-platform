@@ -4,7 +4,11 @@
 
     <section class="mb-12">
       <h2 class="text-lg font-semibold text-gray-800 mb-4">可领取优惠券</h2>
-      <div v-if="loading" class="text-center py-8 text-gray-400">加载中...</div>
+      <div v-if="availableLoading" class="text-center py-8 text-gray-400">加载中...</div>
+      <div v-else-if="availableError" class="text-center py-8 text-red-600">
+        <span role="alert">{{ availableError }}</span>
+        <button @click="fetchAvailable" class="ml-2 text-amber-700">重试</button>
+      </div>
       <div v-else-if="available.length===0" class="text-center py-8 text-gray-400">暂无可领取的优惠券</div>
       <div v-else class="grid gap-4">
         <div v-for="t in available" :key="t.id" class="bg-white rounded-2xl border border-gray-100 p-5 flex justify-between items-center">
@@ -16,12 +20,17 @@
           <button @click="claim(t.id)" class="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg transition-colors">立即领取</button>
         </div>
       </div>
-      <Pagination v-model:page="availablePage" v-model:size="size" :total="availableTotal" @change="fetchAvailable" />
+      <Pagination v-model:page="availablePage" v-model:size="availableSize" :total="availableTotal" @change="fetchAvailable" />
     </section>
 
     <section>
       <h2 class="text-lg font-semibold text-gray-800 mb-4">我的优惠券</h2>
       <div v-if="!auth.isLoggedIn" class="text-center py-8 text-gray-400">请先登录</div>
+      <div v-else-if="myLoading" class="text-center py-8 text-gray-400">加载中...</div>
+      <div v-else-if="myError" class="text-center py-8 text-red-600">
+        <span role="alert">{{ myError }}</span>
+        <button @click="fetchMy" class="ml-2 text-amber-700">重试</button>
+      </div>
       <div v-else-if="myCoupons.length===0" class="text-center py-8 text-gray-400">暂无优惠券</div>
       <div v-else class="grid gap-4">
         <div v-for="c in myCoupons" :key="c.userCouponId" class="bg-white rounded-2xl border border-gray-100 p-5 flex justify-between items-center" :class="{'opacity-50': c.status !== 0}">
@@ -32,23 +41,30 @@
           </div>
         </div>
       </div>
-      <Pagination v-model:page="myPage" v-model:size="size" :total="myTotal" @change="fetchMy" />
+      <Pagination v-model:page="myPage" v-model:size="mySize" :total="myTotal" @change="fetchMy" />
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
 const auth = useAuthStore()
+const api = useApi()
 const available = ref<any[]>([])
 const myCoupons = ref<any[]>([])
-const loading = ref(true)
-const size = ref(10)
 
 const availablePage = ref(1)
+const availableSize = ref(10)
 const availableTotal = ref(0)
+const availableLoading = ref(true)
+const availableError = ref('')
+let availableRequest = 0
 
 const myPage = ref(1)
+const mySize = ref(10)
 const myTotal = ref(0)
+const myLoading = ref(true)
+const myError = ref('')
+let myRequest = 0
 
 function typeLabel(t: string) { return {FULL_REDUCTION:'满减',DISCOUNT:'折扣',FLAT:'立减'}[t]||t }
 function discountText(c: any) {
@@ -58,38 +74,53 @@ function discountText(c: any) {
 }
 function statusLabel(s: number) { return ['可使用','已使用','已过期','不可使用'][s]||'' }
 
-onMounted(async () => {
-  await fetchAvailable()
-  if (auth.isLoggedIn) await fetchMy()
-})
+onMounted(() => { void fetchAvailable() })
+watch(() => auth.token, () => {
+  myCoupons.value = []
+  myTotal.value = 0
+  myPage.value = 1
+  if (import.meta.client) void fetchMy()
+}, { immediate: true })
 
 async function fetchAvailable() {
-  loading.value = true
+  const request = ++availableRequest
+  availableLoading.value = true
+  availableError.value = ''
   try {
-    const api = useApi()
-    const res: any = await api.get('/coupons/available', { page: availablePage.value, size: size.value })
-    if (res.code === 200) {
-      available.value = res.data?.records || []
-      availableTotal.value = res.data?.total || 0
-    }
-  } finally { loading.value = false }
+    const res: any = await api.get('/coupons/available', { page: availablePage.value, size: availableSize.value })
+    if (request !== availableRequest) return
+    if (res?.code !== 200) throw new Error(res?.message || '可领取优惠券加载失败')
+    available.value = res.data?.records || []
+    availableTotal.value = res.data?.total || 0
+  } catch (error) {
+    if (request === availableRequest) availableError.value = error instanceof Error ? error.message : '可领取优惠券加载失败'
+  } finally {
+    if (request === availableRequest) availableLoading.value = false
+  }
 }
 
 async function fetchMy() {
-  const api = useApi()
+  const request = ++myRequest
+  const token = auth.token
+  if (!token) return
+  myLoading.value = true
+  myError.value = ''
   try {
-    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: size.value })
-    if (res.code === 200) {
-      myCoupons.value = res.data?.records || []
-      myTotal.value = res.data?.total || 0
-    }
-  } catch {}
+    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value })
+    if (request !== myRequest || token !== auth.token) return
+    if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
+    myCoupons.value = res.data?.records || []
+    myTotal.value = res.data?.total || 0
+  } catch (error) {
+    if (request === myRequest && token === auth.token) myError.value = error instanceof Error ? error.message : '我的优惠券加载失败'
+  } finally {
+    if (request === myRequest && token === auth.token) myLoading.value = false
+  }
 }
 
-async function claim(templateId: number) {
+async function claim(templateId: string | number) {
   if (!auth.isLoggedIn) { navigateTo('/login'); return }
   try {
-    const api = useApi()
     const res: any = await api.post(`/coupons/claim?templateId=${templateId}`)
     if (res.code !== 200) {
       alert(res.message || '领取失败')

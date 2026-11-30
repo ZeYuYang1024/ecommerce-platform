@@ -17,6 +17,7 @@ public interface OrderService {
     OrderVO createOrder(Long userId, CreateOrderRequest request);
     OrderVO getOrder(Long userId, Long id);
     OrderVO getOrderByOrderNo(Long userId, String orderNo);
+    OrderVO getOrderByCheckoutRequest(Long userId, String requestId);
     Page<OrderVO> listByUser(Long userId, int page, int size);
     Page<OrderVO> listByUser(Long userId, int page, int size, Integer status);
     List<OrderSummaryVO> listSummariesByUser(Long userId, int limit);

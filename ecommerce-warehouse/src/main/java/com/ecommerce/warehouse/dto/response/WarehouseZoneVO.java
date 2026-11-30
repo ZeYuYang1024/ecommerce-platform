@@ -10,4 +10,5 @@ public class WarehouseZoneVO {
     private String zoneCode;
     private Integer zoneType;
     private String zoneTypeText;
+    private Integer capacity;
 }

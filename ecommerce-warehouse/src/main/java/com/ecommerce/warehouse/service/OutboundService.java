@@ -6,7 +6,11 @@ import com.ecommerce.warehouse.dto.response.OutboundOrderVO;
 
 public interface OutboundService {
 
-    IPage<OutboundOrderVO> listOutbounds(int page, int size, Long warehouseId, Long merchantId);
+    default IPage<OutboundOrderVO> listOutbounds(int page, int size, Long warehouseId, Long merchantId) {
+        return listOutbounds(page, size, warehouseId, merchantId, null);
+    }
+
+    IPage<OutboundOrderVO> listOutbounds(int page, int size, Long warehouseId, Long merchantId, Integer status);
 
     OutboundOrderVO getOutbound(Long id);
 

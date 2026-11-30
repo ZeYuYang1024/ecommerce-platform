@@ -4,6 +4,10 @@
       <text>登录后继续结算</text>
       <button class="secondary" @click="goLogin">立即登录</button>
     </view>
+    <view v-else-if="confirmedOrder" class="notice">
+      <text>{{ submitError || '订单已提交，请查看订单详情' }}</text>
+      <button class="secondary" :disabled="submitting || openingOrder" @click="openConfirmedOrder">查看订单</button>
+    </view>
     <view v-else-if="loading" class="notice">正在准备订单…</view>
     <view v-else-if="error" class="notice">
       <text>{{ error }}</text>
@@ -79,8 +83,10 @@ const total = computed(() => items.value.reduce((sum, item) => sum + Number(item
 const showAddresses = ref(false)
 const loading = ref(false)
 const submitting = ref(false)
+const openingOrder = ref(false)
 const error = ref('')
 const submitError = ref('')
+const confirmedOrder = ref(null)
 let buyNow
 
 onLoad(options => {
@@ -110,7 +116,10 @@ async function loadItems() {
 }
 
 async function loadCheckout() {
-  if (!auth.isLogin || submitting.value || loading.value) return
+  if (!auth.isLogin || submitting.value || loading.value || openingOrder.value) return
+  const saved = uni.getStorageSync(checkoutStorageKey())
+  confirmedOrder.value = saved?.orderNo ? saved : null
+  if (confirmedOrder.value) return
   loading.value = true
   error.value = ''
   try {
@@ -149,19 +158,61 @@ function selectAddress(id) {
   submitError.value = ''
 }
 
-const checkoutStorageKey = 'pending-checkout'
+const legacyCheckoutStorageKey = 'pending-checkout'
 
-function checkoutRequestId(recipient, items) {
+function checkoutStorageKey() {
+  const buyer = auth.userInfo
+  return `${legacyCheckoutStorageKey}:${buyer?.userId ?? buyer?.username ?? ''}`
+}
+
+function checkoutRequestId(key, recipient, items) {
+  const saved = uni.getStorageSync(key)
+  if (saved?.id) return saved.id
+  const legacy = uni.getStorageSync(legacyCheckoutStorageKey)
   const signature = JSON.stringify([recipient.id, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
-  const saved = uni.getStorageSync(checkoutStorageKey)
-  if (saved?.signature === signature) return saved.id
+  if (legacy?.id && legacy.signature === signature) {
+    uni.setStorageSync(key, { id: legacy.id })
+    uni.removeStorageSync(legacyCheckoutStorageKey)
+    return legacy.id
+  }
   const id = [Date.now(), Math.random(), Math.random()].map(value => value.toString(36).replace('.', '')).join('-')
-  uni.setStorageSync(checkoutStorageKey, { signature, id })
+  uni.setStorageSync(key, { id })
   return id
 }
 
+function openOrder(key, order) {
+  if (openingOrder.value) return
+  openingOrder.value = true
+  const detail = `/pages/order-detail/index?orderNo=${encodeURIComponent(order.orderNo)}`
+  const success = () => {
+    uni.removeStorageSync(key)
+    openingOrder.value = false
+  }
+  const fail = () => {
+    submitError.value = '订单已提交，打开失败，请重试'
+    openingOrder.value = false
+  }
+  if (order.pay) {
+    uni.redirectTo({
+      url: `/pages/payment/index?orderNo=${encodeURIComponent(order.orderNo)}`,
+      success,
+      fail: () => uni.redirectTo({ url: detail, success, fail })
+    })
+  } else {
+    uni.redirectTo({ url: detail, success, fail })
+  }
+}
+
+function openConfirmedOrder() {
+  const key = checkoutStorageKey()
+  const order = uni.getStorageSync(key)
+  if (order?.orderNo) openOrder(key, order)
+}
+
 async function submitOrder() {
-  if (submitting.value || !auth.isLogin || !items.value.length) return
+  if (submitting.value || !auth.isLogin || !items.value.length || confirmedOrder.value) return
+  const key = checkoutStorageKey()
+  const token = auth.token
   const recipient = address.value
   if (!recipient) {
     submitError.value = '请选择收货地址后再提交'
@@ -178,9 +229,10 @@ async function submitOrder() {
         success: ({ confirm }) => resolve(confirm),
         fail: () => resolve(false)
       }))
-      if (!confirmed) return
+      if (!confirmed || token !== auth.token) return
     }
-    const res = await request({
+    const clientRequestId = checkoutRequestId(key, recipient, purchased)
+    let res = await request({
       url: '/api/v1/orders',
       method: 'POST',
       data: {
@@ -188,29 +240,40 @@ async function submitOrder() {
         receiverPhone: recipient.receiverPhone,
         receiverAddress: fullAddress(recipient),
         items: purchased.map(({ skuId, quantity }) => ({ skuId, quantity })),
-        clientRequestId: checkoutRequestId(recipient, purchased)
+        clientRequestId
       }
     })
+    if (token !== auth.token) return
+    const conflict = res.code === 40010020
+    if (conflict) {
+      res = await request({ url: `/api/v1/orders/checkout/${encodeURIComponent(clientRequestId)}` })
+      if (token !== auth.token) return
+      if (res.code !== 200 || !res.data?.orderNo) {
+        submitError.value = '已有一笔订单使用此次结算，请到我的订单核对，或重试查询'
+        return
+      }
+    }
     if (res.code !== 200 || !res.data?.orderNo) {
-      if (res.code === 40010020) uni.removeStorageSync(checkoutStorageKey)
       submitError.value = res.code === -1 ? '提交结果尚未确认，请先到我的订单查看' : res.message || '下单失败，请重试'
       return
     }
 
-    if ([4, 5].includes(res.data.status)) {
-      uni.removeStorageSync(checkoutStorageKey)
+    if ([4, 5].includes(Number(res.data.status))) {
+      uni.removeStorageSync(key)
       submitError.value = '上次结算的订单已关闭，请重新提交'
+      return
+    }
+    const order = { id: clientRequestId, orderNo: res.data.orderNo, pay: !conflict && Number(res.data.status) === 0 }
+    uni.setStorageSync(key, order)
+    confirmedOrder.value = order
+    if (conflict) {
+      submitError.value = '上次提交的订单已生成，请核对订单中的商品和收货地址'
       return
     }
     if (!buyNow && !await cartStore.removePurchased(purchased)) {
       uni.showToast({ title: '订单已提交，购物车更新失败', icon: 'none' })
     }
-    uni.removeStorageSync(checkoutStorageKey)
-    const orderNo = encodeURIComponent(res.data.orderNo)
-    const detail = `/pages/order-detail/index?orderNo=${orderNo}`
-    uni.redirectTo({ url: res.data.status === 0 ? `/pages/payment/index?orderNo=${orderNo}` : detail,
-      fail: () => uni.redirectTo({ url: detail })
-    })
+    if (token === auth.token) openOrder(key, order)
   } finally {
     submitting.value = false
   }

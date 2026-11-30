@@ -192,6 +192,7 @@ public class WarehouseServiceImpl implements WarehouseService {
         entity.setZoneName(vo.getZoneName());
         entity.setZoneCode(vo.getZoneCode());
         entity.setZoneType(vo.getZoneType());
+        entity.setCapacity(vo.getCapacity());
         warehouseZoneMapper.insert(entity);
         return toZoneVO(entity);
     }
@@ -211,6 +212,9 @@ public class WarehouseServiceImpl implements WarehouseService {
         }
         if (vo.getZoneType() != null) {
             entity.setZoneType(vo.getZoneType());
+        }
+        if (vo.getCapacity() != null) {
+            entity.setCapacity(vo.getCapacity());
         }
         warehouseZoneMapper.updateById(entity);
         return toZoneVO(entity);
@@ -266,6 +270,8 @@ public class WarehouseServiceImpl implements WarehouseService {
         entity.setWarehouseId(vo.getWarehouseId());
         entity.setBinCode(vo.getBinCode());
         entity.setBinType(vo.getBinType());
+        entity.setBinName(vo.getBinName());
+        entity.setCapacity(vo.getCapacity());
         warehouseBinMapper.insert(entity);
         return toBinVO(entity);
     }
@@ -282,6 +288,12 @@ public class WarehouseServiceImpl implements WarehouseService {
         }
         if (vo.getBinType() != null) {
             entity.setBinType(vo.getBinType());
+        }
+        if (vo.getBinName() != null) {
+            entity.setBinName(vo.getBinName());
+        }
+        if (vo.getCapacity() != null) {
+            entity.setCapacity(vo.getCapacity());
         }
         warehouseBinMapper.updateById(entity);
         return toBinVO(entity);
@@ -325,6 +337,7 @@ public class WarehouseServiceImpl implements WarehouseService {
         vo.setZoneCode(entity.getZoneCode());
         vo.setZoneType(entity.getZoneType());
         vo.setZoneTypeText(WarehouseZoneType.text(entity.getZoneType()));
+        vo.setCapacity(entity.getCapacity());
         return vo;
     }
 
@@ -333,9 +346,11 @@ public class WarehouseServiceImpl implements WarehouseService {
         vo.setId(entity.getId());
         vo.setZoneId(entity.getZoneId());
         vo.setWarehouseId(entity.getWarehouseId());
+        vo.setBinName(entity.getBinName());
         vo.setBinCode(entity.getBinCode());
         vo.setBinType(entity.getBinType());
         vo.setBinTypeText(WarehouseBinType.text(entity.getBinType()));
+        vo.setCapacity(entity.getCapacity());
         return vo;
     }
 

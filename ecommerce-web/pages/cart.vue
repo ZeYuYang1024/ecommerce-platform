@@ -1,6 +1,7 @@
 <template>
   <div class="max-w-4xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">购物车</h1>
+    <p v-if="cart.mutationError" role="alert" class="mt-4 text-sm text-red-600">{{ cart.mutationError }}</p>
 
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16">
       <p class="text-gray-400 text-lg">请先登录后查看购物车</p>
@@ -19,7 +20,7 @@
 
     <div v-else class="mt-8 space-y-4">
       <div v-for="item in cart.items" :key="item.skuId" class="bg-white rounded-2xl border border-gray-100 p-4 flex items-center gap-4">
-        <input type="checkbox" :checked="item.checked && item.available !== false" :disabled="item.available === false" @change="cart.toggleCheck(item.skuId)" class="w-5 h-5 accent-amber-500" />
+        <input type="checkbox" :checked="item.checked && item.available !== false" :disabled="item.available === false" @click.prevent="cart.toggleCheck(item.skuId)" class="w-5 h-5 accent-amber-500" />
         <div class="w-20 h-20 bg-gray-50 rounded-xl overflow-hidden flex-shrink-0">
           <img :src="item.resolvedImage || '/placeholder.svg'" class="w-full h-full object-cover" />
         </div>
@@ -29,9 +30,9 @@
           <div v-else class="text-sm text-gray-400 mt-1">¥{{ item.price }}</div>
         </div>
         <div class="flex items-center gap-2">
-          <button @click="decrease(item)" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">−</button>
+          <button @click="cart.changeQuantity(item.skuId, -1)" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">−</button>
           <span class="w-10 text-center font-medium">{{ item.quantity }}</span>
-          <button @click="increase(item)" :disabled="item.available === false" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">+</button>
+          <button @click="cart.changeQuantity(item.skuId, 1)" :disabled="item.available === false" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">+</button>
         </div>
         <div class="text-lg font-bold text-amber-600 w-24 text-right">¥{{ (item.price * item.quantity).toFixed(2) }}</div>
         <button @click="cart.removeItem(item.skuId)" class="text-gray-300 hover:text-red-400 transition-colors">
@@ -44,7 +45,7 @@
           <span class="text-gray-500 text-sm">已选商品合计</span>
           <div class="text-2xl font-bold text-amber-600">¥{{ totalPrice }}</div>
         </div>
-        <button @click="checkout" :disabled="!hasCheckedItems" class="px-10 py-3 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-xl transition-colors">去结算</button>
+        <button @click="checkout" :disabled="!canCheckout" class="px-10 py-3 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-xl transition-colors">去结算</button>
       </div>
     </div>
   </div>
@@ -56,7 +57,8 @@ const cart = useCartStore()
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 onMounted(() => { if (auth.isLoggedIn) void cart.fetchCart() })
-const hasCheckedItems = computed(() => cart.items.some(item => item.checked && item.available !== false))
+const canCheckout = computed(() => cart.ready && !cart.pendingMutations
+  && cart.items.some(item => item.checked && item.available !== false))
 
 const totalPrice = computed(() => {
   return cart.items
@@ -72,13 +74,8 @@ watch(() => cart.items.map((item: any) => item.image), async () => {
   }))
 }, { immediate: true })
 
-function increase(item: any) { cart.updateQuantity(item.skuId, item.quantity + 1) }
-function decrease(item: any) {
-  if (item.quantity > 1) cart.updateQuantity(item.skuId, item.quantity - 1)
-}
-
 function checkout() {
-  if (!cart.ready || !hasCheckedItems.value) return
+  if (!canCheckout.value) return
   navigateTo('/checkout')
 }
 </script>

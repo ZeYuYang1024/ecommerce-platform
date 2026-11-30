@@ -8,39 +8,59 @@ test.describe('PC User Orders', () => {
       { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
       { name: 'username', value: 'testuser', domain: 'localhost', path: '/' }
     ])
-    await page.route('**/api/v1/orders**', async (route) => {
-      if (route.request().method() === 'GET') {
-        await route.fulfill({
-          status: 200, contentType: 'application/json',
-          body: JSON.stringify({ code: 200, data: { records: MOCK_ORDERS, total: MOCK_ORDERS.length } })
-        })
-      }
-    })
+    let orders = MOCK_ORDERS.map(order => ({ ...order }))
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({
+      json: { code: 200, data: { records: orders, total: orders.length } }
+    }))
     await page.route('**/api/v1/orders/*/cancel', async (route) => {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200 }) })
+      const orderId = Number(new URL(route.request().url()).pathname.split('/').at(-2))
+      orders = orders.map(order => order.id === orderId ? { ...order, status: 4, statusText: '已取消' } : order)
+      await route.fulfill({ json: { code: 200 } })
     })
-    await page.goto('/user/orders')
-    await page.waitForTimeout(500)
   })
 
   test('P1: order list loads', async ({ page }) => {
+    await page.goto('/user/orders')
     await expect(page.locator('h1')).toContainText('我的订单')
     await expect(page.getByText('iPhone')).toBeVisible({ timeout: 5000 })
   })
 
   test('P1: pending order shows cancel button', async ({ page }) => {
-    await expect(page.locator('button:has-text("取消订单")').first()).toBeVisible({ timeout: 5000 })
+    await page.goto('/user/orders')
+    await expect(page.getByRole('button', { name: '取消订单' })).toBeVisible()
   })
 
-  test('P1: cancel order works', async ({ page }) => {
-    const cancelBtn = page.locator('button:has-text("取消订单")').first()
-    if (await cancelBtn.isVisible()) {
-      await cancelBtn.click()
-      await page.waitForTimeout(300)
-    }
+  test('P1: cancel updates the order and stays on the list', async ({ page }) => {
+    await page.goto('/user/orders')
+    const order = page.getByRole('article').filter({ hasText: MOCK_ORDERS[0].orderNo })
+    const cancelButton = order.getByRole('button', { name: '取消订单' })
+    await expect(cancelButton).toBeVisible()
+    const refresh = page.waitForResponse(response =>
+      /\/api\/v1\/orders\?/.test(response.url()) && response.request().method() === 'GET'
+    )
+    await cancelButton.click()
+    await refresh
+    await expect(order.getByText('已取消')).toBeVisible()
+    await expect(cancelButton).toHaveCount(0)
+    await expect(page).toHaveURL(/\/user\/orders$/)
+  })
+
+  test('P1: order detail keeps its status when cancellation is rejected', async ({ page }) => {
+    const order = MOCK_ORDERS[0]
+    await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+    await page.route(`**/api/v1/orders/${order.id}/cancel`, route => route.fulfill({
+      json: { code: 40010002, message: '当前订单状态不允许取消' }
+    }))
+    await page.goto(`/user/orders/${order.orderNo}`)
+    await page.getByRole('button', { name: '取消订单' }).click()
+    await expect(page.getByRole('alert')).toHaveText('当前订单状态不允许取消')
+    await expect(page.getByText('待支付', { exact: true })).toBeVisible()
+    await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
   })
 
   test('P2: order status text shown correctly', async ({ page }) => {
+    await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })
     await expect(page.getByText('已支付')).toBeVisible({ timeout: 5000 })
   })

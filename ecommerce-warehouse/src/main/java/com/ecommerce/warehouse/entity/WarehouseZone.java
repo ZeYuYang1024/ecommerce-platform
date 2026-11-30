@@ -13,4 +13,5 @@ public class WarehouseZone extends BaseEntity {
     private String zoneName;
     private String zoneCode;
     private Integer zoneType;
+    private Integer capacity;
 }

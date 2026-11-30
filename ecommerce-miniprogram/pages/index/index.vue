@@ -30,7 +30,7 @@
         <text class="section-more">更多 →</text>
       </view>
       <scroll-view scroll-x class="h-scroll">
-        <view v-for="item in seckillItems" :key="item.id" class="seckill-card" @click="goDetail(item.spuId)">
+        <view v-for="item in seckillItems" :key="item.id" class="seckill-card" @click="goSeckillItem(item)">
           <text class="seckill-price">¥{{ item.seckillPrice }}</text>
           <text class="seckill-name">{{ item.name }}</text>
         </view>
@@ -93,6 +93,7 @@ const banners = [
 const categories = ref([])
 const products = ref([])
 const seckillItems = ref([])
+const featuredSessionId = ref('')
 const feed = ref(null)
 const pageContext = getCurrentInstance()?.proxy
 const impressions = new Set()
@@ -157,14 +158,14 @@ onMounted(async () => {
     const [catRes, prodRes, secRes] = await Promise.all([
       request({ url: '/api/v1/categories' }),
       request({ url: '/api/v1/products?page=1&size=10' }),
-      request({ url: '/api/v1/seckill/sessions' })
+      request({ url: '/api/v1/seckill/sessions?activeOnly=true' })
     ])
     if (catRes.code === 200) categories.value = (catRes.data || []).slice(0, 8)
     if (prodRes.code === 200) products.value = prodRes.data?.records || []
     const sessions = secRes.code === 200 ? (secRes.data?.records || secRes.data || []) : []
     if (sessions.length) {
-      const sid = sessions[0].id
-      const iRes = await request({ url: `/api/v1/seckill/items?sessionId=${sid}` })
+      featuredSessionId.value = String(sessions[0].id)
+      const iRes = await request({ url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(featuredSessionId.value)}` })
       if (iRes.code === 200) seckillItems.value = (iRes.data?.records || iRes.data || []).slice(0, 5)
     }
   } catch {}
@@ -173,10 +174,21 @@ onMounted(async () => {
 const goSearch = () => uni.navigateTo({ url: '/pages/search/index' })
 const goDetail = (id) => uni.navigateTo({ url: `/pages/product/detail?id=${id}` })
 function goCategory(id) {
-  uni.setStorageSync('browseCategoryId', String(id))
-  uni.switchTab({ url: '/pages/category/index', fail: () => uni.removeStorageSync('browseCategoryId') })
+  const selectedId = String(id)
+  uni.setStorageSync('browseCategoryId', selectedId)
+  uni.switchTab({
+    url: '/pages/category/index',
+    fail: () => {
+      if (uni.getStorageSync('browseCategoryId') === selectedId) uni.removeStorageSync('browseCategoryId')
+    }
+  })
 }
 const goSeckill = () => uni.navigateTo({ url: '/pages/seckill/index' })
+function goSeckillItem(item) {
+  const sessionId = encodeURIComponent(featuredSessionId.value)
+  const itemId = encodeURIComponent(item.id)
+  uni.navigateTo({ url: `/pages/seckill/index?sessionId=${sessionId}&itemId=${itemId}` })
+}
 </script>
 
 <style scoped>

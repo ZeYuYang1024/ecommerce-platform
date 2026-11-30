@@ -33,9 +33,10 @@
           <span class="font-medium">合计</span>
           <span class="text-xl font-bold text-amber-600">¥{{ order.totalAmount }}</span>
         </div>
+        <p v-if="cancelError" role="alert" class="mt-4 text-sm text-red-600">{{ cancelError }}</p>
         <div v-if="order.status === 0" class="mt-4 flex gap-3">
           <NuxtLink :to="`/payment/${order.orderNo}`" class="flex-1 text-center py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去支付</NuxtLink>
-          <button @click="cancel" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium">取消订单</button>
+          <button type="button" :disabled="cancelling" @click="cancel" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium disabled:opacity-50">取消订单</button>
         </div>
       </div>
       <OrderAfterSale :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
@@ -49,6 +50,8 @@ const api = useApi()
 const order = ref<any>(null)
 const loading = ref(true)
 const errorMsg = ref('')
+const cancelling = ref(false)
+const cancelError = ref('')
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 onMounted(async () => {
@@ -79,9 +82,19 @@ function statusClass(status: number) {
 }
 
 async function cancel() {
-  await api.put(`/orders/${order.value.id}/cancel`)
-  order.value.status = 4
-  order.value.statusText = '已取消'
+  if (cancelling.value || order.value?.status !== 0) return
+  cancelling.value = true
+  cancelError.value = ''
+  try {
+    const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(order.value.id)}/cancel`)
+    if (result?.code !== 200) throw new Error(result?.message || '取消订单失败，请重试')
+    order.value.status = 4
+    order.value.statusText = '已取消'
+  } catch (error) {
+    cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
+  } finally {
+    cancelling.value = false
+  }
 }
 
 function showRefunded() {

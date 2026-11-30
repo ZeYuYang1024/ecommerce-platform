@@ -1,0 +1,86 @@
+import { expect, test } from '@playwright/test'
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('username', 'admin')
+    localStorage.setItem('type', 'super_admin')
+  })
+})
+
+test('仓库新增和编辑提交整数枚举，业务拒绝时保留表单', async ({ page }) => {
+  const warehouse = {
+    id: '1', warehouseName: '测试仓', warehouseCode: 'TEST-WH',
+    warehouseType: 0, warehouseTypeText: '平台仓', stockMode: 0, stockModeText: '轻仓', status: 1,
+  }
+  const requests: { method: string; body: unknown }[] = []
+  await page.route('**/api/v1/admin/warehouses**', route => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      return route.fulfill({ json: { code: 200, data: { records: [warehouse], total: 1 } } })
+    }
+    requests.push({ method: request.method(), body: request.postDataJSON() })
+    return route.fulfill({
+      json: requests.length === 1 ? { code: 50030002, message: '仓库编码已存在' } : { code: 200 },
+    })
+  })
+
+  await page.goto('/warehouse/list')
+  await page.getByRole('button', { name: '新增仓库' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByPlaceholder('如 上海中心仓').fill('中心仓')
+  await dialog.getByPlaceholder('如 WH-SH-001').fill('TEST-WH')
+  await dialog.locator('.el-select').first().click()
+  await page.getByRole('option', { name: '平台仓' }).click()
+  await dialog.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '轻仓' }).click()
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(page.getByText('仓库编码已存在')).toBeVisible()
+  await expect(dialog.getByPlaceholder('如 上海中心仓')).toHaveValue('中心仓')
+  await dialog.getByPlaceholder('如 WH-SH-001').fill('TEST-WH-2')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog).toBeHidden()
+
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(dialog.getByText('平台仓', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('轻仓', { exact: true })).toBeVisible()
+  await dialog.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '托管' }).click()
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog).toBeHidden()
+  expect(requests).toMatchObject([
+    { method: 'POST', body: { warehouseType: 0, stockMode: 0 } },
+    { method: 'POST', body: { warehouseType: 0, stockMode: 0, warehouseCode: 'TEST-WH-2' } },
+    { method: 'PUT', body: { warehouseType: 0, stockMode: 1 } },
+  ])
+})
+
+test('秒杀商品保存时保留完整的 SPU 和 SKU ID', async ({ page }) => {
+  let submitted: unknown
+  await page.route('**/api/v1/admin/seckill/**', route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      submitted = request.postDataJSON()
+      return route.fulfill({ json: { code: 200 } })
+    }
+    const records = new URL(request.url()).pathname.endsWith('/sessions') ? [{ id: '10', name: '测试场次' }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '添加商品' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('.el-select').click()
+  await page.getByRole('option', { name: '测试场次' }).click()
+  await dialog.getByRole('textbox', { name: '商品名称' }).fill('测试商品')
+  await dialog.getByRole('textbox', { name: 'SPU ID' }).fill('1987654321098765432')
+  const sku = dialog.getByRole('textbox', { name: 'SKU ID' })
+  await sku.fill('9223372036854775808')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByText('请输入有效的 SPU ID 和 SKU ID')).toBeVisible()
+  expect(submitted).toBeUndefined()
+  await sku.fill('9223372036854775807')
+  await dialog.getByRole('button', { name: '保存' }).click()
+  await expect(dialog).toBeHidden()
+  expect(submitted).toMatchObject({ spuId: '1987654321098765432', skuId: '9223372036854775807' })
+})

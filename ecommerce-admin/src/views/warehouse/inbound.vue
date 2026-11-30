@@ -72,15 +72,15 @@
       <el-form :model="form" label-width="100px">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in inboundWarehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="入库类型" required>
           <el-select v-model="form.inboundType" placeholder="请选择">
-            <el-option label="采购入库" :value="1" />
-            <el-option label="退货入库" :value="2" />
-            <el-option label="调拨入库" :value="3" />
-            <el-option label="其他入库" :value="4" />
+            <el-option label="采购入库" :value="0" />
+            <el-option label="退货入库" :value="1" />
+            <el-option label="调拨入库" :value="2" />
+            <el-option label="盘点调整" :value="3" />
           </el-select>
         </el-form-item>
         <el-form-item label="来源单号">
@@ -101,14 +101,14 @@
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitForm">确认创建</el-button>
+        <el-button type="primary" :loading="creating" @click="submitForm">确认创建</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -118,15 +118,19 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const dialogVisible = ref(false)
+const creating = ref(false)
 const shelvingVisible = ref(false)
 const shelving = ref(false)
 const shelvingId = ref(null)
 const placements = ref([])
 const bins = ref([])
 const warehouseOptions = ref([])
+const inboundWarehouseOptions = computed(() => warehouseOptions.value.filter(warehouse =>
+  warehouse.stockMode === 1 && warehouse.status === 1
+))
 const query = reactive({ warehouseId: null, status: null })
 const form = reactive({
-  warehouseId: null, inboundType: 1, sourceOrderNo: '', remark: '',
+  warehouseId: null, inboundType: 0, sourceOrderNo: '', remark: '',
   items: [{ skuId: '', quantity: 1 }]
 })
 
@@ -161,7 +165,8 @@ const fetchWarehouseOptions = async () => {
 }
 
 const showCreateDialog = () => {
-  Object.assign(form, { warehouseId: null, inboundType: 1, sourceOrderNo: '', remark: '', items: [{ skuId: '', quantity: 1 }] })
+  if (creating.value) return
+  Object.assign(form, { warehouseId: null, inboundType: 0, sourceOrderNo: '', remark: '', items: [{ skuId: '', quantity: 1 }] })
   dialogVisible.value = true
 }
 
@@ -174,12 +179,23 @@ const removeItem = (index) => {
 }
 
 const submitForm = async () => {
+  if (creating.value) return
+  if (form.warehouseId == null) {
+    ElMessage.warning('请选择已启用的托管仓')
+    return
+  }
+  creating.value = true
   try {
-    await axios.post('/api/v1/admin/warehouse/inbounds', form)
+    const { data } = await axios.post('/api/v1/admin/warehouse/inbounds', form)
+    if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('创建成功')
     dialogVisible.value = false
     fetchData()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '创建入库单失败')
+  } finally {
+    creating.value = false
+  }
 }
 
 const confirmReceive = async (row) => {

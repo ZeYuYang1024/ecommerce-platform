@@ -6,6 +6,7 @@ import com.ecommerce.common.result.Result;
 import com.ecommerce.product.common.ProductErrorCode;
 import com.ecommerce.product.dto.request.CreateProductRequest;
 import com.ecommerce.product.dto.request.UpdateStatusRequest;
+import com.ecommerce.product.dto.request.UpdateProductRequest;
 import com.ecommerce.product.dto.response.ProductDetailVO;
 import com.ecommerce.common.dto.ProductStatsVO;
 import com.ecommerce.common.dto.RecommendationProduct;
@@ -84,6 +85,11 @@ public class ProductController {
         return Result.ok(productService.getPublishedProductDetail(id));
     }
 
+    @GetMapping("/admin/products/{id}")
+    public Result<ProductDetailVO> adminDetail(@PathVariable Long id) {
+        return Result.ok(productService.getProductDetail(id));
+    }
+
     @GetMapping("/admin/merchant/products/{id}")
     public Result<ProductDetailVO> merchantDetail(@PathVariable Long id,
                                                   @RequestHeader("X-Merchant-Id") Long merchantId) {
@@ -114,9 +120,17 @@ public class ProductController {
 
     @PutMapping("/admin/products/{id}")
     public Result<Spu> update(@PathVariable Long id,
-                              @Valid @RequestBody Spu spu,
+                              @Valid @RequestBody UpdateProductRequest request,
                               @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType,
                               @RequestHeader(value = "X-Merchant-Id", required = false) Long merchantId) {
+        Spu spu = new Spu();
+        spu.setName(request.getName());
+        spu.setCategoryId(request.getCategoryId());
+        spu.setBrandId(request.getBrandId());
+        spu.setDescription(request.getDescription());
+        spu.setMainImage(request.getMainImage());
+        spu.setImages(request.getImages());
+        spu.setDetail(request.getDetail());
         if ("merchant".equals(userType)) {
             Spu existing = requireMerchantOwnedSpu(id, merchantId);
             if (spu.getBrandId() != null) {
@@ -125,14 +139,14 @@ public class ProductController {
             spu.setMerchantId(existing.getMerchantId());
         }
         spu.setId(id);
-        return Result.ok(productService.updateSpu(spu));
+        return Result.ok(productService.updateProduct(spu, request.getSkus()));
     }
 
     @PutMapping("/admin/merchant/products/{id}")
     public Result<Spu> merchantUpdate(@PathVariable Long id,
-                                      @Valid @RequestBody Spu spu,
+                                      @Valid @RequestBody UpdateProductRequest request,
                                       @RequestHeader("X-Merchant-Id") Long merchantId) {
-        return update(id, spu, "merchant", merchantId);
+        return update(id, request, "merchant", merchantId);
     }
 
     @PutMapping("/admin/products/{id}/status")

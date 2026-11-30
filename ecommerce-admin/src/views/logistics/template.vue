@@ -31,8 +31,9 @@
         :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑模板' : '新增模板'" width="600px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑模板' : '新增模板'" width="600px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-width="100px">
         <el-form-item label="模板名称" required>
           <el-input v-model="form.templateName" placeholder="如 全国统一运费" />
         </el-form-item>
@@ -64,12 +65,12 @@
           <el-input v-model="form.regionRules" placeholder='如 {"110000":{"firstFee":10,"continueFee":5}}' type="textarea" :rows="3" />
         </el-form-item>
         <el-form-item label="所属商家" v-if="!isEdit">
-          <el-input-number v-model="form.merchantId" :min="0" style="width: 200px" placeholder="商家ID" />
+          <el-input v-model.trim="form.merchantId" inputmode="numeric" style="width: 200px" placeholder="留空为平台模板" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitForm">确认</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">确认</el-button>
       </template>
     </el-dialog>
   </div>
@@ -79,6 +80,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
 const tableData = ref([])
@@ -87,9 +89,10 @@ const pageSize = ref(20)
 const total = ref(0)
 const dialogVisible = ref(false)
 const isEdit = ref(false)
+const saving = ref(false)
 const form = reactive({
   id: null, templateName: '', calcType: 0, firstUnit: 1, firstFee: 0,
-  continueUnit: 1, continueFee: 0, freeCondition: '', regionRules: '', merchantId: 0
+  continueUnit: 1, continueFee: 0, freeCondition: '', regionRules: '', merchantId: ''
 })
 
 const calcTypeTip = computed(() => {
@@ -114,7 +117,7 @@ const showAddDialog = () => {
   isEdit.value = false
   Object.assign(form, {
     id: null, templateName: '', calcType: 0, firstUnit: 1, firstFee: 0,
-    continueUnit: 1, continueFee: 0, freeCondition: '', regionRules: '', merchantId: 0
+    continueUnit: 1, continueFee: 0, freeCondition: '', regionRules: '', merchantId: ''
   })
   dialogVisible.value = true
 }
@@ -132,23 +135,46 @@ const showEditDialog = (row) => {
 }
 
 const submitForm = async () => {
+  if (saving.value) return
+  const { id, merchantId, ...fields } = form
+  if (!isEdit.value && merchantId && !isPositiveLongId(merchantId)) {
+    ElMessage.error('请输入有效的商家 ID')
+    return
+  }
+  saving.value = true
   try {
-    if (isEdit.value) {
-      await axios.put(`/api/v1/admin/logistics/templates/${form.id}`, form)
-    } else {
-      await axios.post('/api/v1/admin/logistics/templates', form)
+    const { data } = isEdit.value
+      ? await axios.put(`/api/v1/admin/logistics/templates/${id}`, fields)
+      : await axios.post('/api/v1/admin/logistics/templates', { ...fields, merchantId: merchantId || null })
+    if (data?.code !== 200) {
+      ElMessage.error(data?.message || '运费模板保存失败')
+      return
     }
     ElMessage.success(isEdit.value ? '编辑成功' : '新增成功')
     dialogVisible.value = false
     fetchData()
-  } catch (e) { ElMessage.error('操作失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '运费模板保存失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 const deleteTemplate = async (row) => {
-  await ElMessageBox.confirm(`确定删除模板 "${row.templateName}"？`, '确认删除', { type: 'warning' })
-  await axios.delete(`/api/v1/admin/logistics/templates/${row.id}`)
-  ElMessage.success('已删除')
-  fetchData()
+  try {
+    await ElMessageBox.confirm(`确定删除模板 "${row.templateName}"？`, '确认删除', { type: 'warning' })
+  } catch { return }
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/logistics/templates/${row.id}`)
+    if (data?.code !== 200) {
+      ElMessage.error(data?.message || '运费模板删除失败')
+      return
+    }
+    ElMessage.success('已删除')
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '运费模板删除失败')
+  }
 }
 
 onMounted(fetchData)
