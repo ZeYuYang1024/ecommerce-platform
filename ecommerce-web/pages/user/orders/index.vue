@@ -53,8 +53,21 @@ const cancelling = ref(false)
 const cancelError = ref('')
 const loadError = ref('')
 const api = useApi()
+const auth = useAuthStore()
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 let latestOrderRequest = 0
+let observedAccountToken = auth.token
+
+watch(() => auth.token, token => {
+  observedAccountToken = token
+  latestOrderRequest += 1
+  orders.value = []
+  total.value = 0
+  page.value = 1
+  loadError.value = ''
+  loading.value = !!token
+  if (import.meta.client && token) void fetchOrders()
+}, { flush: 'sync' })
 
 function statusClass(status: number) {
   const map: Record<number, string> = { 0: 'text-amber-600', 1: 'text-green-600', 2: 'text-blue-600', 3: 'text-gray-400', 4: 'text-red-400' }
@@ -63,26 +76,30 @@ function statusClass(status: number) {
 
 async function fetchOrders() {
   const requestId = ++latestOrderRequest
+  const token = auth.token
+  const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
   loading.value = true
   loadError.value = ''
   try {
     const res: any = await api.get('/orders', { page: page.value, size: size.value })
-    if (requestId !== latestOrderRequest) return
+    if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
     const records = res.data?.records || []
     orders.value = records
     total.value = res.data?.total || 0
     const items = orders.value.flatMap((order: any) => order.items || [])
     await primeImageUrls(items.map((item: any) => item.image))
+    if (!isCurrent()) return
     await Promise.all(items.map(async (item: any) => {
       item.resolvedImage = await resolveImageUrl(item.image)
     }))
+    if (!isCurrent()) return
   } catch (error) {
-    if (requestId === latestOrderRequest) {
+    if (isCurrent()) {
       loadError.value = error instanceof Error ? error.message : '订单加载失败，请重试'
     }
   } finally {
-    if (requestId === latestOrderRequest) loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 

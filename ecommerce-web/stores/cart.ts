@@ -48,7 +48,7 @@ export const useCartStore = defineStore('cart', () => {
   async function addItem(item: any) {
     const auth = useAuthStore()
     if (!auth.isLoggedIn) {
-      navigateTo('/login')
+      navigateTo({ path: '/login', query: { returnTo: '/cart' } })
       return
     }
     const api = useApi()

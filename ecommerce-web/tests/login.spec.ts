@@ -27,6 +27,22 @@ test.describe('PC Login', () => {
     await expect(page).toHaveURL(new URL('/', page.url()).href)
   })
 
+  test('login returns to a safe same-site intended destination', async ({ page }) => {
+    await page.goto('/login?returnTo=%2Fuser%2Forders%3Fpage%3D2')
+    await page.fill('input[placeholder="用户名"]', 'testuser')
+    await page.fill('input[placeholder="密码"]', '123456')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page).toHaveURL(/\/user\/orders\?page=2$/)
+  })
+
+  test('login rejects external intended destinations', async ({ page }) => {
+    await page.goto('/login?returnTo=https%3A%2F%2Fevil.example')
+    await page.fill('input[placeholder="用户名"]', 'testuser')
+    await page.fill('input[placeholder="密码"]', '123456')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page).toHaveURL(new URL('/', page.url()).href)
+  })
+
   test('P1: login shows register link', async ({ page }) => {
     await expect(page.locator('a:has-text("立即注册")')).toBeVisible()
   })

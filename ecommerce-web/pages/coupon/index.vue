@@ -127,7 +127,7 @@ async function fetchMy() {
 }
 
 async function claim(templateId: string | number) {
-  if (!auth.isLoggedIn) { navigateTo('/login'); return }
+  if (!auth.isLoggedIn) { await navigateTo({ path: '/login', query: { returnTo: route.fullPath } }); return }
   if (claiming.value !== null || available.value.find(t => t.id === templateId)?.claimLimitReached) return
   const token = auth.token
   claiming.value = templateId

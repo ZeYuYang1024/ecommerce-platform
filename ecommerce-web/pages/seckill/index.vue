@@ -76,6 +76,7 @@ type ItemPage = { records: SeckillItem[]; page: number; hasMore: boolean; loadin
 const auth = useAuthStore()
 const api = useApi()
 const router = useRouter()
+const route = useRoute()
 const sessions = ref<Session[]>([])
 const itemsBySession = ref<Record<string, ItemPage>>({})
 const loading = ref(true)
@@ -97,7 +98,7 @@ const accountKey = computed(() => {
   } catch {
     // Older sessions may only expose the username.
   }
-  return auth.username ? `name:${auth.username}` : null
+  return auth.username ? `name:${auth.username}` : `token:${auth.token}`
 })
 const pendingStorageKey = computed(() => accountKey.value && `seckill-orders:${accountKey.value}`)
 let orderLookup: AbortController | undefined
@@ -250,7 +251,7 @@ async function placeOrder(item: Item, session: Session) {
   if (!canPurchase(session, item, now.value)) return
   const token = auth.token
   if (!token) {
-    await router.push('/login')
+    await router.push({ path: '/login', query: { returnTo: route.fullPath } })
     return
   }
 
@@ -284,7 +285,10 @@ async function placeOrder(item: Item, session: Session) {
       receiverPhone: address.receiverPhone,
       receiverAddress
     })
-    if (response.code !== 200 || !response.data) throw new Error(response.message || '秒杀失败，请重试')
+    if (response.code !== 200 || !response.data) {
+      if (response.code >= 400 && response.code < 500) sessionStorage.removeItem(request.key)
+      throw new Error(response.message || '秒杀失败，请重试')
+    }
 
     const orderNo = String(response.data)
     if (pendingKey || (active && auth.token === token)) {

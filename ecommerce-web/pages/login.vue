@@ -26,14 +26,28 @@ const form = reactive({ username: '', password: '' })
 
 onMounted(() => { ready.value = true })
 
+function safeReturnTo(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\\\')) return null
+  try {
+    const target = new URL(value, window.location.origin)
+    if (target.origin !== window.location.origin || target.pathname === '/login' || target.pathname.startsWith('/login/')) return null
+    return `${target.pathname}${target.search}${target.hash}`
+  } catch {
+    return null
+  }
+}
+
 async function doLogin() {
   error.value = ''
   loading.value = true
   try {
     const ok = await auth.login(form)
     if (ok) {
-      const { product, sku } = route.query
-      if (typeof product === 'string' && /^\d+$/.test(product)) {
+      const { product, sku, returnTo } = route.query
+      const destination = safeReturnTo(returnTo)
+      if (destination) {
+        await router.push(destination)
+      } else if (typeof product === 'string' && /^\d+$/.test(product)) {
         await router.push({ path: `/products/${product}`, query: typeof sku === 'string' && /^\d+$/.test(sku) ? { sku } : {} })
       } else {
         await router.push('/')

@@ -32,8 +32,9 @@ async function fetchCart() {
 }
 
 async function addToCart(item) {
+  const requestToken = token.value
   const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: item })
-  if (res.code === 200) await fetchCart()
+  if (res.code === 200 && requestToken === token.value) await fetchCart()
   return res
 }
 

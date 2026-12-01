@@ -81,6 +81,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const imageMap = ref({})
+let latestRequestId = 0
 
 function handleSizeChange() {
   page.value = 1
@@ -98,38 +99,37 @@ function thumbUrl(src) {
 }
 
 async function fetchData() {
+  const requestId = ++latestRequestId
+  const requestedPage = page.value
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/products', {
-      params: { page: page.value, size: size.value, keyword: keyword.value || undefined, status: status.value }
+      params: { page: requestedPage, size: size.value, keyword: keyword.value || undefined, status: status.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records
-      imageMap.value = await resolveImageUrls(tableData.value.map(row => row.mainImage))
-      total.value = Number(data.data.total) || tableData.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestRequestId || data.code !== 200) return
+    const records = data.data.records
+    const images = await resolveImageUrls(records.map(row => row.mainImage))
+    if (requestId !== latestRequestId) return
+    tableData.value = records
+    imageMap.value = images
+    total.value = Number(data.data.total ?? records.length)
+  } finally {
+    if (requestId === latestRequestId) loading.value = false
+  }
 }
 
 async function toggleStatus(row) {
   const newStatus = row.status === 1 ? 0 : 1
   const { data } = await axios.put(`/api/v1/admin/products/${row.id}/status`, { status: newStatus })
   if (data.code !== 200) return
-  row.status = newStatus
-
-  if (status.value !== null && status.value !== '' && Number(status.value) !== newStatus) {
-    tableData.value = tableData.value.filter(product => product.id !== row.id)
-    total.value = Math.max(0, total.value - 1)
-    if (tableData.value.length === 0 && page.value > 1) {
-      page.value -= 1
-      await fetchData()
-    }
-  }
+  await fetchData()
 }
 
 async function handleDelete(id) {
   await axios.delete(`/api/v1/admin/products/${id}`)
-  fetchData()
+  const lastPage = Math.max(1, Math.ceil((Number(total.value) - 1) / size.value))
+  if (page.value > lastPage) page.value = lastPage
+  await fetchData()
 }
 
 onMounted(fetchData)

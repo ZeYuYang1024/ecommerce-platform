@@ -195,22 +195,37 @@ function openEdit(row) {
 
 async function save() {
   try {
-    if (isEdit.value) {
-      await axios.put(`${baseUrl.value}/${editId}`, form.value)
-    } else {
-      await axios.post(baseUrl.value, form.value)
+    const { data } = isEdit.value
+      ? await axios.put(`${baseUrl.value}/${editId}`, form.value)
+      : await axios.post(baseUrl.value, form.value)
+    if (data?.code !== undefined && data.code !== 200) throw new Error(data.message || '操作失败')
+    visible.value = false
+    try {
+      await fetchData()
+    } catch (refreshError) {
+      ElMessage.error('操作已成功，但列表刷新失败，请手动刷新')
+      return
     }
     ElMessage.success(isMerchantView.value && !isEdit.value ? '品牌申请已提交' : '保存成功')
-    visible.value = false
-    fetchData()
-  } catch {
-    ElMessage.error('操作失败')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '操作失败')
   }
 }
 
 async function doDelete(id) {
-  await axios.delete(`${baseUrl.value}/${id}`)
-  fetchData()
+  try {
+    const { data } = await axios.delete(`${baseUrl.value}/${id}`)
+    if (data?.code !== undefined && data.code !== 200) throw new Error(data.message || '删除失败')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '删除失败')
+    return
+  }
+  try {
+    await fetchData()
+    ElMessage.success('删除成功')
+  } catch (error) {
+    ElMessage.error('删除已成功，但列表刷新失败，请手动刷新')
+  }
 }
 
 onMounted(fetchData)

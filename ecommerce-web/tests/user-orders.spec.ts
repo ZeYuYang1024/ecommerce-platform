@@ -26,6 +26,32 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('iPhone')).toBeVisible({ timeout: 5000 })
   })
 
+  test('an earlier account order response cannot replace the current account orders', async ({ page }) => {
+    await page.context().addCookies([{ name: 'token', value: 'account-a', domain: 'localhost', path: '/' }])
+    let releaseOldResponse: (() => Promise<void>) | undefined
+    let oldResponseStarted = false
+    await page.unroute(/\/api\/v1\/orders(?:\?.*)?$/)
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
+      if (route.request().headers().cookie?.includes('account-a') && !oldResponseStarted) {
+        oldResponseStarted = true
+        return new Promise<void>(resolve => {
+          releaseOldResponse = async () => {
+            await route.fulfill({ json: { code: 200, data: { records: [{ ...MOCK_ORDERS[0], orderNo: 'ACCOUNT-A-ORDER' }], total: 1 } } })
+            resolve()
+          }
+        })
+      }
+      return route.fulfill({ json: { code: 200, data: { records: [{ ...MOCK_ORDERS[0], orderNo: 'ACCOUNT-B-ORDER' }], total: 1 } } })
+    })
+    await page.goto('/user/orders')
+    await expect.poll(() => oldResponseStarted).toBe(true)
+    await page.context().addCookies([{ name: 'token', value: 'account-b', domain: 'localhost', path: '/' }])
+    await page.reload()
+    await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
+    await releaseOldResponse!()
+    await expect(page.getByText('ACCOUNT-A-ORDER')).toHaveCount(0)
+  })
+
   test('P1: pending order shows cancel button', async ({ page }) => {
     await page.goto('/user/orders')
     await expect(page.getByRole('button', { name: '取消订单' })).toBeVisible()

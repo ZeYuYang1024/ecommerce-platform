@@ -99,8 +99,15 @@ async function claim(templateId) {
   if (claiming.value !== null || templates.value.find(template => template.id === templateId)?.claimLimitReached) return
   const token = auth.token
   claiming.value = templateId
-  const res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
-  claiming.value = null
+  let res
+  try {
+    res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
+  } catch (error) {
+    if (auth.token === token) uni.showToast({ title: error?.message || '领取失败，请重试', icon: 'none' })
+    return
+  } finally {
+    claiming.value = null
+  }
   if (auth.token !== token) return
   if (res.code === 200) {
     uni.showToast({ title: '领取成功', icon: 'success' })
