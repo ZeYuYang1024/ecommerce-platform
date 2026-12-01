@@ -4,7 +4,7 @@
       <input v-model="keyword" @keyup.enter="search" placeholder="搜索商品..." class="flex-1 max-w-md h-11 px-4 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300" />
       <select v-model="categoryId" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">全部分类</option>
-        <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option v-for="c in flattenCategories(categories)" :key="c.id" :value="c.id">{{ c.label }}</option>
       </select>
     </div>
 
@@ -30,6 +30,8 @@
 </template>
 
 <script setup lang="ts">
+import { flattenCategories } from '~/utils/flattenCategories'
+
 const route = useRoute()
 const api = useApi()
 const keyword = ref((route.query.keyword as string) || '')

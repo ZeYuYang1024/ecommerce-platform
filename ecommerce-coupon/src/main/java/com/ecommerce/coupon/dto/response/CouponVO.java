@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 
 @Data
 public class CouponVO {
+    private Boolean claimLimitReached;
     private Long id;
     private Long userCouponId;
     private String name;

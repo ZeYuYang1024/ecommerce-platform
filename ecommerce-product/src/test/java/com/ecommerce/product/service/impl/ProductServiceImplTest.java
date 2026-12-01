@@ -3,6 +3,8 @@ package com.ecommerce.product.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.common.result.Result;
+import com.ecommerce.product.client.MerchantSalesClient;
 import com.ecommerce.product.common.ProductErrorCode;
 import com.ecommerce.product.dto.request.CreateProductRequest;
 import com.ecommerce.product.dto.response.ProductDetailVO;
@@ -41,6 +43,7 @@ class ProductServiceImplTest {
     @Mock private CategoryMapper categoryMapper;
     @Mock private RocketMQTemplate rocketMQTemplate;
     @Mock private OutboxService outboxService;
+    @Mock private MerchantSalesClient merchantSales;
     @InjectMocks private ProductServiceImpl productService;
 
     private Spu spu;
@@ -70,6 +73,21 @@ class ProductServiceImplTest {
         sku.setPrice(new BigDecimal("99.00"));
         sku.setOriginalPrice(new BigDecimal("129.00"));
         sku.setImage("sku.jpg");
+    }
+
+    @Test
+    void closedMerchantIsBlockedBeforeCatalogUnpublishEvent() {
+        spu.setMerchantId(42L);
+        when(merchantSales.isSelling(42L)).thenReturn(Result.ok(false));
+        when(spuMapper.selectById(1L)).thenReturn(spu);
+        when(spuMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(spu);
+        when(spuMapper.selectBatchIds(List.of(1L))).thenReturn(List.of(spu));
+
+        assertThatThrownBy(() -> productService.getPublishedProductDetail(1L)).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> productService.updateStatus(1L, 1)).isInstanceOf(BusinessException.class);
+        assertThat(productService.getSpusByIds(List.of(1L))).singleElement()
+                .extracting(Spu::getStatus).isEqualTo(0);
+        verify(spuMapper, never()).updateById(any(Spu.class));
     }
 
     @Nested

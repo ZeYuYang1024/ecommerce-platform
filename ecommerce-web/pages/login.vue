@@ -18,6 +18,7 @@
 <script setup lang="ts">
 const auth = useAuthStore()
 const router = useRouter()
+const route = useRoute()
 const ready = ref(false)
 const loading = ref(false)
 const error = ref('')
@@ -30,7 +31,14 @@ async function doLogin() {
   loading.value = true
   try {
     const ok = await auth.login(form)
-    if (ok) router.push('/')
+    if (ok) {
+      const { product, sku } = route.query
+      if (typeof product === 'string' && /^\d+$/.test(product)) {
+        await router.push({ path: `/products/${product}`, query: typeof sku === 'string' && /^\d+$/.test(sku) ? { sku } : {} })
+      } else {
+        await router.push('/')
+      }
+    }
     else error.value = '登录失败，请检查用户名和密码'
   } catch { error.value = '网络错误' }
   finally { loading.value = false }

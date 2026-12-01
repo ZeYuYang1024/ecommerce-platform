@@ -1,6 +1,7 @@
 package com.ecommerce.search.service.impl;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.SortOrder;
 import co.elastic.clients.elasticsearch.core.*;
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation;
@@ -85,6 +86,11 @@ public class SearchServiceImpl implements SearchService {
 
             boolean hasKeyword = req.getKeyword() != null && !req.getKeyword().isBlank();
             boolean hasCategory = req.getCategoryId() != null && req.getCategoryId() > 0;
+            List<FieldValue> categoryIds = req.getCategoryIds() == null ? List.of() : req.getCategoryIds().stream()
+                    .filter(id -> id != null && id > 0)
+                    .distinct()
+                    .map(id -> FieldValue.of(id.longValue()))
+                    .toList();
 
             var sr = es.search(s -> {
                 s.index(INDEX)
@@ -97,7 +103,9 @@ public class SearchServiceImpl implements SearchService {
                              .fields("name", "description")
                              .query(req.getKeyword())));
                      }
-                     if (hasCategory) {
+                     if (!categoryIds.isEmpty()) {
+                         b.filter(f -> f.terms(t -> t.field("categoryId").terms(v -> v.value(categoryIds))));
+                     } else if (hasCategory) {
                          b.filter(f -> f.term(t -> t.field("categoryId").value(req.getCategoryId())));
                      }
                      return b;

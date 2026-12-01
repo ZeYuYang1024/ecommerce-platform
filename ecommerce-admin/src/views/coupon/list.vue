@@ -92,7 +92,7 @@
       </el-form>
       <template #footer>
         <el-button @click="showDialog = false">取消</el-button>
-        <el-button type="primary" @click="save">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -181,16 +181,26 @@ function edit(row) {
   showDialog.value = true
 }
 
+const saving = ref(false)
+
 async function save() {
-  const { remainingCount: _remaining, ...payload } = form.value
-  const response = editing.value
-    ? await axios.put(`${saveBaseUrl.value}/${payload.id}`, payload)
-    : await axios.post(saveBaseUrl.value, payload)
-  if (response.data.code !== 200) { ElMessage.error(response.data.message); return }
-  ElMessage.success('优惠券已保存')
-  showDialog.value = false
-  resetForm()
-  fetchData()
+  if (saving.value) return
+  saving.value = true
+  try {
+    const { remainingCount: _remaining, ...payload } = form.value
+    const { data } = editing.value
+      ? await axios.put(`${saveBaseUrl.value}/${payload.id}`, payload)
+      : await axios.post(saveBaseUrl.value, payload)
+    if (data.code !== 200) throw new Error(data.message || '优惠券保存失败')
+    ElMessage.success('优惠券已保存')
+    showDialog.value = false
+    resetForm()
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '优惠券保存失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 async function toggleStatus(row) {

@@ -8,6 +8,8 @@ import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.tenant.MerchantTenantSupport;
 import com.ecommerce.common.util.AfterCommitExecutor;
 import com.ecommerce.seckill.common.SeckillErrorCode;
+import com.ecommerce.seckill.client.MerchantSalesClient;
+import com.ecommerce.seckill.client.ProductSalesClient;
 import com.ecommerce.seckill.entity.SeckillItem;
 import com.ecommerce.seckill.entity.SeckillSession;
 import com.ecommerce.seckill.entity.SeckillStockRelease;
@@ -73,10 +75,29 @@ public class SeckillServiceImpl implements SeckillService {
     private final SeckillItemMapper itemMapper;
     private final SeckillStockReleaseMapper stockReleaseMapper;
     private final StringRedisTemplate redisTemplate;
+    private final MerchantSalesClient merchantSales;
+    private final ProductSalesClient productSales;
     private final RocketMQTemplate rocketMQTemplate;
     private final DefaultRedisScript<Long> deductScript = new DefaultRedisScript<>(LUA_DEDUCT, Long.class);
     private final DefaultRedisScript<Long> restoreScript = new DefaultRedisScript<>(LUA_RESTORE_RESERVATION, Long.class);
     private final DefaultRedisScript<Long> releaseOrderScript = new DefaultRedisScript<>(LUA_RELEASE_ORDER, Long.class);
+
+    private boolean isMerchantSelling(Long merchantId) {
+        if (merchantId == null) return true;
+        var result = merchantSales.isSelling(merchantId);
+        return result != null && result.getCode() == 200 && Boolean.TRUE.equals(result.getData());
+    }
+
+    private boolean saleAllowed(SeckillItem item) {
+        try {
+            if (!isMerchantSelling(item.getMerchantId())) return false;
+            var result = productSales.isSkuMerchantSelling(item.getSkuId());
+            return result != null && result.getCode() == 200 && Boolean.TRUE.equals(result.getData());
+        } catch (RuntimeException unavailable) {
+            log.warn("Cannot verify seckill sale eligibility for SKU {}", item.getSkuId());
+            return false;
+        }
+    }
 
     @Override
     public SeckillSession createSession(SeckillSession session) {
@@ -88,6 +109,7 @@ public class SeckillServiceImpl implements SeckillService {
     @Override
     public SeckillSession createSession(SeckillSession session, Long merchantId) {
         session.setMerchantId(MerchantTenantSupport.requireMerchantId(merchantId, SeckillErrorCode.SECKILL_FORBIDDEN));
+        if (!isMerchantSelling(merchantId)) throw new BusinessException(SeckillErrorCode.SECKILL_FORBIDDEN);
         sessionMapper.insert(session);
         return session;
     }
@@ -218,7 +240,8 @@ public class SeckillServiceImpl implements SeckillService {
         validatePrice(item);
         LocalDateTime now = LocalDateTime.now();
         boolean active = !Integer.valueOf(SESSION_ENDED).equals(session.getStatus())
-                && !now.isBefore(session.getStartTime()) && !now.isAfter(session.getEndTime());
+                && !now.isBefore(session.getStartTime()) && !now.isAfter(session.getEndTime())
+                && saleAllowed(item);
         String stockKey = STOCK_KEY_PREFIX + itemId;
         String requestKey = "seckill:request:" + userId + ":" + clientRequestId;
         String requestDigest = digest(userId + ":" + clientRequestId);

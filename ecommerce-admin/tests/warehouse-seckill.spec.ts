@@ -84,3 +84,22 @@ test('秒杀商品保存时保留完整的 SPU 和 SKU ID', async ({ page }) => 
   await expect(dialog).toBeHidden()
   expect(submitted).toMatchObject({ spuId: '1987654321098765432', skuId: '9223372036854775807' })
 })
+
+test('秒杀列表按开放时间展示未开始、进行中和已结束', async ({ page }) => {
+  const now = Date.now()
+  const session = (id: number, name: string, start: number, end: number) => ({
+    id, name, status: 0, startTime: new Date(now + start).toISOString(), endTime: new Date(now + end).toISOString()
+  })
+  await page.route('**/api/v1/admin/seckill/**', route => {
+    const records = new URL(route.request().url()).pathname.endsWith('/sessions') ? [
+      session(1, '未来场次', 60000, 120000),
+      session(2, '开放场次', -60000, 60000),
+      session(3, '历史场次', -120000, -60000)
+    ] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await page.goto('/seckill')
+  await expect(page.getByRole('row', { name: /未来场次/ })).toContainText('未开始')
+  await expect(page.getByRole('row', { name: /开放场次/ })).toContainText('进行中')
+  await expect(page.getByRole('row', { name: /历史场次/ })).toContainText('已结束')
+})

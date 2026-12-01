@@ -1,6 +1,7 @@
 package com.ecommerce.merchant.outbox;
 
 import com.ecommerce.common.dto.MerchantApprovedMessage;
+import com.ecommerce.common.dto.MerchantClosedMessage;
 import com.ecommerce.common.outbox.OutboxMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import lombok.extern.slf4j.Slf4j;
@@ -33,10 +34,14 @@ public class MerchantOutboxPublisher {
     @Scheduled(fixedDelayString = "${outbox.publisher.fixed-delay-ms:5000}")
     public void publishPendingMessages() {
         for (OutboxMessage message : outboxService.loadPendingBatch(batchSize)) {
-            if (!MERCHANT_APPROVED_TOPIC.equals(message.getTopic()) || !outboxService.markSending(message)) continue;
+            Class<?> type = switch (message.getTopic()) {
+                case MERCHANT_APPROVED_TOPIC -> MerchantApprovedMessage.class;
+                case MerchantClosedMessage.TOPIC -> MerchantClosedMessage.class;
+                default -> null;
+            };
+            if (type == null || !outboxService.markSending(message)) continue;
             try {
-                MerchantApprovedMessage payload = jsonMapper.readValue(
-                        message.getPayloadJson(), MerchantApprovedMessage.class);
+                Object payload = jsonMapper.readValue(message.getPayloadJson(), type);
                 rocketMQTemplate.syncSend(message.getTopic(), payload);
                 outboxService.markSent(message);
             } catch (RuntimeException ex) {

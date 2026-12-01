@@ -91,6 +91,21 @@ class PaymentServiceImplTest {
         payment.setPayMethod("wx_jsapi");
     }
 
+    @Test
+    void manualRefundResultUsesOrderAndOriginalRequestId() {
+        var query = new OutboxQuery("manual-refund", "order-refunded", null, "ORDER-1:original-id");
+        var page = new Page<OutboxMessage>(1, 1);
+        when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
+        assertThat(service.manualRefundResult("ORDER-1", "original-id").status()).isEqualTo("UNKNOWN");
+
+        var outcome = new OutboxMessage();
+        outcome.setPayloadJson("{\"refundStatus\":\"SUCCESS\",\"refundNo\":\"REF-1\"}");
+        page.setRecords(List.of(outcome));
+        var result = service.manualRefundResult("ORDER-1", "original-id");
+        assertThat(result.status()).isEqualTo("SUCCESS");
+        assertThat(result.refundNo()).isEqualTo("REF-1");
+    }
+
     @Nested
     class PayTests {
         @Test

@@ -16,3 +16,8 @@ export function clearSession() {
   uni.removeStorageSync('token')
   uni.removeStorageSync('userInfo')
 }
+
+export function checkoutAddressSelectionKey() {
+  const buyer = userInfo.value
+  return `checkoutAddressId:${buyer?.userId ?? buyer?.username ?? ''}`
+}

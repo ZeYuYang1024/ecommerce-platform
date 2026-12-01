@@ -7,7 +7,7 @@
           <el-button type="primary" @click="showCreateDialog">创建入库单</el-button>
         </div>
       </template>
-      <el-form :inline="true" :model="query" @submit.prevent="fetchData">
+      <el-form :inline="true" :model="query" @submit.prevent="changePage(1)">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -22,7 +22,7 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="fetchData">查询</el-button>
+          <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
 
@@ -44,8 +44,8 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-        :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
+      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+        :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
     <el-dialog v-model="shelvingVisible" title="为收货明细选择库位" width="640px">
@@ -142,17 +142,27 @@ const inboundStatusTag = (status) => {
   return status === 0 ? 'warning' : status === 1 ? 'primary' : status === 2 ? 'success' : 'info'
 }
 
+let listRequestVersion = 0
+
+function changePage(page) {
+  currentPage.value = page
+  return fetchData()
+}
+
 const fetchData = async () => {
+  const version = ++listRequestVersion
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/inbounds', {
       params: { page: currentPage.value, size: pageSize.value, ...query }
     })
-    if (data.code === 200) {
+    if (version === listRequestVersion && data.code === 200) {
       tableData.value = data.data.records || []
       total.value = data.data.total || 0
     }
-  } finally { loading.value = false }
+  } finally {
+    if (version === listRequestVersion) loading.value = false
+  }
 }
 
 const fetchWarehouseOptions = async () => {

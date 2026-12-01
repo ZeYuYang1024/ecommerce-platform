@@ -113,6 +113,55 @@ class OrderServiceImplTest {
     @Nested
     class CreateTests {
         @Test
+        void shouldIncludePersistedCouponOnIdempotentReplay() {
+            order.setClientRequestId("checkout-1");
+            order.setUserCouponId(900L);
+            when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
+            request.setClientRequestId("checkout-1");
+            request.setUserCouponId(900L);
+            order.setCheckoutFingerprint("736647d21d48520468e52aac0815a51146034c117b26c0ec7ebfb5dab8d3dbf9");
+            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(Collections.emptyList());
+
+            OrderVO replay = service.createOrder(1L, request);
+
+            assertThat(replay.getUserCouponId()).isEqualTo(900L);
+            verify(couponClient, never()).verify(any());
+            verify(couponClient, never()).use(any());
+        }
+
+        @Test
+        void shouldReplayCheckoutWhenUserCouponIdMatchesPersistedOrder() {
+            order.setClientRequestId("checkout-1");
+            order.setUserCouponId(900L);
+            when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
+            request.setClientRequestId("checkout-1");
+            request.setUserCouponId(900L);
+            order.setCheckoutFingerprint("fingerprint");
+            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(Collections.emptyList());
+
+            assertThat(service.createOrder(1L, request).getOrderNo()).isEqualTo(order.getOrderNo());
+            verify(productSpuClient, never()).batchQuerySkus(anyList());
+            verify(couponClient, never()).verify(any());
+        }
+
+        @Test
+        void shouldReturnExistingCheckoutWithPersistedCouponWhenRetryOmitsCoupon() {
+            order.setClientRequestId("checkout-1");
+            order.setUserCouponId(900L);
+            when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
+            request.setClientRequestId("checkout-1");
+            request.setUserCouponId(null);
+
+            assertThatThrownBy(() -> service.createOrder(1L, request))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode())
+                    .isEqualTo(OrderErrorCode.CHECKOUT_CONFLICT);
+        }
+
+        @Test
         void shouldApplyAndConsumeCouponAtCheckout() {
             when(orderMapper.insert(any(Order.class))).thenReturn(1);
             when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);

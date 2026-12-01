@@ -7,26 +7,25 @@
     </div>
 
     <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-6">
-      <NuxtLink
-        v-for="cat in categories"
-        :key="cat.id"
-        :to="`/products?categoryId=${cat.id}`"
-        class="group bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md hover:border-amber-200 transition-all"
-      >
-        <h3 class="font-semibold text-gray-900 group-hover:text-amber-600 transition-colors">{{ cat.name }}</h3>
-        <div v-if="cat.children && cat.children.length > 0" class="mt-3 flex flex-wrap gap-1.5">
-          <span v-for="child in cat.children" :key="child.id"
-            class="text-xs bg-gray-50 text-gray-500 px-2 py-1 rounded-md group-hover:bg-amber-50 group-hover:text-amber-600 transition-colors">
-            {{ child.name }}
-          </span>
+      <div v-for="cat in categories" :key="cat.id" class="rounded-2xl border border-gray-100 bg-white p-6">
+        <NuxtLink :to="{ path: '/products', query: { categoryId: cat.id } }" class="font-semibold text-gray-900 hover:text-amber-600">
+          {{ cat.name }}
+        </NuxtLink>
+        <div v-if="cat.children?.length" class="mt-3 flex flex-wrap gap-1.5">
+          <NuxtLink v-for="child in flattenCategories(cat.children)" :key="child.id"
+            :to="{ path: '/products', query: { categoryId: child.id } }"
+            class="rounded-md bg-gray-50 px-2 py-1 text-xs text-gray-600 hover:bg-amber-50 hover:text-amber-700">
+            {{ child.label }}
+          </NuxtLink>
         </div>
-        <p v-else class="mt-2 text-xs text-gray-400">暂无子分类</p>
-      </NuxtLink>
+      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { flattenCategories } from '~/utils/flattenCategories'
+
 const categories = ref<any[]>([])
 const loading = ref(true)
 

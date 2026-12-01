@@ -68,6 +68,18 @@ class CouponControllerTest {
     }
 
     @Test
+    void personalAvailableCouponsUseCurrentUserForClaimLimit() throws Exception {
+        mockMvc.perform(get("/api/v1/coupons/available/me").header("X-User-Id", "2001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        verify(couponService).listAvailableCoupons(1, 10, 2001L);
+
+        mockMvc.perform(get("/api/v1/coupons/available/me"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
     void mineRequiresTheCurrentUser() throws Exception {
         mockMvc.perform(get("/api/v1/coupons/mine"))
                 .andExpect(status().isOk())

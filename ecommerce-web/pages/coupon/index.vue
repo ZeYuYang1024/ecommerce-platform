@@ -17,7 +17,10 @@
             <div class="text-sm text-gray-400 mt-1">{{ typeLabel(t.type) }} · {{ discountText(t) }}</div>
             <div class="text-xs text-gray-300 mt-1">有效期至 {{ t.endTime?.substring(0,10) }}</div>
           </div>
-          <button @click="claim(t.id)" class="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg transition-colors">立即领取</button>
+          <button :disabled="t.claimLimitReached || claiming !== null" @click="claim(t.id)"
+            class="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white text-sm font-medium rounded-lg">
+            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
+          </button>
         </div>
       </div>
       <Pagination v-model:page="availablePage" v-model:size="availableSize" :total="availableTotal" @change="fetchAvailable" />
@@ -58,6 +61,7 @@ const availableTotal = ref(0)
 const availableLoading = ref(true)
 const availableError = ref('')
 let availableRequest = 0
+const claiming = ref<string | number | null>(null)
 
 const myPage = ref(1)
 const mySize = ref(10)
@@ -74,12 +78,16 @@ function discountText(c: any) {
 }
 function statusLabel(s: number) { return ['可使用','已使用','已过期','不可使用'][s]||'' }
 
-onMounted(() => { void fetchAvailable() })
 watch(() => auth.token, () => {
   myCoupons.value = []
   myTotal.value = 0
   myPage.value = 1
-  if (import.meta.client) void fetchMy()
+  if (import.meta.client) {
+    available.value = []
+    claiming.value = null
+    void fetchAvailable()
+    void fetchMy()
+  }
 }, { immediate: true })
 
 async function fetchAvailable() {
@@ -87,7 +95,7 @@ async function fetchAvailable() {
   availableLoading.value = true
   availableError.value = ''
   try {
-    const res: any = await api.get('/coupons/available', { page: availablePage.value, size: availableSize.value })
+    const res: any = await api.get(auth.isLoggedIn ? '/coupons/available/me' : '/coupons/available', { page: availablePage.value, size: availableSize.value })
     if (request !== availableRequest) return
     if (res?.code !== 200) throw new Error(res?.message || '可领取优惠券加载失败')
     available.value = res.data?.records || []
@@ -120,14 +128,23 @@ async function fetchMy() {
 
 async function claim(templateId: string | number) {
   if (!auth.isLoggedIn) { navigateTo('/login'); return }
+  if (claiming.value !== null || available.value.find(t => t.id === templateId)?.claimLimitReached) return
+  const token = auth.token
+  claiming.value = templateId
   try {
     const res: any = await api.post(`/coupons/claim?templateId=${templateId}`)
+    if (token !== auth.token) return
     if (res.code !== 200) {
+      if (res.code === 70010003) await fetchAvailable()
       alert(res.message || '领取失败')
       return
     }
     alert('领取成功')
     await Promise.all([fetchAvailable(), fetchMy()])
-  } catch { alert('领取失败') }
+  } catch {
+    if (token === auth.token) alert('领取失败')
+  } finally {
+    if (token === auth.token) claiming.value = null
+  }
 }
 </script>

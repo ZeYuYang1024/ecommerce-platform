@@ -94,6 +94,19 @@ class MerchantServiceImplTest {
         }
 
         @Test
+        void shouldCloseOperatingMerchantOnce() {
+            merchant.setStatus(1);
+            when(merchantMapper.selectById(1L)).thenReturn(merchant);
+            when(merchantMapper.update(eq(null), any())).thenReturn(1);
+            MerchantAuditRequest request = new MerchantAuditRequest();
+            request.setAction(3);
+            assertThat(service.audit(1L, request, 1L).getStatus()).isEqualTo(3);
+            assertThat(service.audit(1L, request, 1L).getStatus()).isEqualTo(3);
+            verify(outboxService).enqueue("merchant", "1", "merchant-closed",
+                    new com.ecommerce.common.dto.MerchantClosedMessage(1L));
+        }
+
+        @Test
         void shouldRejectNonPending() {
             merchant.setStatus(1);
             when(merchantMapper.selectById(1L)).thenReturn(merchant);

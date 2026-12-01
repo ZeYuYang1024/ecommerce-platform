@@ -39,6 +39,7 @@
           <button type="button" :disabled="cancelling" @click="cancel" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium disabled:opacity-50">取消订单</button>
         </div>
       </div>
+      <OrderTracking v-if="[2, 3].includes(Number(order.status))" :key="order.orderNo" :order-no="order.orderNo" />
       <OrderAfterSale :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
     </div>
   </div>
@@ -97,8 +98,17 @@ async function cancel() {
   }
 }
 
-function showRefunded() {
-  order.value.status = 5
-  order.value.statusText = '已退款'
+async function showRefunded() {
+  const current = order.value
+  try {
+    const result = await api.get<{ code: number; data?: { status: number; statusText?: string } }>(
+      `/orders/no/${encodeURIComponent(current.orderNo)}`)
+    if (order.value === current && result.code === 200 && result.data) {
+      current.status = result.data.status
+      current.statusText = result.data.statusText
+    }
+  } catch {
+    // The separately displayed refund status remains available on request failure.
+  }
 }
 </script>

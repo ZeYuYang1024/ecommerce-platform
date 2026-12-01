@@ -102,29 +102,6 @@ export const useCartStore = defineStore('cart', () => {
     enqueueMutation(() => api.put(`/cart/items/${encodeURIComponent(skuId)}/check`))
   }
 
-  async function removePurchased(purchased: { skuId: string | number; quantity: number }[]) {
-    const api = useApi()
-    const token = auth.token
-    const response: any = await api.get('/cart')
-    if (response.code !== 200 || token !== auth.token) return
-    const current = new Map<string, number>(
-      (response.data || []).map((item: any) => [String(item.skuId), item.quantity])
-    )
-    try {
-      await Promise.allSettled(purchased.map(item => {
-        const skuId = encodeURIComponent(String(item.skuId))
-        const quantity = current.get(String(item.skuId))
-        if (quantity === undefined) return
-        const remaining = quantity - item.quantity
-        return remaining > 0
-          ? api.put(`/cart/items/${skuId}`, { quantity: remaining })
-          : api.delete(`/cart/items/${skuId}`)
-      }))
-    } finally {
-      await fetchCart()
-    }
-  }
-
   async function clearCart() {
     const api = useApi()
     const token = auth.token
@@ -132,5 +109,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loadError, mutationError, pendingMutations, fetchCart, addItem, changeQuantity, removeItem, toggleCheck, clearCart, removePurchased }
+  return { items, count, ready, loadError, mutationError, pendingMutations, fetchCart, addItem, changeQuantity, removeItem, toggleCheck, clearCart }
 })

@@ -4,6 +4,7 @@ import { MOCK_ORDERS } from './mocks/data'
 test.describe('PC User Orders', () => {
 
   test.beforeEach(async ({ page }) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await page.context().addCookies([
       { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
       { name: 'username', value: 'testuser', domain: 'localhost', path: '/' }
@@ -63,5 +64,22 @@ test.describe('PC User Orders', () => {
     await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })
     await expect(page.getByText('已支付')).toBeVisible({ timeout: 5000 })
+  })
+
+  test('shipped orders show carrier, tracking number and history', async ({ page }) => {
+    const order = { ...MOCK_ORDERS[0], status: 2, statusText: '已发货' }
+    await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route =>
+      route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+    await page.route(`**/api/v1/orders/no/${order.orderNo}/logistics`, route => route.fulfill({
+      json: { code: 200, data: {
+        providerName: '测试快递', trackingNo: 'TRACK-41', shippingStatusText: '运输中',
+        tracks: [{ time: '2026-06-01T10:30:00', desc: '快件已揽收' }]
+      } }
+    }))
+    await page.goto(`/user/orders/${order.orderNo}`)
+    await page.getByRole('button', { name: '查看物流' }).click()
+    await expect(page.getByText(/测试快递.*TRACK-41/)).toBeVisible()
+    await expect(page.getByText(/快件已揽收/)).toBeVisible()
   })
 })

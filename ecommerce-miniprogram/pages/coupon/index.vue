@@ -14,7 +14,9 @@
         <view class="card-right">
           <text class="name">{{ t.name }}</text>
           <text class="valid">有效期至 {{ t.endTime ? t.endTime.substring(0, 10) : '' }}</text>
-          <button class="btn-claim" @click="claim(t.id)">立即领取</button>
+          <button class="btn-claim" :disabled="t.claimLimitReached || claiming !== null" @click="claim(t.id)">
+            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
+          </button>
         </view>
       </view>
       <view v-if="!templates.length" class="empty">暂无可领取的优惠券</view>
@@ -45,6 +47,7 @@ const auth = useAuthStore()
 const tab = ref(0)
 const templates = ref([])
 const myCoupons = ref([])
+const claiming = ref(null)
 
 const pages = [0, 0]
 const totals = [0, 0]
@@ -54,7 +57,7 @@ const size = 20
 
 async function load(kind, reset = false) {
   const list = kind === 0 ? templates : myCoupons
-  const token = kind === 1 ? auth.token : ''
+  const token = auth.token
   if (kind === 1 && !token) {
     requests[kind]++
     busy[kind] = false
@@ -68,9 +71,9 @@ async function load(kind, reset = false) {
   busy[kind] = true
   try {
     const page = reset ? 1 : pages[kind] + 1
-    const route = kind === 0 ? 'available' : 'mine'
-    const res = await request({ url: `/api/v1/coupons/${route}?page=${page}&size=${size}`, auth: kind === 1 })
-    if (requests[kind] !== currentRequest || (kind === 1 && auth.token !== token)) return
+    const route = kind === 0 ? (token ? 'available/me' : 'available') : 'mine'
+    const res = await request({ url: `/api/v1/coupons/${route}?page=${page}&size=${size}`, auth: Boolean(token) })
+    if (requests[kind] !== currentRequest || auth.token !== token) return
     if (res.code !== 200) { uni.showToast({ title: res.message || '优惠券加载失败', icon: 'none' }); return }
     const rows = res.data?.records || []
     list.value = reset ? rows : [...list.value, ...rows]
@@ -92,14 +95,22 @@ function discountText(c) {
 function conditionText(t) { return t.minAmount > 0 ? `满${t.minAmount}可用` : '无门槛' }
 
 async function claim(templateId) {
-  if (!auth.isLogin) { uni.showToast({ title: '请先登录', icon: 'none' }); return }
+  if (!auth.isLogin) { uni.navigateTo({ url: '/pages/login/index' }); return }
+  if (claiming.value !== null || templates.value.find(template => template.id === templateId)?.claimLimitReached) return
+  const token = auth.token
+  claiming.value = templateId
   const res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
+  claiming.value = null
+  if (auth.token !== token) return
   if (res.code === 200) {
     uni.showToast({ title: '领取成功', icon: 'success' })
     tab.value = 1
     await Promise.all([load(0, true), load(1, true)])
   }
-  else uni.showToast({ title: res.message, icon: 'none' })
+  else {
+    if (res.code === 70010003) void load(0, true)
+    uni.showToast({ title: res.message || '领取失败', icon: 'none' })
+  }
 }
 </script>
 

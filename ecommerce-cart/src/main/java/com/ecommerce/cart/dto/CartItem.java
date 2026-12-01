@@ -13,4 +13,6 @@ public class CartItem {
     private Integer quantity;
     private Boolean checked;
     private Boolean available;
+    private String lineId;
+    private Long addedCount;
 }

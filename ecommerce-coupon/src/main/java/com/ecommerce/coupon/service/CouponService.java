@@ -30,6 +30,7 @@ public interface CouponService {
     List<CouponVO> listAvailableCoupons();
 
     Page<CouponVO> listAvailableCoupons(int page, int size);
+    Page<CouponVO> listAvailableCoupons(int page, int size, Long userId);
 
     List<CouponVO> listCurrentUserCouponSummaries(Long userId);
 

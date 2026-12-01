@@ -21,9 +21,14 @@
       <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
         <div v-for="i in 4" :key="i" class="bg-white rounded-2xl border border-gray-100 aspect-square animate-pulse" />
       </div>
-      <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-6">
+      <div v-else-if="homepageError" class="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
+        <p class="text-sm text-amber-900">{{ homepageError }}</p>
+        <button type="button" class="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-white hover:bg-amber-600" @click="loadProducts">重试加载商品</button>
+      </div>
+      <div v-else-if="products.length" class="grid grid-cols-2 md:grid-cols-4 gap-6">
         <ProductCard v-for="p in products" :key="p.id" :product="p" />
       </div>
+      <p v-else class="py-10 text-center text-sm text-gray-500">暂时没有热门商品</p>
     </section>
 
     <section v-if="feed?.items.length" ref="recommendationSection" class="max-w-7xl mx-auto px-4 pb-16">
@@ -46,7 +51,8 @@ import type { RecommendationFeed } from '~/composables/useRecommendation'
 
 const keyword = ref('')
 const products = ref<any[]>([])
-const loading = ref(true)
+const loading = ref(false)
+const homepageError = ref('')
 const router = useRouter()
 const auth = useAuthStore()
 const recommendation = useRecommendation()
@@ -91,14 +97,26 @@ function recordClick(spuId: string) {
   if (requestId) recommendation.record([{ type: 'IMPRESSION', requestId, spuId }, { type: 'CLICK', requestId, spuId }])
 }
 
-onMounted(async () => {
+onMounted(() => {
   watch(() => auth.token, refreshRecommendations, { immediate: true })
+  void loadProducts()
+})
+
+async function loadProducts() {
+  if (loading.value) return
+  loading.value = true
+  homepageError.value = ''
   try {
     const api = useApi()
     const res: any = await api.get('/products?page=1&size=12')
-    if (res.code === 200) products.value = res.data?.records || []
-  } finally { loading.value = false }
-})
+    if (res.code !== 200) throw new Error(res.message || '热门商品加载失败，请重试')
+    products.value = res.data?.records || []
+  } catch (error) {
+    homepageError.value = error instanceof Error ? error.message : '热门商品加载失败，请重试'
+  } finally {
+    loading.value = false
+  }
+}
 
 onBeforeUnmount(() => {
   request?.abort()

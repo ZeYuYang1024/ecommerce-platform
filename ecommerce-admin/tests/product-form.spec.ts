@@ -93,6 +93,19 @@ test.describe('Product Form', () => {
     await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 })
   })
 
+  test('shows business save errors and preserves the product form', async ({ page }) => {
+    await page.route('**/api/v1/admin/products', route =>
+      route.fulfill({ json: { code: 30010001, message: '商品规格价格格式不正确' } })
+    )
+    await gotoCreateForm(page)
+    const name = page.locator('.form-card .el-input input').first()
+    await name.fill('待保存商品')
+    await page.locator('.submit-bar .el-button--primary').click()
+    await expect(page.locator('.el-message--error')).toHaveText('商品规格价格格式不正确')
+    await expect(page).toHaveURL(/\/products\/create$/)
+    await expect(name).toHaveValue('待保存商品')
+  })
+
   test('P0: empty product name submission still reaches submit flow', async ({ page }) => {
     await gotoCreateForm(page)
 
@@ -165,7 +178,7 @@ test.describe('Product Form', () => {
 
     await gotoEditForm(page)
 
-    await expect(page).toHaveURL('http://localhost:5173/products/1/edit')
+    await expect(page).toHaveURL(/\/products\/1\/edit$/)
     await expect(page.locator('.form-header h2')).toBeVisible()
   })
 

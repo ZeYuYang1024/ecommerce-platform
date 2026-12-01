@@ -7,8 +7,10 @@ const totalCount = computed(() => items.value.reduce((sum, item) => sum + item.q
 const checkedItems = computed(() => items.value.filter(item => item.checked && isPurchasable(item)))
 const checkedAmount = computed(() => checkedItems.value.reduce((sum, item) => sum + item.price * item.quantity, 0))
 let fetchSequence = 0
+let sessionVersion = 0
 
 watch(token, () => {
+  sessionVersion++
   fetchSequence++
   items.value = []
 }, { flush: 'sync' })
@@ -47,8 +49,12 @@ async function updateQuantity(skuId, quantity) {
 }
 
 async function removeItem(skuId) {
+  const session = sessionVersion
   const res = await request({ url: `/api/v1/cart/items/${skuId}`, method: 'DELETE' })
-  if (res.code === 200) items.value = items.value.filter(item => item.skuId !== skuId)
+  if (res.code === 200 && session === sessionVersion) {
+    fetchSequence++
+    items.value = items.value.filter(item => item.skuId !== skuId)
+  }
   return res
 }
 
@@ -68,24 +74,6 @@ async function toggleAll() {
   return updates.find(res => res.code !== 200) || { code: 200 }
 }
 
-async function removePurchased(purchased) {
-  const res = await fetchCart()
-  if (res.code !== 200) return false
-  const current = new Map(items.value.map(item => [item.skuId, item]))
-  const changes = await Promise.all(purchased.map(item => {
-    const match = current.get(item.skuId)
-    if (!match) return { code: 200 }
-    const remaining = match.quantity - item.quantity
-    return request({
-      url: `/api/v1/cart/items/${item.skuId}`,
-      method: remaining > 0 ? 'PUT' : 'DELETE',
-      data: remaining > 0 ? { quantity: remaining } : undefined
-    })
-  }))
-  await fetchCart()
-  return changes.every(item => item.code === 200)
-}
-
 export function useCartStore() {
   return {
     get items() { return items.value },
@@ -97,7 +85,6 @@ export function useCartStore() {
     updateQuantity,
     removeItem,
     toggleCheck,
-    toggleAll,
-    removePurchased
+    toggleAll
   }
 }

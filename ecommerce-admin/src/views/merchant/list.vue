@@ -91,11 +91,11 @@
 
     <!-- 关停确认 -->
     <el-dialog v-model="banVisible" title="关停商家" width="440px">
-      <p style="color:var(--text-secondary);margin-bottom:16px">确认关停「{{ banTarget?.name }}」？关停后该商家所有商品将下架。</p>
+      <p style="color:var(--text-secondary);margin-bottom:16px">确认关停「{{ banTarget?.name }}」？关停后将停止新销售并下架商品，已有订单仍可履约和售后。</p>
       <el-input v-model="banReason" type="textarea" :rows="2" placeholder="关停原因（选填）" />
       <template #footer>
         <el-button @click="banVisible = false">取消</el-button>
-        <el-button type="danger" @click="doBan">确认关停</el-button>
+        <el-button type="danger" :loading="closing" @click="doBan">确认关停</el-button>
       </template>
     </el-dialog>
   </div>
@@ -105,6 +105,7 @@
 import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
+import { ElMessage } from 'element-plus'
 
 const loading = ref(false)
 const tableData = ref([])
@@ -165,13 +166,24 @@ function banMerchant(row) {
   banVisible.value = true
 }
 
+const closing = ref(false)
+
 async function doBan() {
-  await axios.put(`/api/v1/admin/merchants/${banTarget.value.id}/audit`, {
-    action: 3,
-    comment: banReason.value
-  })
-  banVisible.value = false
-  fetchData()
+  if (closing.value) return
+  closing.value = true
+  try {
+    const { data } = await axios.put(`/api/v1/admin/merchants/${banTarget.value.id}/audit`, {
+      action: 3, comment: banReason.value
+    })
+    if (data.code !== 200) throw new Error(data.message || '关停失败')
+    ElMessage.success('商家已关停，商品正在下架')
+    banVisible.value = false
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '关停失败')
+  } finally {
+    closing.value = false
+  }
 }
 
 function statusFilterChange() {

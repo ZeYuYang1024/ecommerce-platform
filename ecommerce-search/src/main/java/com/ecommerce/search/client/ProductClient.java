@@ -8,6 +8,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 @FeignClient(name = "ecommerce-product")
 public interface ProductClient {
 
-    @GetMapping("/api/v1/products/{id}")
+    @GetMapping("/api/v1/internal/products/{id}")
     Result<ProductDetailVO> getProductDetail(@PathVariable Long id);
 }

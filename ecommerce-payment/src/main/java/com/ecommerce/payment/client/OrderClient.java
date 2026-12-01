@@ -35,6 +35,9 @@ public interface OrderClient {
     @PostMapping("/api/v1/internal/orders/{orderNo}/manual-refunds")
     Result<Void> requestManualRefund(@PathVariable String orderNo, @RequestBody ManualRefundCommand command);
 
+    @GetMapping("/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}")
+    Result<String> manualRefundState(@PathVariable String orderNo, @PathVariable String requestId);
+
     @PostMapping("/api/v1/internal/orders/reconciliation")
     Result<List<ReconOrderVO>> getOrdersByNumberForRecon(@RequestBody List<String> orderNumbers);
 

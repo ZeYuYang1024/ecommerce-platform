@@ -15,6 +15,7 @@ public class UpdateProductRequest {
     @NotNull(message = "categoryId is required")
     private Long categoryId;
     private Long brandId;
+    private boolean clearBrand;
     private String description;
     private String mainImage;
     private String images;

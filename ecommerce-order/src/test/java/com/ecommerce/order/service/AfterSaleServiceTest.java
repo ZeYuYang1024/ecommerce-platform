@@ -6,6 +6,10 @@ import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderRefundedMessage;
 import com.ecommerce.common.outbox.OutboxService;
+import com.ecommerce.common.outbox.OutboxMessage;
+import com.ecommerce.common.outbox.OutboxQuery;
+import com.ecommerce.common.dto.ManualRefundCommand;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.common.OrderErrorCode;
@@ -29,6 +33,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -46,6 +52,28 @@ class AfterSaleServiceTest {
     @Mock private ProductSpuClient catalog;
     @Mock private OutboxService outbox;
     @InjectMocks private AfterSaleService service;
+
+    @Test
+    void rejectedManualRefundStaysRejectedForTheOriginalRequestId() {
+        var rejected = new OutboxQuery(
+                "manual-refund", "manual-refund-rejected", null, "ORDER-1:original");
+        var accepted = new OutboxQuery(
+                "manual-refund", com.ecommerce.common.dto.AfterSaleRefundRequest.TOPIC, null, "ORDER-1:original");
+        var empty = new Page<OutboxMessage>(1, 1);
+        var recorded = new Page<OutboxMessage>(1, 1);
+        recorded.setRecords(List.of(new OutboxMessage()));
+        when(outbox.queryMessages(rejected, 1, 1)).thenReturn(empty, recorded);
+        when(outbox.queryMessages(accepted, 1, 1)).thenReturn(empty);
+        when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(paidOrder());
+        var command = new ManualRefundCommand("original", "测试", new BigDecimal("11"), false);
+
+        assertThatThrownBy(() -> service.requestManualRefund("ORDER-1", command)).isInstanceOf(BusinessException.class);
+        assertThat(service.manualRefundState("ORDER-1", "original")).isEqualTo("REJECTED");
+        assertThatThrownBy(() -> service.requestManualRefund("ORDER-1", command)).isInstanceOf(BusinessException.class);
+        verify(outbox).recordCompleted("manual-refund", "ORDER-1:original", "manual-refund-rejected",
+                OrderErrorCode.MANUAL_REFUND_INVALID.getMessage());
+        verify(orders, never()).setManualRefundKey(anyLong(), anyString());
+    }
 
     @Test
     void rejectsBuyerApplicationAfterShippingWasClaimed() {

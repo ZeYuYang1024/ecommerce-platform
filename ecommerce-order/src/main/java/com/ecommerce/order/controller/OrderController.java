@@ -6,6 +6,7 @@ import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.common.dto.OrderMemberVO;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.order.client.ProductSpuClient;
+import com.ecommerce.order.dto.request.CartCleanupRequest;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
 import com.ecommerce.order.dto.response.OrderVO;
@@ -138,6 +139,12 @@ public class OrderController {
     public Result<OrderVO> detailByCheckoutRequest(@RequestHeader("X-User-Id") Long userId,
                                                    @PathVariable String requestId) {
         return Result.ok(orderService.getOrderByCheckoutRequest(userId, requestId));
+    }
+
+    @PostMapping("/orders/no/{orderNo}/cart-cleanup")
+    public Result<Void> cleanPurchasedCartItems(@RequestHeader("X-User-Id") Long userId, @PathVariable String orderNo,
+                                               @Valid @RequestBody CartCleanupRequest request) {
+        return orderService.cleanPurchasedCartItems(userId, orderNo, request.lines());
     }
 
     @GetMapping("/orders/{id}")

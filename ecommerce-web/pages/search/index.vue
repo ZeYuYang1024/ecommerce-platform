@@ -4,7 +4,7 @@
       <input v-model="keyword" @keyup.enter="search" placeholder="搜索商品..." class="flex-1 min-w-[200px] h-11 px-4 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300" />
       <select v-model="categoryId" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">全部分类</option>
-        <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option v-for="c in categoryOptions" :key="c.id" :value="c.id">{{ c.label }}</option>
       </select>
       <select v-model="sort" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">综合排序</option>
@@ -41,12 +41,15 @@
 </template>
 
 <script setup lang="ts">
+type Category = { id: string | number; name: string; children?: Category[] }
+type CategoryOption = { id: string; label: string; scope: string[] }
+
 const route = useRoute()
 const api = useApi()
 const keyword = ref((route.query.keyword as string) || '')
 const categoryId = ref((route.query.categoryId as string) || '')
 const sort = ref((route.query.sort as string) || '')
-const categories = ref<any[]>([])
+const categoryOptions = ref<CategoryOption[]>([])
 const products = ref<any[]>([])
 const loading = ref(true)
 const page = ref(1)
@@ -54,14 +57,31 @@ const size = ref(12)
 const total = ref(0)
 const searchError = ref('')
 let searchRequestVersion = 0
+let categoriesLoaded = false
 
-onMounted(async () => {
+onMounted(() => {
   void fetchData()
-  try {
-    const catRes: any = await api.get('/categories')
-    if (catRes.code === 200) categories.value = catRes.data || []
-  } catch {}
+  if (!categoryId.value) void loadCategories().catch(() => {})
 })
+
+function collectCategories(categories: Category[], depth = 0): CategoryOption[] {
+  return categories.flatMap(category => {
+    const id = String(category.id)
+    const descendants = collectCategories(category.children || [], depth + 1)
+    return [
+      { id, label: `${'　'.repeat(depth)}${category.name}`, scope: [id, ...descendants.map(child => child.id)] },
+      ...descendants
+    ]
+  })
+}
+
+async function loadCategories() {
+  if (categoriesLoaded) return
+  const response = await api.get<{ code: number; message?: string; data?: Category[] }>('/categories')
+  if (response.code !== 200) throw new Error(response.message || '分类加载失败，请重试')
+  categoryOptions.value = collectCategories(response.data || [])
+  categoriesLoaded = true
+}
 
 async function fetchData() {
   const version = ++searchRequestVersion
@@ -70,7 +90,14 @@ async function fetchData() {
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
     if (keyword.value) params.set('keyword', keyword.value)
-    if (categoryId.value) params.set('categoryId', categoryId.value)
+    const selectedCategoryId = categoryId.value
+    if (selectedCategoryId) {
+      await loadCategories()
+      if (version !== searchRequestVersion) return
+      const selected = categoryOptions.value.find(category => category.id === selectedCategoryId)
+      if (selected && selected.scope.length > 1) params.set('categoryIds', selected.scope.join(','))
+      else params.set('categoryId', selectedCategoryId)
+    }
     if (sort.value) params.set('sort', sort.value)
     const res: any = await api.get(`/search?${params}`)
     if (version !== searchRequestVersion) return

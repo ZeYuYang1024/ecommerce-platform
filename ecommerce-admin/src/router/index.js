@@ -64,6 +64,7 @@ const routes = [
       { path: 'logistics/providers', name: 'LogisticsProviders', component: () => import('@/views/logistics/providers.vue'), meta: { title: '物流公司', icon: 'Van' } },
       { path: 'logistics/template', name: 'LogisticsTemplate', component: () => import('@/views/logistics/template.vue'), meta: { title: '运费模板', icon: 'Money' } },
       { path: 'logistics/shipping', name: 'LogisticsShipping', component: () => import('@/views/logistics/shipping.vue'), meta: { title: '发货单管理', icon: 'List' } },
+      { path: 'logistics/shipping/:id', name: 'LogisticsShippingDetail', component: () => import('@/views/logistics/shipping-detail.vue'), meta: { title: '发货单详情' } },
       { path: 'logistics/batch', name: 'LogisticsBatch', component: () => import('@/views/logistics/batch.vue'), meta: { title: '批量发货', icon: 'List' } },
       { path: 'warehouse/list', name: 'WarehouseList', component: () => import('@/views/warehouse/list.vue'), meta: { title: '仓库管理', icon: 'OfficeBuilding' } },
       { path: 'warehouse/inbound', name: 'WarehouseInbound', component: () => import('@/views/warehouse/inbound.vue'), meta: { title: '入库单', icon: 'Download' } },

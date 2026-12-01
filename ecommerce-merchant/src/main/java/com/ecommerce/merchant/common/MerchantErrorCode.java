@@ -9,7 +9,7 @@ public enum MerchantErrorCode implements ErrorCode {
     MERCHANT_NOT_PENDING(60010004, "商家不在待审核状态"),
     INVALID_AUDIT_ACTION(60010005, "无效的审核操作"),
     MERCHANT_PERMISSION_DENIED(60010006, "没有操作该商家的权限"),
-    ;
+    MERCHANT_NOT_OPERATING(60010007, "当前商家状态不支持关停");
 
     private final int code;
     private final String message;

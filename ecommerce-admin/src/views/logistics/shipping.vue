@@ -2,7 +2,7 @@
   <div class="shipping-page">
     <el-card>
       <template #header><span>发货单管理</span></template>
-      <el-form :inline="true" :model="query" @submit.prevent="fetchData">
+      <el-form :inline="true" :model="query" @submit.prevent="changePage(1)">
         <el-form-item label="订单号">
           <el-input v-model="query.orderNo" placeholder="订单号" clearable />
         </el-form-item>
@@ -19,7 +19,7 @@
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="fetchData">查询</el-button>
+          <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
 
@@ -38,15 +38,15 @@
         <el-table-column prop="createdAt" label="创建时间" width="160" />
         <el-table-column label="操作" width="180">
           <template #default="{ row }">
-            <el-button size="small" @click="$router.push(`/logistics/shipping/${row.id}`)">详情</el-button>
+            <el-button size="small" @click="$router.push({ name: 'LogisticsShippingDetail', params: { id: row.id } })">详情</el-button>
             <el-button v-if="row.shippingStatus === 0 && row.warehouseId && row.outboundState !== 'CANCELLING'"
               size="small" type="danger" @click="cancelOutbound(row)">取消出库</el-button>
             <span v-if="row.outboundState === 'CANCELLING' || row.outboundState === 'RELEASING_CLAIM'">处理中</span>
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-        :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
+      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+        :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
   </div>
 </template>
@@ -63,17 +63,27 @@ const pageSize = ref(20)
 const total = ref(0)
 const query = reactive({ orderNo: '', shippingStatus: null })
 
+let listRequestVersion = 0
+
+function changePage(page) {
+  currentPage.value = page
+  return fetchData()
+}
+
 const fetchData = async () => {
+  const version = ++listRequestVersion
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/shipping', {
       params: { page: currentPage.value, size: pageSize.value, ...query }
     })
-    if (data.code === 200) {
+    if (version === listRequestVersion && data.code === 200) {
       tableData.value = data.data.records || []
       total.value = data.data.total || 0
     }
-  } finally { loading.value = false }
+  } finally {
+    if (version === listRequestVersion) loading.value = false
+  }
 }
 
 const cancelOutbound = async row => {

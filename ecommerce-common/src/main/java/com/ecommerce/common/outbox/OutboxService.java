@@ -7,6 +7,8 @@ import java.util.List;
 public interface OutboxService {
     void enqueue(String aggregateType, String aggregateId, String topic, Object payload);
 
+    void recordCompleted(String aggregateType, String aggregateId, String topic, Object payload);
+
     List<OutboxMessage> loadPendingBatch(int limit);
 
     boolean markSending(OutboxMessage message);

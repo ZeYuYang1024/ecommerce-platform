@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot'
 
 const cartRow = (skuId: number, name: string, available = true) => ({
   skuId, spuId: skuId, name, quantity: 1, checked: true, available, price: 20
@@ -9,7 +10,21 @@ const addresses = Array.from({ length: 20 }, (_, index) => ({
   isDefault: Number(index === 0)
 }))
 
-test('优惠券查询失败时暂停结算，重试后可使用优惠券下单', async ({ page, baseURL }) => {
+test('missing legacy cart lines are not attached to the old checkout payload', () => {
+  const stalePayload = {
+    receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '旧地址',
+    userCouponId: null, items: [{ skuId: 41, quantity: 1 }]
+  }
+  const currentPayload = { ...stalePayload, receiverAddress: '新地址' }
+  const currentLines = [{ skuId: 41, quantity: 2, lineId: 'current-line', addedCount: 1 }]
+  const retained = retainCartSnapshots({ cartSnapshots: [], cartLines: undefined }, stalePayload, currentPayload, currentLines)
+
+  expect(retained.cartSnapshots).toEqual([{ signature: JSON.stringify(['收货人 1', '13800000000', '新地址', '', [['41', 1]]]), lines: undefined }])
+  expect(retained.cartLines).toBeUndefined()
+  expect(acceptedCartLines({ ...retained, cartLines: currentLines }, stalePayload, false)).toBeUndefined()
+})
+
+test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const userCouponId = '1987654321098765432'
   let couponQueries = 0
@@ -40,6 +55,148 @@ test('优惠券查询失败时暂停结算，重试后可使用优惠券下单',
   await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
   await submit.click()
   await expect.poll(() => submittedCoupon).toBe(userCouponId)
+})
+
+test('editing a legacy pending checkout without cart snapshot does not attach the current cart to an old order', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  let cleanupCount = 0
+  await page.addInitScript(() => sessionStorage.setItem('pending-checkout:buyer', JSON.stringify({
+    id: 'legacy-pending', signature: JSON.stringify(['收货人 1', '13800000000', '北京市北京市朝阳区 测试地址 1', '', [['41', 1]]]),
+    payload: { receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '北京市北京市朝阳区 测试地址 1', userCouponId: null, items: [{ skuId: 41, quantity: 1 }] }
+  })))
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 200, data: { orderNo: 'OLD-ORDER', status: 1, items: [{ skuId: 41, quantity: 1 }] } } })
+    if (pathname.includes('/cart-cleanup')) { cleanupCount++; return route.fulfill({ json: { code: 200 } }) }
+    const data = pathname.endsWith('/cart') ? [{ ...cartRow(41, '在售商品'), lineId: 'new-current-line', addedCount: 0 }] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  await expect(page.getByText('已找到原订单。请核对购物车里的已购商品后继续。')).toBeVisible()
+  expect(cleanupCount).toBe(0)
+})
+
+test('带券订单响应丢失后按原请求查询，避免刷新后重新下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const userCouponId = '1987654321098765432'
+  let requestId = ''
+  let postCount = 0
+  let lookupCount = 0
+  let cleanupCount = 0
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      postCount++
+      const order = request.postDataJSON()
+      expect(order.userCouponId).toBe(userCouponId)
+      requestId = order.clientRequestId
+      return route.abort()
+    }
+    if (pathname.includes('/orders/checkout/')) {
+      lookupCount++
+      expect(pathname).toBe(`/api/v1/orders/checkout/${requestId}`)
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RECOVERED', status: 0 } } })
+    }
+    if (pathname.endsWith('/orders/no/ORDER-RECOVERED/cart-cleanup')) {
+      cleanupCount++
+      expect(request.postDataJSON()).toEqual({
+        lines: [{ skuId: 41, quantity: 1, lineId: 'checkout-line', addedCount: '3' }]
+      })
+      return route.fulfill({ json: { code: 200 } })
+    }
+    const data = pathname.endsWith('/cart') ? [{
+      ...cartRow(41, '在售商品'), price: 8.95,
+      lineId: 'checkout-line', quantity: postCount ? 2 : 1, addedCount: postCount ? '4' : '3'
+    }]
+      : pathname.endsWith('/addresses') ? addresses
+      : pathname.endsWith('/coupons/mine/summaries') ? [{
+        userCouponId, name: '九折券', status: postCount ? 1 : 0, type: 'DISCOUNT', discountRate: 0.9
+      }] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
+  await expect(page.getByText('¥8.05', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect(page.getByText('暂未确认下单结果，请查询上次订单')).toBeVisible()
+  await expect(page.getByRole('button', { name: '提交订单' })).toBeDisabled()
+  await page.reload()
+  await expect(page).toHaveURL(/\/payment\/ORDER-RECOVERED$/)
+  expect(lookupCount).toBe(1)
+  expect(postCount).toBe(1)
+  expect(cleanupCount).toBe(1)
+})
+
+test('查不到上次订单时只重试原请求 ID 和原订单内容', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const submissions: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submissions.push(request.postDataJSON())
+      return submissions.length === 1 ? route.abort() :
+        route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RETRIED', status: 0 } } })
+    }
+    if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await page.getByRole('button', { name: '查询上次订单' }).click()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('radio', { name: '收货人 213800000000', exact: true }).click()
+  await page.getByRole('button', { name: '重试上次提交' }).click()
+  await expect(page).toHaveURL(/\/payment\/ORDER-RETRIED$/)
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toEqual(submissions[0])
+})
+
+test('缺失可信购物车快照的待处理订单不清理当前购物车商品', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  let cleanupCount = 0
+  await page.addInitScript(() => {
+    sessionStorage.setItem('pending-checkout:buyer', JSON.stringify({
+      id: 'legacy-request',
+      payload: {
+        receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '北京市北京市朝阳区 测试地址 1',
+        items: [{ skuId: 41, quantity: 1 }], userCouponId: null
+      }
+    }))
+  })
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.includes('/orders/checkout/')) {
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-LEGACY', status: 0, items: [{ skuId: 41, quantity: 1 }] } } })
+    }
+    if (pathname.endsWith('/cart-cleanup')) cleanupCount++
+    const data = pathname.endsWith('/cart')
+      ? [{ ...cartRow(41, '当前购物车商品'), lineId: 'new-line', addedCount: 0 }]
+      : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await expect(page.getByText('已找到原订单。请核对购物车里的已购商品后继续。')).toBeVisible()
+  await expect(page.getByRole('link', { name: '核对购物车' })).toHaveCount(0)
+  expect(cleanupCount).toBe(0)
 })
 
 test('切换账号后丢弃旧购物车响应，结算使用当前账号', async ({ page, baseURL }) => {
@@ -121,4 +278,44 @@ test('已选下架商品需确认跳过，地址保存失败有提示和管理�
   await page.getByPlaceholder(/详细地址/).fill('新地址')
   await page.getByRole('button', { name: '保存地址' }).click()
   await expect(page.getByRole('alert')).toHaveText('最多保存 20 个收货地址')
+})
+
+test('修改数量后的订单只使用匹配该订单的购物车快照', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const requests: { clientRequestId: string; items: { quantity: number }[] }[] = []
+  let quantity = 1
+  let cleanup: unknown
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      requests.push(request.postDataJSON())
+      if (requests.length === 1) return route.abort()
+      return route.fulfill({ json: requests.length === 2
+        ? { code: 40010016, message: '请调整购物车数量' }
+        : { code: 200, data: { orderNo: 'ORDER-UPDATED', status: 0 } } })
+    }
+    if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
+    if (pathname.endsWith('/cart-cleanup')) cleanup = request.postDataJSON()
+    const data = pathname.endsWith('/cart') ? [
+      { ...cartRow(41, '在售商品'), quantity, lineId: 'original-line', addedCount: quantity - 1 }
+    ] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect(page.getByText('暂未确认下单结果，请查询上次订单')).toBeVisible()
+  quantity = 2
+  await page.reload()
+  await page.getByRole('button', { name: '重试上次提交' }).click()
+  await page.getByRole('button', { name: '提交修改后的订单' }).click()
+  await expect(page).toHaveURL(/\/payment\/ORDER-UPDATED$/)
+  expect(new Set(requests.map(request => request.clientRequestId)).size).toBe(1)
+  expect(requests.at(-1)?.items[0].quantity).toBe(2)
+  expect(cleanup).toEqual({ lines: [{ skuId: 41, quantity: 2, lineId: 'original-line', addedCount: 1 }] })
 })

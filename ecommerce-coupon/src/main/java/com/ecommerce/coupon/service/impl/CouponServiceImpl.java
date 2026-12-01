@@ -234,10 +234,29 @@ public class CouponServiceImpl implements CouponService {
 
     @Override
     public Page<CouponVO> listAvailableCoupons(int page, int size) {
+        return listAvailableCoupons(page, size, null);
+    }
+
+    @Override
+    public Page<CouponVO> listAvailableCoupons(int page, int size, Long userId) {
         IPage<CouponTemplate> pageResult = templateMapper.selectPage(new Page<>(page, size), availableTemplates());
         Page<CouponVO> result = new Page<>(page, size);
         result.setTotal(pageResult.getTotal());
-        result.setRecords(pageResult.getRecords().stream().map(this::toVO).collect(Collectors.toList()));
+        List<CouponTemplate> templates = pageResult.getRecords();
+        Map<Long, Long> claims = userId == null || templates.isEmpty() ? Map.of() :
+                userCouponMapper.selectList(new LambdaQueryWrapper<UserCoupon>()
+                        .select(UserCoupon::getTemplateId)
+                        .eq(UserCoupon::getUserId, userId)
+                        .in(UserCoupon::getTemplateId, templates.stream().map(CouponTemplate::getId).toList()))
+                        .stream().collect(Collectors.groupingBy(UserCoupon::getTemplateId, Collectors.counting()));
+        result.setRecords(templates.stream().map(template -> {
+            CouponVO coupon = toVO(template);
+            if (userId != null) {
+                coupon.setClaimLimitReached(claims.getOrDefault(template.getId(), 0L)
+                        >= Objects.requireNonNullElse(template.getPerUserLimit(), 1));
+            }
+            return coupon;
+        }).toList());
         return result;
     }
 

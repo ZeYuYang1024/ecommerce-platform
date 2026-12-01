@@ -51,6 +51,18 @@ class SeckillServiceImplTest {
     @Mock
     private RocketMQTemplate rocketMQTemplate;
 
+    @Mock
+    private com.ecommerce.seckill.client.MerchantSalesClient merchantSales;
+
+    @Mock
+    private com.ecommerce.seckill.client.ProductSalesClient productSales;
+
+    @org.junit.jupiter.api.BeforeEach
+    void enableSales() {
+        org.mockito.Mockito.lenient().when(merchantSales.isSelling(org.mockito.ArgumentMatchers.anyLong())).thenReturn(com.ecommerce.common.result.Result.ok(true));
+        org.mockito.Mockito.lenient().when(productSales.isSkuMerchantSelling(org.mockito.ArgumentMatchers.anyLong())).thenReturn(com.ecommerce.common.result.Result.ok(true));
+    }
+
     @InjectMocks
     private SeckillServiceImpl seckillService;
 

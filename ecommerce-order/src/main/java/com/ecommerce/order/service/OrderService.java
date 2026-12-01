@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.outbox.OutboxSummary;
 import com.ecommerce.common.dto.OrderPaidMessage;
+import com.ecommerce.common.dto.CheckoutCartLine;
+import com.ecommerce.common.result.Result;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OutboxMessageVO;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
@@ -18,6 +20,7 @@ public interface OrderService {
     OrderVO getOrder(Long userId, Long id);
     OrderVO getOrderByOrderNo(Long userId, String orderNo);
     OrderVO getOrderByCheckoutRequest(Long userId, String requestId);
+    Result<Void> cleanPurchasedCartItems(Long userId, String orderNo, List<CheckoutCartLine> lines);
     Page<OrderVO> listByUser(Long userId, int page, int size);
     Page<OrderVO> listByUser(Long userId, int page, int size, Integer status);
     List<OrderSummaryVO> listSummariesByUser(Long userId, int limit);

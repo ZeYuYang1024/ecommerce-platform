@@ -1,6 +1,7 @@
 package com.ecommerce.cart.service;
 
 import com.ecommerce.cart.dto.CartItem;
+import com.ecommerce.common.dto.CheckoutCartLine;
 
 import java.util.List;
 
@@ -13,4 +14,5 @@ public interface CartService {
     int getCount(Long userId);
     void toggleCheck(Long userId, Long skuId);
     void mergeCart(Long userId, String anonymousToken);
+    void removePurchased(Long userId, Long orderId, List<CheckoutCartLine> lines);
 }

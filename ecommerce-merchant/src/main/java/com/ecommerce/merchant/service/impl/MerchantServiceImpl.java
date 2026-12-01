@@ -15,6 +15,7 @@ import com.ecommerce.merchant.mapper.MerchantAuditMapper;
 import com.ecommerce.merchant.mapper.MerchantMapper;
 import com.ecommerce.merchant.service.MerchantService;
 import com.ecommerce.common.dto.MerchantApprovedMessage;
+import com.ecommerce.common.dto.MerchantClosedMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -135,19 +136,20 @@ public class MerchantServiceImpl implements MerchantService {
         if (merchant == null) {
             throw new BusinessException(MerchantErrorCode.MERCHANT_NOT_FOUND);
         }
-        if (merchant.getStatus() != 0) {
-            throw new BusinessException(MerchantErrorCode.MERCHANT_NOT_PENDING);
-        }
+        boolean closing = request.getAction() == 3;
+        if (closing && Integer.valueOf(3).equals(merchant.getStatus())) return toVO(merchant);
+        int expectedStatus = closing && Integer.valueOf(1).equals(merchant.getStatus()) ? 1 : 0;
+        MerchantErrorCode wrongStatus = closing ? MerchantErrorCode.MERCHANT_NOT_OPERATING : MerchantErrorCode.MERCHANT_NOT_PENDING;
+        if (!Integer.valueOf(expectedStatus).equals(merchant.getStatus())) throw new BusinessException(wrongStatus);
 
-        // 以待审核状态作为更新条件，避免并发审核覆盖彼此的结果。
         int updated = merchantMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Merchant>()
                         .eq("id", id)
-                        .eq("status", 0)
+                        .eq("status", expectedStatus)
                         .set("status", request.getAction())
                         .set("reason", request.getComment()));
         if (updated == 0) {
-            throw new BusinessException(MerchantErrorCode.MERCHANT_NOT_PENDING);
+            throw new BusinessException(wrongStatus);
         }
         merchant.setStatus(request.getAction());
         merchant.setReason(request.getComment());
@@ -165,6 +167,8 @@ public class MerchantServiceImpl implements MerchantService {
         if (request.getAction() == 1) {
             outboxService.enqueue("merchant", String.valueOf(id), "merchant-approved",
                     new MerchantApprovedMessage(id, merchant.getName()));
+        } else if (closing) {
+            outboxService.enqueue("merchant", String.valueOf(id), MerchantClosedMessage.TOPIC, new MerchantClosedMessage(id));
         }
 
         return toVO(merchant);

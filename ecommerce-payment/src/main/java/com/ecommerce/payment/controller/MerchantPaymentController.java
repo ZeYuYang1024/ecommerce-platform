@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.PaymentVO;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.service.PaymentService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -31,5 +32,11 @@ public class MerchantPaymentController {
                                               @PathVariable String orderNo,
                                               @Valid @RequestBody RefundRequest request) {
         return Result.ok(paymentService.refundByMerchant(merchantId, orderNo, request));
+    }
+
+    @GetMapping("/payment/{orderNo}/refund-requests/{requestId}")
+    public Result<ManualRefundResult> manualRefundResult(@RequestHeader("X-Merchant-Id") Long merchantId,
+                                                          @PathVariable String orderNo, @PathVariable String requestId) {
+        return Result.ok(paymentService.manualRefundResultByMerchant(merchantId, orderNo, requestId));
     }
 }

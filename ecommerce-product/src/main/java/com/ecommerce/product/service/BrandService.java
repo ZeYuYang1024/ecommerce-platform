@@ -9,6 +9,8 @@ public interface BrandService {
 
     Page<Brand> pageForMerchant(Long merchantId, int page, int size);
 
+    java.util.List<Brand> listSelectable(Long merchantId, String keyword);
+
     Brand getById(Long id);
 
     Brand createPlatformBrand(Brand brand);

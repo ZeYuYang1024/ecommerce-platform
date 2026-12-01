@@ -12,6 +12,7 @@
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
           <button v-if="item.isDefault !== 1" class="action default-action" :disabled="settingDefault" @click="setDefault(item)">设为默认</button>
+          <button class="action default-action" :disabled="submitting" @click="editAddress(item)">编辑</button>
           <text class="action danger" @click="removeAddress(item)">删除</text>
         </view>
       </view>
@@ -23,7 +24,7 @@
     </view>
 
     <view class="form-card">
-      <text class="form-title">新增收货地址</text>
+      <text class="form-title">{{ editingId ? '编辑收货地址' : '新增收货地址' }}</text>
       <input v-model="form.receiverName" class="input" placeholder="收货人姓名" />
       <input v-model="form.receiverPhone" class="input" placeholder="手机号" />
       <view class="grid">
@@ -36,15 +37,17 @@
         <checkbox :checked="form.isDefault === 1" @click="toggleDefault" />
         <text>设为默认地址</text>
       </label>
-      <button class="btn-primary" :disabled="submitting" @click="createAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
+      <button v-if="editingId" :disabled="submitting" @click="resetForm">取消编辑</button>
+      <button class="btn-primary" :disabled="submitting" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
     </view>
   </view>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { ref } from 'vue'
+import { onHide, onShow, onUnload, onLoad } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { checkoutAddressSelectionKey, token } from '@/utils/session'
 
 const loading = ref(false)
 const submitting = ref(false)
@@ -60,10 +63,15 @@ const form = ref({
   isDefault: 0
 })
 let fromCheckout = false
+const editingId = ref(null)
+let version = 0
 let addressRequest = 0
+onHide(() => { version++ })
+onUnload(() => { version++ })
+onShow(() => { void fetchAddresses() })
 onLoad(options => { fromCheckout = options?.fromCheckout === '1' })
 
-onMounted(fetchAddresses)
+
 
 async function fetchAddresses() {
   const currentRequest = ++addressRequest
@@ -97,20 +105,40 @@ function validateForm() {
   return true
 }
 
-async function createAddress() {
+function resetForm() {
+  editingId.value = null
+  form.value = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '', isDefault: 0 }
+}
+
+function editAddress(item) {
+  editingId.value = item.id
+  const { receiverName, receiverPhone, province, city, district, detail, isDefault } = item
+  form.value = { receiverName, receiverPhone, province, city, district, detail, isDefault: Number(isDefault) }
+  uni.pageScrollTo({ selector: '.form-card', duration: 200 })
+}
+
+async function saveAddress() {
   if (submitting.value || !validateForm()) return
+  const currentVersion = version
+  const currentToken = token.value
+  const id = editingId.value
   submitting.value = true
-  const res = await request({ url: '/api/v1/users/addresses', method: 'POST', data: form.value })
-  submitting.value = false
-  if (res.code === 200) {
+  try {
+    const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
+    const res = await request({ url: path, method: id ? 'PUT' : 'POST', data: { ...form.value } })
+    if (currentVersion !== version || currentToken !== token.value) return
+    if (res.code !== 200) {
+      uni.showToast({ title: res.message || '保存失败', icon: 'none' })
+      return
+    }
     uni.showToast({ title: '保存成功', icon: 'success' })
-    form.value = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '', isDefault: 0 }
+    resetForm()
     if (fromCheckout) {
-      if (res.data?.id != null) uni.setStorageSync('checkoutAddressId', String(res.data.id))
+      if (res.data?.id != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(res.data.id))
       uni.navigateBack()
-    } else fetchAddresses()
-  } else {
-    uni.showToast({ title: res.message || '保存失败', icon: 'none' })
+    } else void fetchAddresses()
+  } finally {
+    submitting.value = false
   }
 }
 

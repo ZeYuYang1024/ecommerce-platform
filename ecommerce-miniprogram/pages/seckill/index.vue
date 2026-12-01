@@ -54,7 +54,7 @@
 
 <script setup>
 import { ref, onUnmounted } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onHide, onLoad, onUnload } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 import { parsePlatformTime } from '@/utils/platformTime'
@@ -75,6 +75,7 @@ const now = ref(Date.now())
 const sessionPageSize = 10
 const itemPageSize = 20
 let loadVersion = 0
+let pageVersion = 0
 let countdownTimer
 
 onLoad(options => {
@@ -85,6 +86,12 @@ onLoad(options => {
   void loadSessions()
 })
 
+function invalidateOrderLookup() {
+  pageVersion++
+}
+
+onHide(invalidateOrderLookup)
+onUnload(invalidateOrderLookup)
 onUnmounted(() => {
   loadVersion++
   clearInterval(countdownTimer)
@@ -243,10 +250,11 @@ async function placeOrder(item, session) {
     return
   }
   const token = auth.token
+  const version = pageVersion
   submittingItemId.value = item.id
   try {
     const addressResult = await request({ url: '/api/v1/users/addresses' })
-    if (auth.token !== token) return
+    if (auth.token !== token || version !== pageVersion) return
     if (addressResult.code !== 200) {
       uni.showToast({ title: addressResult.message || '收货地址加载失败，请重试', icon: 'none' })
       return
@@ -257,7 +265,9 @@ async function placeOrder(item, session) {
         title: '需要收货地址',
         content: '请先添加收货地址，再参加秒杀。',
         success: ({ confirm }) => {
-          if (confirm) uni.navigateTo({ url: '/pages/address/index' })
+          if (confirm && version === pageVersion && token === auth.token) {
+            uni.navigateTo({ url: '/pages/address/index' })
+          }
         }
       })
       return
@@ -281,29 +291,31 @@ async function placeOrder(item, session) {
       }
     })
     if (auth.token !== token) return
+    if (result.code === 200 && result.data) uni.removeStorageSync(pendingRequest.storageKey)
+    if (version !== pageVersion) return
     if (result.code !== 200 || !result.data) {
       uni.showToast({ title: result.message || '秒杀失败，请重试', icon: 'none' })
       return
     }
-    uni.removeStorageSync(pendingRequest.storageKey)
     uni.showToast({ title: '抢购成功，订单生成中', icon: 'success' })
-    await waitForOrder(result.data, token)
+    await waitForOrder(result.data, token, version)
   } finally {
     submittingItemId.value = null
   }
 }
 
-async function waitForOrder(orderNo, token) {
-  for (let attempt = 0; attempt < 10 && auth.token === token; attempt += 1) {
+async function waitForOrder(orderNo, token, version) {
+  const canContinue = () => auth.token === token && version === pageVersion
+  for (let attempt = 0; attempt < 10 && canContinue(); attempt += 1) {
     const result = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
-    if (auth.token !== token) return
+    if (!canContinue()) return
     if (result.code === 200 && result.data?.orderNo) {
       uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
       return
     }
     await new Promise(resolve => setTimeout(resolve, 500))
   }
-  if (auth.token === token) uni.navigateTo({ url: '/pages/order/list' })
+  if (canContinue()) uni.navigateTo({ url: '/pages/order/list' })
 }
 
 </script>

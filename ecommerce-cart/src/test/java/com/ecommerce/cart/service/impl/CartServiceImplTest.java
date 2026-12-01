@@ -3,6 +3,7 @@ package com.ecommerce.cart.service.impl;
 import com.ecommerce.cart.common.CartErrorCode;
 import com.ecommerce.cart.client.ProductClient;
 import com.ecommerce.cart.dto.CartItem;
+import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
+import org.springframework.data.redis.core.ValueOperations;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
@@ -161,6 +163,31 @@ class CartServiceImplTest {
         void shouldRemoveItem() {
             service.removeItem(1L, 1L);
             verify(hashOps).delete("cart:user:1", "1");
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void checkoutCleanupPreservesLaterAdditionsAndRunsOnlyOnce() {
+            ValueOperations<String, Object> values = mock(ValueOperations.class);
+            when(redisTemplate.opsForValue()).thenReturn(values);
+            String receipt = "cart:user:1:checkout:9";
+            when(redisTemplate.hasKey(receipt)).thenReturn(false, true);
+            when(hashOps.get("cart:user:1", "1")).thenReturn(
+                    "{\"skuId\":1,\"quantity\":2,\"lineId\":\"first-line\",\"addedCount\":1}");
+            when(hashOps.get("cart:user:1", "2")).thenReturn(
+                    "{\"skuId\":2,\"quantity\":3,\"lineId\":\"replacement-line\",\"addedCount\":0}");
+
+            var lines = List.of(new CheckoutCartLine(1L, 2, "first-line", 0L),
+                    new CheckoutCartLine(2L, 3, "old-line", 0L));
+            service.removePurchased(1L, 9L, lines);
+            service.removePurchased(1L, 9L, lines);
+
+            verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"quantity\":1"));
+            verify(hashOps, never()).put(eq("cart:user:1"), eq("2"), anyString());
+            verify(hashOps, never()).delete(anyString(), any());
+            verify(values).set(receipt, true);
+            verify(redisTemplate).exec();
+            verify(redisTemplate).unwatch();
         }
     }
 

@@ -97,6 +97,11 @@ public class AfterSaleController {
         return Result.ok();
     }
 
+    @GetMapping("/internal/orders/{orderNo}/manual-refunds/{requestId}")
+    public Result<String> manualRefundState(@PathVariable String orderNo, @PathVariable String requestId) {
+        return Result.ok(service.manualRefundState(orderNo, requestId));
+    }
+
     @PutMapping("/internal/orders/{id}/shipping-claim")
     public Result<Void> claimShipping(@PathVariable Long id, @RequestParam String shippingNo,
                                       @RequestParam(required = false) Long shippingId,

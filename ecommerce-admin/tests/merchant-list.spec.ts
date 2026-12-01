@@ -123,3 +123,29 @@ test.describe('Merchant List', () => {
     await expect(page.locator('button:has-text("审核")')).toHaveCount(0)
   })
 })
+
+test('营业商家关停失败保留弹窗，成功才更新列表', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let closed = false
+  let submits = 0
+  await page.route('**/api/v1/admin/merchants?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{
+      ...MOCK_MERCHANTS[1], status: closed ? 3 : 1, statusText: closed ? '已关停' : '已通过'
+    }], total: 1 } }
+  }))
+  await page.route('**/api/v1/admin/merchants/2/audit', route => {
+    expect(route.request().postDataJSON().action).toBe(3)
+    submits++
+    closed = submits > 1
+    return route.fulfill({ json: closed ? { code: 200 } : { code: 60010007, message: '暂时无法关停' } })
+  })
+  await page.goto('/merchants')
+  await page.getByRole('button', { name: '关停', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '关停商家' })
+  await dialog.getByRole('button', { name: '确认关停' }).click()
+  await expect(page.getByText('暂时无法关停')).toBeVisible()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: '确认关停' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('row', { name: /测试店铺B/ }).getByText('已关停', { exact: true })).toBeVisible()
+})

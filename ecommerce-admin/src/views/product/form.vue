@@ -27,6 +27,15 @@
             </el-form-item>
           </div>
 
+          <el-form-item label="品牌">
+            <el-select v-model="form.spu.brandId" filterable remote clearable :value-on-clear="null"
+              @visible-change="open => open && loadBrands()" :remote-method="loadBrands" :loading="loadingBrands" placeholder="搜索已审核品牌">
+              <el-option v-if="originalBrandId && !brands.some(brand => brand.id === originalBrandId)"
+                :value="originalBrandId" :label="`原关联品牌 ${originalBrandId}`" :disabled="form.spu.brandId !== originalBrandId" />
+              <el-option v-for="brand in brands" :key="brand.id" :value="brand.id" :label="brand.name" />
+            </el-select>
+          </el-form-item>
+
           <el-form-item label="商品主图">
             <div class="upload-zone">
               <div v-if="form.spu.mainImage" class="upload-preview">
@@ -191,6 +200,23 @@ const detailUrl = computed(() => (isMerchantMode.value ? `/api/v1/admin/merchant
 const listRoute = computed(() => (isMerchantMode.value ? '/merchant/products' : '/products'))
 const saving = ref(false)
 const categories = ref([])
+const brands = ref([])
+const originalBrandId = ref(null)
+const loadingBrands = ref(false)
+let brandRequest = 0
+
+async function loadBrands(keyword = '') {
+  const version = ++brandRequest
+  loadingBrands.value = true
+  try {
+    const { data } = await axios.get(`${productBaseUrl.value}/brand-options`, { params: { keyword } })
+    if (version === brandRequest && data.code === 200) brands.value = data.data || []
+  } catch {
+    if (version === brandRequest) brands.value = []
+  } finally {
+    if (version === brandRequest) loadingBrands.value = false
+  }
+}
 const imageMap = ref({})
 
 const form = reactive({
@@ -305,6 +331,7 @@ onMounted(async () => {
         ...(d.skus || []).map((s) => s.image)
       ])
 
+      originalBrandId.value = d.spu.brandId || null
       form.spu = {
         name: d.spu.name || '',
         categoryId: d.spu.categoryId || null,
@@ -338,6 +365,7 @@ onMounted(async () => {
 })
 
 async function submit() {
+  if (saving.value) return
   saving.value = true
   try {
     const payload = {
@@ -360,15 +388,14 @@ async function submit() {
       }))
     }
 
-    if (isEdit.value) {
-      await axios.put(`${productBaseUrl.value}/${route.params.id}`, { ...payload.spu, skus: payload.skus })
-    } else {
-      await axios.post(productBaseUrl.value, payload)
-    }
+    const { data } = isEdit.value
+      ? await axios.put(`${productBaseUrl.value}/${route.params.id}`, { ...payload.spu, skus: payload.skus, clearBrand: Boolean(originalBrandId.value && !form.spu.brandId) })
+      : await axios.post(productBaseUrl.value, payload)
+    if (data?.code !== 200) throw new Error(data?.message || '保存失败')
     ElMessage.success(isEdit.value ? '保存成功' : '创建成功')
     router.push(listRoute.value)
   } catch (e) {
-    ElMessage.error('保存失败')
+    ElMessage.error(e.response?.data?.message || e.message || '保存失败')
   } finally {
     saving.value = false
   }

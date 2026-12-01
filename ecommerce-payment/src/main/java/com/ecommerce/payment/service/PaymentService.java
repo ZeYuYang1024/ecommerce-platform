@@ -10,6 +10,7 @@ import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.OutboxMessageVO;
 import com.ecommerce.payment.dto.response.PaymentVO;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 
 public interface PaymentService {
     PaymentVO pay(Long userId, PayRequest request);
@@ -18,6 +19,8 @@ public interface PaymentService {
     PaymentVO refund(String orderNo, RefundRequest request);
 
     PaymentVO refundAfterShipment(String orderNo, RefundRequest request);
+    ManualRefundResult manualRefundResult(String orderNo, String requestId);
+    ManualRefundResult manualRefundResultByMerchant(Long merchantId, String orderNo, String requestId);
 
     void refundAfterSale(AfterSaleRefundRequest request);
 

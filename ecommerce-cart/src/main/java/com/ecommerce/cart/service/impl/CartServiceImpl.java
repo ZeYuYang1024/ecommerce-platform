@@ -5,6 +5,7 @@ import com.ecommerce.cart.dto.CartItem;
 import com.ecommerce.cart.client.ProductClient;
 import com.ecommerce.cart.service.CartService;
 import com.ecommerce.common.dto.SkuBatchVO;
+import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.result.BusinessException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -56,10 +59,13 @@ public class CartServiceImpl implements CartService {
         String field = String.valueOf(item.getSkuId());
 
         if (item.getChecked() == null) item.setChecked(true);
+        item.setLineId(UUID.randomUUID().toString());
+        item.setAddedCount(0L);
         try {
             updateCartAtomically(key, field, current -> {
                 if (current == null) return item;
                 current.setQuantity(addQuantity(current.getQuantity(), item.getQuantity()));
+                current.setAddedCount(addedCount(current) + item.getQuantity());
                 if (missingProduct(current)) {
                     current.setSpuId(item.getSpuId());
                     current.setName(item.getName());
@@ -85,6 +91,7 @@ public class CartServiceImpl implements CartService {
             updateCartAtomically(key, field, item -> {
                 if (item == null) throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
                 if (quantity == 0) return null;
+                item.setAddedCount(addedCount(item) + Math.max(0, quantity - item.getQuantity()));
                 item.setQuantity(quantity);
                 return item;
             });
@@ -162,16 +169,7 @@ public class CartServiceImpl implements CartService {
                     Object raw = operations.opsForHash().get(key, field);
                     CartItem current = deserialize(raw);
                     CartItem updated = update.apply(current);
-                    String serialized;
-                    if (updated == null) {
-                        serialized = null;
-                    } else {
-                        try {
-                            serialized = objectMapper.writeValueAsString(updated);
-                        } catch (JsonProcessingException e) {
-                            throw new CartSerializationException(e);
-                        }
-                    }
+                    String serialized = updated == null ? null : serialize(updated);
                     operations.multi();
                     if (updated == null) {
                         operations.opsForHash().delete(key, field);
@@ -196,6 +194,57 @@ public class CartServiceImpl implements CartService {
             return objectMapper.readValue(raw.toString(), CartItem.class);
         } catch (JsonProcessingException ignored) {
             return null;
+        }
+    }
+
+    private long addedCount(CartItem item) {
+        return Objects.requireNonNullElse(item.getAddedCount(), 0L);
+    }
+
+    @Override
+    public void removePurchased(Long userId, Long orderId, List<CheckoutCartLine> lines) {
+        String key = cartKey(userId);
+        String receipt = key + ":checkout:" + orderId;
+        for (int attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt++) {
+            Boolean committed = redisTemplate.execute(new SessionCallback<Boolean>() {
+                @Override
+                @SuppressWarnings({"unchecked", "rawtypes"})
+                public Boolean execute(RedisOperations operations) {
+                    operations.watch(List.of(key, receipt));
+                    if (Boolean.TRUE.equals(operations.hasKey(receipt))) {
+                        operations.unwatch();
+                        return true;
+                    }
+                    Map<String, String> changes = new LinkedHashMap<>();
+                    for (CheckoutCartLine line : lines) {
+                        String field = line.skuId().toString();
+                        CartItem item = deserialize(operations.opsForHash().get(key, field));
+                        if (item == null || !line.lineId().equals(Objects.requireNonNullElse(item.getLineId(), ""))) continue;
+                        long laterAdded = Math.max(0, addedCount(item) - line.addedCount());
+                        long purchased = Math.min(line.quantity(), Math.max(0, item.getQuantity() - laterAdded));
+                        if (purchased == 0) continue;
+                        item.setQuantity(item.getQuantity() - (int) purchased);
+                        changes.put(field, item.getQuantity() == 0 ? null : serialize(item));
+                    }
+                    operations.multi();
+                    changes.forEach((field, updated) -> {
+                        if (updated == null) operations.opsForHash().delete(key, field);
+                        else operations.opsForHash().put(key, field, updated);
+                    });
+                    operations.opsForValue().set(receipt, true);
+                    return operations.exec() != null;
+                }
+            });
+            if (Boolean.TRUE.equals(committed)) return;
+        }
+        throw new IllegalStateException("Cart changed repeatedly during checkout cleanup. Retry the request.");
+    }
+
+    private String serialize(CartItem item) {
+        try {
+            return objectMapper.writeValueAsString(item);
+        } catch (JsonProcessingException e) {
+            throw new CartSerializationException(e);
         }
     }
 
@@ -277,13 +326,19 @@ public class CartServiceImpl implements CartService {
             String field = entry.getKey().toString();
             Object currentValue = mergedEntries.get(field);
             if (currentValue == null) {
-                mergedEntries.put(field, entry.getValue());
+                CartItem anonymousItem = deserialize(entry.getValue());
+                if (anonymousItem != null) {
+                    anonymousItem.setLineId(UUID.randomUUID().toString());
+                    anonymousItem.setAddedCount(0L);
+                    mergedEntries.put(field, serialize(anonymousItem));
+                }
                 continue;
             }
             try {
                 CartItem anonymousItem = objectMapper.readValue(entry.getValue().toString(), CartItem.class);
                 CartItem userItem = objectMapper.readValue(currentValue.toString(), CartItem.class);
                 userItem.setQuantity(addQuantity(userItem.getQuantity(), anonymousItem.getQuantity()));
+                userItem.setAddedCount(addedCount(userItem) + anonymousItem.getQuantity());
                 mergedEntries.put(field, objectMapper.writeValueAsString(userItem));
             } catch (JsonProcessingException ignored) {
                 // Keep the user cart entry if a legacy anonymous entry cannot be decoded.

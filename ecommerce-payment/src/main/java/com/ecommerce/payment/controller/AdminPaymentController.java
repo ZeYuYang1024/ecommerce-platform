@@ -8,6 +8,7 @@ import com.ecommerce.payment.dto.request.OutboxRetryRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.OutboxMessageVO;
 import com.ecommerce.payment.dto.response.PaymentVO;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.service.PaymentService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
@@ -77,6 +78,11 @@ public class AdminPaymentController {
     public Result<PaymentVO> refund(@PathVariable String orderNo,
                                      @Valid @RequestBody RefundRequest request) {
         return Result.ok(paymentService.refund(orderNo, request));
+    }
+
+    @GetMapping("/payment/{orderNo}/refund-requests/{requestId}")
+    public Result<ManualRefundResult> manualRefundResult(@PathVariable String orderNo, @PathVariable String requestId) {
+        return Result.ok(paymentService.manualRefundResult(orderNo, requestId));
     }
 
     private boolean isBlank(String value) {

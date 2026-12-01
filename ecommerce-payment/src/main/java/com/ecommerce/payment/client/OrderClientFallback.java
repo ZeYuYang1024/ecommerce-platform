@@ -37,6 +37,10 @@ public class OrderClientFallback implements FallbackFactory<OrderClient> {
                 return Result.fail(503, "订单服务暂不可用，请重试");
             }
             @Override
+            public Result<String> manualRefundState(String orderNo, String requestId) {
+                return Result.fail(503, "订单服务暂不可用，请重试");
+            }
+            @Override
             public Result<List<ReconOrderVO>> getOrdersByNumberForRecon(List<String> orderNumbers) {
                 return Result.fail(503, "order service unavailable");
             }

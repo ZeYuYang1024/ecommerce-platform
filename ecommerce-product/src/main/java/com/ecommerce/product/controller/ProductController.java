@@ -15,6 +15,7 @@ import com.ecommerce.common.dto.SkuOwnerVO;
 import com.ecommerce.product.dto.response.SpuVO;
 import com.ecommerce.product.entity.Sku;
 import com.ecommerce.product.entity.Spu;
+import com.ecommerce.product.entity.Brand;
 import com.ecommerce.product.service.BrandService;
 import com.ecommerce.product.service.ProductService;
 import jakarta.validation.Valid;
@@ -90,11 +91,31 @@ public class ProductController {
         return Result.ok(productService.getProductDetail(id));
     }
 
+    @GetMapping("/internal/products/{id}")
+    public Result<ProductDetailVO> internalDetail(@PathVariable Long id) {
+        return Result.ok(productService.getProductDetail(id));
+    }
+
     @GetMapping("/admin/merchant/products/{id}")
     public Result<ProductDetailVO> merchantDetail(@PathVariable Long id,
                                                   @RequestHeader("X-Merchant-Id") Long merchantId) {
         requireMerchantOwnedSpu(id, merchantId);
         return Result.ok(productService.getProductDetail(id));
+    }
+
+    @GetMapping("/admin/products/brand-options")
+    public Result<List<Brand>> brandOptions(
+            @RequestParam(required = false) String keyword,
+            @RequestHeader(value = "X-Merchant-Id", required = false) Long merchantId,
+            @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType) {
+        if ("merchant".equals(userType)) requireMerchantId(merchantId);
+        return Result.ok(brandService.listSelectable("merchant".equals(userType) ? merchantId : null, keyword));
+    }
+
+    @GetMapping("/admin/merchant/products/brand-options")
+    public Result<List<Brand>> merchantBrandOptions(@RequestParam(required = false) String keyword,
+                                                    @RequestHeader("X-Merchant-Id") Long merchantId) {
+        return brandOptions(keyword, merchantId, "merchant");
     }
 
     @PostMapping("/admin/products")
@@ -106,6 +127,8 @@ public class ProductController {
             if (request.getSpu().getBrandId() != null) {
                 brandService.validateMerchantBrandSelectable(merchantId, request.getSpu().getBrandId());
             }
+        } else if (request.getSpu().getBrandId() != null) {
+            brandService.validateMerchantBrandSelectable(null, request.getSpu().getBrandId());
         }
         Spu spu = productService.createProduct(request,
                 "merchant".equals(userType) ? merchantId : null);
@@ -131,15 +154,19 @@ public class ProductController {
         spu.setMainImage(request.getMainImage());
         spu.setImages(request.getImages());
         spu.setDetail(request.getDetail());
-        if ("merchant".equals(userType)) {
-            Spu existing = requireMerchantOwnedSpu(id, merchantId);
-            if (spu.getBrandId() != null) {
-                brandService.validateMerchantBrandSelectable(merchantId, spu.getBrandId());
-            }
-            spu.setMerchantId(existing.getMerchantId());
+        boolean merchant = "merchant".equals(userType);
+        Spu existing = merchant ? requireMerchantOwnedSpu(id, merchantId)
+                : spu.getBrandId() != null ? productService.getSpuById(id) : null;
+        if (spu.getBrandId() != null && request.isClearBrand()) {
+            throw new BusinessException(ProductErrorCode.BRAND_FORBIDDEN);
         }
+        if (spu.getBrandId() != null && !java.util.Objects.equals(existing.getBrandId(), spu.getBrandId())) {
+            brandService.validateMerchantBrandSelectable(merchant ? existing.getMerchantId() : null, spu.getBrandId());
+        }
+        if (merchant) spu.setMerchantId(existing.getMerchantId());
         spu.setId(id);
-        return Result.ok(productService.updateProduct(spu, request.getSkus()));
+        return Result.ok(request.isClearBrand() ? productService.updateProduct(spu, request.getSkus(), true)
+                : productService.updateProduct(spu, request.getSkus()));
     }
 
     @PutMapping("/admin/merchant/products/{id}")
@@ -208,6 +235,11 @@ public class ProductController {
         owner.setSpuId(sku.getSpuId());
         owner.setMerchantId(spu.getMerchantId());
         return Result.ok(owner);
+    }
+
+    @GetMapping("/internal/products/skus/{skuId}/selling-merchant")
+    public Result<Boolean> isSkuMerchantSelling(@PathVariable Long skuId) {
+        return Result.ok(productService.isSkuMerchantSelling(skuId));
     }
 
     @GetMapping("/internal/products/skus/batch")

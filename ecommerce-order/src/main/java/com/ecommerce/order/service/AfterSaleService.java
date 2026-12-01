@@ -135,13 +135,21 @@ public class AfterSaleService {
                         application.getAmount()));
     }
 
-    @Transactional
+    private static final String REJECTED_MANUAL_REFUND = "manual-refund-rejected";
+
+    private static final class RejectedManualRefund extends BusinessException {
+        private RejectedManualRefund() {
+            super(OrderErrorCode.MANUAL_REFUND_INVALID);
+        }
+    }
+
+    @Transactional(noRollbackFor = RejectedManualRefund.class)
     public void requestManualRefund(String orderNo, ManualRefundCommand command) {
         Order order = findOrder(orderNo, true);
         String key = orderNo + ":" + command.requestId();
+        if (hasManualRefundRecord(key, REJECTED_MANUAL_REFUND)) throw new RejectedManualRefund();
         if (Objects.equals(key, order.getManualRefundKey()) ||
-                !outbox.queryMessages(new OutboxQuery("manual-refund", AfterSaleRefundRequest.TOPIC, null, key),
-                        1, 1).getRecords().isEmpty()) return;
+                hasManualRefundRecord(key, AfterSaleRefundRequest.TOPIC)) return;
 
         if (order.getManualRefundKey() != null || blocksShipping(findCase(order.getId(), true))) {
             throw new BusinessException(OrderErrorCode.MANUAL_REFUND_IN_PROGRESS);
@@ -157,13 +165,25 @@ public class AfterSaleService {
                 : eligible(order) || captureNotYetApplied;
         if (!validStatus || amount.signum() < 0 || amount.compareTo(remaining) > 0
                 || (amount.signum() == 0 && !paidWithOnlyPoints(order))) {
-            throw new BusinessException(OrderErrorCode.MANUAL_REFUND_INVALID);
+            outbox.recordCompleted("manual-refund", key, REJECTED_MANUAL_REFUND, OrderErrorCode.MANUAL_REFUND_INVALID.getMessage());
+            throw new RejectedManualRefund();
         }
 
         orders.setManualRefundKey(order.getId(), key);
         outbox.enqueue("manual-refund", key, AfterSaleRefundRequest.TOPIC,
                 new AfterSaleRefundRequest(null, order.getId(), orderNo, order.getUserId(), command.reason(),
                         0, amount, key));
+    }
+
+    public String manualRefundState(String orderNo, String requestId) {
+        String key = orderNo + ":" + requestId;
+        if (hasManualRefundRecord(key, REJECTED_MANUAL_REFUND)) return "REJECTED";
+        if (hasManualRefundRecord(key, AfterSaleRefundRequest.TOPIC)) return "PENDING";
+        return "UNKNOWN";
+    }
+
+    private boolean hasManualRefundRecord(String key, String topic) {
+        return !outbox.queryMessages(new OutboxQuery("manual-refund", topic, null, key), 1, 1).getRecords().isEmpty();
     }
 
     @Transactional

@@ -39,6 +39,14 @@ public class CouponController {
         return Result.ok(couponService.listAvailableCoupons(page, size));
     }
 
+    @GetMapping("/coupons/available/me")
+    public Result<Page<CouponVO>> availableCouponsForUser(@RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestHeader(value = "X-User-Id", required = false) Long userId) {
+        if (userId == null) return Result.fail(401, "请先登录");
+        return Result.ok(couponService.listAvailableCoupons(page, size, userId));
+    }
+
     @GetMapping("/coupons/mine")
     public Result<Page<CouponVO>> myCoupons(@RequestParam(required = false) Integer status,
                                             @RequestParam(defaultValue = "1") int page,

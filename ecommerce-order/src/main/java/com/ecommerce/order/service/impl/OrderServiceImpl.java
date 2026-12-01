@@ -3,6 +3,7 @@ package com.ecommerce.order.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.constant.OrderStatus;
+import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.CouponVerifyVO;
@@ -124,7 +125,12 @@ public class OrderServiceImpl implements OrderService {
         String fingerprint = requestId == null ? null : checkoutFingerprint(request);
         if (requestId != null) {
             Order existing = orderMapper.selectOne(checkoutScope(userId, requestId));
-            if (existing != null) return existingCheckout(existing, fingerprint);
+            if (existing != null) {
+                if (Objects.equals(existing.getUserCouponId(), request.getUserCouponId())) {
+                    return existingCheckout(existing, fingerprint);
+                }
+                throw new BusinessException(OrderErrorCode.CHECKOUT_CONFLICT);
+            }
         }
         Map<Long, SkuBatchVO> skuMap = loadSkuSnapshots(request);
 
@@ -201,12 +207,6 @@ public class OrderServiceImpl implements OrderService {
                 orderMapper.setPointsReservation(order.getId(), reservationNo);
             }
 
-            try {
-                cartClient.getCart(userId);
-            } catch (Exception e) {
-                log.warn("cart refresh failed for userId={}", userId, e);
-            }
-
             if (request.getUserCouponId() != null) {
                 releaseCouponIfCheckoutRollsBack(request.getUserCouponId(), order.getOrderNo());
                 Result<Void> used = couponClient.use(new CouponUseRequest(request.getUserCouponId(), order.getOrderNo()));
@@ -271,14 +271,39 @@ public class OrderServiceImpl implements OrderService {
         if (order == null) {
             throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
         }
-        return getOrder(userId, order.getId());
+        OrderVO view = getOrder(userId, order.getId());
+        view.setUserCouponId(order.getUserCouponId());
+        return view;
+    }
+
+    @Override
+    public Result<Void> cleanPurchasedCartItems(Long userId, String orderNo, List<CheckoutCartLine> lines) {
+        OrderVO order = getOrderByOrderNo(userId, orderNo);
+        if (Integer.valueOf(OrderStatus.CANCELLED).equals(order.getStatus())
+                || Integer.valueOf(OrderStatus.REFUNDED).equals(order.getStatus())) return Result.ok();
+
+        Map<Long, Integer> purchased = new HashMap<>();
+        for (OrderVO.OrderItemVO item : order.getItems()) {
+            purchased.merge(item.getSkuId(), item.getQuantity(), Math::addExact);
+        }
+        List<CheckoutCartLine> eligible = new ArrayList<>();
+        for (CheckoutCartLine line : lines) {
+            Integer quantity = purchased.remove(line.skuId());
+            if (quantity != null) {
+                eligible.add(new CheckoutCartLine(line.skuId(), Math.min(quantity, line.quantity()), line.lineId(), line.addedCount()));
+            }
+        }
+        if (eligible.isEmpty()) return Result.ok();
+        return cartClient.removePurchased(userId, order.getId(), eligible);
     }
 
     private OrderVO existingCheckout(Order order, String fingerprint) {
         if (!Objects.equals(fingerprint, order.getCheckoutFingerprint())) {
             throw new BusinessException(OrderErrorCode.CHECKOUT_CONFLICT);
         }
-        return toVO(order, loadItemsForOrders(List.of(order)), Collections.emptyMap());
+        OrderVO view = toVO(order, loadItemsForOrders(List.of(order)), Collections.emptyMap());
+        view.setUserCouponId(order.getUserCouponId());
+        return view;
     }
 
     private String checkoutFingerprint(CreateOrderRequest request) {
@@ -654,6 +679,7 @@ public class OrderServiceImpl implements OrderService {
         vo.setId(order.getId());
         vo.setOrderNo(order.getOrderNo());
         vo.setUserId(order.getUserId());
+        vo.setUserCouponId(order.getUserCouponId());
         vo.setTotalAmount(order.getTotalAmount());
         vo.setOriginalAmount(order.getOriginalAmount());
         vo.setCouponDiscountAmount(order.getCouponDiscountAmount());

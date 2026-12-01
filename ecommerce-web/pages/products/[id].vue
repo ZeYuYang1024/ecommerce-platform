@@ -69,8 +69,8 @@
         <p v-if="cartError" class="mt-4 text-sm text-red-600" role="alert">{{ cartError }}</p>
         <!-- Add to Cart -->
         <div class="mt-8 flex gap-4">
-          <button @click="addToCart" :disabled="!selectedSku || product.spu.status !== 1" class="flex-1 h-14 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
-            {{ product.spu.status !== 1 ? '商品已下架' : selectedSku ? '加入购物车' : '请选择规格' }}
+          <button @click="addToCart" :disabled="addingToCart || !selectedSku || product.spu.status !== 1" class="flex-1 h-14 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
+            {{ product.spu.status !== 1 ? '商品已下架' : addingToCart ? '加入中…' : selectedSku ? '加入购物车' : '请选择规格' }}
           </button>
         </div>
       </div>
@@ -94,7 +94,9 @@ const unavailable = ref(false)
 const product = ref<any>(null)
 const selectedSku = ref<any>(null)
 const cart = useCartStore()
+const auth = useAuthStore()
 const cartError = ref('')
+const addingToCart = ref(false)
 const recommendation = useRecommendation()
 const { useResolvedImage, primeImageUrls, resolveImageUrl } = useImageUrl()
 const mainImage = useResolvedImage(() => product.value?.spu?.mainImage)
@@ -142,6 +144,7 @@ async function loadProduct() {
     if (version === loadVersion) {
       subImages.value = images
       product.value = { ...res.data, skus }
+      selectedSku.value = skus.find((sku: any) => String(sku.id) === route.query.sku) || null
       recommendation.record([{ type: 'VIEW', spuId: id }])
     }
   } catch (error) {
@@ -162,8 +165,13 @@ onMounted(() => {
 onUnmounted(() => { loadVersion++ })
 
 async function addToCart() {
-  if (!selectedSku.value || product.value.spu.status !== 1) return
+  if (addingToCart.value || !selectedSku.value || product.value.spu.status !== 1) return
+  if (!auth.isLoggedIn) {
+    await navigateTo({ path: '/login', query: { product: String(product.value.spu.id), sku: String(selectedSku.value.id) } })
+    return
+  }
   cartError.value = ''
+  addingToCart.value = true
   try {
     await cart.addItem({
       skuId: selectedSku.value.id,
@@ -175,6 +183,8 @@ async function addToCart() {
     })
   } catch (error) {
     cartError.value = error instanceof Error ? error.message : '加入购物车失败'
+  } finally {
+    addingToCart.value = false
   }
 }
 </script>

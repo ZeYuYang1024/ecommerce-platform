@@ -34,15 +34,19 @@
             <span class="font-mono time-text">{{ formatDateTime(row.updatedAt || row.createdAt) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="isMerchantView" label="审核状态" width="110" align="center">
+        <el-table-column label="审核状态" width="110" align="center">
           <template #default="{ row }">
             <el-tag :type="merchantStatusType(row.auditStatus)" size="small">
               {{ merchantStatusLabel(row.auditStatus) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="140" align="center">
+        <el-table-column label="操作" width="240" align="center">
           <template #default="{ row }">
+            <template v-if="!isMerchantView && row.sourceType === 'merchant' && row.auditStatus === 'pending'">
+              <el-button size="small" type="success" :disabled="auditing" @click="auditBrand(row, 'approved')">通过</el-button>
+              <el-button size="small" type="warning" :disabled="auditing" @click="auditBrand(row, 'rejected')">驳回</el-button>
+            </template>
             <el-button size="small" @click="openEdit(row)">编辑</el-button>
             <el-popconfirm title="确认删除？" @confirm="doDelete(row.id)">
               <template #reference>
@@ -156,6 +160,22 @@ async function fetchData() {
     }
   } finally {
     loading.value = false
+  }
+}
+
+const auditing = ref(false)
+
+async function auditBrand(row, status) {
+  if (auditing.value) return
+  auditing.value = true
+  try {
+    const { data } = await axios.put(`${baseUrl.value}/${row.id}/audit`, null, { params: { status } })
+    if (data.code !== 200) throw new Error(data.message || '品牌审核失败')
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '品牌审核失败')
+  } finally {
+    auditing.value = false
   }
 }
 

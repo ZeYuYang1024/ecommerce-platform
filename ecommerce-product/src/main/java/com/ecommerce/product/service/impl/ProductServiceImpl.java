@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.product.common.ProductErrorCode;
+import com.ecommerce.product.client.MerchantSalesClient;
 import com.ecommerce.product.entity.Category;
 import com.ecommerce.product.entity.Sku;
 import com.ecommerce.product.entity.Spu;
@@ -29,6 +30,7 @@ import java.math.BigDecimal;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -44,13 +46,15 @@ public class ProductServiceImpl implements ProductService {
     private final SpuMapper spuMapper;
     private final SkuMapper skuMapper;
     private final OutboxService outboxService;
+    private final MerchantSalesClient merchantSales;
 
     public ProductServiceImpl(CategoryMapper categoryMapper, SpuMapper spuMapper, SkuMapper skuMapper,
-                              OutboxService outboxService) {
+                              OutboxService outboxService, MerchantSalesClient merchantSales) {
         this.categoryMapper = categoryMapper;
         this.spuMapper = spuMapper;
         this.skuMapper = skuMapper;
         this.outboxService = outboxService;
+        this.merchantSales = merchantSales;
     }
 
     @Override
@@ -256,7 +260,20 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public List<Spu> getSpusByIds(List<Long> ids) {
         if (ids == null || ids.isEmpty()) return List.of();
-        return spuMapper.selectBatchIds(ids);
+        List<Spu> products = spuMapper.selectBatchIds(ids);
+        Map<Long, Boolean> selling = new HashMap<>();
+        for (Spu spu : products) {
+            Long merchantId = spu.getMerchantId();
+            if (merchantId != null && Integer.valueOf(1).equals(spu.getStatus())
+                    && !selling.computeIfAbsent(merchantId, this::isMerchantSelling)) spu.setStatus(0);
+        }
+        return products;
+    }
+
+    private boolean isMerchantSelling(Long merchantId) {
+        if (merchantId == null) return true;
+        var result = merchantSales.isSelling(merchantId);
+        return result != null && result.getCode() == 200 && Boolean.TRUE.equals(result.getData());
     }
 
     @Override
@@ -276,7 +293,7 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public ProductDetailVO getPublishedProductDetail(Long id) {
         Spu spu = getSpuById(id);
-        if (!Integer.valueOf(1).equals(spu.getStatus())) {
+        if (!Integer.valueOf(1).equals(spu.getStatus()) || !isMerchantSelling(spu.getMerchantId())) {
             throw new BusinessException(ProductErrorCode.PRODUCT_NOT_FOUND);
         }
         return toProductDetailVO(spu, getSkusBySpuId(id));
@@ -345,9 +362,19 @@ public class ProductServiceImpl implements ProductService {
     @Override
     @Transactional
     public Spu updateProduct(Spu spu, List<CreateProductRequest.SkuRequest> skuRequests) {
+        return updateProduct(spu, skuRequests, false);
+    }
+
+    @Override
+    @Transactional
+    public Spu updateProduct(Spu spu, List<CreateProductRequest.SkuRequest> skuRequests, boolean clearBrand) {
         spu.setMainImage(normalizeObjectReference(spu.getMainImage()));
         spu.setImages(normalizeImageList(spu.getImages()));
         spuMapper.updateById(spu);
+        if (clearBrand) {
+            spuMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Spu>()
+                    .eq(Spu::getId, spu.getId()).set(Spu::getBrandId, null));
+        }
 
         if (skuRequests != null) {
             List<Sku> existingSkus = getSkusBySpuId(spu.getId());
@@ -475,9 +502,42 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public void updateStatus(Long id, Integer status) {
         Spu spu = getSpuById(id);
+        if (Integer.valueOf(1).equals(status) && spu.getMerchantId() != null) {
+            spu = lockSpu(id);
+            if (spu == null) throw new BusinessException(ProductErrorCode.PRODUCT_NOT_FOUND);
+            if (!isMerchantSelling(spu.getMerchantId())) {
+                throw new BusinessException(ProductErrorCode.MERCHANT_NOT_SELLING);
+            }
+        }
         spu.setStatus(status);
         spuMapper.updateById(spu);
         enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
+    }
+
+    @Override
+    public boolean isSkuMerchantSelling(Long skuId) {
+        Sku sku = skuMapper.selectById(skuId);
+        if (sku == null) return false;
+        Spu spu = spuMapper.selectById(sku.getSpuId());
+        return spu != null && isMerchantSelling(spu.getMerchantId());
+    }
+
+    @Override
+    @Transactional
+    public void unpublishMerchantProducts(Long merchantId) {
+        List<Spu> products = spuMapper.selectList(new LambdaQueryWrapper<Spu>()
+                .select(Spu::getId).eq(Spu::getMerchantId, merchantId).orderByAsc(Spu::getId));
+        for (Spu product : products) {
+            Spu spu = lockSpu(product.getId());
+            if (spu == null || !Integer.valueOf(1).equals(spu.getStatus())) continue;
+            int changed = spuMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<Spu>()
+                    .eq(Spu::getId, spu.getId()).eq(Spu::getMerchantId, merchantId).eq(Spu::getStatus, 1).set(Spu::getStatus, 0));
+            if (changed > 0) enqueueSearchSync(spu.getId(), ProductSearchSyncMessage.Action.UPSERT);
+        }
+    }
+
+    private Spu lockSpu(Long id) {
+        return spuMapper.selectOne(new LambdaQueryWrapper<Spu>().eq(Spu::getId, id).last("FOR UPDATE"));
     }
 
     private ProductDetailVO toProductDetailVO(Spu spu, List<Sku> skus) {

@@ -41,6 +41,19 @@ public class BrandServiceImpl implements BrandService {
     }
 
     @Override
+    public java.util.List<Brand> listSelectable(Long merchantId, String keyword) {
+        var query = new LambdaQueryWrapper<Brand>().eq(Brand::getAuditStatus, AUDIT_APPROVED)
+                .like(keyword != null && !keyword.isBlank(), Brand::getName, keyword)
+                .and(scope -> {
+                    scope.eq(Brand::getSourceType, SOURCE_PLATFORM);
+                    if (merchantId != null) {
+                        scope.or(own -> own.eq(Brand::getSourceType, SOURCE_MERCHANT).eq(Brand::getMerchantId, merchantId));
+                    }
+                }).orderByAsc(Brand::getName, Brand::getId);
+        return brandMapper.selectPage(new Page<Brand>(1, 50, false), query).getRecords();
+    }
+
+    @Override
     public Brand getById(Long id) {
         Brand brand = brandMapper.selectById(id);
         if (brand == null) {
@@ -120,7 +133,7 @@ public class BrandServiceImpl implements BrandService {
         boolean platformAllowed = SOURCE_PLATFORM.equals(brand.getSourceType())
                 && AUDIT_APPROVED.equals(brand.getAuditStatus());
         boolean merchantAllowed = SOURCE_MERCHANT.equals(brand.getSourceType())
-                && merchantId.equals(brand.getMerchantId())
+                && merchantId != null && merchantId.equals(brand.getMerchantId())
                 && AUDIT_APPROVED.equals(brand.getAuditStatus());
         if (!platformAllowed && !merchantAllowed) {
             throw new BusinessException(ProductErrorCode.BRAND_FORBIDDEN);

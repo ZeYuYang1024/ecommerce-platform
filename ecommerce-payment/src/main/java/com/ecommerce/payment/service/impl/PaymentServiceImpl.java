@@ -21,6 +21,7 @@ import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.OutboxMessageVO;
 import com.ecommerce.payment.dto.response.PaymentVO;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.entity.Payment;
 import com.ecommerce.payment.entity.Refund;
 import com.ecommerce.payment.mapper.PaymentMapper;
@@ -31,6 +32,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -45,6 +47,7 @@ import java.util.stream.Collectors;
 public class PaymentServiceImpl implements PaymentService {
 
     private static final Logger log = LoggerFactory.getLogger(PaymentServiceImpl.class);
+    private static final JsonMapper REFUND_MAPPER = JsonMapper.builder().build();
 
     private final PaymentMapper paymentMapper;
     private final RefundMapper refundMapper;
@@ -310,11 +313,40 @@ public class PaymentServiceImpl implements PaymentService {
 
     @Override
     public PaymentVO refundByMerchant(Long merchantId, String orderNo, RefundRequest request) {
+        requireMerchantOrder(merchantId, orderNo);
+        return refund(orderNo, request);
+    }
+
+    @Override
+    public ManualRefundResult manualRefundResultByMerchant(Long merchantId, String orderNo, String requestId) {
+        requireMerchantOrder(merchantId, orderNo);
+        return manualRefundResult(orderNo, requestId);
+    }
+
+    private void requireMerchantOrder(Long merchantId, String orderNo) {
         var ownership = orderClient.merchantOwnsEntireOrder(merchantId, orderNo);
         if (ownership == null || ownership.getCode() != 200 || !Boolean.TRUE.equals(ownership.getData())) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
-        return refund(orderNo, request);
+    }
+
+    @Override
+    public ManualRefundResult manualRefundResult(String orderNo, String requestId) {
+        var results = outboxService.queryMessages(
+                new OutboxQuery("manual-refund", "order-refunded", null, orderNo + ":" + requestId), 1, 1).getRecords();
+        if (results.isEmpty()) {
+            var state = orderClient.manualRefundState(orderNo, requestId);
+            if (state != null && state.getCode() == 200) {
+                if ("REJECTED".equals(state.getData())) {
+                    return new ManualRefundResult("REJECTED", null, "当前订单状态或剩余可退金额不支持此次退款");
+                }
+                if ("PENDING".equals(state.getData())) return new ManualRefundResult("PENDING", null, null);
+            }
+            return new ManualRefundResult("UNKNOWN", null, null);
+        }
+        var result = REFUND_MAPPER.readTree(results.getFirst().getPayloadJson());
+        return new ManualRefundResult(result.path("refundStatus").asText(),
+                result.path("refundNo").asText(null), result.path("failureReason").asText(null));
     }
 
     @Override

@@ -49,6 +49,8 @@ test.describe('PC Checkout', () => {
         body: JSON.stringify({ code: 200, data: { id: 1, orderNo: '202605101200000001', status: 0 } })
       })
     })
+    await page.route('**/api/v1/orders/no/202605101200000001/cart-cleanup', route =>
+      route.fulfill({ json: { code: 200 } }))
     await page.goto('/checkout')
     await page.waitForTimeout(500)
   })

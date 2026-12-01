@@ -125,23 +125,32 @@
           </div>
           <p v-else-if="couponsReady && !applicableCoupons.length" class="mt-2 text-xs text-gray-400">当前订单没有可用优惠券</p>
         </div>
-        <div v-if="couponDiscount > 0" class="text-sm text-green-600 flex justify-between py-2">
-          <span>优惠券抵扣</span><span>-¥{{ couponDiscount.toFixed(2) }}</span>
+        <div v-if="couponDiscountCents > 0" class="text-sm text-green-600 flex justify-between py-2">
+          <span>优惠券抵扣</span><span>-¥{{ (couponDiscountCents / 100).toFixed(2) }}</span>
         </div>
         <div class="border-t border-gray-100 mt-2 pt-4 flex justify-between">
           <span class="font-medium">商品应付金额</span>
           <span class="text-xl font-bold text-amber-600">¥{{ amountAfterCoupon }}</span>
         </div>
         <button @click="submitOrder" :disabled="!canSubmit" class="mt-6 w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
-          {{ submitting ? '提交中...' : !hasAddress ? '请选择收货地址' : '提交订单' }}
+          {{ submitting ? '处理中…' : !hasAddress ? '请选择收货地址' : canUpdatePending ? '提交修改后的订单' : '提交订单' }}
         </button>
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
+        <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
+          <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
+          <button v-if="canRetryPending" type="button" :disabled="submitting" @click="retryPendingCheckout">重试上次提交</button>
+          <NuxtLink v-if="confirmedOrderPath" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
+          <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
+          <button v-if="legacyCartReview" type="button" @click="finishLegacyCartReview">已核对购物车</button>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
+
 const auth = useAuthStore()
 const cart = useCartStore()
 const router = useRouter()
@@ -150,6 +159,36 @@ const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 const submitting = ref(false)
 const orderError = ref('')
+type CheckoutPayload = {
+  receiverName: string
+  receiverPhone: string
+  receiverAddress: string
+  items: { skuId: string | number; quantity: number }[]
+  userCouponId: string | number | null
+}
+type CartLine = CheckoutPayload['items'][number] & { lineId: string; addedCount: string | number }
+type PendingCheckout = { id: string; payload?: CheckoutPayload; signature?: string; cartLines?: CartLine[]; cartSnapshots?: CartSnapshot[] }
+type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutPayload> & { orderNo: string; status: number } }
+const orderNotFound = 40010001
+const checkoutConflict = 40010020
+
+const pendingCheckout = shallowRef<PendingCheckout | null>(null)
+const canRetryPending = ref(false)
+const canUpdatePending = ref(false)
+const confirmedOrderPath = ref('')
+const legacyCartReview = ref(false)
+let active = true
+const checkoutStorageKey = computed(() => {
+  if (!auth.token) return null
+  if (auth.username) return `pending-checkout:${auth.username}`
+  try {
+    const payload = auth.token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const userId = JSON.parse(atob(payload)).sub
+    return userId ? `pending-checkout:buyer:${userId}` : null
+  } catch {
+    return null
+  }
+})
 const savingAddr = ref(false)
 const showAddrList = ref(false)
 const showAddressForm = ref(false)
@@ -181,48 +220,60 @@ const unavailableItems = computed(() => cart.items.filter(item => item.checked &
 watch(() => unavailableItems.value.map(item => item.skuId).sort().join(','), () => {
   acceptAvailableItems.value = false
 })
-const totalPrice = computed(() => checkedItems.value.reduce((s: number, i: any) => s + i.price * i.quantity, 0).toFixed(2))
+const totalCents = computed(() => checkedItems.value.reduce((sum, item) =>
+  sum + Math.round(Number(item.price) * 100) * item.quantity, 0))
+const totalPrice = computed(() => (totalCents.value / 100).toFixed(2))
 const applicableCoupons = computed(() => coupons.value.filter(coupon => coupon.status === 0
   && Number(totalPrice.value) >= Number(coupon.minAmount || 0)))
 const selectedCoupon = computed(() => applicableCoupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value))
-const couponDiscount = computed(() => {
-  if (!selectedCoupon.value) return 0
-  const total = Number(totalPrice.value)
-  let discount = 0
-  if (selectedCoupon.value.type === 'DISCOUNT') {
-    discount = total * (1 - Number(selectedCoupon.value.discountRate || 1))
-  } else {
-    discount = Number(selectedCoupon.value.discountAmount || 0)
-  }
-  const roundedDiscount = Math.round((discount + Number.EPSILON) * 100) / 100
-  return Math.min(total, Math.max(0, roundedDiscount))
+const couponDiscountCents = computed(() => {
+  const coupon = selectedCoupon.value
+  if (!coupon) return 0
+  // The stored discount rate has two decimal places. Round the resulting discount to cents.
+  const discountCents = coupon.type === 'DISCOUNT'
+    ? Math.round(totalCents.value * (100 - Math.round(Number(coupon.discountRate ?? 1) * 100)) / 100)
+    : Math.round(Number(coupon.discountAmount || 0) * 100)
+  return Math.min(totalCents.value, Math.max(0, discountCents))
 })
-const amountAfterCoupon = computed(() => (Number(totalPrice.value) - couponDiscount.value).toFixed(2))
+const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
 const hasAddress = computed(() => !!selectedAddrId.value)
 
-const canSubmit = computed(() => !submitting.value && !cart.pendingMutations && cart.ready && hasAddress.value && couponsReady.value
+const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
+  && !cart.pendingMutations && cart.ready && hasAddress.value && couponsReady.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
 onMounted(() => {
   if (auth.isLoggedIn) void cart.fetchCart()
-})
-watch(() => auth.token, () => {
-  coupons.value = []
-  couponsReady.value = false
-  couponsLoading.value = false
-  couponError.value = ''
-  selectedUserCouponId.value = null
-  addresses.value = []
-  selectedAddrId.value = null
-  showAddrList.value = false
-  showAddressForm.value = false
-  addressError.value = ''
-  if (auth.isLoggedIn && import.meta.client) {
+  watch([() => auth.token, checkoutStorageKey], () => {
+    pendingCheckout.value = null
+    canRetryPending.value = false
+    canUpdatePending.value = false
+    confirmedOrderPath.value = ''
+    legacyCartReview.value = false
+    submitting.value = false
+    orderError.value = ''
+    coupons.value = []
+    couponsReady.value = false
+    couponsLoading.value = false
+    couponError.value = ''
+    selectedUserCouponId.value = null
+    addresses.value = []
+    selectedAddrId.value = null
+    showAddrList.value = false
+    showAddressForm.value = false
+    addressError.value = ''
+    if (!auth.isLoggedIn) return
+    const key = checkoutStorageKey.value
+    if (key) {
+      pendingCheckout.value = readPendingCheckout(key)
+      if (pendingCheckout.value) void checkPendingCheckout()
+    }
     void loadAddresses()
     void loadCoupons()
-  }
-}, { immediate: true })
+  }, { immediate: true })
+})
+onBeforeUnmount(() => { active = false })
 watch(() => checkedItems.value, async items => {
   await primeImageUrls(items.map(item => item.image))
   await Promise.all(items.map(async item => {
@@ -300,18 +351,44 @@ async function setDefaultAddress(address: Address) {
   await changeAddress(() => api.put(`/users/addresses/${address.id}/default`), () => loadAddresses())
 }
 
-const checkoutStorageKey = computed(() => `pending-checkout:${auth.username || ''}`)
-
-function checkoutRequestId(address: any, items: { skuId: string | number; quantity: number }[], userCouponId: string | number | null) {
-  const signature = JSON.stringify([address.id, address.receiverName, address.receiverPhone, address.province, address.city, address.district, address.detail, userCouponId, ...items.map(item => [String(item.skuId), item.quantity]).sort()])
-  const saved = sessionStorage.getItem(checkoutStorageKey.value)
-  if (saved) {
-    const previous = JSON.parse(saved)
-    if (previous.signature === signature) return previous.id
+function readPendingCheckout(key: string): PendingCheckout | null {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) || 'null') as PendingCheckout | null
+    return saved && typeof saved.id === 'string' ? saved : null
+  } catch {
+    return null
   }
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
-  sessionStorage.setItem(checkoutStorageKey.value, JSON.stringify({ signature, id }))
-  return id
+}
+
+function savedPayload(pending: PendingCheckout): CheckoutPayload | undefined {
+  if (pending.payload) return pending.payload
+  if (!pending.signature) return
+  try {
+    const [, receiverName, receiverPhone, province, city, district, detail, userCouponId, ...items] = JSON.parse(pending.signature)
+    return {
+      receiverName, receiverPhone, receiverAddress: `${province}${city}${district} ${detail}`, userCouponId,
+      items: items.map(([skuId, quantity]) => ({ skuId, quantity }))
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function clearPendingCheckout(key: string | null, id: string) {
+  if (key && readPendingCheckout(key)?.id === id) sessionStorage.removeItem(key)
+  pendingCheckout.value = null
+  canRetryPending.value = false
+  canUpdatePending.value = false
+  confirmedOrderPath.value = ''
+  legacyCartReview.value = false
+}
+
+async function finishLegacyCartReview() {
+  const pending = pendingCheckout.value
+  if (submitting.value || !legacyCartReview.value || !pending) return
+  const confirmedPath = confirmedOrderPath.value
+  clearPendingCheckout(checkoutStorageKey.value, pending.id)
+  await router.push(confirmedPath)
 }
 
 async function loadCoupons() {
@@ -343,38 +420,119 @@ function couponDiscountText(coupon: any) {
 async function submitOrder() {
   const addr = selectedAddr.value
   if (!addr || !canSubmit.value) return
+  const previous = pendingCheckout.value
+  const currentItems = checkedItems.value
+  const payload: CheckoutPayload = {
+    receiverName: addr.receiverName,
+    receiverPhone: addr.receiverPhone,
+    receiverAddress: `${addr.province}${addr.city}${addr.district} ${addr.detail}`,
+    items: currentItems.map(({ skuId, quantity }) => ({ skuId, quantity })),
+    userCouponId: selectedCoupon.value?.userCouponId ?? null
+  }
+  const pending: PendingCheckout = {
+    id: previous?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
+    payload,
+    ...retainCartSnapshots(previous, previous ? savedPayload(previous) : undefined, payload, previous && !previous.cartSnapshots?.length && !previous.cartLines ? [] : currentItems.map(item => ({
+      skuId: item.skuId, quantity: item.quantity, lineId: item.lineId ?? '', addedCount: item.addedCount ?? 0
+    })))
+  }
+  const key = checkoutStorageKey.value
+  try {
+    if (key) sessionStorage.setItem(key, JSON.stringify(pending))
+  } catch {
+    orderError.value = '无法保存本次结算请求，请刷新页面后重试'
+    return
+  }
+  pendingCheckout.value = pending
+  await resolveCheckout(pending, previous ? 'update' : 'submit')
+}
+
+function checkPendingCheckout() {
+  if (pendingCheckout.value) return resolveCheckout(pendingCheckout.value, 'lookup')
+}
+
+function retryPendingCheckout() {
+  if (pendingCheckout.value && canRetryPending.value) return resolveCheckout(pendingCheckout.value, 'retry')
+}
+
+async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
+  if (submitting.value) return
   const token = auth.token
+  const key = checkoutStorageKey.value
+  const isSameCheckout = () => token === auth.token && key === checkoutStorageKey.value && pendingCheckout.value === pending
+  const isCurrent = () => active && isSameCheckout()
   submitting.value = true
+  canRetryPending.value = false
+  if (action !== 'lookup') canUpdatePending.value = false
   orderError.value = ''
   try {
-    const items = checkedItems.value.map((i: any) => ({
-      skuId: i.skuId, spuId: i.spuId, name: i.name, image: i.image, price: i.price, quantity: i.quantity
-    }))
-    const res: any = await api.post('/orders', {
-      receiverName: addr.receiverName,
-      receiverPhone: addr.receiverPhone,
-      receiverAddress: `${addr.province}${addr.city}${addr.district} ${addr.detail}`,
-      items,
-      clientRequestId: checkoutRequestId(addr, items, selectedCoupon.value?.userCouponId ?? null),
-      userCouponId: selectedCoupon.value?.userCouponId ?? null
-    })
-    if (token !== auth.token) return
-    if (res.code === 200) {
-      if ([4, 5].includes(res.data.status)) {
-        sessionStorage.removeItem(checkoutStorageKey.value)
-        orderError.value = '上次结算的订单已关闭，请重新提交'
+    const payload = savedPayload(pending)
+    const lookup = () => api.get<CheckoutResult>(`/orders/checkout/${encodeURIComponent(pending.id)}`, undefined, { cache: 'no-store' })
+    const isSubmission = action === 'submit' || action === 'update'
+    let result = isSubmission ? null : await lookup()
+    let matchedSubmission = false
+    if (!isCurrent()) return
+    if (isSubmission || (action === 'retry' && result?.code === orderNotFound)) {
+      if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
+      result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id })
+      if (!isCurrent()) return
+      if (result.code === checkoutConflict) {
+        result = await lookup()
+        if (!isCurrent()) return
+      } else if (result.code === 200 && result.data?.orderNo) {
+        matchedSubmission = true
+        if ([4, 5].includes(Number(result.data.status))) {
+          orderError.value = '上次结算的订单已关闭，请重新提交'
+          clearPendingCheckout(key, pending.id)
+          return
+        }
+      } else if (result.code >= 400 && (result.code < 500 || result.code >= 600)) {
+        orderError.value = result.message || '下单失败，请重试'
+        if (action === 'submit') {
+          clearPendingCheckout(key, pending.id)
+        } else {
+          canRetryPending.value = true
+          canUpdatePending.value = true
+        }
         return
       }
-      void cart.removePurchased(items).catch(() => {})
-      const orderNo = encodeURIComponent(res.data.orderNo)
-      await router.push(res.data.status === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`)
-      sessionStorage.removeItem(checkoutStorageKey.value)
+    }
+    if (result?.code === 200 && result.data?.orderNo) {
+      const orderNo = encodeURIComponent(result.data.orderNo)
+      const orderPath = Number(result.data.status) === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
+      confirmedOrderPath.value = orderPath
+      const lines = acceptedCartLines(pending, result.data, matchedSubmission)
+      if (!lines && ![4, 5].includes(Number(result.data.status))) {
+        legacyCartReview.value = true
+        orderError.value = '已找到原订单。请核对购物车里的已购商品后继续。'
+        return
+      }
+      if (lines?.length && ![4, 5].includes(Number(result.data.status))) {
+        try {
+          const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines })
+          if (cleanup.code !== 200) throw new Error('购物车更新失败')
+        } catch {
+          if (isCurrent()) orderError.value = '订单已生成，购物车更新失败。可重试查询或先查看订单。'
+          return
+        }
+        if (!isCurrent()) return
+        void cart.fetchCart()
+      }
+      const failure = await router.push(orderPath)
+      if (isSameCheckout()) {
+        if (failure) orderError.value = '订单已生成，打开失败，请重试查询'
+        else clearPendingCheckout(key, pending.id)
+      }
+    } else if (result?.code === orderNotFound) {
+      canRetryPending.value = Boolean(payload)
+      orderError.value = '暂未查到上次订单，可继续查询或重试上次提交'
     } else {
-      if (res.code === 40010020) sessionStorage.removeItem(checkoutStorageKey.value)
-      orderError.value = res.message || '下单失败，请重试'
+      orderError.value = '暂未确认下单结果，请查询上次订单'
     }
   } catch {
-    orderError.value = '网络错误，请稍后重试'
-  } finally { submitting.value = false }
+    if (isCurrent()) orderError.value = action === 'lookup' ? '订单查询失败，请重试' : '暂未确认下单结果，请查询上次订单'
+  } finally {
+    if (token === auth.token && key === checkoutStorageKey.value) submitting.value = false
+  }
 }
 </script>

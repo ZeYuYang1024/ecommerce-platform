@@ -24,7 +24,7 @@
             </el-table-column>
             <el-table-column label="状态" width="100">
               <template #default="{ row }">
-                <el-tag :type="sessionStatusType(row.status)">{{ sessionStatusLabel(row.status) }}</el-tag>
+                <el-tag :type="sessionStatusType(sessionStatus(row))">{{ sessionStatusLabel(sessionStatus(row)) }}</el-tag>
               </template>
             </el-table-column>
           </el-table>
@@ -91,7 +91,7 @@
       </el-form>
       <template #footer>
         <el-button @click="showSessionDialog = false">取消</el-button>
-        <el-button type="primary" @click="saveSession">保存</el-button>
+        <el-button type="primary" :loading="savingSession" @click="saveSession">保存</el-button>
       </template>
     </el-dialog>
 
@@ -131,7 +131,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElDatePicker, ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -157,6 +157,9 @@ const activeTab = ref('session')
 const showSessionDialog = ref(false)
 const showItemDialog = ref(false)
 const savingItem = ref(false)
+const savingSession = ref(false)
+const now = ref(Date.now())
+let clock
 const loadingSessions = ref(false)
 const loadingItems = ref(false)
 const sessionForm = ref({})
@@ -191,6 +194,20 @@ function sessionStatusLabel(status) {
     1: '进行中',
     2: '已结束'
   }[status] || '未知'
+}
+
+function sessionStatus(session) {
+  if (Number(session.status) === 2) return 2
+  const parse = value => {
+    if (typeof value !== 'string') return NaN
+    const time = value.replace(' ', 'T')
+    return Date.parse(/(Z|[+-]\d{2}:?\d{2})$/i.test(time) ? time : `${time}+08:00`)
+  }
+  const start = parse(session.startTime)
+  const end = parse(session.endTime)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) return null
+  if (now.value > end) return 2
+  return now.value >= start ? 1 : 0
 }
 
 function sessionStatusType(status) {
@@ -246,14 +263,20 @@ async function fetchAll() {
 }
 
 async function saveSession() {
-  await axios.post(sessionUrl.value, {
-    ...sessionForm.value,
-    status: 0
-  })
-  ElMessage.success('场次已保存')
-  showSessionDialog.value = false
-  sessionForm.value = defaultSessionForm()
-  fetchAll()
+  if (savingSession.value) return
+  savingSession.value = true
+  try {
+    const { data } = await axios.post(sessionUrl.value, { ...sessionForm.value, status: 0 })
+    if (data.code !== 200) throw new Error(data.message || '场次保存失败')
+    ElMessage.success('场次已保存')
+    showSessionDialog.value = false
+    sessionForm.value = defaultSessionForm()
+    fetchAll()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '场次保存失败')
+  } finally {
+    savingSession.value = false
+  }
 }
 
 async function saveItem() {
@@ -285,9 +308,11 @@ async function saveItem() {
 }
 
 onMounted(() => {
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
   resetForms()
   fetchAll()
 })
+onUnmounted(() => clearInterval(clock))
 </script>
 
 <style scoped>

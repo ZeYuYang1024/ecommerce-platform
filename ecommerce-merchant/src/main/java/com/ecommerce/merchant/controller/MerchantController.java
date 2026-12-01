@@ -17,6 +17,11 @@ public class MerchantController {
         this.merchantService = merchantService;
     }
 
+    @GetMapping("/internal/merchants/{id}/selling")
+    public Result<Boolean> isSelling(@PathVariable Long id) {
+        return Result.ok(Integer.valueOf(1).equals(merchantService.getById(id).getStatus()));
+    }
+
     @PostMapping("/merchants/register")
     public Result<MerchantVO> register(@Valid @RequestBody MerchantRegisterRequest request) {
         return Result.ok(merchantService.register(request));

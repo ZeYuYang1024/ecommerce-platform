@@ -49,6 +49,7 @@
       </template>
       <button v-else class="btn-cancel" @click="applying = true">{{ refundLabel }}</button>
     </view>
+    <view v-else-if="afterSaleLoading" class="card text-muted">售后信息加载中…</view>
     <view v-else-if="afterSaleError" class="card">
       <text class="text-muted">{{ afterSaleError }}</text>
       <button class="btn-cancel" @click="loadAfterSale">重试售后查询</button>
@@ -75,6 +76,7 @@ const afterSale = ref(null)
 const loading = ref(true)
 const loadError = ref('')
 const afterSaleError = ref('')
+const afterSaleLoading = ref(false)
 const applying = ref(false)
 const submitting = ref(false)
 const cancelling = ref(false)
@@ -86,37 +88,55 @@ const refundLabel = computed(() => Number(afterSale.value?.refundableAmount ?? o
 const afterSaleStatuses = {
   PENDING: '待审核', REJECTED: '已拒绝', REFUNDING: '退款处理中', REFUNDED: '已退款', FAILED: '退款失败'
 }
+let orderVersion = 0
+let afterSaleVersion = 0
+let statusVersion = 0
 let orderNo = ''
 
 onLoad(options => { orderNo = options?.orderNo || '' })
 onShow(load)
 
 async function load() {
+  const version = ++orderVersion
+  afterSaleVersion++
+  statusVersion++
+  afterSaleLoading.value = false
   loading.value = true
   loadError.value = ''
   try {
     if (!orderNo) return
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
+    if (version !== orderVersion) return
     order.value = res.code === 200 ? res.data : null
-    if (order.value) await loadAfterSale()
+    if (order.value) void loadAfterSale()
     else loadError.value = res.message || '订单加载失败'
   } finally {
-    loading.value = false
+    if (version === orderVersion) loading.value = false
   }
 }
 
 function afterSaleUrl() { return `/api/v1/orders/no/${encodeURIComponent(orderNo)}/after-sale` }
 
 async function loadAfterSale() {
+  const version = ++afterSaleVersion
   afterSaleError.value = ''
-  const result = await request({ url: afterSaleUrl() })
+  afterSaleLoading.value = true
+  const result = await request({ url: afterSaleUrl(), timeout: 8000 })
+  if (version !== afterSaleVersion) return
+  afterSaleLoading.value = false
   if (result.code === 200) {
     afterSale.value = result.data
-    if (result.data.application?.status === 'REFUNDED') order.value.status = 5
+    if (result.data?.application?.status === 'REFUNDED') void refreshOrderStatus()
   } else {
     afterSale.value = null
     afterSaleError.value = result.message || '售后状态加载失败'
   }
+}
+
+async function refreshOrderStatus() {
+  const version = ++statusVersion
+  const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}`, timeout: 8000 })
+  if (version === statusVersion && res.code === 200 && res.data) order.value = res.data
 }
 
 async function submitAfterSale() {
@@ -131,6 +151,8 @@ async function submitAfterSale() {
   try {
     const result = await request({ url: afterSaleUrl(), method: 'POST', data: { reason: value } })
     if (result.code === 200) {
+      afterSaleVersion++
+      afterSaleLoading.value = false
       afterSale.value = { canApply: false, application: result.data }
       applying.value = false
       reason.value = ''
@@ -149,6 +171,7 @@ function pay() {
 async function cancel() {
   if (cancelling.value || order.value?.status !== 0) return
   cancelling.value = true
+  statusVersion++
   actionError.value = ''
   try {
     const res = await request({ url: `/api/v1/orders/${order.value.id}/cancel`, method: 'PUT' })

@@ -29,13 +29,22 @@ public class OutboxServiceImpl implements OutboxService {
 
     @Override
     public void enqueue(String aggregateType, String aggregateId, String topic, Object payload) {
+        insertMessage(aggregateType, aggregateId, topic, payload, OutboxStatus.PENDING);
+    }
+
+    @Override
+    public void recordCompleted(String aggregateType, String aggregateId, String topic, Object payload) {
+        insertMessage(aggregateType, aggregateId, topic, payload, OutboxStatus.SENT);
+    }
+
+    private void insertMessage(String aggregateType, String aggregateId, String topic, Object payload, OutboxStatus status) {
         OutboxMessage message = new OutboxMessage();
         message.setId(SnowflakeUtils.nextId());
         message.setAggregateType(aggregateType);
         message.setAggregateId(aggregateId);
         message.setTopic(topic);
         message.setPayloadJson(serializer.toJson(payload));
-        message.setStatus(OutboxStatus.PENDING.getCode());
+        message.setStatus(status.getCode());
         message.setRetryCount(0);
         message.setMaxRetryCount(DEFAULT_MAX_RETRY_COUNT);
         message.setNextRetryAt(LocalDateTime.now());

@@ -45,6 +45,7 @@ import { ref } from 'vue'
 import { onReachBottom, onShow } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { useAuthStore } from '@/stores/auth'
+import { createPointsRequestState, beginPointsRefresh } from '@/utils/pointsRequestState'
 
 const auth = useAuthStore()
 const records = ref([])
@@ -54,6 +55,7 @@ const loading = ref(false)
 const loadError = ref('')
 const pageSize = 20
 let requestVersion = 0
+const requestState = createPointsRequestState()
 
 onShow(refresh)
 onReachBottom(loadMore)
@@ -63,12 +65,12 @@ function goLogin() {
 }
 
 function refresh() {
-  requestVersion++
+  requestVersion = beginPointsRefresh(requestState)
+  loading.value = false
   records.value = []
   page.value = 0
   total.value = 0
   loadError.value = ''
-  loading.value = false
   if (!auth.isLogin) return
   return loadPage(1, true)
 }
@@ -77,22 +79,31 @@ async function loadPage(nextPage, replace = false) {
   if (!auth.isLogin || loading.value) return
   const token = auth.token
   const version = ++requestVersion
+  requestState.version = version
+  requestState.loading = true
   loading.value = true
   loadError.value = ''
-  const res = await request({
-    url: `/api/v1/member/points/transactions?page=${nextPage}&size=${pageSize}`
-  })
-  if (version !== requestVersion || token !== auth.token) return
-  if (res.code !== 200 || !res.data) {
-    loadError.value = res.message || '积分明细加载失败，请重试'
-    loading.value = false
-    return
+  try {
+    const res = await request({
+      url: `/api/v1/member/points/transactions?page=${nextPage}&size=${pageSize}`
+    })
+    if (version !== requestVersion || token !== auth.token) return
+    if (res.code !== 200 || !res.data) {
+      loadError.value = res.message || '积分明细加载失败，请重试'
+      return
+    }
+    const rows = res.data.records || []
+    records.value = replace ? rows : [...records.value, ...rows]
+    page.value = nextPage
+    total.value = Number(res.data.total) || 0
+  } catch {
+    if (version === requestVersion && token === auth.token) loadError.value = '积分明细加载失败，请重试'
+  } finally {
+    if (version === requestVersion) {
+      loading.value = false
+      requestState.loading = false
+    }
   }
-  const rows = res.data.records || []
-  records.value = replace ? rows : [...records.value, ...rows]
-  page.value = nextPage
-  total.value = Number(res.data.total) || 0
-  loading.value = false
 }
 
 function loadMore() {

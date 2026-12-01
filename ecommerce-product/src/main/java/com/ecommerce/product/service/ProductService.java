@@ -32,6 +32,12 @@ public interface ProductService {
     Spu createProduct(CreateProductRequest request, Long merchantId);
     Spu updateSpu(Spu spu);
     Spu updateProduct(Spu spu, List<CreateProductRequest.SkuRequest> skus);
+    Spu updateProduct(Spu spu, List<CreateProductRequest.SkuRequest> skuRequests, boolean clearBrand);
+
+    boolean isSkuMerchantSelling(Long skuId);
+
+    void unpublishMerchantProducts(Long merchantId);
+
     void updateStatus(Long id, Integer status);
     void deleteSpu(Long id);
 

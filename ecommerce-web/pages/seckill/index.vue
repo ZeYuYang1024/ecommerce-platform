@@ -14,6 +14,11 @@
 
     <div v-if="loading" class="text-center py-8 text-gray-400">加载中...</div>
 
+    <div v-else-if="sessionError" class="text-center py-8">
+      <p role="alert" class="text-red-600">{{ sessionError }}</p>
+      <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
+    </div>
+
     <div v-else-if="sessions.length===0" class="text-center py-16 text-gray-400">
       暂无秒杀活动
       <NuxtLink to="/products" class="text-amber-600 block mt-2">逛逛商品 →</NuxtLink>
@@ -25,7 +30,7 @@
         <span class="text-sm text-red-500 font-mono">{{ sessionTiming(s) }}</span>
       </div>
       <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <div v-for="item in itemsBySession[s.id]" :key="item.id" class="bg-white rounded-2xl border border-red-100 p-4 hover:shadow-lg transition-shadow">
+        <div v-for="item in itemsBySession[s.id]?.records" :key="item.id" class="bg-white rounded-2xl border border-red-100 p-4 hover:shadow-lg transition-shadow">
           <div class="text-sm font-medium truncate mb-2">{{ item.name }}</div>
           <div class="flex items-baseline gap-2 mb-3">
             <span class="text-xl font-bold text-red-500">¥{{ item.seckillPrice }}</span>
@@ -41,6 +46,15 @@
           </button>
         </div>
       </div>
+      <div v-if="itemsBySession[s.id]" class="mt-4 text-center text-sm">
+        <p v-if="itemsBySession[s.id].error" role="alert" class="text-red-600">{{ itemsBySession[s.id].error }}</p>
+        <p v-else-if="itemsBySession[s.id].loading" role="status">商品加载中…</p>
+        <p v-else-if="!itemsBySession[s.id].records.length" class="text-gray-500">暂无秒杀商品</p>
+        <button v-if="itemsBySession[s.id].error || itemsBySession[s.id].hasMore" type="button"
+          :disabled="itemsBySession[s.id].loading" class="mt-2 text-amber-700 disabled:opacity-60" @click="loadItems(s.id)">
+          {{ itemsBySession[s.id].error ? '重试加载商品' : '加载更多商品' }}
+        </button>
+      </div>
     </div>
 
     <p v-if="actionMessage" role="alert" class="mb-4 text-center text-sm text-red-600">{{ actionMessage }}</p>
@@ -54,15 +68,18 @@
 <script setup lang="ts">
 import { parsePlatformTime } from '~/utils/platformTime'
 
-type Session = { startTime: string; endTime: string; status: number }
+type Session = { id: string | number; name: string; startTime: string; endTime: string; status: number }
 type Item = { id: string | number; remainingCount: number | string }
+type SeckillItem = Item & { name: string; seckillPrice: number; originalPrice: number }
+type ItemPage = { records: SeckillItem[]; page: number; hasMore: boolean; loading: boolean; error: string }
 
 const auth = useAuthStore()
 const api = useApi()
 const router = useRouter()
-const sessions = ref<any[]>([])
-const itemsBySession = ref<Record<string,any[]>>({})
+const sessions = ref<Session[]>([])
+const itemsBySession = ref<Record<string, ItemPage>>({})
 const loading = ref(true)
+const sessionError = ref('')
 const page = ref(1)
 const size = ref(20)
 const total = ref(0)
@@ -86,6 +103,8 @@ const pendingStorageKey = computed(() => accountKey.value && `seckill-orders:${a
 let orderLookup: AbortController | undefined
 let active = true
 let countdownTimer: ReturnType<typeof setInterval> | undefined
+let sessionRequestVersion = 0
+const itemPageSize = 20
 
 onMounted(() => {
   watch([() => auth.token, pendingStorageKey], () => {
@@ -105,20 +124,48 @@ onUnmounted(() => {
 })
 
 async function fetchData() {
+  const version = ++sessionRequestVersion
   loading.value = true
+  sessionError.value = ''
+  itemsBySession.value = {}
   try {
-    const sRes: any = await api.get('/seckill/sessions', { page: page.value, size: size.value })
-    if (sRes.code === 200) {
-      sessions.value = sRes.data?.records || []
-      total.value = sRes.data?.total || 0
-      const iMap: Record<string,any[]> = {}
-      await Promise.all(sessions.value.map(async (s: any) => {
-        const iRes: any = await api.get('/seckill/items', { sessionId: s.id, page: 1, size: 20 })
-        iMap[String(s.id)] = iRes.code === 200 ? (iRes.data?.records || []) : []
-      }))
-      itemsBySession.value = iMap
+    const result = await api.get<{ code: number; message?: string; data?: { records: Session[]; total: number } }>(
+      '/seckill/sessions', { page: page.value, size: size.value })
+    if (version !== sessionRequestVersion || !active) return
+    if (result.code !== 200) throw new Error(result.message || '秒杀场次加载失败')
+    sessions.value = result.data?.records || []
+    total.value = result.data?.total || 0
+    for (const session of sessions.value) void loadItems(session.id)
+  } catch (error) {
+    if (version === sessionRequestVersion) {
+      sessionError.value = error instanceof Error ? error.message : '秒杀场次加载失败'
     }
-  } finally { loading.value = false }
+  } finally {
+    if (version === sessionRequestVersion) loading.value = false
+  }
+}
+
+async function loadItems(sessionId: Session['id']) {
+  const version = sessionRequestVersion
+  itemsBySession.value[sessionId] ??= { records: [], page: 0, hasMore: true, loading: false, error: '' }
+  const state = itemsBySession.value[sessionId]
+  if (state.loading || !state.hasMore) return
+  const nextPage = state.page + 1
+  state.loading = true
+  state.error = ''
+  try {
+    const result = await api.get<{ code: number; message?: string; data?: { records: SeckillItem[]; total: number } }>(
+      '/seckill/items', { sessionId, page: nextPage, size: itemPageSize })
+    if (version !== sessionRequestVersion || !active) return
+    if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
+    state.records.push(...(result.data?.records || []))
+    state.page = nextPage
+    state.hasMore = nextPage * itemPageSize < Number(result.data?.total || 0)
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : '秒杀商品加载失败'
+  } finally {
+    state.loading = false
+  }
 }
 
 function countdown(diff: number) {
