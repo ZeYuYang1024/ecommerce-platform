@@ -26,6 +26,7 @@ import { computed, ref } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { parsePlatformTime } from '@/utils/platformTime'
+import { createPaymentRequestState, beginPaymentRequest, finishPaymentRequest, isCurrentPaymentRequest } from '@/utils/paymentRequestState'
 
 const order = ref(null)
 const loading = ref(true)
@@ -41,6 +42,7 @@ const payable = computed(() => pending.value && !expired.value)
 const paymentExpiredCode = 50010020
 let orderNo = ''
 let clock
+const requestState = createPaymentRequestState()
 
 onLoad(options => {
   orderNo = options?.orderNo || ''
@@ -65,22 +67,29 @@ async function checkPayment() {
 }
 
 async function load() {
+  const requestId = beginPaymentRequest(requestState)
   loading.value = true
   error.value = ''
   try {
     if (!orderNo) {
-      error.value = '缺少订单号'
+      if (isCurrentPaymentRequest(requestState, requestId)) error.value = '缺少订单号'
       return
     }
     const result = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
+    if (!isCurrentPaymentRequest(requestState, requestId)) return
     if (result.code !== 200 || !result.data) {
       error.value = result.message || '订单加载失败'
       return
     }
-    order.value = result.data
-    paid.value = [1, 2, 3].includes(Number(order.value.status)) || (pending.value && await checkPayment())
+    const loadedOrder = result.data
+    let loadedPaid = [1, 2, 3].includes(Number(loadedOrder.status))
+    if (!loadedPaid && Number(loadedOrder.status) === 0) loadedPaid = await checkPayment()
+    if (!isCurrentPaymentRequest(requestState, requestId)) return
+    order.value = loadedOrder
+    paid.value = loadedPaid
   } finally {
-    loading.value = false
+    finishPaymentRequest(requestState, requestId)
+    loading.value = requestState.loading
   }
 }
 

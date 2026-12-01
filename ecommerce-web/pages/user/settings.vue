@@ -2,7 +2,12 @@
   <div class="max-w-2xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">账号设置</h1>
 
-    <div v-if="profile" class="mt-8 bg-white rounded-2xl border border-gray-100 p-8 space-y-6">
+    <div v-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
+    <div v-else-if="loadError" role="alert" class="mt-8 text-center py-8 text-red-600">
+      <p>{{ loadError }}</p>
+      <button type="button" class="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-white" @click="loadProfile">重试</button>
+    </div>
+    <div v-else-if="profile" class="mt-8 bg-white rounded-2xl border border-gray-100 p-8 space-y-6">
       <div class="text-center">
         <div class="w-20 h-20 bg-amber-100 rounded-full flex items-center justify-center mx-auto text-amber-700 text-2xl font-bold">
           {{ profile.username?.charAt(0)?.toUpperCase() }}
@@ -36,19 +41,28 @@ const profile = ref<any>(null)
 const phone = ref('')
 const avatar = ref('')
 const saving = ref(false)
+const loading = ref(true)
+const loadError = ref('')
 const saved = ref(false)
 const saveError = ref('')
 
-onMounted(async () => {
+async function loadProfile() {
+  loading.value = true
+  loadError.value = ''
   try {
     const res: any = await api.get('/auth/me')
-    if (res.code === 200) {
-      profile.value = res.data
-      phone.value = res.data.phone || ''
-      avatar.value = res.data.avatar || ''
-    }
-  } catch {}
-})
+    if (res.code !== 200 || !res.data) throw new Error(res.message || '个人资料加载失败，请重试')
+    profile.value = res.data
+    phone.value = res.data.phone || ''
+    avatar.value = res.data.avatar || ''
+  } catch (error: any) {
+    loadError.value = error?.message || '网络错误，请重试'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(loadProfile)
 
 async function save() {
   if (saving.value) return

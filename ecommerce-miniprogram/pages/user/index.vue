@@ -138,6 +138,8 @@ async function doCheckIn() {
     }
     if (res.code === 200) {
       uni.showToast({ title: `签到成功 +${res.data.pointsAwardedToday}积分`, icon: 'none' })
+    } else if (res.code === alreadyCheckedInCode) {
+      uni.showToast({ title: res.message || '今日已签到', icon: 'none' })
     } else {
       uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
     }

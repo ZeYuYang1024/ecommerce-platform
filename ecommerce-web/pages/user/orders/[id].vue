@@ -55,14 +55,21 @@ const cancelling = ref(false)
 const cancelError = ref('')
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
-onMounted(async () => {
+let requestId = 0
+
+async function fetchOrder(id: string | string[]) {
+  const currentRequest = ++requestId
   loading.value = true
   errorMsg.value = ''
+  order.value = null
+  cancelError.value = ''
   try {
-    const res: any = await api.get(`/orders/no/${route.params.id}`)
+    const res: any = await api.get(`/orders/no/${encodeURIComponent(String(id))}`)
+    if (currentRequest !== requestId) return
     if (res.code === 200) {
-      order.value = res.data
-      const items = order.value?.items || []
+      const loadedOrder = res.data
+      order.value = loadedOrder
+      const items = loadedOrder?.items || []
       await primeImageUrls(items.map((item: any) => item.image))
       await Promise.all(items.map(async (item: any) => {
         item.resolvedImage = await resolveImageUrl(item.image)
@@ -71,11 +78,13 @@ onMounted(async () => {
       errorMsg.value = res.message || '订单不存在'
     }
   } catch (e: any) {
-    errorMsg.value = e.message || '网络错误'
+    if (currentRequest === requestId) errorMsg.value = e.message || '网络错误'
   } finally {
-    loading.value = false
+    if (currentRequest === requestId) loading.value = false
   }
-})
+}
+
+watch(() => route.params.id, id => { if (id) void fetchOrder(id) }, { immediate: true })
 
 function statusClass(status: number) {
   const map: Record<number, string> = { 0: 'text-amber-600', 1: 'text-green-600', 2: 'text-blue-600', 3: 'text-gray-400', 4: 'text-red-400' }
