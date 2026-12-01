@@ -63,6 +63,7 @@
 import { ref, onMounted } from 'vue'
 import axios from 'axios'
 import { formatDateTime } from '@/utils/dateTime'
+import { ElMessage } from 'element-plus'
 
 const loading = ref(false)
 const tableData = ref([])
@@ -92,8 +93,17 @@ async function fetchData() {
 }
 
 async function doDelete(id) {
-  await axios.delete(`${deleteBaseUrl}/${id}`)
-  fetchData()
+  try {
+    await axios.delete(`${deleteBaseUrl}/${id}`)
+    ElMessage.success('删除成功')
+    try {
+      await fetchData()
+    } catch {
+      ElMessage.error('删除成功，但刷新评论列表失败')
+    }
+  } catch {
+    ElMessage.error('删除评论失败')
+  }
 }
 
 onMounted(fetchData)
