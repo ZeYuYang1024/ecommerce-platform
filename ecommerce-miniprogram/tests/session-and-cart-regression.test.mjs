@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import * as paymentRequests from '../utils/paymentRequestState.js'
 
 const readSource = path => readFile(new URL(path, import.meta.url), 'utf8')
 const withoutImports = source => source.replace(/^import .+$/gm, '')
@@ -58,4 +59,55 @@ test('session invalidation clears order details and ignores delayed after-sale d
   finishAfterSale({ code: 200, data: { canApply: true } })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(state.afterSale.value, null)
+})
+
+test('payment reloads on return and clears the order if the status check expires the session', async () => {
+  const source = await readSource('../pages/payment/index.vue')
+  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+  const token = ref('test-token')
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  let show, hide, tokenChanged
+  let orderStatus = 0
+  let orderQueries = 0
+  let sessionExpired = false
+  const page = runInNewContext(`${setup}\n({ order, payable, error })`, {
+    ...paymentRequests, ref, computed, token, parsePlatformTime: Date.parse,
+    watch(_source, callback) { tokenChanged = callback },
+    onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
+    onShow(callback) { show = callback },
+    onHide(callback) { hide = callback },
+    onUnload() {}, setInterval() {}, clearInterval() {},
+    async request({ url }) {
+      if (url.includes('/payment/orders/')) {
+        if (sessionExpired) {
+          token.value = ''
+          tokenChanged()
+          return { code: 401 }
+        }
+        return { code: 50010001 }
+      }
+      orderQueries++
+      return { code: 200, data: { orderNo: 'ORDER-1', status: orderStatus, paymentExpiresAt: new Date(Date.now() + 60000).toISOString() } }
+    }
+  })
+  show()
+  await flush()
+  assert.equal(page.payable.value, true)
+
+  hide()
+  orderStatus = 4
+  show()
+  await flush()
+  assert.equal(orderQueries, 2)
+  assert.equal(page.order.value?.status, 4)
+  assert.equal(page.payable.value, false)
+
+  hide()
+  orderStatus = 0
+  sessionExpired = true
+  show()
+  await flush()
+  assert.equal(page.order.value, null)
+  assert.equal(page.error.value, '请先登录后查看订单')
+  assert.equal(page.payable.value, false)
 })

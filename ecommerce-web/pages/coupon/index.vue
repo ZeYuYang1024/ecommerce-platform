@@ -52,6 +52,7 @@
 <script setup lang="ts">
 const auth = useAuthStore()
 const api = useApi()
+const route = useRoute()
 const available = ref<any[]>([])
 const myCoupons = ref<any[]>([])
 

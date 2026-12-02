@@ -222,6 +222,7 @@ class CouponServiceImplTest {
 
         CouponTemplate template = new CouponTemplate();
         template.setId(3001L);
+        template.setMerchantId(42L);
         template.setName("618 coupon");
         template.setType("FLAT");
         template.setMinAmount(new BigDecimal("100.00"));
@@ -237,10 +238,10 @@ class CouponServiceImplTest {
 
         assertThat(result)
                 .hasSize(2)
-                .extracting(CouponVO::getUserCouponId, CouponVO::getId, CouponVO::getName, CouponVO::getStatus)
+                .extracting(CouponVO::getUserCouponId, CouponVO::getId, CouponVO::getName, CouponVO::getStatus, CouponVO::getMerchantId)
                 .containsExactly(
-                        org.assertj.core.groups.Tuple.tuple(7001L, 3001L, "618 coupon", 2),
-                        org.assertj.core.groups.Tuple.tuple(7002L, 3001L, "618 coupon", 1)
+                        org.assertj.core.groups.Tuple.tuple(7001L, 3001L, "618 coupon", 2, 42L),
+                        org.assertj.core.groups.Tuple.tuple(7002L, 3001L, "618 coupon", 1, 42L)
                 );
         verify(templateMapper).selectById(3001L);
     }

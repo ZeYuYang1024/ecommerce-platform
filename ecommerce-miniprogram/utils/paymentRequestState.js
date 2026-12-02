@@ -15,3 +15,8 @@ export function isCurrentPaymentRequest(state, requestId) {
 export function finishPaymentRequest(state, requestId) {
   if (isCurrentPaymentRequest(state, requestId)) state.loading = false
 }
+
+export function invalidatePaymentRequests(state) {
+  state.requestId += 1
+  state.loading = false
+}
