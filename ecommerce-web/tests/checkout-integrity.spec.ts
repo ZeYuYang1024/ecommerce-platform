@@ -57,6 +57,44 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
   await expect.poll(() => submittedCoupon).toBe(userCouponId)
 })
 
+test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const merchantId = '1987654321098765001'
+  let submitted: { receiverAddress: string; userCouponId: string } | undefined
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders') && route.request().method() === 'POST') {
+      submitted = route.request().postDataJSON()
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'SHOP-COUPON-ORDER', status: 0 } } })
+    }
+    const data = path.endsWith('/cart') ? [
+      { ...cartRow(41, 'A 店商品'), merchantId, price: 30 },
+      { ...cartRow(42, 'B 店商品'), merchantId: '1987654321098765002', price: 70 }
+    ] : path.endsWith('/addresses') ? [
+      { ...addresses[0], province: null, city: null, district: null, detail: '完整门牌号' }
+    ] : path.endsWith('/coupons/mine/summaries') ? [
+      { userCouponId: 'discount', merchantId, name: '本店打折券', status: 0, type: 'DISCOUNT', discountRate: '0.80', minAmount: 30 },
+      { userCouponId: 'flat', merchantId, name: '本店抵扣券', status: 0, type: 'FLAT', discountAmount: 50 },
+      { userCouponId: 'threshold', merchantId, name: '本店满减券', status: 0, type: 'FULL_REDUCTION', discountAmount: 10, minAmount: 50 },
+      { userCouponId: 'unrelated', merchantId: '1987654321098765003', name: '其他店铺券', status: 0, type: 'FLAT', discountAmount: 20 },
+      { userCouponId: 'platform', name: '全场通用券', status: 0, type: 'FULL_REDUCTION', discountAmount: 15, minAmount: 90 }
+    ] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const select = page.getByLabel('优惠券', { exact: true })
+  await expect(select.locator('option')).toHaveCount(4)
+  await select.selectOption('discount')
+  await expect(page.getByText('¥94.00', { exact: true })).toBeVisible()
+  await select.selectOption('platform')
+  await expect(page.getByText('¥85.00', { exact: true })).toBeVisible()
+  await select.selectOption('flat')
+  await expect(page.getByText('¥70.00', { exact: true }).last()).toBeVisible()
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect.poll(() => submitted).toMatchObject({ receiverAddress: '完整门牌号', userCouponId: 'flat' })
+})
+
 test('editing a legacy pending checkout without cart snapshot does not attach the current cart to an old order', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'buyer-token', url: baseURL! },
@@ -86,6 +124,7 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
   ])
   const userCouponId = '1987654321098765432'
   let requestId = ''
+  let submittedCheckout: Record<string, unknown> = {}
   let postCount = 0
   let lookupCount = 0
   let cleanupCount = 0
@@ -95,6 +134,7 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       postCount++
       const order = request.postDataJSON()
+      submittedCheckout = order
       expect(order.userCouponId).toBe(userCouponId)
       requestId = order.clientRequestId
       return route.abort()
@@ -102,7 +142,7 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
     if (pathname.includes('/orders/checkout/')) {
       lookupCount++
       expect(pathname).toBe(`/api/v1/orders/checkout/${requestId}`)
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RECOVERED', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { ...submittedCheckout, orderNo: 'ORDER-RECOVERED', status: 0 } } })
     }
     if (pathname.endsWith('/orders/no/ORDER-RECOVERED/cart-cleanup')) {
       cleanupCount++
@@ -195,7 +235,9 @@ test('缺失可信购物车快照的待处理订单不清理当前购物车商�
 
   await page.goto('/checkout')
   await expect(page.getByText('已找到原订单。请核对购物车里的已购商品后继续。')).toBeVisible()
-  await expect(page.getByRole('link', { name: '核对购物车' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '核对购物车' })).toBeVisible()
+  await page.getByRole('button', { name: '已核对购物车' }).click()
+  await expect(page).toHaveURL(/\/payment\/ORDER-LEGACY$/)
   expect(cleanupCount).toBe(0)
 })
 

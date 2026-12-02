@@ -22,23 +22,27 @@
         <h1>MERCH<span class="accent">PANEL</span></h1>
         <p>登录管理后台</p>
       </div>
-      <el-form :model="form" :rules="rules" ref="formRef" class="login-form">
+      <el-form :model="form" :rules="rules" ref="formRef" class="login-form" @submit.prevent="login">
         <div class="field-group">
-          <label>用户名</label>
-          <el-input v-model="form.username" placeholder="请输入用户名" size="large" />
+          <label for="admin-username">用户名</label>
+          <el-form-item prop="username">
+            <el-input id="admin-username" v-model="form.username" placeholder="请输入用户名" size="large" />
+          </el-form-item>
         </div>
         <div class="field-group">
-          <label>密码</label>
-          <el-input v-model="form.password" :type="pwdType" placeholder="请输入密码" size="large">
-            <template #suffix>
-              <span class="pwd-toggle" @click="togglePwd">
-                <el-icon v-if="pwdType === 'password'"><View /></el-icon>
-                <el-icon v-else><Hide /></el-icon>
-              </span>
-            </template>
-          </el-input>
+          <label for="admin-password">密码</label>
+          <el-form-item prop="password">
+            <el-input id="admin-password" v-model="form.password" :type="pwdType" placeholder="请输入密码" size="large">
+              <template #suffix>
+                <span class="pwd-toggle" @click="togglePwd">
+                  <el-icon v-if="pwdType === 'password'"><View /></el-icon>
+                  <el-icon v-else><Hide /></el-icon>
+                </span>
+              </template>
+            </el-input>
+          </el-form-item>
         </div>
-        <el-button type="primary" size="large" class="submit-btn" @click="login" :loading="loading">
+        <el-button type="primary" native-type="submit" size="large" class="submit-btn" :loading="loading">
           登录
         </el-button>
       </el-form>
@@ -74,15 +78,16 @@ function togglePwd() {
   pwdType.value = pwdType.value === 'password' ? 'text' : 'password'
 }
 const rules = {
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+  username: [{ required: true, whitespace: true, message: '请输入用户名', trigger: 'blur' }],
+  password: [{ required: true, whitespace: true, message: '请输入密码', trigger: 'blur' }]
 }
 
 async function login() {
-  const valid = await formRef.value.validate().catch(() => false)
-  if (!valid) return
+  if (loading.value) return
   loading.value = true
   try {
+    const valid = await formRef.value.validate().catch(() => false)
+    if (!valid) return
     const { data } = await axios.post('/api/v1/auth/admin/login', form)
     if (data.code === 200) {
       localStorage.setItem('token', data.data.token)
@@ -177,6 +182,7 @@ async function login() {
 .field-group {
   margin-bottom: 20px;
 }
+.field-group :deep(.el-form-item) { margin-bottom: 0; }
 .field-group label {
   display: block;
   font-size: 12.5px;

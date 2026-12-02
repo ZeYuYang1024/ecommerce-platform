@@ -93,6 +93,18 @@ class AdminWarehouseControllerTest {
     }
 
     @Test
+    void forwardsStatusFilterToInboundAndCheckQueries() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/warehouse/inbounds")
+                        .param("warehouseId", "7").param("status", "0"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/admin/warehouse/checks")
+                        .param("warehouseId", "7").param("status", "2"))
+                .andExpect(status().isOk());
+        verify(inboundService).listInbounds(1, 20, 7L, 0, null);
+        verify(checkService).listChecks(1, 20, 7L, 2, null);
+    }
+
+    @Test
     void shouldRejectMerchantWarehouseListWithoutMerchantHeader() throws Exception {
         mockMvc.perform(get("/api/v1/admin/warehouses")
                         .param("merchantId", "12")

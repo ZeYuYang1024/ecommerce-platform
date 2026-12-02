@@ -49,9 +49,10 @@ public class InboundServiceImpl implements InboundService {
     }
 
     @Override
-    public IPage<InboundOrderVO> listInbounds(int page, int size, Long warehouseId, Long merchantId) {
+    public IPage<InboundOrderVO> listInbounds(int page, int size, Long warehouseId, Integer status, Long merchantId) {
         Page<InboundOrder> p = new Page<>(page, size);
         LambdaQueryWrapper<InboundOrder> wrapper = new LambdaQueryWrapper<InboundOrder>()
+                .eq(status != null, InboundOrder::getStatus, status)
                 .orderByDesc(InboundOrder::getCreatedAt);
         if (warehouseId != null) {
             wrapper.eq(InboundOrder::getWarehouseId, warehouseId);

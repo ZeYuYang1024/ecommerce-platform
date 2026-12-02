@@ -18,7 +18,7 @@ public class InternalCouponController {
     @PostMapping("/coupons/verify")
     public Result<CouponVerifyVO> verify(@RequestBody VerifyCouponRequest request) {
         return Result.ok(couponService.verify(
-                request.getUserCouponId(), request.getUserId(), request.getOrderAmount()));
+                request.getUserCouponId(), request.getUserId(), request.getOrderAmount(), request.getMerchantSubtotals()));
     }
 
     @PostMapping("/coupons/use")

@@ -117,4 +117,17 @@ test.describe('Merchant product follow-ups', () => {
     expect(platformCreateHit).toBe(0)
     await expect(page).toHaveURL(/\/merchant\/products$/)
   })
+
+  test('商家上架失败时保留当前状态并显示原因', async ({ page }) => {
+    await page.route('**/api/v1/admin/merchant/products?*', route => route.fulfill({ json: {
+      code: 200, data: { records: [{ id: '21', name: '下架商品', status: 0 }], total: 1 }
+    } }))
+    await page.route('**/api/v1/admin/merchant/products/21/status', route => route.fulfill({ json: {
+      code: 20010013, message: '商家当前不可销售商品'
+    } }))
+    await page.goto('/merchant/products')
+    await page.locator('.el-switch__core').click()
+    await expect(page.getByText('商家当前不可销售商品')).toBeVisible()
+    await expect(page.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
+  })
 })

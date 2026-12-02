@@ -1,5 +1,6 @@
 package com.ecommerce.coupon.service.impl;
 
+import com.ecommerce.coupon.common.CouponErrorCode;
 import com.ecommerce.coupon.dto.response.CouponVO;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.coupon.entity.CouponTemplate;
@@ -16,6 +17,7 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import static org.mockito.Mockito.times;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -147,10 +149,40 @@ class CouponServiceImplTest {
         when(userCouponMapper.selectById(11L)).thenReturn(userCoupon);
         when(templateMapper.selectById(33L)).thenReturn(template);
 
-        var result = couponService.verify(11L, 22L, new BigDecimal("12.00"));
+        var result = couponService.verify(11L, 22L, new BigDecimal("12.00"), Map.of(77L, new BigDecimal("5.00")));
 
         assertThat(result.isValid()).isTrue();
         assertThat(result.getDiscount()).isEqualByComparingTo("12.00");
+    }
+
+    @Test
+    void verify_shouldScopeMerchantThresholdRateAndCapToOwnedItems() {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setUserId(22L);
+        coupon.setTemplateId(33L);
+        coupon.setStatus(0);
+        CouponTemplate template = new CouponTemplate();
+        template.setMerchantId(71L);
+        template.setType("DISCOUNT");
+        template.setMinAmount(new BigDecimal("20.00"));
+        template.setDiscountRate(new BigDecimal("0.80"));
+        template.setStatus(1);
+        when(userCouponMapper.selectById(11L)).thenReturn(coupon);
+        when(templateMapper.selectById(33L)).thenReturn(template);
+
+        BigDecimal orderAmount = new BigDecimal("100.00");
+        assertThatThrownBy(() -> couponService.verify(11L, 22L, orderAmount, Map.of(72L, orderAmount)))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(CouponErrorCode.COUPON_MERCHANT_NOT_IN_ORDER));
+        assertThatThrownBy(() -> couponService.verify(11L, 22L, orderAmount, Map.of(71L, new BigDecimal("19.99"))))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(CouponErrorCode.MIN_AMOUNT_NOT_MET));
+
+        Map<Long, BigDecimal> subtotals = Map.of(71L, new BigDecimal("25.00"), 72L, new BigDecimal("75.00"));
+        assertThat(couponService.verify(11L, 22L, orderAmount, subtotals).getDiscount()).isEqualByComparingTo("5.00");
+        template.setType("FULL_REDUCTION");
+        template.setDiscountAmount(new BigDecimal("30.00"));
+        assertThat(couponService.verify(11L, 22L, orderAmount, subtotals).getDiscount()).isEqualByComparingTo("25.00");
     }
 
     @Test

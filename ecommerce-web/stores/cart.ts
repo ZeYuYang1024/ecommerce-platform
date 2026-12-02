@@ -88,9 +88,7 @@ export const useCartStore = defineStore('cart', () => {
       const item = items.value.find(item => item.skuId === skuId)
       if (!item) throw new Error('购物车商品不存在')
       if (delta > 0 && item.available === false) throw new Error('商品当前不可购买')
-      const quantity = Math.max(1, item.quantity + delta)
-      if (quantity === item.quantity) return
-      return api.put(`/cart/items/${encodeURIComponent(skuId)}`, { quantity })
+      return api.post(`/cart/items/${encodeURIComponent(skuId)}/quantity-adjustment`, { delta })
     })
   }
 

@@ -90,7 +90,7 @@ class InboundServiceImplTest {
         when(inboundOrderMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class))).thenReturn(mockPage);
         when(inboundOrderItemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(inboundItem));
 
-        IPage<InboundOrderVO> result = service.listInbounds(1, 10, null, null);
+        IPage<InboundOrderVO> result = service.listInbounds(1, 10, null, null, null);
 
         assertThat(result.getRecords()).hasSize(1);
         assertThat(result.getRecords().get(0).getInboundType()).isEqualTo(InboundType.PURCHASE);

@@ -2,6 +2,16 @@
   <div class="max-w-7xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900 mb-8">限时秒杀</h1>
 
+    <div v-if="Object.keys(pendingRequests).length" class="mb-6 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+      <div v-for="(pending, itemId) in pendingRequests" :key="itemId" class="flex flex-wrap items-center gap-3">
+        <span>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</span>
+        <button type="button" class="text-amber-700" :disabled="submittingItemId !== null"
+          @click="recoverRequest(String(itemId))">查询提交结果</button>
+        <button v-if="retryableRequests[itemId]" type="button" class="text-amber-700" :disabled="submittingItemId !== null"
+          @click="recoverRequest(String(itemId), true)">重试原请求</button>
+      </div>
+    </div>
+
     <div v-if="Object.keys(pendingOrders).length" class="mb-6 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
       <div v-for="(orderNo, itemId) in pendingOrders" :key="itemId" class="flex flex-wrap items-center justify-between gap-2">
         <span class="text-amber-900">秒杀已受理，订单号 {{ orderNo }}</span>
@@ -39,7 +49,7 @@
           <div class="text-xs text-gray-400 mb-3">剩余 {{ item.remainingCount }} 件</div>
           <button
             class="rounded-lg bg-red-500 px-4 py-2 text-sm font-medium text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:bg-gray-300"
-            :disabled="submittingItemId !== null || (!pendingOrders[item.id] && !canPurchase(s, item, now))"
+            :disabled="submittingItemId !== null || (!pendingOrders[item.id] && !pendingRequests[item.id] && !canPurchase(s, item, now))"
             @click="placeOrder(item, s)"
           >
             {{ purchaseLabel(s, item) }}
@@ -72,6 +82,9 @@ type Session = { id: string | number; name: string; startTime: string; endTime: 
 type Item = { id: string | number; remainingCount: number | string }
 type SeckillItem = Item & { name: string; seckillPrice: number; originalPrice: number }
 type ItemPage = { records: SeckillItem[]; page: number; hasMore: boolean; loading: boolean; error: string }
+type OrderPayload = { itemId: string | number; receiverName: string; receiverPhone: string; receiverAddress: string }
+type PendingRequest = { id: string; payload?: OrderPayload; signature?: string; name?: string }
+type RequestStatus = { code: number; message?: string; data?: { orderNo: string; reserved: boolean; canRetry: boolean } }
 
 const auth = useAuthStore()
 const api = useApi()
@@ -89,6 +102,8 @@ const submittingItemId = ref<string | null>(null)
 const actionMessage = ref('')
 const needsAddress = ref(false)
 const pendingOrders = ref<Record<string, string>>({})
+const pendingRequests = ref<Record<string, PendingRequest>>({})
+const retryableRequests = ref<Record<string, boolean>>({})
 const accountKey = computed(() => {
   if (!auth.token) return null
   try {
@@ -113,6 +128,8 @@ onMounted(() => {
     actionMessage.value = ''
     needsAddress.value = false
     pendingOrders.value = readPendingOrders(pendingStorageKey.value)
+    refreshPendingRequests()
+    retryableRequests.value = {}
   }, { immediate: true, flush: 'sync' })
   countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
   fetchData()
@@ -198,6 +215,7 @@ function canPurchase(session: Session, item: Item, time: number) {
 function purchaseLabel(session: Session, item: Item) {
   if (pendingOrders.value[item.id]) return submittingItemId.value === String(item.id) ? '查询中…' : '查询订单'
   if (submittingItemId.value === String(item.id)) return '提交中...'
+  if (pendingRequests.value[item.id]) return '查询提交结果'
   switch (sessionPhase(session, now.value)) {
     case 'upcoming': return '未开始'
     case 'ended': return '已结束'
@@ -221,32 +239,106 @@ function savePendingOrder(key: string | null, itemId: string, orderNo: string) {
   if (active && key === pendingStorageKey.value) pendingOrders.value = orders
 }
 
-function requestId(owner: string | null, itemId: string | number, address: any) {
-  const key = `seckill-request:${owner || ''}:${itemId}`
-  const signature = JSON.stringify([itemId, address.id, address.receiverName, address.receiverPhone,
-    address.province, address.city, address.district, address.detail])
-  const saved = sessionStorage.getItem(key)
-  if (saved) {
-    try {
-      const parsed = JSON.parse(saved)
-      if (parsed.signature === signature) return { key, id: parsed.id as string }
-    } catch {
-      sessionStorage.removeItem(key)
+function requestPrefix(owner: string) { return `seckill-request:${owner}:` }
+
+function refreshPendingRequests() {
+  const owner = accountKey.value
+  const requests: Record<string, PendingRequest> = {}
+  if (owner) {
+    const prefix = requestPrefix(owner)
+    for (let index = 0; index < sessionStorage.length; index++) {
+      const key = sessionStorage.key(index)
+      if (!key?.startsWith(prefix)) continue
+      const itemId = key.slice(prefix.length)
+      if (!/^\d+$/.test(itemId) || pendingOrders.value[itemId]) continue
+      try {
+        const pending = JSON.parse(sessionStorage.getItem(key) || 'null') as PendingRequest | null
+        if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
+      } catch { /* Ignore malformed local records. */ }
     }
   }
-
-  const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID()
-    : `sk-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  sessionStorage.setItem(key, JSON.stringify({ signature, id }))
-  return { key, id }
+  pendingRequests.value = requests
 }
 
-async function placeOrder(item: Item, session: Session) {
+function originalPayload(itemId: string, pending: PendingRequest): OrderPayload | undefined {
+  if (pending.payload) return pending.payload
+  try {
+    const [savedItem, , receiverName, receiverPhone, province, city, district, detail] = JSON.parse(pending.signature || 'null')
+    if (String(savedItem) !== itemId || !receiverName || !receiverPhone) return
+    return { itemId, receiverName, receiverPhone, receiverAddress: [province, city, district, detail].filter(Boolean).join('') }
+  } catch { return undefined }
+}
+
+async function submitRequest(owner: string, pending: PendingRequest, payload: OrderPayload, token: string) {
+  const itemId = String(payload.itemId)
+  const storageKey = `${requestPrefix(owner)}${itemId}`
+  const pendingKey = `seckill-orders:${owner}`
+  const response = await api.post<{ code: number; data?: string; message?: string }>('/seckill/order', {
+    ...payload, clientRequestId: pending.id
+  })
+  if (response.code !== 200 || !response.data) {
+    if ([95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(response.code)) {
+      sessionStorage.removeItem(storageKey)
+      if (accountKey.value === owner) refreshPendingRequests()
+    }
+    throw new Error(response.message || '秒杀提交结果未确认，请查询原请求')
+  }
+  const orderNo = String(response.data)
+  savePendingOrder(pendingKey, itemId, orderNo)
+  sessionStorage.removeItem(storageKey)
+  if (active && auth.token === token) {
+    refreshPendingRequests()
+    await lookupOrder(itemId, orderNo, token, pendingKey)
+  }
+}
+
+async function recoverRequest(itemId: string, retry = false) {
+  const pending = pendingRequests.value[itemId]
+  const owner = accountKey.value
+  const token = auth.token
+  if (!pending || !owner || !token || submittingItemId.value !== null) return
+  submittingItemId.value = itemId
+  actionMessage.value = ''
+  retryableRequests.value[itemId] = false
+  const current = () => active && auth.token === token && accountKey.value === owner
+  try {
+    const response = await api.get<RequestStatus>(`/seckill/order-requests/${encodeURIComponent(pending.id)}`, { itemId })
+    if (!current()) return
+    if (response?.code !== 200 || !response.data?.orderNo) throw new Error(response?.message || '暂时无法确认秒杀请求')
+    const status = response.data
+    if (status.reserved) {
+      await lookupOrder(itemId, status.orderNo, token, pendingStorageKey.value)
+      return
+    }
+    const order = await api.get<{ code: number; data?: { orderNo: string } }>(`/orders/no/${encodeURIComponent(status.orderNo)}`)
+    if (!current()) return
+    if (order?.code === 200 && order.data?.orderNo === status.orderNo) {
+      await lookupOrder(itemId, status.orderNo, token, pendingStorageKey.value)
+      return
+    }
+    if (order?.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
+    const payload = originalPayload(itemId, pending)
+    if (!status.canRetry || !payload) {
+      actionMessage.value = '暂未查到订单，当前无法重试原请求。'
+    } else if (retry) {
+      await submitRequest(owner, pending, payload, token)
+    } else {
+      retryableRequests.value[itemId] = true
+      actionMessage.value = '暂未查到受理记录，可以重试原请求。'
+    }
+  } catch (error) {
+    if (current()) actionMessage.value = error instanceof Error ? error.message : '查询失败，请重试'
+  } finally {
+    submittingItemId.value = null
+  }
+}
+
+async function placeOrder(item: SeckillItem, session: Session) {
   const itemId = String(item.id)
   if (submittingItemId.value !== null) return
   const pendingOrder = pendingOrders.value[itemId]
   if (pendingOrder) return resumeOrder(itemId, pendingOrder)
+  if (pendingRequests.value[itemId]) return recoverRequest(itemId)
   now.value = Date.now()
   if (!canPurchase(session, item, now.value)) return
   const token = auth.token
@@ -256,7 +348,7 @@ async function placeOrder(item: Item, session: Session) {
   }
 
   const owner = accountKey.value
-  const pendingKey = pendingStorageKey.value
+  if (!owner) return
   submittingItemId.value = itemId
   actionMessage.value = ''
   needsAddress.value = false
@@ -277,27 +369,18 @@ async function placeOrder(item: Item, session: Session) {
       actionMessage.value = '当前场次已无法下单。'
       return
     }
-    const request = requestId(owner, item.id, address)
-    const response: any = await api.post('/seckill/order', {
+    const payload = {
       itemId: item.id,
-      clientRequestId: request.id,
       receiverName: address.receiverName,
       receiverPhone: address.receiverPhone,
       receiverAddress
-    })
-    if (response.code !== 200 || !response.data) {
-      if (response.code >= 400 && response.code < 500) sessionStorage.removeItem(request.key)
-      throw new Error(response.message || '秒杀失败，请重试')
     }
-
-    const orderNo = String(response.data)
-    if (pendingKey || (active && auth.token === token)) {
-      savePendingOrder(pendingKey, itemId, orderNo)
-      sessionStorage.removeItem(request.key)
-    }
-    if (active && auth.token === token) {
-      await lookupOrder(itemId, orderNo, token, pendingKey)
-    }
+    const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID() : `sk-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const pending = { id, payload, name: item.name }
+    sessionStorage.setItem(`${requestPrefix(owner)}${itemId}`, JSON.stringify(pending))
+    refreshPendingRequests()
+    await submitRequest(owner, pending, payload, token)
   } catch (error) {
     if (active && auth.token === token) actionMessage.value = error instanceof Error ? error.message : '秒杀失败，请重试'
   } finally {
@@ -335,6 +418,8 @@ async function lookupOrder(itemId: string, orderNo: string, token: string, key: 
         const orders = key ? readPendingOrders(key) : { ...pendingOrders.value }
         delete orders[itemId]
         if (key) sessionStorage.setItem(key, JSON.stringify(orders))
+        const owner = accountKey.value
+        if (owner && auth.token === token) sessionStorage.removeItem(`${requestPrefix(owner)}${itemId}`)
         if (active && auth.token === token) pendingOrders.value = orders
         return
       }

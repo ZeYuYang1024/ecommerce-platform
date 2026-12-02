@@ -2,7 +2,11 @@
   <div class="max-w-3xl mx-auto px-4 py-8">
     <NuxtLink to="/user/orders" class="text-sm text-gray-400 hover:text-amber-600 mb-6 inline-block">← 返回订单列表</NuxtLink>
     <h1 class="text-2xl font-bold text-gray-900">订单详情</h1>
-    <div v-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
+    <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-500">
+      <p>请登录后查看订单详情</p>
+      <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="mt-2 inline-block text-amber-700">去登录</NuxtLink>
+    </div>
+    <div v-else-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
     <div v-else-if="errorMsg" class="mt-8 text-center py-16 text-red-400">{{ errorMsg }}</div>
     <div v-else-if="order" class="mt-8 space-y-6">
       <div class="bg-white rounded-2xl border border-gray-100 p-6">
@@ -40,7 +44,7 @@
         </div>
       </div>
       <OrderTracking v-if="[2, 3].includes(Number(order.status))" :key="order.orderNo" :order-no="order.orderNo" />
-      <OrderAfterSale :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
+      <OrderAfterSale :key="order.orderNo" :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
     </div>
   </div>
 </template>
@@ -48,32 +52,35 @@
 <script setup lang="ts">
 const route = useRoute()
 const api = useApi()
+const auth = useAuthStore()
 const order = ref<any>(null)
 const loading = ref(true)
 const errorMsg = ref('')
 const cancelling = ref(false)
 const cancelError = ref('')
-const { primeImageUrls, resolveImageUrl } = useImageUrl()
+const { resolveImageUrl } = useImageUrl()
 
 let requestId = 0
 
-async function fetchOrder(id: string | string[]) {
+async function fetchOrder(id?: string | string[]) {
   const currentRequest = ++requestId
-  loading.value = true
+  loading.value = auth.isLoggedIn
   errorMsg.value = ''
   order.value = null
   cancelError.value = ''
+  cancelling.value = false
+  if (!auth.isLoggedIn || !id) return
   try {
     const res: any = await api.get(`/orders/no/${encodeURIComponent(String(id))}`)
     if (currentRequest !== requestId) return
     if (res.code === 200) {
       const loadedOrder = res.data
       order.value = loadedOrder
-      const items = loadedOrder?.items || []
-      await primeImageUrls(items.map((item: any) => item.image))
-      await Promise.all(items.map(async (item: any) => {
-        item.resolvedImage = await resolveImageUrl(item.image)
-      }))
+      for (const item of order.value?.items || []) {
+        void resolveImageUrl(item.image).then(url => {
+          if (currentRequest === requestId) item.resolvedImage = url
+        })
+      }
     } else {
       errorMsg.value = res.message || '订单不存在'
     }
@@ -84,7 +91,12 @@ async function fetchOrder(id: string | string[]) {
   }
 }
 
-watch(() => route.params.id, id => { if (id) void fetchOrder(id) }, { immediate: true })
+onMounted(() => {
+  watch([() => route.params.id, () => auth.token], ([id]) => {
+    void fetchOrder(id)
+  }, { immediate: true, flush: 'sync' })
+})
+onUnmounted(() => { requestId++ })
 
 function statusClass(status: number) {
   const map: Record<number, string> = { 0: 'text-amber-600', 1: 'text-green-600', 2: 'text-blue-600', 3: 'text-gray-400', 4: 'text-red-400' }
@@ -93,22 +105,26 @@ function statusClass(status: number) {
 
 async function cancel() {
   if (cancelling.value || order.value?.status !== 0) return
+  const current = order.value
+  const version = requestId
   cancelling.value = true
   cancelError.value = ''
   try {
-    const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(order.value.id)}/cancel`)
+    const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(current.id)}/cancel`)
+    if (version !== requestId) return
     if (result?.code !== 200) throw new Error(result?.message || '取消订单失败，请重试')
-    order.value.status = 4
-    order.value.statusText = '已取消'
+    current.status = 4
+    current.statusText = '已取消'
   } catch (error) {
-    cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
+    if (version === requestId) cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
   } finally {
-    cancelling.value = false
+    if (version === requestId) cancelling.value = false
   }
 }
 
 async function showRefunded() {
   const current = order.value
+  if (!current || !auth.isLoggedIn) return
   try {
     const result = await api.get<{ code: number; data?: { status: number; statusText?: string } }>(
       `/orders/no/${encodeURIComponent(current.orderNo)}`)

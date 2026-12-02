@@ -4,7 +4,7 @@ import { MOCK_PRODUCT_DETAIL } from './mocks/data'
 async function gotoProductDetail(page) {
   const detailResponse = page.waitForResponse((response) => (
     response.request().method() === 'GET'
-    && response.url().includes('/api/v1/products/1')
+    && response.url().includes('/api/v1/admin/products/1')
   ))
 
   await page.goto('/products/1')
@@ -18,7 +18,7 @@ test.describe('Product Detail', () => {
       localStorage.setItem('username', 'admin')
     })
 
-    await page.route('**/api/v1/products/1', async (route) => {
+    await page.route('**/api/v1/admin/products/1', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -44,6 +44,15 @@ test.describe('Product Detail', () => {
 
   test('P1: status tag shows success state for an active product', async ({ page }) => {
     await expect(page.locator('.el-tag--success')).toBeVisible()
+  })
+
+  test('下架商品仍能通过管理端接口查看', async ({ page }) => {
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({ json: {
+      code: 200, data: { ...MOCK_PRODUCT_DETAIL, spu: { ...MOCK_PRODUCT_DETAIL.spu, status: 0 } }
+    } }))
+    await gotoProductDetail(page)
+    await expect(page.getByText('已下架', { exact: true })).toBeVisible()
+    await expect(page.locator('.product-title')).toContainText('iPhone 15')
   })
 
   test('P1: back button remains clickable', async ({ page }) => {

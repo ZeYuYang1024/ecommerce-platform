@@ -43,6 +43,20 @@ test.describe('Dashboard', () => {
     await expect(values.nth(3)).toContainText('1024')
   })
 
+  test('统计部分失败时显示可用指标并支持重试', async ({ page }) => {
+    let requests = 0
+    await page.route('**/api/v1/admin/dashboard/stats', route => route.fulfill({ json: {
+      code: 200, data: ++requests === 1 ? { merchantCount: 0, userCount: 1024, pendingAuditCount: 7 } : DASHBOARD_STATS
+    } }))
+    await page.reload()
+    const values = page.locator('.stat-value')
+    await expect(values.nth(0)).toHaveText('0')
+    await expect(values.nth(2)).toHaveText('暂不可用')
+    await expect(values.nth(3)).toHaveText('1024')
+    await page.getByRole('button', { name: '重试统计' }).click()
+    await expect(values.nth(2)).toHaveText('256')
+  })
+
   test('P1: merchant audit quick link navigates to pending merchants', async ({ page }) => {
     await page.locator('.quick-links .el-button').nth(0).click()
     await page.waitForURL('**/merchants?status=0')

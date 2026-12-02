@@ -6,8 +6,8 @@
     </view>
     <view v-else-if="confirmedOrder" class="notice">
       <text>{{ submitError || '订单已提交，请查看订单详情' }}</text>
-      <button class="secondary" :disabled="submitting || openingOrder" @click="openConfirmedOrder">查看订单</button>
-      <button v-if="confirmedOrder.cartLines?.length" class="secondary" :disabled="submitting || openingOrder" @click="retryCartCleanup">重试购物车更新</button>
+      <button class="secondary open-confirmed-order" :disabled="submitting || openingOrder" @click="openConfirmedOrder">查看订单</button>
+      <button v-if="confirmedOrder.cartLines?.length" class="secondary retry-cart-cleanup" :disabled="submitting || openingOrder" @click="retryCartCleanup">重试购物车更新</button>
     </view>
     <view v-if="auth.isLogin && pendingOrder" class="checkout-card">
       <text>{{ submitError || '正在确认上次下单结果' }}</text>
@@ -103,7 +103,19 @@ const unavailableCount = ref(0)
 const addresses = ref([])
 const selectedAddressId = ref(null)
 const address = computed(() => addresses.value.find(item => item.id === selectedAddressId.value))
-const totalCents = computed(() => items.value.reduce((sum, item) => sum + Math.round(Number(item.price) * 100) * item.quantity, 0))
+const lineCents = item => Math.round(Number(item.price) * 100) * item.quantity
+const totalCents = computed(() => items.value.reduce((sum, item) => sum + lineCents(item), 0))
+const merchantSubtotals = computed(() => {
+  const subtotals = new Map()
+  for (const item of items.value) {
+    if (item.merchantId == null) continue
+    const id = String(item.merchantId)
+    subtotals.set(id, (subtotals.get(id) ?? 0) + lineCents(item))
+  }
+  return subtotals
+})
+const eligibleCouponCents = coupon =>
+  coupon.merchantId == null ? totalCents.value : merchantSubtotals.value.get(String(coupon.merchantId))
 const total = computed(() => totalCents.value / 100)
 const coupons = ref([])
 const couponsReady = ref(false)
@@ -112,22 +124,28 @@ const couponError = ref('')
 const selectedCouponId = ref(null)
 const couponOptions = computed(() => [
   { id: null, label: '不使用优惠券' },
-  ...coupons.value.filter(coupon => Number(coupon.status) === 0
-    && totalCents.value >= Math.round(Number(coupon.minAmount || 0) * 100)).map(coupon => ({
+  ...coupons.value.filter(coupon => {
+    const eligible = eligibleCouponCents(coupon)
+    return Number(coupon.status) === 0 && eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
+  }).map(coupon => ({
     id: coupon.userCouponId,
-    label: coupon.name,
+    label: coupon.merchantId == null ? coupon.name : `${coupon.name} · 店铺券`,
     coupon
   }))
 ])
+watch(couponOptions, options => {
+  if (!options.some(option => option.id === selectedCouponId.value)) selectedCouponId.value = null
+})
 const couponIndex = computed(() => Math.max(0, couponOptions.value.findIndex(option => option.id === selectedCouponId.value)))
 const selectedCoupon = computed(() => couponOptions.value[couponIndex.value]?.coupon)
 const discountCents = computed(() => {
   const coupon = selectedCoupon.value
   if (!coupon) return 0
+  const eligible = eligibleCouponCents(coupon) ?? 0
   const discount = coupon.type === 'DISCOUNT'
-    ? Math.round(totalCents.value * (100 - Math.round(Number(coupon.discountRate ?? 1) * 100)) / 100)
+    ? Math.round(eligible * (100 - Math.round(Number(coupon.discountRate ?? 1) * 100)) / 100)
     : Math.round(Number(coupon.discountAmount || 0) * 100)
-  return Math.min(totalCents.value, Math.max(0, discount))
+  return Math.min(eligible, Math.max(0, discount))
 })
 const showAddresses = ref(false)
 const loading = ref(false)
@@ -196,7 +214,8 @@ async function loadItems(session) {
   const sku = res.data?.skus?.find(item => String(item.id) === String(buyNow.skuId))
   if (Number(spu?.status) !== 1 || !sku || sku.price == null) return { code: 404, message: '商品规格已不可用' }
   items.value = [{
-    skuId: sku.id, spuId: spu.id, name: sku.name, image: sku.image || spu.mainImage, price: sku.price, quantity: 1
+    skuId: sku.id, spuId: spu.id, merchantId: spu.merchantId, name: sku.name,
+    image: sku.image || spu.mainImage, price: sku.price, quantity: 1
   }]
   return res
 }
@@ -206,7 +225,11 @@ async function loadCheckout() {
   const saved = uni.getStorageSync(checkoutStorageKey())
   confirmedOrder.value = saved?.orderNo ? saved : null
   if (confirmedOrder.value) {
-    if (visible) openOrder(checkoutStorageKey(), confirmedOrder.value)
+    if (confirmedOrder.value.cartLines?.length) {
+      submitError.value = '订单已提交，购物车尚未更新'
+    } else if (visible) {
+      openOrder(checkoutStorageKey(), confirmedOrder.value)
+    }
     return
   }
   pendingOrder.value = saved?.id ? saved : null
@@ -383,14 +406,18 @@ async function cleanConfirmedCart(key, order, currentSession) {
 }
 
 async function retryCartCleanup() {
-  if (submitting.value || !confirmedOrder.value) return
+  if (submitting.value || openingOrder.value || !confirmedOrder.value) return
   const session = sessionVersion
+  const version = pageVersion
   const token = auth.token
   const currentSession = () => session === sessionVersion && token === auth.token
   submitting.value = true
   submitError.value = ''
   try {
-    await cleanConfirmedCart(checkoutStorageKey(), confirmedOrder.value, currentSession)
+    const key = checkoutStorageKey()
+    if (await cleanConfirmedCart(key, confirmedOrder.value, currentSession) && visible && version === pageVersion) {
+      openOrder(key, confirmedOrder.value)
+    }
   } finally {
     if (currentSession()) submitting.value = false
   }
@@ -436,6 +463,24 @@ function resolvePreviousOrder(retry) {
   if (pendingOrder.value) return resolveOrder(pendingOrder.value, retry ? 'retry' : 'lookup')
 }
 
+function lookupCheckoutOrder(id) {
+  return request({ url: `/api/v1/orders/checkout/${encodeURIComponent(id)}` })
+}
+
+// 独立保存确认结果，避免微信编译后的局部变量遮蔽请求模块。
+function saveCheckoutConfirmation(key, pending, order, posted) {
+  const status = Number(order.status)
+  const confirmation = {
+    id: pending.id,
+    orderNo: order.orderNo,
+    pay: status === 0,
+    cartLines: [4, 5].includes(status) ? [] : acceptedCartLines(pending, order, posted)
+  }
+  uni.setStorageSync(key, confirmation)
+  pendingOrder.value = null
+  confirmedOrder.value = confirmation
+}
+
 async function resolveOrder(order, action) {
   if (submitting.value || !auth.isLogin) return
   const session = sessionVersion
@@ -449,16 +494,15 @@ async function resolveOrder(order, action) {
   submitError.value = ''
   try {
     const payload = getOriginalPayload(order)
-    const lookup = () => request({ url: `/api/v1/orders/checkout/${encodeURIComponent(order.id)}` })
     const submittingOrder = action === 'submit' || action === 'update'
-    let res = submittingOrder ? null : await lookup()
+    let res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
     if (!currentSession()) return
     let posted = false
     if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload)) {
       res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
       if (!currentSession()) return
       if (res.code === 40010020) {
-        res = await lookup()
+        res = await lookupCheckoutOrder(order.id)
         if (!currentSession()) return
       } else {
         posted = res.code === 200 && Boolean(res.data?.orderNo)
@@ -483,14 +527,8 @@ async function resolveOrder(order, action) {
         submitError.value = '上次结算的订单已关闭，请重新提交'
         return
       }
-      const confirmed = {
-        id: order.id, orderNo: res.data.orderNo, pay: Number(res.data.status) === 0,
-        cartLines: [4, 5].includes(Number(res.data.status)) ? [] : acceptedCartLines(order, res.data, posted)
-      }
-      uni.setStorageSync(key, confirmed)
-      pendingOrder.value = null
-      confirmedOrder.value = confirmed
-      if (!await cleanConfirmedCart(key, confirmed, currentSession)) return
+      saveCheckoutConfirmation(key, order, res.data, posted)
+      if (!await cleanConfirmedCart(key, confirmedOrder.value, currentSession)) return
       if (!currentSession() || !visible || version !== pageVersion) return
       openOrder(key, confirmedOrder.value)
       return
@@ -501,6 +539,12 @@ async function resolveOrder(order, action) {
       submitError.value = payload ? '暂未查到上次订单，可继续查询或重试上次提交' : '暂未查到上次订单，可使用原请求提交当前订单'
     } else {
       submitError.value = '暂未确认下单结果，请查询上次订单'
+    }
+  } catch {
+    if (currentSession()) {
+      submitError.value = confirmedOrder.value
+        ? '订单已提交，购物车更新失败'
+        : '暂未确认下单结果，请查询上次订单'
     }
   } finally {
     if (currentSession()) submitting.value = false

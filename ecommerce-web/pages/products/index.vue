@@ -33,9 +33,10 @@
 import { flattenCategories } from '~/utils/flattenCategories'
 
 const route = useRoute()
+const router = useRouter()
 const api = useApi()
-const keyword = ref((route.query.keyword as string) || '')
-const categoryId = ref((route.query.categoryId as string) || '')
+const keyword = ref('')
+const categoryId = ref('')
 const categories = ref<any[]>([])
 const products = ref<any[]>([])
 const loading = ref(true)
@@ -46,7 +47,12 @@ const loadError = ref('')
 let requestVersion = 0
 
 onMounted(async () => {
-  void fetchData()
+  watch([() => route.query.keyword, () => route.query.categoryId], ([queryKeyword, queryCategory]) => {
+    keyword.value = typeof queryKeyword === 'string' ? queryKeyword : ''
+    categoryId.value = typeof queryCategory === 'string' ? queryCategory : ''
+    page.value = 1
+    void fetchData()
+  }, { immediate: true })
   try {
     const catRes: any = await api.get('/categories')
     if (catRes.code === 200) categories.value = catRes.data || []
@@ -59,8 +65,8 @@ async function fetchData() {
   loadError.value = ''
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
-    if (keyword.value) params.set('keyword', keyword.value)
-    if (categoryId.value) params.set('categoryId', categoryId.value)
+    if (typeof route.query.keyword === 'string' && route.query.keyword) params.set('keyword', route.query.keyword)
+    if (typeof route.query.categoryId === 'string' && route.query.categoryId) params.set('categoryId', route.query.categoryId)
     const res: any = await api.get(`/products?${params}`)
     if (version !== requestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '商品加载失败')
@@ -74,7 +80,12 @@ async function fetchData() {
 }
 
 function search() {
-  page.value = 1
-  fetchData()
+  const query = { keyword: keyword.value.trim() || undefined, categoryId: categoryId.value || undefined }
+  if ((route.query.keyword || undefined) === query.keyword && (route.query.categoryId || undefined) === query.categoryId) {
+    page.value = 1
+    void fetchData()
+  } else {
+    void router.push({ path: '/products', query })
+  }
 }
 </script>

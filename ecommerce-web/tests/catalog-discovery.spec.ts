@@ -52,7 +52,7 @@ test('商品分类子类直接打开自己的商品目录', async ({ page }) => 
   }))
   await page.route('**/api/v1/products?*', route => {
     const selected = new URL(route.request().url()).searchParams.get('categoryId')
-    const records = selected === '11' ? [{ id:'21', name:'测试电视', minPrice:1000 }] : []
+    const records = selected === '11' ? [{ id:'21', name:'测试电视', minPrice:1000 }] : [{ id:'22', name:'其他商品', minPrice:20 }]
     return route.fulfill({ json: { code: 200, data: { total: records.length, records } } })
   })
   await page.goto('/categories')
@@ -60,4 +60,83 @@ test('商品分类子类直接打开自己的商品目录', async ({ page }) => 
   await expect(page).toHaveURL(/\/products\?categoryId=11$/)
   await expect(page.getByText('测试电视')).toBeVisible()
   await expect(page.getByRole('combobox').first()).toHaveValue('11')
+  await page.getByRole('link', { name: '全部商品', exact: true }).click()
+  await expect(page.getByRole('combobox').first()).toHaveValue('')
+  await expect(page.getByText('其他商品', { exact: true })).toBeVisible()
+  await expect(page.getByText('测试电视', { exact: true })).toHaveCount(0)
+  await page.goBack()
+  await expect(page.getByRole('combobox').first()).toHaveValue('11')
+  await expect(page.getByText('测试电视', { exact: true })).toBeVisible()
+})
+
+test('售罄后可查询已受理的秒杀请求，查询不再提交订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! }
+  ])
+  const orderNo = 'SK-RECOVERED'
+  let requestId = ''
+  let posts = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/seckill/order') && request.method() === 'POST') {
+      posts++
+      requestId = request.postDataJSON().clientRequestId
+      return route.abort()
+    }
+    if (path.endsWith(`/order-requests/${requestId}`)) {
+      return route.fulfill({ json: { code: 200, data: { orderNo, reserved: true, canRetry: false } } })
+    }
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString()
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{
+      id: '42', name: '最后一件', remainingCount: posts ? 0 : 1, seckillPrice: 5
+    }] } : path.endsWith('/users/addresses') ? [{
+      id: '1', receiverName: '买家', receiverPhone: '12345678', detail: '模拟地址', isDefault: 1
+    }] : path.endsWith(`/orders/no/${orderNo}`) ? { orderNo, status: 0, totalAmount: 5, items: [] } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '立即秒杀' }).click()
+  await expect.poll(() => posts).toBe(1)
+  await page.reload()
+  await page.getByRole('button', { name: '查询提交结果' }).first().click()
+  await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
+  expect(posts).toBe(1)
+})
+
+test('没有受理记录时只在用户确认后重试同一秒杀请求', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! }
+  ])
+  await page.addInitScript(() => sessionStorage.setItem('seckill-request:name:buyer:42', JSON.stringify({
+    id: 'original-request', signature: JSON.stringify(['42', '3', '原收货人', '12345678', null, null, null, '原地址'])
+  })))
+  const orderNo = 'SK-UNCONFIRMED'
+  const submissions: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/seckill/order')) {
+      submissions.push(request.postDataJSON())
+      return route.fulfill({ json: { code: 200, data: orderNo } })
+    }
+    if (path.endsWith(`/orders/no/${orderNo}`)) return route.fulfill({ json: submissions.length
+      ? { code: 200, data: { orderNo, status: 0, totalAmount: 5, items: [] } } : { code: 40010001 }
+    })
+    const data = path.endsWith('/order-requests/original-request') ? { orderNo, reserved: false, canRetry: true }
+      : path.endsWith('/seckill/sessions') ? { records: [], total: 0 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '查询提交结果' }).click()
+  const retry = page.getByRole('button', { name: '重试原请求' })
+  await expect(retry).toBeVisible()
+  expect(submissions).toHaveLength(0)
+  await retry.click()
+  await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
+  expect(submissions).toEqual([{ itemId: '42', clientRequestId: 'original-request', receiverName: '原收货人', receiverPhone: '12345678', receiverAddress: '原地址' }])
 })

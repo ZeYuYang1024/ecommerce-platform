@@ -163,6 +163,19 @@ class ProductServiceImplTest {
         }
 
         @Test
+        void getPublishedProductDetail_shouldKeepProductFormattingAndRemoveUnsafeMarkup() {
+            spu.setDetail("<p>详情 <strong>参数</strong></p><script>unsafe</script>"
+                    + "<img src=\"/api/v1/files/photo/content\" onerror=\"unsafe()\">"
+                    + "<a href=\"javascript:unsafe()\">链接</a>");
+            when(spuMapper.selectById(1L)).thenReturn(spu);
+            when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
+
+            assertThat(productService.getPublishedProductDetail(1L).getSpu().getDetail())
+                    .contains("<strong>参数</strong>", "src=\"/api/v1/files/photo/content\"")
+                    .doesNotContain("script", "unsafe", "onerror");
+        }
+
+        @Test
         void createProduct_shouldInsertSpuAndSkus() {
             CreateProductRequest request = new CreateProductRequest();
             CreateProductRequest.SpuRequest spuReq = new CreateProductRequest.SpuRequest();

@@ -1,34 +1,34 @@
 import { toValue, type MaybeRefOrGetter } from 'vue'
 
+const placeholder = '/placeholder.svg'
+
 export const useImageUrl = () => {
   const api = useApi()
   const resolvedMap = useState<Record<string, string>>('image-url-map', () => ({}))
   const pendingMap = useState<Record<string, Promise<string>>>('image-url-pending', () => ({}))
 
   async function resolveImageUrl(src?: string | null): Promise<string> {
-    if (!src) return '/placeholder.svg'
-    if (src.startsWith('http') || src.startsWith('/')) return src
+    if (!src) return placeholder
+    if (/^https?:\/\//i.test(src) || src.startsWith('/')) return src
 
-    if (resolvedMap.value[src]) {
+    if (Object.hasOwn(resolvedMap.value, src)) {
       return resolvedMap.value[src]
     }
 
-    if (!pendingMap.value[src]) {
+    if (!Object.hasOwn(pendingMap.value, src)) {
       // 商品接口返回的是文件对象名，这里统一换成文件服务给出的可访问地址。
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
       pendingMap.value[src] = api
-        .get<any>(`/files/${encodeURIComponent(src)}/url`)
+        .get<{ code: number; data?: string }>(`/files/${encodeURIComponent(src)}/url`, undefined, { signal: controller.signal })
         .then((res) => {
-          const resolved = res?.code === 200 && typeof res?.data === 'string' && res.data
-            ? res.data
-            : '/placeholder.svg'
-          resolvedMap.value = { ...resolvedMap.value, [src]: resolved }
-          return resolved
+          if (res?.code !== 200 || typeof res.data !== 'string' || !res.data) return placeholder
+          resolvedMap.value = { ...resolvedMap.value, [src]: res.data }
+          return res.data
         })
-        .catch(() => {
-          resolvedMap.value = { ...resolvedMap.value, [src]: '/placeholder.svg' }
-          return '/placeholder.svg'
-        })
+        .catch(() => placeholder)
         .finally(() => {
+          clearTimeout(timeout)
           const next = { ...pendingMap.value }
           delete next[src]
           pendingMap.value = next
@@ -40,11 +40,15 @@ export const useImageUrl = () => {
 
   function useResolvedImage(src: MaybeRefOrGetter<string | null | undefined>) {
     const value = computed(() => toValue(src) || '')
-    const resolved = ref('/placeholder.svg')
+    const resolved = ref(placeholder)
 
     // 绑定到响应式数据源，图片对象名变化后自动重新解析。
-    watch(value, async (next) => {
-      resolved.value = await resolveImageUrl(next)
+    watch(value, async (next, _previous, onCleanup) => {
+      let current = true
+      onCleanup(() => { current = false })
+      resolved.value = placeholder
+      const url = await resolveImageUrl(next)
+      if (current) resolved.value = url
     }, { immediate: true })
 
     return resolved

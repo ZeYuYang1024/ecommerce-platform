@@ -1,7 +1,8 @@
 <template>
   <view class="page">
     <scroll-view scroll-y class="left">
-      <view v-for="c in categories" :key="c.id" :class="['cat-item', activeId === c.id ? 'active' : '']" @click="selectCat(c.id)">
+      <view v-for="c in categories" :key="c.id" :class="['cat-item', activeId === c.id ? 'active' : '']"
+        :style="{ paddingLeft: (20 + 14 * Math.min(c.depth, 3)) + 'rpx' }" @click="selectCat(c.id)">
         {{ c.name }}
       </view>
     </scroll-view>
@@ -46,6 +47,12 @@ let requestVersion = 0
 
 onShow(loadCategories)
 
+function flattenCategories(nodes, depth = 0) {
+  return nodes.flatMap(({ id, name, children }) => [
+    { id: String(id), name, depth }, ...flattenCategories(children || [], depth + 1)
+  ])
+}
+
 async function loadCategories() {
   if (!categories.value.length) {
     if (loading.value) return
@@ -57,7 +64,7 @@ async function loadCategories() {
       error.value = res.message || '分类加载失败'
       return
     }
-    categories.value = res.data || []
+    categories.value = flattenCategories(res.data || [])
   }
   const selectedId = uni.getStorageSync('browseCategoryId')
   if (selectedId) uni.removeStorageSync('browseCategoryId')

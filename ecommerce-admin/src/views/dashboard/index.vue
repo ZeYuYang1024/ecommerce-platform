@@ -73,10 +73,10 @@
           <el-icon :size="20"><InfoFilled /></el-icon>
         </div>
         <div class="info-body">
-          <span class="info-title">系统状态</span>
-          <span class="info-desc">所有服务运行正常 · P0 阶段</span>
+          <span class="info-title">统计数据</span>
+          <span class="info-desc" role="status">{{ statsStatus }}</span>
+          <el-button v-if="statsUnavailable" text type="primary" :loading="statsLoading" @click="loadStats">重试统计</el-button>
         </div>
-        <div class="info-status ok"></div>
       </div>
     </div>
   </div>
@@ -91,6 +91,9 @@ const merchantCount = ref('--')
 const pendingAuditCount = ref('--')
 const productCount = ref('--')
 const userCount = ref('--')
+const statsLoading = ref(true)
+const statsUnavailable = computed(() => [merchantCount, pendingAuditCount, productCount, userCount].some(value => value.value === '暂不可用'))
+const statsStatus = computed(() => statsLoading.value ? '正在加载统计' : statsUnavailable.value ? '部分或全部统计暂不可用' : '统计已加载')
 
 const greeting = computed(() => {
   const hour = new Date().getHours()
@@ -99,17 +102,20 @@ const greeting = computed(() => {
   return '晚上好'
 })
 
-onMounted(async () => {
+async function loadStats() {
+  statsLoading.value = true
+  let stats
   try {
     const { data } = await axios.get('/api/v1/admin/dashboard/stats')
-    if (data.code === 200 && data.data) {
-      merchantCount.value = data.data.merchantCount ?? 0
-      pendingAuditCount.value = data.data.pendingAuditCount ?? 0
-      productCount.value = data.data.productCount ?? 0
-      userCount.value = data.data.userCount ?? 0
-    }
+    if (data?.code === 200) stats = data.data
   } catch {}
-})
+  merchantCount.value = stats?.merchantCount ?? '暂不可用'
+  pendingAuditCount.value = stats?.pendingAuditCount ?? '暂不可用'
+  productCount.value = stats?.productCount ?? '暂不可用'
+  userCount.value = stats?.userCount ?? '暂不可用'
+  statsLoading.value = false
+}
+onMounted(loadStats)
 </script>
 
 <style scoped>
@@ -273,20 +279,5 @@ onMounted(async () => {
 .info-desc {
   font-size: 12px;
   color: var(--text-muted);
-}
-.info-status {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  margin-left: auto;
-}
-.info-status.ok {
-  background: var(--green);
-  box-shadow: 0 0 8px rgba(5, 150, 105, 0.5);
-  animation: pulse-status 2s ease-in-out infinite;
-}
-@keyframes pulse-status {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.6; transform: scale(0.85); }
 }
 </style>

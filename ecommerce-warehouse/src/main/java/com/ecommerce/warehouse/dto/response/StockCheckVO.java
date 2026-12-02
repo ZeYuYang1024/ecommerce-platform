@@ -21,6 +21,8 @@ public class StockCheckVO {
     public static class Item {
         private Long id;
         private Long skuId;
+        private Long binId;
+        private String binCode;
         private Integer systemQty;
         private Integer actualQty;
         private Integer diffQty;

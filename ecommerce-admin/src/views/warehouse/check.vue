@@ -70,7 +70,9 @@
       <el-table :data="detailItems" v-loading="detailLoading" stripe>
         <el-table-column prop="skuId" label="SKU ID" width="100" />
         <el-table-column prop="skuName" label="SKU名称" width="150" />
-        <el-table-column prop="binCode" label="库位" width="120" />
+        <el-table-column label="库位" min-width="120">
+          <template #default="{ row }">{{ binLabel(row) }}</template>
+        </el-table-column>
         <el-table-column prop="systemQty" label="系统数量" width="100" />
         <el-table-column prop="actualQty" label="实盘数量" width="100">
           <template #default="{ row }">
@@ -101,6 +103,7 @@
         <el-form-item label="SKU">
           <span>{{ recordForm.skuName || recordForm.skuId }}</span>
         </el-form-item>
+        <el-form-item label="库位"><span>{{ recordForm.bin }}</span></el-form-item>
         <el-form-item label="系统数量">
           <span>{{ recordForm.systemQty }}</span>
         </el-form-item>
@@ -143,7 +146,11 @@ let detailRequestVersion = 0
 
 const recordVisible = ref(false)
 const recording = ref(false)
-const recordForm = reactive({ checkId: null, itemId: null, skuId: '', skuName: '', systemQty: 0, actualQty: 0 })
+const recordForm = reactive({ checkId: null, itemId: null, skuId: '', skuName: '', bin: '', systemQty: 0, actualQty: 0 })
+
+function binLabel(row) {
+  return row.binCode || (row.binId != null ? `库位 ID ${row.binId}` : '未分配库位')
+}
 
 const checkStatusText = (status) => {
   return ['盘点中', '已完成', '待处理差异'][status] || '未知'
@@ -243,6 +250,7 @@ const showRecordDialog = (row) => {
     itemId: row.id,
     skuId: row.skuId,
     skuName: row.skuName,
+    bin: binLabel(row),
     systemQty: row.systemQty,
     actualQty: row.actualQty != null ? row.actualQty : row.systemQty
   })

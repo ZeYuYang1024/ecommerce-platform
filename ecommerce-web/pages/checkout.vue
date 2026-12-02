@@ -20,7 +20,7 @@
                 <span class="text-gray-400 ml-3">{{ selectedAddr.receiverPhone }}</span>
                 <span v-if="selectedAddr.isDefault" class="ml-2 text-xs bg-amber-200 text-amber-800 px-2 py-0.5 rounded-full font-medium">默认</span>
               </div>
-              <div class="text-sm text-gray-400 mt-1">{{ selectedAddr.province }}{{ selectedAddr.city }}{{ selectedAddr.district }} {{ selectedAddr.detail }}</div>
+              <div class="text-sm text-gray-400 mt-1">{{ fullAddress(selectedAddr) }}</div>
             </div>
             <button @click="showAddrList = true" class="text-sm text-amber-600 hover:text-amber-700 font-medium flex-shrink-0 ml-4">管理地址</button>
           </div>
@@ -47,7 +47,7 @@
                   </div>
                 </div>
                 </label>
-                <div class="text-xs text-gray-600 mt-1">{{ addr.province }}{{ addr.city }}{{ addr.district }} {{ addr.detail }}</div>
+                <div class="text-xs text-gray-600 mt-1">{{ fullAddress(addr) }}</div>
                 <div class="flex gap-4 mt-2 text-sm text-amber-700">
                   <button @click="openAddressForm(addr)" :disabled="savingAddr">编辑</button>
                   <button @click="deleteAddress(addr)" :disabled="savingAddr">删除</button>
@@ -115,7 +115,7 @@
           <select id="checkout-coupon" v-model="selectedUserCouponId" :disabled="!couponsReady || submitting" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
             <option :value="null">不使用优惠券</option>
             <option v-for="coupon in applicableCoupons" :key="coupon.userCouponId" :value="coupon.userCouponId">
-              {{ coupon.name }} · {{ couponDiscountText(coupon) }}
+              {{ coupon.name }} · {{ couponDiscountText(coupon) }}{{ coupon.merchantId != null ? ' · 店铺券' : '' }}
             </option>
           </select>
           <p v-if="couponsLoading" class="mt-2 text-xs text-gray-500" role="status">正在加载优惠券…</p>
@@ -197,9 +197,9 @@ type Address = {
   id: string | number
   receiverName: string
   receiverPhone: string
-  province: string
-  city: string
-  district: string
+  province?: string | null
+  city?: string | null
+  district?: string | null
   detail: string
   isDefault: number
 }
@@ -220,20 +220,39 @@ const unavailableItems = computed(() => cart.items.filter(item => item.checked &
 watch(() => unavailableItems.value.map(item => item.skuId).sort().join(','), () => {
   acceptAvailableItems.value = false
 })
-const totalCents = computed(() => checkedItems.value.reduce((sum, item) =>
-  sum + Math.round(Number(item.price) * 100) * item.quantity, 0))
+const lineCents = (item: { price: number | string; quantity: number }) => Math.round(Number(item.price) * 100) * item.quantity
+const totalCents = computed(() => checkedItems.value.reduce((sum, item) => sum + lineCents(item), 0))
 const totalPrice = computed(() => (totalCents.value / 100).toFixed(2))
-const applicableCoupons = computed(() => coupons.value.filter(coupon => coupon.status === 0
-  && Number(totalPrice.value) >= Number(coupon.minAmount || 0)))
+const merchantSubtotals = computed(() => {
+  const subtotals = new Map<string, number>()
+  for (const item of checkedItems.value) {
+    if (item.merchantId == null) continue
+    const id = String(item.merchantId)
+    subtotals.set(id, (subtotals.get(id) ?? 0) + lineCents(item))
+  }
+  return subtotals
+})
+const eligibleCouponCents = (coupon: { merchantId?: string | number | null }) =>
+  coupon.merchantId == null ? totalCents.value : merchantSubtotals.value.get(String(coupon.merchantId))
+const applicableCoupons = computed(() => coupons.value.filter(coupon => {
+  const eligible = eligibleCouponCents(coupon)
+  return Number(coupon.status) === 0 && eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
+}))
 const selectedCoupon = computed(() => applicableCoupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value))
+watch(applicableCoupons, available => {
+  if (selectedUserCouponId.value != null && !available.some(coupon => coupon.userCouponId === selectedUserCouponId.value)) {
+    selectedUserCouponId.value = null
+  }
+})
 const couponDiscountCents = computed(() => {
   const coupon = selectedCoupon.value
   if (!coupon) return 0
+  const eligible = eligibleCouponCents(coupon) ?? 0
   // The stored discount rate has two decimal places. Round the resulting discount to cents.
   const discountCents = coupon.type === 'DISCOUNT'
-    ? Math.round(totalCents.value * (100 - Math.round(Number(coupon.discountRate ?? 1) * 100)) / 100)
+    ? Math.round(eligible * (100 - Math.round(Number(coupon.discountRate ?? 1) * 100)) / 100)
     : Math.round(Number(coupon.discountAmount || 0) * 100)
-  return Math.min(totalCents.value, Math.max(0, discountCents))
+  return Math.min(eligible, Math.max(0, discountCents))
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
@@ -417,6 +436,11 @@ function couponDiscountText(coupon: any) {
   return `立减 ¥${coupon.discountAmount}`
 }
 
+function fullAddress(addr: Address) {
+  const region = [addr.province, addr.city, addr.district].filter(Boolean).join('')
+  return [region, addr.detail].filter(Boolean).join(' ')
+}
+
 async function submitOrder() {
   const addr = selectedAddr.value
   if (!addr || !canSubmit.value) return
@@ -425,7 +449,7 @@ async function submitOrder() {
   const payload: CheckoutPayload = {
     receiverName: addr.receiverName,
     receiverPhone: addr.receiverPhone,
-    receiverAddress: `${addr.province}${addr.city}${addr.district} ${addr.detail}`,
+    receiverAddress: fullAddress(addr),
     items: currentItems.map(({ skuId, quantity }) => ({ skuId, quantity })),
     userCouponId: selectedCoupon.value?.userCouponId ?? null
   }

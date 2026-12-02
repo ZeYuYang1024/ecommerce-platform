@@ -7,7 +7,11 @@
       <h2>{{ isEdit ? '编辑商品' : '新增商品' }}</h2>
     </div>
 
-    <div class="form-body">
+    <el-card v-if="loadingProduct" shadow="never" role="status">商品资料加载中…</el-card>
+    <el-alert v-else-if="productLoadError" :title="productLoadError" type="error" :closable="false" show-icon>
+      <el-button text type="primary" @click="loadProduct">重新加载</el-button>
+    </el-alert>
+    <div v-else class="form-body">
       <el-card shadow="never" class="form-card">
         <template #header><span class="card-title">基本信息</span></template>
         <el-form label-position="top">
@@ -185,7 +189,7 @@
 </template>
 
 <script setup>
-import { computed, ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElTreeSelect, ElUpload } from 'element-plus'
 import axios from 'axios'
@@ -199,6 +203,9 @@ const productBaseUrl = computed(() => (isMerchantMode.value ? '/api/v1/admin/mer
 const detailUrl = computed(() => (isMerchantMode.value ? `/api/v1/admin/merchant/products/${route.params.id}` : `/api/v1/admin/products/${route.params.id}`))
 const listRoute = computed(() => (isMerchantMode.value ? '/merchant/products' : '/products'))
 const saving = ref(false)
+const loadingProduct = ref(false)
+const productLoadError = ref('')
+let productVersion = 0
 const categories = ref([])
 const brands = ref([])
 const originalBrandId = ref(null)
@@ -219,8 +226,9 @@ async function loadBrands(keyword = '') {
 }
 const imageMap = ref({})
 
+const emptyProduct = () => ({ name: '', categoryId: null, mainImage: '', description: '', detail: '', images: '', brandId: null })
 const form = reactive({
-  spu: { name: '', categoryId: null, mainImage: '', description: '', detail: '', images: '', brandId: null },
+  spu: emptyProduct(),
   skus: []
 })
 
@@ -315,57 +323,69 @@ function imageUrl(objectName) {
 }
 
 onMounted(async () => {
-  if (form.skus.length === 0) form.skus.push(emptySku())
-
-  const { data } = await axios.get('/api/v1/categories')
-  if (data.code === 200) categories.value = data.data
-
-  if (isEdit.value) {
-    const { data: detail } = await axios.get(detailUrl.value)
-    if (detail.code === 200) {
-      const d = detail.data
-
-      // 编辑态先把已保存的对象名解析成预览地址，避免图片组件直接请求 JSON 接口。
-      imageMap.value = await resolveImageUrls([
-        d.spu.mainImage,
-        ...(d.skus || []).map((s) => s.image)
-      ])
-
-      originalBrandId.value = d.spu.brandId || null
-      form.spu = {
-        name: d.spu.name || '',
-        categoryId: d.spu.categoryId || null,
-        mainImage: d.spu.mainImage || '',
-        description: d.spu.description || '',
-        detail: d.spu.detail || '',
-        images: d.spu.images || '',
-        brandId: d.spu.brandId || null
-      }
-      form.skus = (d.skus || []).map((s) => {
-        let pairs = []
-        try {
-          const obj = typeof s.spec === 'string' ? JSON.parse(s.spec) : (s.spec || {})
-          pairs = Object.entries(obj).map(([k, v]) => ({ key: k, value: v }))
-        } catch (e) {
-          // ignore malformed spec JSON
-        }
-        if (pairs.length === 0) pairs = [{ key: '', value: '' }]
-        return {
-          id: s.id,
-          name: s.name || '',
-          spec: typeof s.spec === 'string' ? s.spec : JSON.stringify(s.spec || {}),
-          specPairs: pairs,
-          price: s.price || '',
-          originalPrice: s.originalPrice || '',
-          image: s.image || ''
-        }
-      })
-    }
-  }
+  try {
+    const { data } = await axios.get('/api/v1/categories')
+    if (data.code === 200) categories.value = data.data
+  } catch { /* 商品资料可独立加载 */ }
 })
 
+async function loadProduct() {
+  const version = ++productVersion
+  const editing = isEdit.value
+  loadingProduct.value = editing
+  productLoadError.value = ''
+  saving.value = false
+  originalBrandId.value = null
+  imageMap.value = {}
+  form.spu = emptyProduct()
+  form.skus = editing ? [] : [emptySku()]
+  if (!editing) return
+
+  try {
+    const { data } = await axios.get(detailUrl.value)
+    if (version !== productVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '商品资料加载失败')
+    const { spu, skus } = data?.data || {}
+    if (!spu || !Array.isArray(skus) || skus.some(sku => sku?.id == null)) {
+      throw new Error('商品资料加载失败')
+    }
+    originalBrandId.value = spu.brandId ?? null
+    form.spu = {
+      name: spu.name || '', categoryId: spu.categoryId ?? null, mainImage: spu.mainImage || '',
+      description: spu.description || '', detail: spu.detail || '', images: spu.images || '', brandId: spu.brandId ?? null
+    }
+    form.skus = skus.map(sku => {
+      let pairs = []
+      try {
+        const spec = typeof sku.spec === 'string' ? JSON.parse(sku.spec) : (sku.spec || {})
+        pairs = Object.entries(spec).map(([key, value]) => ({ key, value }))
+      } catch { /* 旧规格可能包含无效 JSON */ }
+      return {
+        id: sku.id,
+        name: sku.name || '',
+        spec: typeof sku.spec === 'string' ? sku.spec : JSON.stringify(sku.spec || {}),
+        specPairs: pairs.length ? pairs : [{ key: '', value: '' }],
+        price: sku.price ?? '',
+        originalPrice: sku.originalPrice ?? '',
+        image: sku.image || ''
+      }
+    })
+    void resolveImageUrls([spu.mainImage, ...skus.map(sku => sku.image)]).then(images => {
+      if (version === productVersion) imageMap.value = { ...images, ...imageMap.value }
+    })
+  } catch (error) {
+    if (version === productVersion) productLoadError.value = error.response?.data?.message || error.message || '商品资料加载失败'
+  } finally {
+    if (version === productVersion) loadingProduct.value = false
+  }
+}
+
+watch(detailUrl, loadProduct, { immediate: true, flush: 'sync' })
+onUnmounted(() => { productVersion++ })
+
 async function submit() {
-  if (saving.value) return
+  if (saving.value || loadingProduct.value || productLoadError.value) return
+  const version = productVersion
   saving.value = true
   try {
     const payload = {
@@ -391,13 +411,14 @@ async function submit() {
     const { data } = isEdit.value
       ? await axios.put(`${productBaseUrl.value}/${route.params.id}`, { ...payload.spu, skus: payload.skus, clearBrand: Boolean(originalBrandId.value && !form.spu.brandId) })
       : await axios.post(productBaseUrl.value, payload)
+    if (version !== productVersion) return
     if (data?.code !== 200) throw new Error(data?.message || '保存失败')
     ElMessage.success(isEdit.value ? '保存成功' : '创建成功')
     router.push(listRoute.value)
   } catch (e) {
-    ElMessage.error(e.response?.data?.message || e.message || '保存失败')
+    if (version === productVersion) ElMessage.error(e.response?.data?.message || e.message || '保存失败')
   } finally {
-    saving.value = false
+    if (version === productVersion) saving.value = false
   }
 }
 </script>

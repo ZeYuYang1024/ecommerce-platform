@@ -9,11 +9,12 @@
       <!-- Image Gallery -->
       <div>
         <div class="aspect-square bg-gray-50 rounded-2xl overflow-hidden border border-gray-100">
-          <img :src="mainImage" :alt="product.spu.name" class="w-full h-full object-cover" />
+          <ResolvedImage :source="product.spu.mainImage" :alt="product.spu.name" class="w-full h-full object-cover" />
         </div>
         <!-- Sub images -->
         <div v-if="subImages.length > 0" class="flex gap-2 mt-3">
-          <img v-for="(img, i) in subImages" :key="i" :src="img" class="w-16 h-16 object-cover rounded-lg border border-gray-100" />
+          <ResolvedImage v-for="(source, index) in subImages" :key="index" :source="source" alt="商品图片"
+            class="w-16 h-16 object-cover rounded-lg border border-gray-100" />
         </div>
       </div>
 
@@ -82,10 +83,49 @@
         <NuxtLink to="/products" class="hover:underline">返回商品列表</NuxtLink>
       </div>
     </div>
+
+    <section v-if="product && detailHtml" class="mt-10 border-t border-gray-100 pt-6">
+      <h2 class="text-xl font-semibold text-gray-900">商品详情</h2>
+      <div class="product-description mt-4 overflow-x-auto text-gray-700" v-html="detailHtml" />
+    </section>
+    <section v-if="product" class="mt-10 border-t border-gray-100 pt-6">
+      <h2 class="text-xl font-semibold text-gray-900">商品评价</h2>
+      <p v-if="reviewsLoading" class="mt-4 text-sm text-gray-500" role="status">评价加载中…</p>
+      <div v-else-if="reviewsError" class="mt-4 text-sm">
+        <p role="alert" class="text-gray-600">{{ reviewsError }}</p>
+        <button type="button" class="mt-2 text-amber-700" @click="loadReviews">重试评价加载</button>
+      </div>
+      <p v-else-if="!reviews.length" class="mt-4 text-sm text-gray-500">暂无评价</p>
+      <ul v-else class="mt-2 divide-y divide-gray-100">
+        <li v-for="review in reviews" :key="review.id" class="py-4">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+            <span class="font-medium text-gray-900">{{ review.username || '商城买家' }}</span>
+            <span class="text-amber-700">{{ review.rating }} / 5</span>
+            <span v-if="review.createdAt" class="text-gray-500">{{ review.createdAt.slice(0, 10) }}</span>
+          </div>
+          <p v-if="review.content" class="mt-2 whitespace-pre-wrap break-words text-gray-700">{{ review.content }}</p>
+          <div v-if="review.imageSources.length" class="mt-3 flex flex-wrap gap-2">
+            <ResolvedImage v-for="source in review.imageSources" :key="source" :source="source" alt="评价图片"
+              class="h-16 w-16 rounded-md border border-gray-100 object-cover" loading="lazy" />
+          </div>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
+import DOMPurify from 'dompurify'
+
+type Review = {
+  id: string | number
+  username?: string
+  rating: number
+  content?: string
+  createdAt?: string
+  images?: unknown
+}
+
 const route = useRoute()
 const api = useApi()
 const loading = ref(true)
@@ -98,10 +138,22 @@ const auth = useAuthStore()
 const cartError = ref('')
 const addingToCart = ref(false)
 const recommendation = useRecommendation()
-const { useResolvedImage, primeImageUrls, resolveImageUrl } = useImageUrl()
-const mainImage = useResolvedImage(() => product.value?.spu?.mainImage)
-const subImages = ref<string[]>([])
+const detailHtml = computed(() => import.meta.client ? DOMPurify.sanitize(product.value?.spu?.detail || '') : '')
+const subImages = computed(() => imageSources(product.value?.spu?.images))
+const reviews = ref<Array<Review & { imageSources: string[] }>>([])
+const reviewsLoading = ref(false)
+const reviewsError = ref('')
+let reviewRequest: AbortController | undefined
 let loadVersion = 0
+
+function imageSources(value: unknown): string[] {
+  try {
+    const images = typeof value === 'string' ? JSON.parse(value) : value
+    return Array.isArray(images) ? [...new Set(images.filter((image): image is string => typeof image === 'string' && !!image.trim()))] : []
+  } catch {
+    return []
+  }
+}
 
 function parseSpec(spec: unknown): [string, string][] {
   try {
@@ -119,7 +171,8 @@ async function loadProduct() {
   loading.value = true
   product.value = null
   selectedSku.value = null
-  subImages.value = []
+  reviewRequest?.abort()
+  reviews.value = []
   cartError.value = ''
   loadError.value = ''
   unavailable.value = false
@@ -134,19 +187,10 @@ async function loadProduct() {
     if (res.code !== 200 || !res.data?.spu) throw new Error(res.message || '商品详情加载失败')
 
     const skus = (res.data.skus || []).map((sku: any) => ({ ...sku, specEntries: parseSpec(sku.spec) }))
-    let rawSubImages: string[] = []
-    try {
-      const images: unknown = JSON.parse(res.data.spu.images || '[]')
-      if (Array.isArray(images)) rawSubImages = images.filter((image): image is string => typeof image === 'string')
-    } catch {}
-    await primeImageUrls([res.data.spu.mainImage, ...rawSubImages, ...skus.map((sku: any) => sku.image)])
-    const images = await Promise.all(rawSubImages.map(resolveImageUrl))
-    if (version === loadVersion) {
-      subImages.value = images
-      product.value = { ...res.data, skus }
-      selectedSku.value = skus.find((sku: any) => String(sku.id) === route.query.sku) || null
-      recommendation.record([{ type: 'VIEW', spuId: id }])
-    }
+    product.value = { ...res.data, skus }
+    selectedSku.value = skus.find((sku: any) => String(sku.id) === route.query.sku) || null
+    void loadReviews()
+    recommendation.record([{ type: 'VIEW', spuId: id }])
   } catch (error) {
     if (version === loadVersion) {
       unavailable.value = (error as { status?: number })?.status === 404
@@ -157,12 +201,34 @@ async function loadProduct() {
   }
 }
 
+async function loadReviews() {
+  reviewRequest?.abort()
+  const controller = new AbortController()
+  reviewRequest = controller
+  reviewsLoading.value = true
+  reviewsError.value = ''
+  try {
+    const res = await api.get<{ code: number; data?: Review[] }>(`/products/${encodeURIComponent(String(route.params.id))}/reviews`,
+      undefined, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error('评价加载失败，请重试')
+    reviews.value = res.data.map(review => ({ ...review, imageSources: imageSources(review.images) }))
+  } catch {
+    if (!controller.signal.aborted) reviewsError.value = '评价加载失败，请重试'
+  } finally {
+    if (!controller.signal.aborted) reviewsLoading.value = false
+  }
+}
+
 onMounted(() => {
   watch(() => route.params.id, () => {
     if (route.params.id) void loadProduct()
   }, { immediate: true })
 })
-onUnmounted(() => { loadVersion++ })
+onUnmounted(() => {
+  loadVersion++
+  reviewRequest?.abort()
+})
 
 async function addToCart() {
   if (addingToCart.value || !selectedSku.value || product.value.spu.status !== 1) return
@@ -188,3 +254,10 @@ async function addToCart() {
   }
 }
 </script>
+
+<style scoped>
+.product-description :deep(img) { max-width: 100%; height: auto; }
+.product-description :deep(ul) { list-style: disc; padding-inline-start: 1.5rem; }
+.product-description :deep(ol) { list-style: decimal; padding-inline-start: 1.5rem; }
+.product-description :deep(p + p) { margin-top: 0.75rem; }
+</style>

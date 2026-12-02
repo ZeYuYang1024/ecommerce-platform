@@ -271,4 +271,26 @@ test.describe('Product Form', () => {
 
     await expect.poll(() => updateBody?.skus?.[0]).toMatchObject({ id: 101, name: '128GB 黑色改名' })
   })
+
+  test('原商品资料等待或加载失败时禁止编辑，重试后恢复原 SKU', async ({ page }) => {
+    let release!: () => void
+    const delay = new Promise<void>(resolve => { release = resolve })
+    let requests = 0
+    await page.route('**/api/v1/admin/products/1', async route => {
+      if (++requests === 1) {
+        await delay
+        return route.fulfill({ json: { code: 503, message: '商品资料暂不可用' } })
+      }
+      return route.fulfill({ json: { code: 200, data: MOCK_PRODUCT_DETAIL } })
+    })
+    await page.goto('/products/1/edit')
+    await expect(page.getByRole('status').filter({ hasText: '商品资料加载中' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '保存修改' })).toHaveCount(0)
+    release()
+    await expect(page.getByText('商品资料暂不可用')).toBeVisible()
+    await expect(page.getByRole('button', { name: '保存修改' })).toHaveCount(0)
+    await page.getByRole('button', { name: '重新加载' }).click()
+    await expect(page.locator('.sku-block')).toHaveCount(2)
+    await expect(page.getByRole('button', { name: '保存修改' })).toBeEnabled()
+  })
 })

@@ -17,6 +17,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
@@ -24,6 +25,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -49,6 +51,9 @@ class SeckillServiceImplTest {
     private StringRedisTemplate redisTemplate;
 
     @Mock
+    private ValueOperations<String, String> values;
+
+    @Mock
     private RocketMQTemplate rocketMQTemplate;
 
     @Mock
@@ -65,6 +70,23 @@ class SeckillServiceImplTest {
 
     @InjectMocks
     private SeckillServiceImpl seckillService;
+
+    @Test
+    void requestLookupUsesBuyerScopeAndDoesNotReserveOrPublish() {
+        when(redisTemplate.opsForValue()).thenReturn(values);
+        when(values.get("seckill:request:101:original-request")).thenReturn("existing-reservation");
+
+        var original = seckillService.findOrderRequest(101L, "original-request", 71L);
+        var differentBuyer = seckillService.findOrderRequest(102L, "original-request", 71L);
+
+        assertThat(original.reserved()).isTrue();
+        assertThat(original.canRetry()).isFalse();
+        assertThat(differentBuyer.reserved()).isFalse();
+        assertThat(differentBuyer.orderNo()).isNotEqualTo(original.orderNo());
+        verify(itemMapper).selectById(71L);
+        verify(redisTemplate, never()).execute(any(), anyList(), any());
+        verifyNoInteractions(rocketMQTemplate);
+    }
 
     @Test
     void createItem_shouldRejectCrossTenantSessionBinding() {

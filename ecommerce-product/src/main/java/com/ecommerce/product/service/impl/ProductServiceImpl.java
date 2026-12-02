@@ -22,6 +22,9 @@ import com.ecommerce.common.dto.ProductSearchSyncMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.dto.RecommendationProduct;
 import lombok.extern.slf4j.Slf4j;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.safety.Safelist;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -41,6 +44,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class ProductServiceImpl implements ProductService {
+
+    private static final Safelist PRODUCT_DETAIL_HTML = Safelist.relaxed().preserveRelativeLinks(true);
 
     private final CategoryMapper categoryMapper;
     private final SpuMapper spuMapper;
@@ -296,7 +301,12 @@ public class ProductServiceImpl implements ProductService {
         if (!Integer.valueOf(1).equals(spu.getStatus()) || !isMerchantSelling(spu.getMerchantId())) {
             throw new BusinessException(ProductErrorCode.PRODUCT_NOT_FOUND);
         }
-        return toProductDetailVO(spu, getSkusBySpuId(id));
+        ProductDetailVO detail = toProductDetailVO(spu, getSkusBySpuId(id));
+        if (StringUtils.hasText(spu.getDetail())) {
+            detail.getSpu().setDetail(Jsoup.clean(spu.getDetail(), "https://store.invalid/", PRODUCT_DETAIL_HTML,
+                    new Document.OutputSettings().prettyPrint(false)));
+        }
+        return detail;
     }
 
     @Override

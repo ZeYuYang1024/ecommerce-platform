@@ -13,6 +13,9 @@ import com.ecommerce.logistics.entity.ShippingTemplate;
 import com.ecommerce.logistics.mapper.ShippingTemplateMapper;
 import com.ecommerce.logistics.service.ShippingTemplateService;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,8 +70,8 @@ public class ShippingTemplateServiceImpl implements ShippingTemplateService {
         template.setFirstFee(req.getFirstFee() != null ? req.getFirstFee() : BigDecimal.ZERO);
         template.setContinueUnit(req.getContinueUnit() != null ? req.getContinueUnit() : 0);
         template.setContinueFee(req.getContinueFee() != null ? req.getContinueFee() : BigDecimal.ZERO);
-        template.setFreeCondition(req.getFreeCondition());
-        template.setRegionRules(req.getRegionRules());
+        template.setFreeCondition(normalizeRule(req.getFreeCondition()));
+        template.setRegionRules(normalizeRule(req.getRegionRules()));
         shippingTemplateMapper.insert(template);
         return toVO(template);
     }
@@ -89,10 +92,22 @@ public class ShippingTemplateServiceImpl implements ShippingTemplateService {
         template.setFirstFee(req.getFirstFee() != null ? req.getFirstFee() : template.getFirstFee());
         template.setContinueUnit(req.getContinueUnit() != null ? req.getContinueUnit() : template.getContinueUnit());
         template.setContinueFee(req.getContinueFee() != null ? req.getContinueFee() : template.getContinueFee());
-        template.setFreeCondition(req.getFreeCondition() != null ? req.getFreeCondition() : template.getFreeCondition());
-        template.setRegionRules(req.getRegionRules() != null ? req.getRegionRules() : template.getRegionRules());
+        if (req.getFreeCondition() != null) template.setFreeCondition(normalizeRule(req.getFreeCondition()));
+        if (req.getRegionRules() != null) template.setRegionRules(normalizeRule(req.getRegionRules()));
         shippingTemplateMapper.updateById(template);
         return toVO(template);
+    }
+
+    private String normalizeRule(String rule) {
+        if (!StringUtils.hasText(rule)) return null;
+        try {
+            JsonNode parsed = OBJECT_MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(rule);
+            if (parsed.isNull()) return null;
+            if (parsed.isObject()) return parsed.toString();
+        } catch (JsonProcessingException ignored) {
+            // Report the same validation error for malformed JSON and unsupported shapes.
+        }
+        throw new BusinessException(LogisticsErrorCode.TEMPLATE_INVALID_RULES);
     }
 
     @Override

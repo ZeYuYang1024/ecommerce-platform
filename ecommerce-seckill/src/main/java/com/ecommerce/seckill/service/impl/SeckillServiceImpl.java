@@ -238,14 +238,11 @@ public class SeckillServiceImpl implements SeckillService {
             throw new BusinessException(SeckillErrorCode.SESSION_NOT_FOUND);
         }
         validatePrice(item);
-        LocalDateTime now = LocalDateTime.now();
-        boolean active = !Integer.valueOf(SESSION_ENDED).equals(session.getStatus())
-                && !now.isBefore(session.getStartTime()) && !now.isAfter(session.getEndTime())
-                && saleAllowed(item);
+        boolean active = canPlaceOrder(item, session);
         String stockKey = STOCK_KEY_PREFIX + itemId;
-        String requestKey = "seckill:request:" + userId + ":" + clientRequestId;
+        String requestKey = orderRequestKey(userId, clientRequestId);
         String requestDigest = digest(userId + ":" + clientRequestId);
-        String orderNo = "SK" + requestDigest.substring(0, 30).toUpperCase(Locale.ROOT);
+        String orderNo = orderNoFromDigest(requestDigest);
         String scopedRequestId = "sk-" + requestDigest.substring(0, 32);
         String fingerprint = digest(itemId + "|" + receiverName + "|" + receiverPhone + "|" + receiverAddress);
         String reservationValue = fingerprint + "|" + orderNo;
@@ -288,6 +285,36 @@ public class SeckillServiceImpl implements SeckillService {
         log.info("Seckill order placed: itemId={}, userId={}", itemId, userId);
 
         return orderNo;
+    }
+
+    @Override
+    public OrderRequestStatus findOrderRequest(Long userId, String clientRequestId, Long itemId) {
+        String orderNo = orderNoFromDigest(digest(userId + ":" + clientRequestId));
+        if (redisTemplate.opsForValue().get(orderRequestKey(userId, clientRequestId)) != null) {
+            return new OrderRequestStatus(orderNo, true, false);
+        }
+        SeckillItem item = itemMapper.selectById(itemId);
+        boolean canRetry = item != null && Integer.valueOf(1).equals(item.getStatus())
+                && item.getRemainingCount() != null && item.getRemainingCount() > 0
+                && item.getSeckillPrice() != null && item.getSeckillPrice().signum() >= 0
+                && canPlaceOrder(item, sessionMapper.selectById(item.getSessionId()));
+        return new OrderRequestStatus(orderNo, false, canRetry);
+    }
+
+    private boolean canPlaceOrder(SeckillItem item, SeckillSession session) {
+        LocalDateTime now = LocalDateTime.now();
+        return session != null && session.getStartTime() != null && session.getEndTime() != null
+                && !Integer.valueOf(SESSION_ENDED).equals(session.getStatus())
+                && !now.isBefore(session.getStartTime()) && !now.isAfter(session.getEndTime())
+                && saleAllowed(item);
+    }
+
+    private String orderRequestKey(Long userId, String clientRequestId) {
+        return "seckill:request:" + userId + ":" + clientRequestId;
+    }
+
+    private String orderNoFromDigest(String digest) {
+        return "SK" + digest.substring(0, 30).toUpperCase(Locale.ROOT);
     }
 
     private void validateStock(SeckillItem item) {

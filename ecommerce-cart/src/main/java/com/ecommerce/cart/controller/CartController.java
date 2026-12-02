@@ -48,6 +48,15 @@ public class CartController {
         return Result.ok();
     }
 
+    @PostMapping("/items/{skuId}/quantity-adjustment")
+    public Result<Void> adjustQuantity(@RequestHeader("X-User-Id") Long userId, @PathVariable Long skuId,
+                                       @RequestBody QuantityAdjustment request) {
+        cartService.adjustQuantity(userId, skuId, request.delta());
+        return Result.ok();
+    }
+
+    public record QuantityAdjustment(int delta) {}
+
     @DeleteMapping("/items/{skuId}")
     public Result<Void> removeItem(@RequestHeader("X-User-Id") Long userId,
                                     @PathVariable Long skuId) {
@@ -63,10 +72,13 @@ public class CartController {
 
     @PutMapping("/items/{skuId}/check")
     public Result<Void> toggleCheck(@RequestHeader("X-User-Id") Long userId,
-                                     @PathVariable Long skuId) {
-        cartService.toggleCheck(userId, skuId);
+                                     @PathVariable Long skuId, @RequestBody(required = false) CheckRequest request) {
+        if (request == null || request.checked() == null) cartService.toggleCheck(userId, skuId);
+        else cartService.setChecked(userId, skuId, request.checked());
         return Result.ok();
     }
+
+    public record CheckRequest(Boolean checked) {}
 
     @PostMapping("/merge")
     public Result<Void> mergeCart(@RequestHeader("X-User-Id") Long userId,

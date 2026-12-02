@@ -15,7 +15,7 @@
     <!-- Product Grid -->
     <section class="max-w-7xl mx-auto px-4 py-16">
       <div class="flex items-center justify-between mb-8">
-        <h2 class="text-2xl font-bold text-gray-900">热门商品</h2>
+        <h2 class="text-2xl font-bold text-gray-900">最新上架</h2>
         <NuxtLink to="/products" class="text-sm text-amber-600 hover:text-amber-700 font-medium">查看全部 →</NuxtLink>
       </div>
       <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
@@ -28,7 +28,7 @@
       <div v-else-if="products.length" class="grid grid-cols-2 md:grid-cols-4 gap-6">
         <ProductCard v-for="p in products" :key="p.id" :product="p" />
       </div>
-      <p v-else class="py-10 text-center text-sm text-gray-500">暂时没有热门商品</p>
+      <p v-else class="py-10 text-center text-sm text-gray-500">暂无上架商品</p>
     </section>
 
     <section v-if="feed?.items.length" ref="recommendationSection" class="max-w-7xl mx-auto px-4 pb-16">
@@ -53,6 +53,7 @@ const keyword = ref('')
 const products = ref<any[]>([])
 const loading = ref(false)
 const homepageError = ref('')
+const api = useApi()
 const router = useRouter()
 const auth = useAuthStore()
 const recommendation = useRecommendation()
@@ -106,13 +107,13 @@ async function loadProducts() {
   if (loading.value) return
   loading.value = true
   homepageError.value = ''
+  const failureMessage = '商品加载失败，请重试'
   try {
-    const api = useApi()
     const res: any = await api.get('/products?page=1&size=12')
-    if (res.code !== 200) throw new Error(res.message || '热门商品加载失败，请重试')
-    products.value = res.data?.records || []
-  } catch (error) {
-    homepageError.value = error instanceof Error ? error.message : '热门商品加载失败，请重试'
+    if (res?.code === 200) products.value = res.data?.records || []
+    else homepageError.value = res?.message || failureMessage
+  } catch {
+    homepageError.value = failureMessage
   } finally {
     loading.value = false
   }

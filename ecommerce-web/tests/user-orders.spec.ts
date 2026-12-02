@@ -86,6 +86,22 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
   })
 
+  test('售后请求使会话失效时立即清空已展示的订单资料', async ({ page }) => {
+    const order = { ...MOCK_ORDERS[0], receiverAddress: '模拟私有收货地址' }
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, async route => {
+      await wait
+      return route.fulfill({ status: 401, json: { message: '会话失效' } })
+    })
+    await page.goto(`/user/orders/${order.orderNo}`)
+    try { await expect(page.getByText(/模拟私有收货地址/)).toBeVisible() } finally { release() }
+    await expect(page.getByText('请登录后查看订单详情')).toBeVisible()
+    await expect(page.getByText(/模拟私有收货地址/)).toHaveCount(0)
+  })
+
   test('P2: order status text shown correctly', async ({ page }) => {
     await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })

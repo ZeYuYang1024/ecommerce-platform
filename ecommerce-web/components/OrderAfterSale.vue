@@ -45,6 +45,7 @@ type ApiResult<T> = { code: number, message?: string, data: T }
 const props = defineProps<{ orderNo: string, amount: number | string }>()
 const emit = defineEmits<{ refunded: [] }>()
 const api = useApi()
+const auth = useAuthStore()
 const data = ref<BuyerStatus>()
 const applying = ref(false)
 const submitting = ref(false)
@@ -59,31 +60,39 @@ const shownAmount = computed(() => data.value?.application?.amount ?? data.value
 const refundLabel = computed(() => Number(shownAmount.value) < Number(props.amount) ? '申请退回剩余金额' : '申请全额退款')
 
 const endpoint = computed(() => `/orders/no/${encodeURIComponent(props.orderNo)}/after-sale`)
+let active = true
 onMounted(load)
+onUnmounted(() => { active = false })
 
 async function load() {
+  const token = auth.token
+  if (!token || !active) return
   loadError.value = ''
   try {
     const result = await api.get<ApiResult<BuyerStatus>>(endpoint.value)
+    if (!active || auth.token !== token) return
     if (result.code !== 200) throw new Error(result.message)
     data.value = result.data
     if (result.data.application?.status === 'REFUNDED') emit('refunded')
   } catch {
-    loadError.value = '暂时无法查询售后进度'
+    if (active && auth.token === token) loadError.value = '暂时无法查询售后进度'
   }
 }
 
 async function submit() {
-  if (submitting.value || !reason.value) return
+  const token = auth.token
+  if (!active || !token || submitting.value || !reason.value) return
   submitting.value = true
   actionError.value = ''
   try {
     const result = await api.post<ApiResult<Application>>(endpoint.value, { reason: reason.value })
+    if (!active || auth.token !== token) return
     if (result.code !== 200) throw new Error(result.message)
     data.value = { canApply: false, application: result.data }
     applying.value = false
     reason.value = ''
   } catch (error) {
+    if (!active || auth.token !== token) return
     actionError.value = error instanceof Error ? error.message : '提交退款申请失败'
     await load()
   } finally {

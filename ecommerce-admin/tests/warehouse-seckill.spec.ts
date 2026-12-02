@@ -1,5 +1,24 @@
 import { expect, test } from '@playwright/test'
 
+test('同一 SKU 的盘点行和录入弹窗均标明各自库位', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+  await page.route('**/api/v1/admin/warehouse/checks?*', route => route.fulfill({ json: { code: 200, data: {
+    records: [{ id: '21', checkNo: 'CHECK-21', status: 0 }], total: 1
+  } } }))
+  await page.route('**/api/v1/admin/warehouse/checks/21', route => route.fulfill({ json: { code: 200, data: { items: [
+    { id: '31', skuId: '88', systemQty: 3, binId: '41', binCode: 'A-01' },
+    { id: '32', skuId: '88', systemQty: 3, binId: '42', binCode: 'A-02' }
+  ] } } }))
+  await page.goto('/warehouse/check')
+  await page.getByRole('button', { name: '查看明细' }).click()
+  const first = page.getByRole('row').filter({ hasText: 'A-01' })
+  const second = page.getByRole('row').filter({ hasText: 'A-02' })
+  await expect(first).toBeVisible()
+  await second.getByRole('button', { name: /录入/ }).click()
+  await expect(page.getByRole('dialog', { name: '录入实盘数量' }).getByText('A-02')).toBeVisible()
+})
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')

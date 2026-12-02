@@ -10,10 +10,14 @@
       <button class="entry-button" @click="loadCart">重试</button>
     </view>
     <view v-else-if="cartStore.items.length" class="cart-list">
+      <view v-if="needsRefresh" class="sync-notice">
+        <text>购物车状态暂未核实</text>
+        <button size="mini" @click="loadCart">刷新购物车</button>
+      </view>
       <view v-for="item in cartStore.items" :key="item.skuId" class="cart-item">
         <button
           :class="['checkbox', item.checked && isPurchasable(item) ? 'checked' : '']"
-          :disabled="busy || !isPurchasable(item)"
+          :disabled="busy || needsRefresh || !isPurchasable(item)"
           aria-label="选择商品"
           @click="update(() => cartStore.toggleCheck(item.skuId))"
         >{{ item.checked && isPurchasable(item) ? '✓' : '○' }}</button>
@@ -23,14 +27,14 @@
           <template v-if="isPurchasable(item)">
             <text class="text-price">¥{{ Number(item.price).toFixed(2) }}</text>
             <view class="qty-row">
-              <button class="qty-btn" :disabled="busy" aria-label="减少数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity - 1))">−</button>
+              <button class="qty-btn" :disabled="busy || needsRefresh" aria-label="减少数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity - 1))">−</button>
               <text>{{ item.quantity }}</text>
-              <button class="qty-btn" :disabled="busy" aria-label="增加数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity + 1))">+</button>
+              <button class="qty-btn" :disabled="busy || needsRefresh" aria-label="增加数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity + 1))">+</button>
             </view>
           </template>
           <template v-else>
             <text class="text-muted">当前不可购买</text>
-            <button class="entry-button remove-button" :disabled="busy" @click="update(() => cartStore.removeItem(item.skuId))">移除</button>
+            <button class="entry-button remove-button" :disabled="busy || needsRefresh" @click="update(() => cartStore.removeItem(item.skuId))">移除</button>
           </template>
         </view>
       </view>
@@ -41,9 +45,9 @@
     </view>
 
     <view v-if="auth.isLogin && !loading && !error && cartStore.items.length" class="bottom-bar">
-      <button class="check-all" :disabled="busy || !hasPurchasable" @click="update(cartStore.toggleAll)">{{ allChecked ? '取消全选' : '全选' }}</button>
+      <button class="check-all" :disabled="busy || needsRefresh || !hasPurchasable" @click="update(cartStore.toggleAll)">{{ allChecked ? '取消全选' : '全选' }}</button>
       <text class="total">合计 ¥{{ cartStore.checkedAmount.toFixed(2) }}</text>
-      <button class="checkout-button" @click="checkout" :disabled="busy || !cartStore.checkedItems.length">去结算</button>
+      <button class="checkout-button" @click="checkout" :disabled="busy || needsRefresh || !cartStore.checkedItems.length">去结算</button>
     </view>
   </view>
 </template>
@@ -59,6 +63,7 @@ const auth = useAuthStore()
 const cartStore = useCartStore()
 const loading = ref(false)
 const busy = ref(false)
+const needsRefresh = ref(false)
 const error = ref('')
 const hasPurchasable = computed(() => cartStore.items.some(isPurchasable))
 const allChecked = computed(() => hasPurchasable.value && cartStore.items.filter(isPurchasable).every(item => item.checked))
@@ -70,17 +75,19 @@ async function loadCart() {
   loading.value = true
   try {
     const res = await cartStore.fetchCart()
-    if (res.code !== 200 && auth.isLogin) error.value = res.message || '购物车加载失败'
+    if (res.code === 200) needsRefresh.value = false
+    else if (auth.isLogin && !needsRefresh.value) error.value = res.message || '购物车加载失败'
   } finally {
     loading.value = false
   }
 }
 
 async function update(operation) {
-  if (busy.value) return
+  if (busy.value || needsRefresh.value) return
   busy.value = true
   try {
     const res = await operation()
+    if (res.needsRefresh) needsRefresh.value = true
     if (res.code !== 200) uni.showToast({ title: res.message || '操作失败，请重试', icon: 'none' })
   } finally {
     busy.value = false
@@ -88,7 +95,7 @@ async function update(operation) {
 }
 
 function checkout() {
-  if (cartStore.checkedItems.length) uni.navigateTo({ url: '/pages/checkout/index' })
+  if (!needsRefresh.value && cartStore.checkedItems.length) uni.navigateTo({ url: '/pages/checkout/index' })
 }
 function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 function goHome() { uni.switchTab({ url: '/pages/index/index' }) }
@@ -97,6 +104,8 @@ function goHome() { uni.switchTab({ url: '/pages/index/index' }) }
 <style scoped>
 .page { padding-bottom: 146rpx; }
 .cart-list { padding: 24rpx; }
+.sync-notice { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16rpx; }
+.sync-notice button { margin: 0; }
 .cart-item { display: flex; align-items: center; gap: 14rpx; background: #fff; border-radius: 20rpx; padding: 20rpx 16rpx; margin-bottom: 16rpx; }
 .checkbox { flex: 0 0 66rpx; width: 66rpx; height: 66rpx; line-height: 66rpx; padding: 0; margin: 0; border-radius: 50%; font-size: 31rpx; color: #64748B; background: #F1F5F9; }
 .checkbox.checked { background: #B45309; color: #fff; }

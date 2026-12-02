@@ -84,14 +84,26 @@ public class CartServiceImpl implements CartService {
         if (quantity < 0) {
             throw new BusinessException(CartErrorCode.INVALID_QUANTITY);
         }
+        changeQuantity(userId, skuId, current -> quantity);
+    }
+
+    @Override
+    public void adjustQuantity(Long userId, Long skuId, int delta) {
+        if (delta != 1 && delta != -1) throw new BusinessException(CartErrorCode.INVALID_QUANTITY);
+        changeQuantity(userId, skuId, current -> Math.max(1, addQuantity(current, delta)));
+    }
+
+    private void changeQuantity(Long userId, Long skuId, java.util.function.IntUnaryOperator change) {
         String key = cartKey(userId);
         String field = String.valueOf(skuId);
 
         try {
             updateCartAtomically(key, field, item -> {
                 if (item == null) throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
+                int current = item.getQuantity() == null ? 0 : item.getQuantity();
+                int quantity = change.applyAsInt(current);
                 if (quantity == 0) return null;
-                item.setAddedCount(addedCount(item) + Math.max(0, quantity - item.getQuantity()));
+                item.setAddedCount(addedCount(item) + Math.max(0, quantity - current));
                 item.setQuantity(quantity);
                 return item;
             });
@@ -273,6 +285,7 @@ public class CartServiceImpl implements CartService {
     private void applySnapshot(CartItem item, SkuBatchVO sku) {
         if (sku == null) return;
         item.setSpuId(sku.getSpuId());
+        item.setMerchantId(sku.getMerchantId());
         if (item.getName() == null || item.getName().isBlank()) item.setName(sku.getSkuName());
         if (item.getImage() == null || item.getImage().isBlank()) item.setImage(sku.getImage());
         item.setPrice(sku.getPrice());
@@ -280,12 +293,21 @@ public class CartServiceImpl implements CartService {
 
     @Override
     public void toggleCheck(Long userId, Long skuId) {
+        updateChecked(userId, skuId, null);
+    }
+
+    @Override
+    public void setChecked(Long userId, Long skuId, boolean checked) {
+        updateChecked(userId, skuId, checked);
+    }
+
+    private void updateChecked(Long userId, Long skuId, Boolean checked) {
         String key = cartKey(userId);
         String field = String.valueOf(skuId);
         try {
             updateCartAtomically(key, field, item -> {
                 if (item == null) throw new BusinessException(CartErrorCode.CART_ITEM_NOT_FOUND);
-                item.setChecked(!Boolean.TRUE.equals(item.getChecked()));
+                item.setChecked(checked == null ? !Boolean.TRUE.equals(item.getChecked()) : checked);
                 return item;
             });
         } catch (JsonProcessingException e) {

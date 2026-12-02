@@ -46,19 +46,19 @@ test.describe('PC Cart', () => {
   test('rapid quantity clicks apply in order and rejected updates are visible', async ({ page }) => {
     const item = { skuId: 11, spuId: 12, name: '测试商品', quantity: 1, price: 12, checked: true }
     let available = true
-    const quantities: number[] = []
+    const adjustments: number[] = []
     await page.route('**/api/v1/cart', route => route.fulfill({
       json: { code: 200, data: available ? [item] : [] },
     }))
-    await page.route('**/api/v1/cart/items/11', async route => {
+    await page.route('**/api/v1/cart/items/11/quantity-adjustment', async route => {
       if (!available) {
         await route.fulfill({ json: { code: 35010001, message: '购物车商品不存在' } })
         return
       }
-      const { quantity } = route.request().postDataJSON()
-      quantities.push(quantity)
+      const { delta } = route.request().postDataJSON()
+      adjustments.push(delta)
       await new Promise(resolve => setTimeout(resolve, 200))
-      item.quantity = quantity
+      item.quantity += delta
       await route.fulfill({ json: { code: 200 } })
     })
     await page.reload()
@@ -66,7 +66,7 @@ test.describe('PC Cart', () => {
     const plus = page.getByRole('button', { name: '+', exact: true })
     await plus.dblclick()
     await expect(page.getByText('¥36.00', { exact: true }).first()).toBeVisible()
-    expect(quantities).toEqual([2, 3])
+    expect(adjustments).toEqual([1, 1])
 
     available = false
     await plus.click()

@@ -59,20 +59,31 @@ async function removeItem(skuId) {
   return res
 }
 
-async function toggleCheck(skuId) {
-  const res = await request({ url: `/api/v1/cart/items/${skuId}/check`, method: 'PUT' })
-  if (res.code === 200) await fetchCart()
-  return res
+async function updateChecks(candidates, checked) {
+  const session = sessionVersion
+  const results = await Promise.all(candidates.map(async item => ({
+    id: item.skuId,
+    result: await request({ url: `/api/v1/cart/items/${item.skuId}/check`, method: 'PUT', data: { checked } })
+  })))
+  if (session !== sessionVersion) return { code: 401 }
+  const updated = new Set(results.filter(({ result }) => result.code === 200).map(({ id }) => id))
+  fetchSequence++
+  items.value = items.value.map(item => updated.has(item.skuId) ? { ...item, checked } : item)
+  const refreshed = await fetchCart()
+  if (session !== sessionVersion) return { code: 401 }
+  if (refreshed.code !== 200) return { ...refreshed, needsRefresh: true, message: '购物车状态暂未核实，请先刷新' }
+  return results.find(({ result }) => result.code !== 200)?.result || { code: 200 }
+}
+
+function toggleCheck(skuId) {
+  const item = items.value.find(item => item.skuId === skuId)
+  return item ? updateChecks([item], !item.checked) : { code: 404, message: '购物车商品不存在' }
 }
 
 async function toggleAll() {
   const candidates = items.value.filter(isPurchasable)
   const nextChecked = !candidates.every(item => item.checked)
-  const updates = await Promise.all(candidates.filter(item => item.checked !== nextChecked).map(item =>
-    request({ url: `/api/v1/cart/items/${item.skuId}/check`, method: 'PUT' })
-  ))
-  await fetchCart()
-  return updates.find(res => res.code !== 200) || { code: 200 }
+  return updateChecks(candidates.filter(item => item.checked !== nextChecked), nextChecked)
 }
 
 export function useCartStore() {

@@ -71,6 +71,37 @@ class ShippingTemplateServiceImplTest {
                         && "updated-template".equals(template.getTemplateName())));
     }
 
+    @Test
+    void shouldSaveBlankRulesAsNullAndClearOnlyTheEditedRule() {
+        CreateShippingTemplateRequest create = new CreateShippingTemplateRequest();
+        create.setTemplateName("模板");
+        create.setFreeCondition("");
+        create.setRegionRules("  ");
+        service.createTemplate(create);
+        verify(shippingTemplateMapper).insert(argThat((ShippingTemplate row) ->
+                row.getFreeCondition() == null && row.getRegionRules() == null));
+
+        ShippingTemplate existing = template(1L, 66L);
+        existing.setFreeCondition("{\"type\":\"amount\",\"threshold\":99}");
+        existing.setRegionRules("{\"110000\":{\"firstFee\":10}}");
+        when(shippingTemplateMapper.selectById(1L)).thenReturn(existing);
+        UpdateShippingTemplateRequest update = new UpdateShippingTemplateRequest();
+        update.setFreeCondition("");
+        var result = service.updateTemplate(1L, update, 66L);
+        assertThat(result.getFreeCondition()).isNull();
+        assertThat(result.getRegionRules()).isEqualTo("{\"110000\":{\"firstFee\":10}}");
+    }
+
+    @Test
+    void shouldRejectInvalidRuleBeforeWriting() {
+        CreateShippingTemplateRequest request = new CreateShippingTemplateRequest();
+        request.setRegionRules("{} []");
+        assertThatThrownBy(() -> service.createTemplate(request))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(LogisticsErrorCode.TEMPLATE_INVALID_RULES));
+        verify(shippingTemplateMapper, never()).insert(org.mockito.ArgumentMatchers.any(ShippingTemplate.class));
+    }
+
     private ShippingTemplate template(Long id, Long merchantId) {
         ShippingTemplate template = new ShippingTemplate();
         template.setId(id);

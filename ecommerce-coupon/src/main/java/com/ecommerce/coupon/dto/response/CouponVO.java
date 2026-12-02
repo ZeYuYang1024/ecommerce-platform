@@ -9,6 +9,7 @@ public class CouponVO {
     private Boolean claimLimitReached;
     private Long id;
     private Long userCouponId;
+    private Long merchantId;
     private String name;
     private String type;
     private BigDecimal minAmount;

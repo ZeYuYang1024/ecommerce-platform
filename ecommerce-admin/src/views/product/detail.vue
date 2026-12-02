@@ -6,6 +6,9 @@
       </el-button>
     </div>
 
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon>
+      <el-button text type="primary" @click="loadDetail">重新加载</el-button>
+    </el-alert>
     <div v-if="detail" class="detail-layout">
       <!-- Left: Images -->
       <div class="detail-images">
@@ -103,7 +106,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import DOMPurify from 'dompurify'
@@ -111,8 +114,10 @@ import { resolveImageUrls } from '@/utils/image'
 
 const route = useRoute()
 const loading = ref(false)
+const loadError = ref('')
 const detail = ref(null)
 const imageMap = ref({})
+let loadVersion = 0
 const sanitizedDetail = computed(() => DOMPurify.sanitize(detail.value?.spu?.detail || ''))
 
 const allImages = computed(() => {
@@ -129,20 +134,35 @@ function imageUrl(src) {
   return imageMap.value[src] || ''
 }
 
-onMounted(async () => {
+async function loadDetail() {
+  const version = ++loadVersion
+  const id = route.params.id
+  if (!id) return
   loading.value = true
+  loadError.value = ''
+  detail.value = null
+  imageMap.value = {}
   try {
-    const { data } = await axios.get(`/api/v1/products/${route.params.id}`)
-    if (data.code === 200) {
-      detail.value = data.data
-      imageMap.value = await resolveImageUrls([
-        data.data?.spu?.mainImage,
-        ...allImages.value,
-        ...(data.data?.skus || []).map(row => row.image),
-      ])
-    }
-  } finally { loading.value = false }
-})
+    const { data } = await axios.get(`/api/v1/admin/products/${encodeURIComponent(id)}`)
+    if (version !== loadVersion) return
+    if (data?.code !== 200 || !data.data?.spu) throw new Error(data?.message || '商品详情加载失败')
+    detail.value = data.data
+    void resolveImageUrls([
+      data.data.spu.mainImage,
+      ...allImages.value,
+      ...(data.data.skus || []).map(row => row.image),
+    ]).then(images => {
+      if (version === loadVersion) imageMap.value = images
+    })
+  } catch (error) {
+    if (version === loadVersion) loadError.value = error.response?.data?.message || error.message || '商品详情加载失败'
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
+
+watch(() => route.params.id, loadDetail, { immediate: true })
+onUnmounted(() => { loadVersion++ })
 </script>
 
 <style scoped>

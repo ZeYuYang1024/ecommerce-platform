@@ -1,5 +1,9 @@
 <template>
-  <view v-if="loading" class="page text-muted">加载订单中…</view>
+  <view v-if="!token" class="page">
+    <text>请登录后查看订单详情</text>
+    <button class="btn-cancel" @click="goLogin">去登录</button>
+  </view>
+  <view v-else-if="loading" class="page text-muted">加载订单中…</view>
   <view v-else-if="!order" class="page">
     <text v-if="actionError" class="error" role="alert">{{ actionError }}</text>
     <text>{{ loadError || '订单不存在' }}</text>
@@ -66,9 +70,10 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { onLoad, onShow } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 
 const order = ref(null)
@@ -91,12 +96,39 @@ const afterSaleStatuses = {
 let orderVersion = 0
 let afterSaleVersion = 0
 let statusVersion = 0
+let sessionVersion = 0
 let orderNo = ''
+let visible = false
 
 onLoad(options => { orderNo = options?.orderNo || '' })
-onShow(load)
+onShow(() => { visible = true; void load() })
+onHide(() => { visible = false })
+onUnload(() => { visible = false; resetOrder() })
+watch(token, () => {
+  resetOrder()
+  if (visible && token.value) void load()
+}, { flush: 'sync' })
+
+function resetOrder() {
+  sessionVersion++
+  orderVersion++
+  afterSaleVersion++
+  statusVersion++
+  order.value = null
+  afterSale.value = null
+  loadError.value = ''
+  afterSaleError.value = ''
+  actionError.value = ''
+  reason.value = ''
+  applying.value = false
+  loading.value = false
+  afterSaleLoading.value = false
+  submitting.value = false
+  cancelling.value = false
+}
 
 async function load() {
+  if (!token.value) return
   const version = ++orderVersion
   afterSaleVersion++
   statusVersion++
@@ -118,6 +150,7 @@ async function load() {
 function afterSaleUrl() { return `/api/v1/orders/no/${encodeURIComponent(orderNo)}/after-sale` }
 
 async function loadAfterSale() {
+  if (!token.value) return
   const version = ++afterSaleVersion
   afterSaleError.value = ''
   afterSaleLoading.value = true
@@ -140,7 +173,8 @@ async function refreshOrderStatus() {
 }
 
 async function submitAfterSale() {
-  if (submitting.value) return
+  if (submitting.value || !token.value) return
+  const session = sessionVersion
   const value = reason.value.trim()
   if (!value) {
     actionError.value = '请填写退款原因'
@@ -150,6 +184,7 @@ async function submitAfterSale() {
   actionError.value = ''
   try {
     const result = await request({ url: afterSaleUrl(), method: 'POST', data: { reason: value } })
+    if (session !== sessionVersion) return
     if (result.code === 200) {
       afterSaleVersion++
       afterSaleLoading.value = false
@@ -160,7 +195,7 @@ async function submitAfterSale() {
       actionError.value = result.message || '提交退款申请失败'
       await loadAfterSale()
     }
-  } finally { submitting.value = false }
+  } finally { if (session === sessionVersion) submitting.value = false }
 }
 
 function pay() {
@@ -169,12 +204,14 @@ function pay() {
 }
 
 async function cancel() {
-  if (cancelling.value || order.value?.status !== 0) return
+  if (cancelling.value || !token.value || order.value?.status !== 0) return
+  const session = sessionVersion
   cancelling.value = true
   statusVersion++
   actionError.value = ''
   try {
     const res = await request({ url: `/api/v1/orders/${order.value.id}/cancel`, method: 'PUT' })
+    if (session !== sessionVersion || !order.value) return
     if (res.code === 200) {
       order.value.status = 4
       order.value.statusText = '已取消'
@@ -183,9 +220,11 @@ async function cancel() {
     actionError.value = res.message || '取消订单失败'
     await load()
   } finally {
-    cancelling.value = false
+    if (session === sessionVersion) cancelling.value = false
   }
 }
+
+function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 function viewLogistics() {
   uni.navigateTo({ url: `/pages/logistics/detail?orderNo=${encodeURIComponent(orderNo)}` })

@@ -278,6 +278,7 @@ public class CouponServiceImpl implements CouponService {
         CouponVO vo = new CouponVO();
         vo.setId(template.getId());
         vo.setUserCouponId(null);
+        vo.setMerchantId(template.getMerchantId());
         vo.setName(template.getName());
         vo.setType(template.getType());
         vo.setMinAmount(template.getMinAmount());
@@ -342,7 +343,8 @@ public class CouponServiceImpl implements CouponService {
     }
 
     @Override
-    public CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount) {
+    public CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount,
+                                 Map<Long, BigDecimal> merchantSubtotals) {
         UserCoupon userCoupon = userCouponMapper.selectById(userCouponId);
         if (userCoupon == null || !Objects.equals(userCoupon.getUserId(), userId)
                 || orderAmount == null || orderAmount.signum() < 0) {
@@ -355,12 +357,19 @@ public class CouponServiceImpl implements CouponService {
         CouponTemplate template = templateMapper.selectById(userCoupon.getTemplateId());
         requireUsableTemplate(template, LocalDateTime.now());
 
+        BigDecimal eligibleAmount = orderAmount;
+        if (template.getMerchantId() != null) {
+            eligibleAmount = merchantSubtotals == null ? null : merchantSubtotals.get(template.getMerchantId());
+            if (eligibleAmount == null || eligibleAmount.signum() < 0 || eligibleAmount.compareTo(orderAmount) > 0) {
+                throw new BusinessException(CouponErrorCode.COUPON_MERCHANT_NOT_IN_ORDER);
+            }
+        }
         BigDecimal minAmount = template.getMinAmount() != null ? template.getMinAmount() : BigDecimal.ZERO;
-        if (orderAmount.compareTo(minAmount) < 0) {
+        if (eligibleAmount.compareTo(minAmount) < 0) {
             throw new BusinessException(CouponErrorCode.MIN_AMOUNT_NOT_MET);
         }
 
-        BigDecimal discount = calculateDiscount(template, orderAmount).min(orderAmount);
+        BigDecimal discount = calculateDiscount(template, eligibleAmount).min(eligibleAmount);
 
         CouponVerifyVO vo = new CouponVerifyVO();
         vo.setValid(true);

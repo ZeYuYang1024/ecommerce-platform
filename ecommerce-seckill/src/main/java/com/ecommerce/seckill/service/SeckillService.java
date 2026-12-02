@@ -38,6 +38,10 @@ public interface SeckillService {
     String placeOrder(Long itemId, Long userId, String clientRequestId,
                       String receiverName, String receiverPhone, String receiverAddress);
 
+    OrderRequestStatus findOrderRequest(Long userId, String clientRequestId, Long itemId);
+
+    record OrderRequestStatus(String orderNo, boolean reserved, boolean canRetry) {}
+
     void preloadStock(Long itemId);
 
     void releaseOrderStock(Long itemId, String orderNo);

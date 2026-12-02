@@ -16,13 +16,17 @@ import com.ecommerce.warehouse.mapper.PhysicalStockMapper;
 import com.ecommerce.warehouse.mapper.StockCheckItemMapper;
 import com.ecommerce.warehouse.mapper.StockCheckMapper;
 import com.ecommerce.warehouse.mapper.WarehouseMapper;
+import com.ecommerce.warehouse.mapper.WarehouseBinMapper;
 import com.ecommerce.warehouse.service.CheckService;
 import com.ecommerce.warehouse.service.StockService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
 @Service
@@ -32,25 +36,28 @@ public class CheckServiceImpl implements CheckService {
     private final StockCheckItemMapper stockCheckItemMapper;
     private final PhysicalStockMapper physicalStockMapper;
     private final WarehouseMapper warehouseMapper;
+    private final WarehouseBinMapper binMapper;
     private final StockService stockService;
 
     public CheckServiceImpl(StockCheckMapper stockCheckMapper,
                             StockCheckItemMapper stockCheckItemMapper,
                             PhysicalStockMapper physicalStockMapper,
-                            WarehouseMapper warehouseMapper, StockService stockService) {
+                            WarehouseMapper warehouseMapper, StockService stockService, WarehouseBinMapper binMapper) {
         this.stockCheckMapper = stockCheckMapper;
         this.stockCheckItemMapper = stockCheckItemMapper;
         this.physicalStockMapper = physicalStockMapper;
         this.warehouseMapper = warehouseMapper;
         this.stockService = stockService;
+        this.binMapper = binMapper;
     }
 
     // ======================== Query ========================
 
     @Override
-    public IPage<StockCheckVO> listChecks(int page, int size, Long warehouseId, Long merchantId) {
+    public IPage<StockCheckVO> listChecks(int page, int size, Long warehouseId, Integer status, Long merchantId) {
         Page<StockCheck> p = new Page<>(page, size);
         LambdaQueryWrapper<StockCheck> wrapper = new LambdaQueryWrapper<StockCheck>()
+                .eq(status != null, StockCheck::getStatus, status)
                 .orderByDesc(StockCheck::getCreatedAt);
         if (warehouseId != null) {
             wrapper.eq(StockCheck::getWarehouseId, warehouseId);
@@ -208,10 +215,17 @@ public class CheckServiceImpl implements CheckService {
                         .eq(StockCheckItem::getCheckId, entity.getId()));
         List<StockCheckVO.Item> voItems = new ArrayList<>();
         if (items != null) {
+            List<Long> binIds = items.stream().map(StockCheckItem::getBinId).filter(Objects::nonNull).distinct().toList();
+            Map<Long, String> binCodes = new HashMap<>();
+            if (!binIds.isEmpty()) {
+                binMapper.selectByIds(binIds).forEach(bin -> binCodes.put(bin.getId(), bin.getBinCode()));
+            }
             for (StockCheckItem item : items) {
                 StockCheckVO.Item voItem = new StockCheckVO.Item();
                 voItem.setId(item.getId());
                 voItem.setSkuId(item.getSkuId());
+                voItem.setBinId(item.getBinId());
+                voItem.setBinCode(binCodes.get(item.getBinId()));
                 voItem.setSystemQty(item.getSystemQty());
                 voItem.setActualQty(item.getActualQty());
                 voItem.setDiffQty(item.getDiffQty());

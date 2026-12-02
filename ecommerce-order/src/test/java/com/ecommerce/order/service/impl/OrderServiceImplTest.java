@@ -44,6 +44,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -126,24 +127,10 @@ class OrderServiceImplTest {
             OrderVO replay = service.createOrder(1L, request);
 
             assertThat(replay.getUserCouponId()).isEqualTo(900L);
-            verify(couponClient, never()).verify(any());
-            verify(couponClient, never()).use(any());
-        }
-
-        @Test
-        void shouldReplayCheckoutWhenUserCouponIdMatchesPersistedOrder() {
-            order.setClientRequestId("checkout-1");
-            order.setUserCouponId(900L);
-            when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
-            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
-            request.setClientRequestId("checkout-1");
-            request.setUserCouponId(900L);
-            order.setCheckoutFingerprint("fingerprint");
-            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(Collections.emptyList());
-
-            assertThat(service.createOrder(1L, request).getOrderNo()).isEqualTo(order.getOrderNo());
+            assertThat(replay.getOrderNo()).isEqualTo(order.getOrderNo());
             verify(productSpuClient, never()).batchQuerySkus(anyList());
             verify(couponClient, never()).verify(any());
+            verify(couponClient, never()).use(any());
         }
 
         @Test
@@ -165,22 +152,32 @@ class OrderServiceImplTest {
         void shouldApplyAndConsumeCouponAtCheckout() {
             when(orderMapper.insert(any(Order.class))).thenReturn(1);
             when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+            SkuBatchVO first = buildSku(1L, 1L, "Product", "img-1", "25.00");
+            first.setMerchantId(71L);
+            SkuBatchVO second = buildSku(2L, 2L, "Product 2", "img-2", "20.00");
+            second.setMerchantId(72L);
+            SkuBatchVO third = buildSku(3L, 3L, "Product 3", "img-3", "15.00");
+            third.setMerchantId(71L);
+            SkuBatchVO platform = buildSku(4L, 4L, "Platform", "img-4", "15.00");
             when(productSpuClient.batchQuerySkus(anyList()))
-                    .thenReturn(Result.ok(List.of(buildSku(1L, 1L, "Product", "img-1", "99.00"))));
+                    .thenReturn(Result.ok(List.of(first, second, third, platform)));
             CouponVerifyVO verification = new CouponVerifyVO();
             verification.setValid(true);
             verification.setDiscount(new BigDecimal("20.00"));
             when(couponClient.verify(any())).thenReturn(Result.ok(verification));
             when(couponClient.use(any())).thenReturn(Result.ok());
 
-            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "99.00")));
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "1.00"),
+                    buildRequestItem(2L, 1, "1.00"), buildRequestItem(3L, 1, "1.00"), buildRequestItem(4L, 1, "1.00")));
             request.setUserCouponId(900L);
 
             OrderVO result = service.createOrder(1L, request);
 
-            assertThat(result.getOriginalAmount()).isEqualByComparingTo("198.00");
+            assertThat(result.getOriginalAmount()).isEqualByComparingTo("100.00");
             assertThat(result.getCouponDiscountAmount()).isEqualByComparingTo("20.00");
-            assertThat(result.getTotalAmount()).isEqualByComparingTo("178.00");
+            assertThat(result.getTotalAmount()).isEqualByComparingTo("80.00");
+            verify(couponClient).verify(argThat(check -> check.getOrderAmount().equals(new BigDecimal("100.00"))
+                    && check.getMerchantSubtotals().equals(Map.of(71L, new BigDecimal("65.00"), 72L, new BigDecimal("20.00")))));
             verify(couponClient).use(argThat(use -> Long.valueOf(900L).equals(use.getUserCouponId())
                     && use.getOrderNo() != null));
         }

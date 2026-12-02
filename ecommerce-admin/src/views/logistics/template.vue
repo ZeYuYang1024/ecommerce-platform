@@ -124,14 +124,28 @@ const showAddDialog = () => {
 
 const showEditDialog = (row) => {
   isEdit.value = true
-  const parsedFree = typeof row.freeCondition === 'object' ? JSON.stringify(row.freeCondition) : (row.freeCondition || '')
-  const parsedRegion = typeof row.regionRules === 'object' ? JSON.stringify(row.regionRules) : (row.regionRules || '')
+  const parsedFree = ruleText(row.freeCondition)
+  const parsedRegion = ruleText(row.regionRules)
   Object.assign(form, {
     ...row,
     freeCondition: parsedFree,
     regionRules: parsedRegion
   })
   dialogVisible.value = true
+}
+
+function ruleText(value) {
+  if (value == null || value === 'null') return ''
+  return typeof value === 'object' ? JSON.stringify(value) : value
+}
+
+function jsonRule(value, label) {
+  if (!value.trim()) return ''
+  try {
+    const parsed = JSON.parse(value)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return JSON.stringify(parsed)
+  } catch { /* 输入无效时在下方统一提示 */ }
+  throw new Error(`${label}请输入有效的 JSON 对象，或留空`)
 }
 
 const submitForm = async () => {
@@ -143,9 +157,13 @@ const submitForm = async () => {
   }
   saving.value = true
   try {
+    fields.freeCondition = jsonRule(fields.freeCondition, '包邮条件')
+    fields.regionRules = jsonRule(fields.regionRules, '地区规则')
     const { data } = isEdit.value
       ? await axios.put(`/api/v1/admin/logistics/templates/${id}`, fields)
-      : await axios.post('/api/v1/admin/logistics/templates', { ...fields, merchantId: merchantId || null })
+      : await axios.post('/api/v1/admin/logistics/templates', {
+        ...fields, freeCondition: fields.freeCondition || null, regionRules: fields.regionRules || null, merchantId: merchantId || null
+      })
     if (data?.code !== 200) {
       ElMessage.error(data?.message || '运费模板保存失败')
       return
@@ -154,7 +172,7 @@ const submitForm = async () => {
     dialogVisible.value = false
     fetchData()
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || '运费模板保存失败')
+    ElMessage.error(error.response?.data?.message || error.message || '运费模板保存失败')
   } finally {
     saving.value = false
   }

@@ -7,6 +7,7 @@ import lombok.Data;
 public class CartItem {
     private Long skuId;
     private Long spuId;
+    private Long merchantId;
     private String name;
     private String image;
     private BigDecimal price;

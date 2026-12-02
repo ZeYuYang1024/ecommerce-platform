@@ -1,5 +1,13 @@
 <template>
   <view class="page">
+    <view v-for="(pending, itemId) in pendingRequests" :key="itemId" class="pending-request">
+      <text>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</text>
+      <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId)">
+        {{ pending.orderNo ? '继续查询订单' : '查询提交结果' }}
+      </button>
+      <button v-if="retryableRequests[itemId]" size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
+    </view>
+    <text v-if="recoveryMessage" class="empty recovery-message">{{ recoveryMessage }}</text>
     <view class="session-filters">
       <button v-if="target" size="mini" @click="browseSessions(true)">查看秒杀场次</button>
       <template v-else>
@@ -30,7 +38,7 @@
           </view>
           <text class="stock">剩余 {{ item.remainingCount }} 件</text>
         </view>
-        <button class="purchase-button" :disabled="submittingItemId !== null || !canPurchase(s, item, now)" @click="placeOrder(item, s)">
+        <button class="purchase-button" :disabled="submittingItemId !== null || (!pendingRequests[item.id] && !canPurchase(s, item, now))" @click="placeOrder(item, s)">
           {{ purchaseLabel(s, item) }}
         </button>
       </view>
@@ -53,8 +61,8 @@
 </template>
 
 <script setup>
-import { ref, onUnmounted } from 'vue'
-import { onHide, onLoad, onUnload } from '@dcloudio/uni-app'
+import { ref, onUnmounted, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 import { parsePlatformTime } from '@/utils/platformTime'
@@ -71,6 +79,9 @@ const loadError = ref('')
 const target = ref(null)
 const targetUnavailable = ref(false)
 const submittingItemId = ref(null)
+const pendingRequests = ref({})
+const retryableRequests = ref({})
+const recoveryMessage = ref('')
 const now = ref(Date.now())
 const sessionPageSize = 10
 const itemPageSize = 20
@@ -92,6 +103,13 @@ function invalidateOrderLookup() {
 
 onHide(invalidateOrderLookup)
 onUnload(invalidateOrderLookup)
+onShow(refreshPendingRequests)
+watch([() => auth.token, () => auth.userInfo], () => {
+  invalidateOrderLookup()
+  retryableRequests.value = {}
+  recoveryMessage.value = ''
+  refreshPendingRequests()
+}, { flush: 'sync' })
 onUnmounted(() => {
   loadVersion++
   clearInterval(countdownTimer)
@@ -210,6 +228,7 @@ function canPurchase(session, item, time) {
 
 function purchaseLabel(session, item) {
   if (submittingItemId.value === item.id) return '提交中…'
+  if (pendingRequests.value[item.id]) return '查询提交结果'
   switch (sessionPhase(session, now.value)) {
     case 'upcoming': return '未开始'
     case 'ended': return '已结束'
@@ -220,29 +239,102 @@ function purchaseLabel(session, item) {
 
 function progress(item) { return `${((item.stockCount - item.remainingCount) / item.stockCount * 100).toFixed(0)}%` }
 
-function requestId(item, address) {
-  const signature = [item.id, address.id, address.receiverName, address.receiverPhone,
-    address.province, address.city, address.district, address.detail].join('|')
-  const owner = auth.userInfo?.userId ?? auth.userInfo?.username ?? auth.token
-  const storageKey = `pending-seckill-order:${encodeURIComponent(String(owner))}:${encodeURIComponent(String(item.id))}`
-  const saved = uni.getStorageSync(storageKey)
-  if (saved?.signature === signature && saved?.id) return { id: saved.id, storageKey }
+function requestPrefix() {
+  if (!auth.isLogin) return ''
+  const buyer = auth.userInfo?.userId ?? auth.userInfo?.username ?? auth.token
+  return `pending-seckill-order:${encodeURIComponent(String(buyer))}:`
+}
 
-  const legacyStorageKey = 'pending-seckill-order'
-  const legacy = uni.getStorageSync(legacyStorageKey)
-  if (legacy?.signature === signature && legacy?.id) {
-    uni.setStorageSync(storageKey, legacy)
-    uni.removeStorageSync(legacyStorageKey)
-    return { id: legacy.id, storageKey }
+function refreshPendingRequests() {
+  const prefix = requestPrefix()
+  const requests = {}
+  if (prefix) {
+    for (const key of uni.getStorageInfoSync().keys || []) {
+      if (!key.startsWith(prefix)) continue
+      const itemId = key.slice(prefix.length)
+      if (!/^\d+$/.test(itemId)) continue
+      const pending = uni.getStorageSync(key)
+      if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
+    }
   }
+  pendingRequests.value = requests
+}
 
-  const id = [Date.now(), Math.random(), Math.random()]
-    .map(value => value.toString(36).replace('.', '')).join('-')
-  uni.setStorageSync(storageKey, { signature, id })
-  return { id, storageKey }
+function originalPayload(itemId, pending) {
+  if (pending.payload) return pending.payload
+  const parts = pending.signature?.split('|')
+  if (!parts || parts.length !== 8 || parts[0] !== String(itemId)) return
+  const [, , receiverName, receiverPhone, ...address] = parts
+  if (receiverName && receiverPhone) return { itemId, receiverName, receiverPhone, receiverAddress: address.join('') }
+}
+
+function readOrder(orderNo) {
+  return request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
+}
+
+function readRequestStatus(id, itemId) {
+  return request({ url: `/api/v1/seckill/order-requests/${encodeURIComponent(id)}?itemId=${encodeURIComponent(itemId)}` })
+}
+
+async function submitPending(key, pending, payload, token, version) {
+  const result = await request({ url: '/api/v1/seckill/order', method: 'POST', data: { ...payload, clientRequestId: pending.id } })
+  if (result.code !== 200 || !result.data) {
+    if ([95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)) {
+      uni.removeStorageSync(key)
+    }
+    throw new Error(result.message || '秒杀提交结果未确认，请查询原请求')
+  }
+  const orderNo = String(result.data)
+  uni.setStorageSync(key, { id: pending.id, name: pending.name || '', orderNo })
+  if (auth.token === token && pageVersion === version) {
+    refreshPendingRequests()
+    await waitForOrder(orderNo, token, version, key, pending.id)
+  }
+}
+
+async function recoverRequest(itemId, retry = false) {
+  const pending = pendingRequests.value[itemId]
+  const prefix = requestPrefix()
+  if (!pending || !prefix || submittingItemId.value !== null) return
+  const token = auth.token
+  const version = pageVersion
+  const key = `${prefix}${itemId}`
+  const current = () => auth.token === token && version === pageVersion
+  submittingItemId.value = itemId
+  recoveryMessage.value = ''
+  retryableRequests.value[itemId] = false
+  try {
+    if (pending.orderNo) return await waitForOrder(pending.orderNo, token, version, key, pending.id)
+    const response = await readRequestStatus(pending.id, itemId)
+    if (!current()) return
+    if (response.code !== 200 || !response.data?.orderNo) throw new Error(response.message || '暂时无法确认秒杀请求')
+    const status = response.data
+    if (status.reserved) return await waitForOrder(status.orderNo, token, version, key, pending.id)
+    const order = await readOrder(status.orderNo)
+    if (!current()) return
+    if (order.code === 200 && order.data?.orderNo === status.orderNo) {
+      return await waitForOrder(status.orderNo, token, version, key, pending.id)
+    }
+    if (order.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
+    const payload = originalPayload(itemId, pending)
+    if (!status.canRetry || !payload) {
+      recoveryMessage.value = '暂未查到订单，当前无法重试原请求。'
+    } else if (retry) {
+      await submitPending(key, pending, payload, token, version)
+    } else {
+      retryableRequests.value[itemId] = true
+      recoveryMessage.value = '暂未查到受理记录，可以重试原请求。'
+    }
+  } catch (error) {
+    if (current()) recoveryMessage.value = error.message || '查询失败，请重试'
+  } finally {
+    if (current()) refreshPendingRequests()
+    submittingItemId.value = null
+  }
 }
 
 async function placeOrder(item, session) {
+  if (pendingRequests.value[item.id]) return recoverRequest(item.id)
   now.value = Date.now()
   if (submittingItemId.value !== null || !canPurchase(session, item, now.value)) return
   if (!auth.isLogin) {
@@ -252,6 +344,7 @@ async function placeOrder(item, session) {
   const token = auth.token
   const version = pageVersion
   submittingItemId.value = item.id
+  recoveryMessage.value = ''
   try {
     const addressResult = await request({ url: '/api/v1/users/addresses' })
     if (auth.token !== token || version !== pageVersion) return
@@ -278,50 +371,64 @@ async function placeOrder(item, session) {
       uni.showToast({ title: '当前场次已无法下单', icon: 'none' })
       return
     }
-    const pendingRequest = requestId(item, address)
-    const result = await request({
-      url: '/api/v1/seckill/order',
-      method: 'POST',
-      data: {
-        itemId: item.id,
-        clientRequestId: pendingRequest.id,
-        receiverName: address.receiverName,
-        receiverPhone: address.receiverPhone,
-        receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
-      }
-    })
-    if (auth.token !== token) return
-    if (result.code === 200 && result.data) uni.removeStorageSync(pendingRequest.storageKey)
-    if (version !== pageVersion) return
-    if (result.code !== 200 || !result.data) {
-      uni.showToast({ title: result.message || '秒杀失败，请重试', icon: 'none' })
+    const payload = {
+      itemId: item.id,
+      receiverName: address.receiverName,
+      receiverPhone: address.receiverPhone,
+      receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
+    }
+    const key = `${requestPrefix()}${item.id}`
+    const legacyKey = 'pending-seckill-order'
+    const legacy = uni.getStorageSync(legacyKey)
+    const signature = [item.id, address.id, address.receiverName, address.receiverPhone,
+      address.province, address.city, address.district, address.detail].join('|')
+    if (legacy?.id && legacy.signature === signature) {
+      uni.setStorageSync(key, { id: legacy.id, payload, name: item.name || '' })
+      uni.removeStorageSync(legacyKey)
+      recoveryMessage.value = '找到上次秒杀请求，请先查询提交结果。'
       return
     }
-    uni.showToast({ title: '抢购成功，订单生成中', icon: 'success' })
-    await waitForOrder(result.data, token, version)
+    const id = [Date.now(), Math.random(), Math.random()]
+      .map(value => value.toString(36).replace('.', '')).join('-')
+    const pending = { id, payload, name: item.name || '' }
+    uni.setStorageSync(key, pending)
+    refreshPendingRequests()
+    await submitPending(key, pending, payload, token, version)
+  } catch (error) {
+    if (auth.token === token && version === pageVersion) recoveryMessage.value = error.message || '秒杀提交结果未确认'
   } finally {
+    if (auth.token === token && version === pageVersion) refreshPendingRequests()
     submittingItemId.value = null
   }
 }
 
-async function waitForOrder(orderNo, token, version) {
+async function waitForOrder(orderNo, token, version, key, id) {
   const canContinue = () => auth.token === token && version === pageVersion
   for (let attempt = 0; attempt < 10 && canContinue(); attempt += 1) {
-    const result = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
+    const result = await readOrder(orderNo)
     if (!canContinue()) return
     if (result.code === 200 && result.data?.orderNo) {
-      uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
+      uni.navigateTo({
+        url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}`,
+        success: () => {
+          if (uni.getStorageSync(key)?.id === id) uni.removeStorageSync(key)
+        },
+        fail: () => { if (canContinue()) recoveryMessage.value = '订单已生成，打开失败，请重试' }
+      })
       return
     }
     await new Promise(resolve => setTimeout(resolve, 500))
   }
-  if (canContinue()) uni.navigateTo({ url: '/pages/order/list' })
+  if (canContinue()) recoveryMessage.value = '秒杀订单生成中，请稍后继续查询。'
 }
 
 </script>
 
 <style scoped>
 .page { padding: 24rpx; }
+.pending-request { display: flex; flex-wrap: wrap; align-items: center; gap: 10rpx; margin-bottom: 16rpx; font-size: 26rpx; }
+.pending-request button { margin: 0; }
+.recovery-message { display: block; padding: 14rpx 0; }
 .session-filters, .session-pagination, .item-pagination { display: flex; justify-content: center; align-items: center; gap: 16rpx; margin-bottom: 24rpx; }
 .session-filters button, .session-pagination button, .item-pagination button { margin: 0; }
 .session { margin-bottom: 32rpx; }

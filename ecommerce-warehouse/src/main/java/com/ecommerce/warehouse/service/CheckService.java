@@ -6,7 +6,7 @@ import com.ecommerce.warehouse.dto.response.StockCheckVO;
 
 public interface CheckService {
 
-    IPage<StockCheckVO> listChecks(int page, int size, Long warehouseId, Long merchantId);
+    IPage<StockCheckVO> listChecks(int page, int size, Long warehouseId, Integer status, Long merchantId);
 
     StockCheckVO getCheck(Long id);
 

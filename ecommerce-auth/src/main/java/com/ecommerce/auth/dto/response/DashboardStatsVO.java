@@ -7,8 +7,8 @@ import lombok.Data;
 @Data
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class DashboardStatsVO {
-    private long userCount;
-    private long merchantCount;
-    private long pendingAuditCount;
-    private long productCount;
+    private Long userCount;
+    private Long merchantCount;
+    private Long pendingAuditCount;
+    private Long productCount;
 }

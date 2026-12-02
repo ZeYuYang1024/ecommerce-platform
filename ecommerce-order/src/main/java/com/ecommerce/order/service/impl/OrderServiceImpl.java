@@ -135,13 +135,17 @@ public class OrderServiceImpl implements OrderService {
         Map<Long, SkuBatchVO> skuMap = loadSkuSnapshots(request);
 
         BigDecimal originalTotal = BigDecimal.ZERO;
+        Map<Long, BigDecimal> merchantSubtotals = new HashMap<>();
         for (CreateOrderRequest.OrderItemRequest item : request.getItems()) {
             SkuBatchVO sku = skuMap.get(item.getSkuId());
-            BigDecimal price = sku.getPrice();
-            originalTotal = originalTotal.add(price.multiply(BigDecimal.valueOf(item.getQuantity())));
+            BigDecimal lineAmount = sku.getPrice().multiply(BigDecimal.valueOf(item.getQuantity()));
+            originalTotal = originalTotal.add(lineAmount);
+            if (sku.getMerchantId() != null) {
+                merchantSubtotals.merge(sku.getMerchantId(), lineAmount, BigDecimal::add);
+            }
         }
 
-        BigDecimal couponDiscount = verifyCoupon(request.getUserCouponId(), userId, originalTotal);
+        BigDecimal couponDiscount = verifyCoupon(request.getUserCouponId(), userId, originalTotal, merchantSubtotals);
         BigDecimal amountAfterCoupon = originalTotal.subtract(couponDiscount);
         PointsDeductionSnapshot deduction = calculatePointsDeduction(request, amountAfterCoupon);
 
@@ -223,10 +227,11 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private BigDecimal verifyCoupon(Long userCouponId, Long userId, BigDecimal originalTotal) {
+    private BigDecimal verifyCoupon(Long userCouponId, Long userId, BigDecimal originalTotal,
+                                    Map<Long, BigDecimal> merchantSubtotals) {
         if (userCouponId == null) return BigDecimal.ZERO.setScale(2, RoundingMode.DOWN);
         Result<CouponVerifyVO> result = couponClient.verify(
-                new CouponVerifyRequest(userCouponId, userId, originalTotal));
+                new CouponVerifyRequest(userCouponId, userId, originalTotal, merchantSubtotals));
         if (result == null || result.getCode() != 200 || result.getData() == null
                 || !result.getData().isValid()
                 || result.getData().getDiscount() == null) {

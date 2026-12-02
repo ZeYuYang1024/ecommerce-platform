@@ -29,7 +29,8 @@ test('订单详情响应按路由 id 更新且旧响应不能覆盖新订单', a
   })
   await page.goto('/user/orders/ROUTE-ORDER-1')
   await expect.poll(() => Boolean(releaseFirst)).toBe(true)
-  await page.evaluate(() => history.pushState({}, '', '/user/orders/ROUTE-ORDER-2'))
+  await page.evaluate(() => (document.getElementById('__nuxt') as any).__vue_app__
+    .config.globalProperties.$router.push('/user/orders/ROUTE-ORDER-2'))
   await expect(page.getByText('ROUTE-ORDER-2')).toBeVisible()
   await releaseFirst!()
   await expect(page.getByText('ROUTE-ORDER-1')).toHaveCount(0)

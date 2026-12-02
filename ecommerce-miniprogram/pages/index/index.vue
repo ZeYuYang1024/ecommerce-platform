@@ -16,7 +16,11 @@
     </swiper>
 
     <!-- Category icons -->
-    <view class="cats">
+    <view v-if="sections.categories.loading" class="home-status">分类加载中…</view>
+    <view v-else-if="sections.categories.error" class="home-status">
+      分类加载失败 <button size="mini" @click="loadCategories">重试</button>
+    </view>
+    <view v-else-if="categories.length" class="cats">
       <view v-for="c in categories" :key="c.id" class="cat-item" @click="goCategory(c.id)">
         <view class="cat-icon">{{ c.name ? c.name.charAt(0) : '?' }}</view>
         <text class="cat-text">{{ c.name }}</text>
@@ -24,12 +28,16 @@
     </view>
 
     <!-- Seckill -->
-    <view v-if="seckillItems.length" class="section">
+    <view v-if="sections.seckill.loading || sections.seckill.error || seckillItems.length" class="section">
       <view class="section-header" @click="goSeckill">
         <text class="section-title">限时秒杀</text>
         <text class="section-more">更多 →</text>
       </view>
-      <scroll-view scroll-x class="h-scroll">
+      <view v-if="sections.seckill.loading" class="home-status">秒杀活动加载中…</view>
+      <view v-else-if="sections.seckill.error" class="home-status">
+        秒杀活动加载失败 <button size="mini" @click="loadSeckill">重试</button>
+      </view>
+      <scroll-view v-else scroll-x class="h-scroll">
         <view v-for="item in seckillItems" :key="item.id" class="seckill-card" @click="goSeckillItem(item)">
           <text class="seckill-price">¥{{ item.seckillPrice }}</text>
           <text class="seckill-name">{{ item.name }}</text>
@@ -56,12 +64,16 @@
       </view>
     </view>
 
-    <!-- Hot products -->
     <view class="section">
       <view class="section-header">
-        <text class="section-title">热门商品</text>
+        <text class="section-title">最新上架</text>
       </view>
-      <view class="product-grid">
+      <view v-if="sections.products.loading" class="home-status">商品加载中…</view>
+      <view v-else-if="sections.products.error" class="home-status">
+        商品加载失败 <button size="mini" @click="loadProducts">重试</button>
+      </view>
+      <view v-else-if="!products.length" class="home-status">暂无上架商品</view>
+      <view v-else class="product-grid">
         <view v-for="p in products" :key="p.id" class="product-card" @click="goDetail(p.id)">
           <ProductImage :source="p.mainImage" height="340rpx" />
           <view class="product-info">
@@ -78,7 +90,7 @@
 </template>
 
 <script setup>
-import { getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
+import { getCurrentInstance, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { loadRecommendations, recordRecommendationEvents } from '@/utils/recommendation'
@@ -94,6 +106,11 @@ const categories = ref([])
 const products = ref([])
 const seckillItems = ref([])
 const featuredSessionId = ref('')
+const sections = reactive({
+  categories: { loading: true, error: false, version: 0 },
+  products: { loading: true, error: false, version: 0 },
+  seckill: { loading: false, error: false, version: 0 }
+})
 const feed = ref(null)
 const pageContext = getCurrentInstance()?.proxy
 const impressions = new Set()
@@ -141,6 +158,7 @@ onHide(hideRecommendations)
 onUnload(hideRecommendations)
 watch(token, () => {
   if (visible) void refreshRecommendations()
+  void loadSeckill()
 })
 
 function openRecommendation(spuId) {
@@ -153,22 +171,57 @@ function openRecommendation(spuId) {
   goDetail(spuId)
 }
 
-onMounted(async () => {
+async function sectionData(url, auth = false) {
+  const result = await request({ url, auth })
+  if (result.code !== 200) throw new Error(result.message)
+  return result.data
+}
+
+async function loadSection(state, load, apply) {
+  const version = ++state.version
+  state.loading = true
+  state.error = false
   try {
-    const [catRes, prodRes, secRes] = await Promise.all([
-      request({ url: '/api/v1/categories' }),
-      request({ url: '/api/v1/products?page=1&size=10' }),
-      request({ url: '/api/v1/seckill/sessions?activeOnly=true' })
-    ])
-    if (catRes.code === 200) categories.value = (catRes.data || []).slice(0, 8)
-    if (prodRes.code === 200) products.value = prodRes.data?.records || []
-    const sessions = secRes.code === 200 ? (secRes.data?.records || secRes.data || []) : []
-    if (sessions.length) {
-      featuredSessionId.value = String(sessions[0].id)
-      const iRes = await request({ url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(featuredSessionId.value)}` })
-      if (iRes.code === 200) seckillItems.value = (iRes.data?.records || iRes.data || []).slice(0, 5)
-    }
-  } catch {}
+    const data = await load()
+    if (version === state.version) apply(data)
+  } catch {
+    if (version === state.version) state.error = true
+  } finally {
+    if (version === state.version) state.loading = false
+  }
+}
+
+function loadCategories() {
+  return loadSection(sections.categories, () => sectionData('/api/v1/categories'), data => {
+    categories.value = (data || []).slice(0, 8)
+  })
+}
+
+function loadProducts() {
+  return loadSection(sections.products, () => sectionData('/api/v1/products?page=1&size=10'), data => {
+    products.value = data?.records || []
+  })
+}
+
+function loadSeckill() {
+  return loadSection(sections.seckill, async () => {
+    if (!token.value) return { id: '', items: [] }
+    const data = await sectionData('/api/v1/seckill/sessions?activeOnly=true', true)
+    const session = (data?.records || data || [])[0]
+    if (!session) return { id: '', items: [] }
+    const id = String(session.id)
+    const items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(id)}`, true)
+    return { id, items: (items?.records || items || []).slice(0, 5) }
+  }, ({ id, items }) => {
+    featuredSessionId.value = id
+    seckillItems.value = items
+  })
+}
+
+onMounted(() => {
+  void loadCategories()
+  void loadProducts()
+  void loadSeckill()
 })
 
 const goSearch = () => uni.navigateTo({ url: '/pages/search/index' })
@@ -209,6 +262,8 @@ function goSeckillItem(item) {
 .section-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16rpx; }
 .section-title { font-size: 34rpx; font-weight: bold; }
 .section-more { font-size: 26rpx; color: #D97706; }
+.home-status { padding: 18rpx 24rpx; color: #6B7280; font-size: 26rpx; text-align: center; }
+.home-status button { margin-left: 12rpx; }
 .h-scroll { white-space: nowrap; }
 .seckill-card { display: inline-block; width: 200rpx; background: #fff; border-radius: 16rpx; padding: 16rpx; margin-right: 16rpx; text-align: center; }
 .seckill-price { color: #EF4444; font-size: 30rpx; font-weight: bold; display: block; }

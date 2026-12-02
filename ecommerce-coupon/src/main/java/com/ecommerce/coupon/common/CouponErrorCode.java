@@ -12,7 +12,8 @@ public enum CouponErrorCode implements ErrorCode {
     MIN_AMOUNT_NOT_MET(70010007, "未满足最低订单金额"),
     COUPON_FORBIDDEN(70010008, "无权访问该优惠券"),
     COUPON_TOTAL_BELOW_ISSUED(70010009, "发行总量不能低于已发数量"),
-    INVALID_TEMPLATE(70010010, "优惠券配置无效");
+    INVALID_TEMPLATE(70010010, "优惠券配置无效"),
+    COUPON_MERCHANT_NOT_IN_ORDER(70010011, "订单没有该店铺的商品");
 
     private final int code;
     private final String message;

@@ -76,11 +76,13 @@ public class AdminController {
     @GetMapping("/dashboard/stats")
     public Result<DashboardStatsVO> dashboardStats() {
         DashboardStatsVO stats = new DashboardStatsVO();
-        stats.setUserCount(userMapper.selectCount(new LambdaQueryWrapper<>()));
+        try {
+            stats.setUserCount(userMapper.selectCount(new LambdaQueryWrapper<>()));
+        } catch (Exception ignored) {}
 
         try {
             var res = merchantStatsClient.stats();
-            if (res.getData() != null) {
+            if (res != null && res.getCode() == 200 && res.getData() != null) {
                 stats.setMerchantCount(res.getData().getMerchantCount());
                 stats.setPendingAuditCount(res.getData().getPendingAuditCount());
             }
@@ -88,7 +90,7 @@ public class AdminController {
 
         try {
             var res = productStatsClient.stats();
-            if (res.getData() != null) {
+            if (res != null && res.getCode() == 200 && res.getData() != null) {
                 stats.setProductCount(res.getData().getProductCount());
             }
         } catch (Exception ignored) {}

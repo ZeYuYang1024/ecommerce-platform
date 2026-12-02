@@ -23,7 +23,7 @@
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
-            <el-switch :model-value="row.status === 1" @change="toggleStatus(row)" />
+            <el-switch :model-value="row.status === 1" :loading="updating.has(row.id)" @change="toggleStatus(row)" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="140" align="center">
@@ -50,7 +50,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const loading = ref(false)
@@ -58,6 +59,7 @@ const tableData = ref([])
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+const updating = reactive(new Set())
 
 function handleSizeChange() {
   page.value = 1
@@ -73,9 +75,19 @@ async function fetchData() {
 }
 
 async function toggleStatus(row) {
+  if (updating.has(row.id)) return
   const newStatus = row.status === 1 ? 0 : 1
-  await axios.put(`/api/v1/admin/merchant/products/${row.id}/status`, { status: newStatus })
-  row.status = newStatus
+  updating.add(row.id)
+  try {
+    const { data } = await axios.put(`/api/v1/admin/merchant/products/${row.id}/status`, { status: newStatus })
+    if (data?.code !== 200) throw new Error(data?.message || '商品状态更新失败')
+    const current = tableData.value.find(item => item.id === row.id)
+    if (current) current.status = newStatus
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '商品状态更新失败')
+  } finally {
+    updating.delete(row.id)
+  }
 }
 
 onMounted(fetchData)

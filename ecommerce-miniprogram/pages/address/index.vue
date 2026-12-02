@@ -12,7 +12,7 @@
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
           <button v-if="item.isDefault !== 1" class="action default-action" :disabled="settingDefault" @click="setDefault(item)">设为默认</button>
-          <button class="action default-action" :disabled="submitting" @click="editAddress(item)">编辑</button>
+          <button class="action default-action" :disabled="submitting || deleting" @click="editAddress(item)">编辑</button>
           <text class="action danger" @click="removeAddress(item)">删除</text>
         </view>
       </view>
@@ -38,7 +38,7 @@
         <text>设为默认地址</text>
       </label>
       <button v-if="editingId" :disabled="submitting" @click="resetForm">取消编辑</button>
-      <button class="btn-primary" :disabled="submitting" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
+      <button class="btn-primary" :disabled="submitting || deleting" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
     </view>
   </view>
 </template>
@@ -51,6 +51,7 @@ import { checkoutAddressSelectionKey, token } from '@/utils/session'
 
 const loading = ref(false)
 const submitting = ref(false)
+const deleting = ref(false)
 const settingDefault = ref(false)
 const addresses = ref([])
 const form = ref({
@@ -75,12 +76,14 @@ onLoad(options => { fromCheckout = options?.fromCheckout === '1' })
 
 async function fetchAddresses() {
   const currentRequest = ++addressRequest
+  const session = token.value
   loading.value = true
   try {
     const res = await request({ url: '/api/v1/users/addresses' })
-    if (currentRequest !== addressRequest) return
+    if (currentRequest !== addressRequest || session !== token.value) return
     if (res.code === 200) {
       addresses.value = res.data || []
+      if (editingId.value != null && !addresses.value.some(item => String(item.id) === String(editingId.value))) resetForm()
     } else {
       uni.showToast({ title: res.message || '获取地址失败', icon: 'none' })
     }
@@ -118,7 +121,7 @@ function editAddress(item) {
 }
 
 async function saveAddress() {
-  if (submitting.value || !validateForm()) return
+  if (submitting.value || deleting.value || !validateForm()) return
   const currentVersion = version
   const currentToken = token.value
   const id = editingId.value
@@ -160,15 +163,23 @@ async function setDefault(item) {
 }
 
 async function removeAddress(item) {
-  const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
-  if (!confirm) return
-  const res = await request({ url: `/api/v1/users/addresses/${item.id}`, method: 'DELETE' })
-  if (res.code === 200) {
-    uni.showToast({ title: '删除成功', icon: 'success' })
-    fetchAddresses()
-  } else {
-    uni.showToast({ title: res.message || '删除失败', icon: 'none' })
-  }
+  if (submitting.value || deleting.value || !token.value) return
+  const session = token.value
+  deleting.value = true
+  try {
+    const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
+    if (!confirm || session !== token.value) return
+    const res = await request({ url: `/api/v1/users/addresses/${item.id}`, method: 'DELETE' })
+    if (session !== token.value) return
+    if (res.code === 200) {
+      if (String(editingId.value) === String(item.id)) resetForm()
+      addresses.value = addresses.value.filter(address => String(address.id) !== String(item.id))
+      uni.showToast({ title: '删除成功', icon: 'success' })
+      void fetchAddresses()
+    } else {
+      uni.showToast({ title: res.message || '删除失败', icon: 'none' })
+    }
+  } finally { deleting.value = false }
 }
 </script>
 

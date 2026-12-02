@@ -30,6 +30,32 @@
         </view>
       </view>
 
+      <view v-if="product.detail" class="detail-card specs">
+        <text class="spec-title">商品详情</text>
+        <rich-text class="detail-body" :nodes="product.detail" />
+      </view>
+
+      <view class="detail-card specs">
+        <text class="spec-title">商品评价</text>
+        <text v-if="reviewsLoading" class="meta">评价加载中…</text>
+        <view v-else-if="reviewsError" class="reviews-error">
+          <text>{{ reviewsError }}</text>
+          <button size="mini" @click="loadReviews">重试评价加载</button>
+        </view>
+        <text v-else-if="!reviews.length" class="meta">暂无评价</text>
+        <view v-for="review in reviews" v-else :key="review.id" class="review">
+          <view class="review-heading">
+            <text>{{ review.username || '商城买家' }}</text>
+            <text class="review-rating">{{ review.rating }} / 5</text>
+            <text v-if="review.createdAt" class="review-date">{{ review.createdAt.slice(0, 10) }}</text>
+          </view>
+          <text v-if="review.content" class="review-content">{{ review.content }}</text>
+          <view v-if="review.imageSources.length" class="review-images">
+            <ProductImage v-for="source in review.imageSources" :key="source" :source="source" width="116rpx" height="116rpx" radius="8rpx" />
+          </view>
+        </view>
+      </view>
+
       <view class="bottom-bar">
         <button class="cart-link" @click="goCart">购物车</button>
         <button class="add-button" :disabled="!canPurchase || adding" @click="addCart">加入购物车</button>
@@ -67,6 +93,9 @@ const canPurchase = computed(() => Number(product.value?.status) === 1 && skus.v
 const loading = ref(true)
 const adding = ref(false)
 const error = ref('')
+const reviews = ref([])
+const reviewsLoading = ref(false)
+const reviewsError = ref('')
 let productId
 
 onLoad(options => {
@@ -88,10 +117,26 @@ async function loadProduct() {
     skus.value = (res.data.skus || []).filter(sku => sku.id != null && sku.price != null)
     selectedSkuId.value = skus.value.length === 1 ? skus.value[0].id : null
     recordRecommendationEvents([{ type: 'VIEW', spuId: product.value.id }])
+    void loadReviews()
   } else {
     error.value = res.message || '商品加载失败'
   }
   loading.value = false
+}
+
+async function loadReviews() {
+  if (reviewsLoading.value) return
+  reviewsLoading.value = true
+  reviewsError.value = ''
+  try {
+    const res = await request({ url: `/api/v1/products/${encodeURIComponent(productId)}/reviews`, auth: false, timeout: 6000 })
+    if (res.code !== 200 || !Array.isArray(res.data)) throw new Error('评价加载失败，请重试')
+    reviews.value = res.data.map(review => ({ ...review, imageSources: productImages({ images: review.images }) }))
+  } catch {
+    reviewsError.value = '评价加载失败，请重试'
+  } finally {
+    reviewsLoading.value = false
+  }
 }
 
 function requireSelection() {
@@ -134,6 +179,16 @@ function goCart() { uni.switchTab({ url: '/pages/cart/index' }) }
 </script>
 
 <style scoped>
+.detail-body { display: block; overflow: hidden; color: #374151; font-size: 28rpx; }
+.reviews-error { display: flex; align-items: center; gap: 12rpx; font-size: 26rpx; color: #6b7280; }
+.reviews-error button { margin: 0; }
+.review { padding: 20rpx 0; border-bottom: 1px solid #f3f4f6; }
+.review-heading, .review-images { display: flex; flex-wrap: wrap; gap: 12rpx; align-items: center; }
+.review-heading, .review-content { font-size: 26rpx; color: #374151; }
+.review-rating { color: #b45309; }
+.review-date { color: #6b7280; }
+.review-content { display: block; margin-top: 12rpx; white-space: pre-wrap; word-break: break-word; }
+.review-images { margin-top: 12rpx; }
 .page { padding-bottom: 132rpx; }
 .swiper { height: 600rpx; }
 .detail-card { padding: 28rpx; background: #fff; }

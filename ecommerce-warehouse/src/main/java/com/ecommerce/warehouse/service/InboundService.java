@@ -7,7 +7,7 @@ import com.ecommerce.warehouse.dto.response.InboundOrderVO;
 
 public interface InboundService {
 
-    IPage<InboundOrderVO> listInbounds(int page, int size, Long warehouseId, Long merchantId);
+    IPage<InboundOrderVO> listInbounds(int page, int size, Long warehouseId, Integer status, Long merchantId);
 
     InboundOrderVO getInbound(Long id);
 

@@ -7,6 +7,7 @@ import com.ecommerce.coupon.entity.CouponTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 public interface CouponService {
     CouponTemplate createTemplate(CouponTemplate template);
@@ -38,7 +39,7 @@ public interface CouponService {
 
     Page<CouponVO> listUserCoupons(Long userId, Integer status, int page, int size);
 
-    CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount);
+    CouponVerifyVO verify(Long userCouponId, Long userId, BigDecimal orderAmount, Map<Long, BigDecimal> merchantSubtotals);
 
     void use(Long userCouponId, String orderNo);
 

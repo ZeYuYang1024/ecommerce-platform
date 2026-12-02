@@ -125,6 +125,18 @@ class CartServiceImplTest {
     @Nested
     class UpdateQuantityTests {
         @Test
+        void adjustsCurrentQuantityAgainWhenTransactionRetries() {
+            when(hashOps.get("cart:user:1", "1")).thenReturn(
+                    "{\"skuId\":1,\"quantity\":1,\"addedCount\":0}",
+                    "{\"skuId\":1,\"quantity\":2,\"addedCount\":1}");
+            when(redisTemplate.exec()).thenReturn(null, new ArrayList<>());
+
+            service.adjustQuantity(1L, 1L, 1);
+
+            verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"quantity\":3"));
+        }
+
+        @Test
         void shouldUpdateQuantity() throws Exception {
             when(hashOps.get("cart:user:1", "1"))
                     .thenReturn("{\"skuId\":1,\"spuId\":100,\"name\":\"Test\",\"price\":99.00,\"quantity\":1,\"checked\":true}");
