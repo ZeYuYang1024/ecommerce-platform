@@ -95,6 +95,7 @@ test('加购请求未返回时重复点击只发出一次请求', async ({ page,
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/products/1', route => route.fulfill({ json: { code: 200, data: MOCK_PRODUCT_DETAIL } }))
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/recommendations/events', route => route.fulfill({ json: { code: 200 } }))
   let release!: () => void
   const delay = new Promise<void>(resolve => { release = resolve })
   let submissions = 0

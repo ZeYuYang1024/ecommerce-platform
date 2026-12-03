@@ -443,8 +443,9 @@ async function loadCoupons() {
   couponsLoading.value = true
   couponsReady.value = false
   couponError.value = ''
+  const signal = AbortSignal.timeout(5_000)
   try {
-    const response: any = await api.get('/coupons/mine/summaries')
+    const response: any = await api.get('/coupons/mine/summaries', undefined, { signal })
     if (token !== auth.token) return
     if (response?.code !== 200 || !Array.isArray(response.data)) {
       throw new Error(response?.message || '优惠券加载失败')
@@ -453,7 +454,9 @@ async function loadCoupons() {
     couponsReady.value = true
     checkoutWithoutCoupon.value = false
   } catch (error) {
-    if (token === auth.token) couponError.value = error instanceof Error ? error.message : '优惠券加载失败'
+    if (token === auth.token) {
+      couponError.value = !signal.aborted && error instanceof Error ? error.message : '优惠券加载失败'
+    }
   } finally {
     if (token === auth.token) couponsLoading.value = false
   }
