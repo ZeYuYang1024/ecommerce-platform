@@ -28,7 +28,7 @@
     </view>
 
     <!-- Seckill -->
-    <view v-if="sections.seckill.loading || sections.seckill.error || seckillItems.length" class="section">
+    <view class="section">
       <view class="section-header" @click="goSeckill">
         <text class="section-title">限时秒杀</text>
         <text class="section-more">更多 →</text>
@@ -37,7 +37,7 @@
       <view v-else-if="sections.seckill.error" class="home-status">
         秒杀活动加载失败 <button size="mini" @click="loadSeckill">重试</button>
       </view>
-      <scroll-view v-else scroll-x class="h-scroll">
+      <scroll-view v-else-if="seckillItems.length" scroll-x class="h-scroll">
         <view v-for="item in seckillItems" :key="item.id" class="seckill-card" @click="goSeckillItem(item)">
           <text class="seckill-price">¥{{ item.seckillPrice }}</text>
           <text class="seckill-name">{{ item.name }}</text>
@@ -148,6 +148,7 @@ async function refreshRecommendations() {
 onShow(() => {
   visible = true
   void refreshRecommendations()
+  void loadSeckill()
 })
 function hideRecommendations() {
   visible = false
@@ -157,9 +158,16 @@ function hideRecommendations() {
 onHide(hideRecommendations)
 onUnload(hideRecommendations)
 watch(token, () => {
-  if (visible) void refreshRecommendations()
-  void loadSeckill()
-})
+  sections.seckill.version++
+  sections.seckill.loading = false
+  sections.seckill.error = false
+  featuredSessionId.value = ''
+  seckillItems.value = []
+  if (visible) {
+    void refreshRecommendations()
+    void loadSeckill()
+  }
+}, { flush: 'sync' })
 
 function openRecommendation(spuId) {
   const requestId = feed.value?.requestId
@@ -205,10 +213,11 @@ function loadProducts() {
 
 function loadSeckill() {
   return loadSection(sections.seckill, async () => {
-    if (!token.value) return { id: '', items: [] }
+    const requestToken = token.value
+    if (!requestToken) return { id: '', items: [] }
     const data = await sectionData('/api/v1/seckill/sessions?activeOnly=true', true)
     const session = (data?.records || data || [])[0]
-    if (!session) return { id: '', items: [] }
+    if (!session || requestToken !== token.value) return { id: '', items: [] }
     const id = String(session.id)
     const items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(id)}`, true)
     return { id, items: (items?.records || items || []).slice(0, 5) }
@@ -221,7 +230,6 @@ function loadSeckill() {
 onMounted(() => {
   void loadCategories()
   void loadProducts()
-  void loadSeckill()
 })
 
 const goSearch = () => uni.navigateTo({ url: '/pages/search/index' })

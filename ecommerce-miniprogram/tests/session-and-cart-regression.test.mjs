@@ -8,6 +8,10 @@ const readSource = path => readFile(new URL(path, import.meta.url), 'utf8')
 const withoutImports = source => source.replace(/^import .+$/gm, '')
 const ref = value => ({ value })
 const computed = get => ({ get value() { return get() } })
+const flush = () => new Promise(resolve => setImmediate(resolve))
+const readPageScript = async path => withoutImports(
+  (await readSource(path)).match(/<script setup>([\s\S]+?)<\/script>/)[1]
+)
 
 test('cart selection remains correct if the write succeeds and the refresh fails', async () => {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
@@ -53,6 +57,81 @@ test('cart adjustment follows the server quantity when another device has alread
   quantity = 2
   await cart.adjustQuantity('41', 1)
   assert.equal(cart.items[0].quantity, 3)
+})
+
+test('cart quantity reconciliation reports a newer failed refresh instead of a discarded success', async () => {
+  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
+  const refreshes = []
+  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
+    ref, computed, token: ref('test-token'), watch() {},
+    async request({ method }) {
+      if (method === 'POST') return { code: 200 }
+      return new Promise(resolve => { refreshes.push(resolve) })
+    }
+  })
+  const adjustment = cart.adjustQuantity('41', 1)
+  await flush()
+  const newer = cart.fetchCart()
+  refreshes[0]({ code: 200, data: [{ skuId: '41', quantity: 2 }] })
+  refreshes[1]({ code: 503 })
+  assert.equal((await newer).code, 503)
+  assert.equal((await adjustment).needsRefresh, true)
+})
+
+test('cart deletion reconciles a timeout and requires refresh if the result remains unknown', async () => {
+  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
+  let removed = false
+  let refreshFails = true
+  let deleteCode = -1
+  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
+    ref, computed, token: ref('test-token'), watch() {},
+    async request({ method }) {
+      if (method === 'DELETE') {
+        removed = true
+        return { code: deleteCode }
+      }
+      if (removed && refreshFails) return { code: 503 }
+      return { code: 200, data: removed ? [] : [{ skuId: '41', quantity: 1 }] }
+    }
+  })
+  await cart.fetchCart()
+  assert.equal((await cart.removeItem('41')).needsRefresh, true)
+  assert.equal(cart.items.length, 1)
+
+  refreshFails = false
+  assert.equal((await cart.removeItem('41')).code, 200)
+  assert.equal(cart.items.length, 0)
+
+  removed = false
+  await cart.fetchCart()
+  deleteCode = 200
+  refreshFails = true
+  assert.equal((await cart.removeItem('41')).code, 200)
+  assert.equal(cart.items.length, 0)
+})
+
+test('a completed cart addition cannot refresh a replacement session with the same token', async () => {
+  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
+  const token = ref('session-a')
+  let changeSession, finishAdd
+  let refreshes = 0
+  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
+    ref, computed, token,
+    watch(_source, callback) { changeSession = callback },
+    async request({ method }) {
+      if (method === 'POST') return new Promise(resolve => { finishAdd = resolve })
+      refreshes++
+      return { code: 200, data: [] }
+    }
+  })
+  const adding = cart.addToCart({ skuId: '41' })
+  token.value = ''
+  changeSession()
+  token.value = 'session-a'
+  changeSession()
+  finishAdd({ code: 200 })
+  assert.equal((await adding).code, 409)
+  assert.equal(refreshes, 0)
 })
 
 test('order list clears earlier pages if a load-more request expires the session', async () => {
@@ -174,4 +253,203 @@ test('payment reloads on return and clears the order if the status check expires
   assert.equal(page.order.value, null)
   assert.equal(page.error.value, '请先登录后查看订单')
   assert.equal(page.payable.value, false)
+})
+
+test('payment queries after an unavailable lookup or an ambiguous submit before offering payment again', async () => {
+  const setup = await readPageScript('../pages/payment/index.vue')
+  let lookup = { code: 503 }
+  let payments = 0
+  const page = runInNewContext(`${setup}\n({ load, pay, paid, payable, paymentUnknown, refunded })`, {
+    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
+    watch() {},
+    onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
+    onShow() {}, onHide() {}, onUnload() {},
+    async request({ url }) {
+      if (url.endsWith('/pay')) {
+        payments++
+        return { code: -1 }
+      }
+      if (url.includes('/payment/orders/')) return lookup
+      return { code: 200, data: {
+        id: '1', orderNo: 'ORDER-1', status: 0, totalAmount: 10,
+        paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
+      } }
+    }
+  })
+  await page.load()
+  assert.equal(page.paymentUnknown.value, true)
+  assert.equal(page.payable.value, false)
+  await page.pay()
+  assert.equal(payments, 0)
+
+  lookup = { code: 50010001 }
+  await page.load()
+  assert.equal(page.payable.value, true)
+  await page.pay()
+  assert.equal(page.paymentUnknown.value, true)
+  assert.equal(page.payable.value, false)
+  await page.pay()
+  assert.equal(payments, 1)
+
+  lookup = { code: 200, data: { status: 1 } }
+  await page.load()
+  assert.equal(page.paid.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, false)
+
+  lookup = { code: 200, data: { status: 3 } }
+  await page.load()
+  assert.equal(page.refunded.value, true)
+  assert.equal(page.payable.value, false)
+})
+
+test('home keeps the seckill entry visible and refreshes featured items when shown again', async () => {
+  const source = await readSource('../pages/index/index.vue')
+  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+  const token = ref('')
+  let show, hide, tokenChanged
+  let itemId = '1'
+  const queries = []
+  const navigation = []
+  const page = runInNewContext(`${setup}\n({ seckillItems, goSeckill })`, {
+    ref, token, reactive: value => value, getCurrentInstance: () => null, async loadRecommendations() {},
+    onMounted() {}, onUnload() {},
+    onShow(callback) { show = callback },
+    onHide(callback) { hide = callback },
+    watch(_source, callback) { tokenChanged = callback },
+    uni: { navigateTo({ url }) { navigation.push(url) } },
+    async request({ url }) {
+      queries.push(url)
+      return { code: 200, data: { records: [{ id: url.includes('/items') ? itemId : '10' }] } }
+    }
+  })
+  assert.match(source, /<view class="section">\s+<view class="section-header" @click="goSeckill">/)
+  show()
+  await flush()
+  assert.equal(queries.length, 0)
+  page.goSeckill()
+  assert.deepEqual(navigation, ['/pages/seckill/index'])
+
+  hide()
+  token.value = 'session-a'
+  tokenChanged()
+  assert.equal(queries.length, 0)
+  show()
+  await flush()
+  assert.equal(page.seckillItems.value[0].id, '1')
+  hide()
+  itemId = '2'
+  show()
+  await flush()
+  assert.equal(page.seckillItems.value[0].id, '2')
+})
+
+async function createSeckillPage({ auth, options, now, request, uni = {} }) {
+  const setup = await readPageScript('../pages/seckill/index.vue')
+  const lifecycle = {}
+  const watchers = []
+  const page = runInNewContext(
+    `${setup}\n({ sessions, loading, submittingItemId, pendingRequests, recoveryMessage, recoverRequest, tick, progress })`,
+    {
+      ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
+      onLoad(callback) { callback(options) },
+      onShow(callback) { lifecycle.show = callback },
+      onHide(callback) { lifecycle.hide = callback },
+      onUnload() {}, onUnmounted() {}, setInterval() {}, clearInterval() {},
+      watch(_source, callback) { watchers.push(callback) },
+      uni: { getStorageInfoSync: () => ({ keys: [] }), ...uni }
+    }
+  )
+  return { ...page, ...lifecycle, changeSession() { watchers.forEach(callback => callback()) } }
+}
+
+test('seckill defers a protected deep link until login and drops an older session response', async () => {
+  const auth = { token: '', get isLogin() { return Boolean(this.token) } }
+  const queries = []
+  let finishDetail
+  const page = await createSeckillPage({
+    auth, options: { sessionId: '10', itemId: '20' }, now: Date.now,
+    async request({ url }) {
+      queries.push(url)
+      return new Promise(resolve => { finishDetail = resolve })
+    }
+  })
+  page.show()
+  assert.deepEqual(queries, [])
+  assert.equal(page.loading.value, false)
+  auth.token = 'session-a'
+  page.changeSession()
+  assert.deepEqual(queries, ['/api/v1/seckill/sessions/10/items/20'])
+  auth.token = ''
+  page.changeSession()
+  finishDetail({ code: 200, data: { session: { id: '10' }, item: { id: '20' } } })
+  await flush()
+  assert.equal(page.sessions.value.length, 0)
+  assert.equal(page.loading.value, false)
+})
+
+test('seckill refreshes an expired session after a purchase delayed the countdown refresh', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 1000).toISOString()
+  }
+  let sessionQueries = 0
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
+    async request({ url }) {
+      if (url.includes('/sessions?') && ++sessionQueries === 1) {
+        return { code: 200, data: { records: [session], total: 1 } }
+      }
+      return { code: 200, data: { records: [], total: 0 } }
+    }
+  })
+  page.show()
+  await flush()
+  assert.equal(page.sessions.value[0].id, '10')
+  assert.equal(page.progress({ stockCount: 0, remainingCount: 0 }), '0%')
+  page.submittingItemId.value = '20'
+  currentTime += 2000
+  page.tick()
+  assert.equal(sessionQueries, 1)
+  page.submittingItemId.value = null
+  page.tick()
+  await flush()
+  assert.equal(sessionQueries, 2)
+  assert.equal(page.sessions.value.length, 0)
+})
+
+test('seckill recovery retries an outage and preserves a confirmed order if navigation fails', async () => {
+  const key = 'pending-seckill-order:41:20'
+  const storage = new Map([[key, { id: 'attempt-1' }]])
+  let orderResult = { code: 503 }
+  let paymentUrl
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true, userInfo: { userId: 41 } }, now: Date.now,
+    uni: {
+      getStorageInfoSync: () => ({ keys: [key] }),
+      getStorageSync: item => storage.get(item),
+      setStorageSync: (item, value) => storage.set(item, value),
+      navigateTo({ url, fail }) {
+        paymentUrl = url
+        fail()
+      }
+    },
+    async request({ url }) {
+      if (url.includes('/order-requests/')) return { code: 200, data: { reserved: true, orderNo: 'SK1' } }
+      assert.equal(url, '/api/v1/orders/no/SK1')
+      return orderResult
+    }
+  })
+  page.changeSession()
+  await page.recoverRequest('20')
+  assert.equal(page.recoveryMessage.value, '暂时无法确认秒杀订单，请重试。')
+  assert.equal(page.pendingRequests.value['20'].id, 'attempt-1')
+  assert.equal(paymentUrl, undefined)
+
+  orderResult = { code: 200, data: { orderNo: 'SK1' } }
+  await page.recoverRequest('20')
+  assert.equal(paymentUrl, '/pages/payment/index?orderNo=SK1')
+  assert.equal(page.recoveryMessage.value, '订单已生成，打开失败，请重试')
+  assert.equal(page.pendingRequests.value['20'].orderNo, 'SK1')
 })

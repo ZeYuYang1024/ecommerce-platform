@@ -7,15 +7,18 @@
       <button v-else class="secondary" @click="load">重试</button>
     </view>
     <view v-else-if="order" class="card">
-      <text class="title">{{ paid ? '支付成功' : '订单支付' }}</text>
+      <text class="title">{{ paid ? '支付成功' : refunded ? '订单已退款' : '订单支付' }}</text>
       <text class="muted">订单号 {{ order.orderNo }}</text>
       <text class="amount">¥{{ Number(order.totalAmount).toFixed(2) }}</text>
-      <text v-if="!paid && payable" class="muted">演示环境使用模拟支付，无需付款。</text>
-      <text v-else-if="!paid && expired && !error" class="muted">订单已超过支付时限。</text>
-      <text v-else-if="!paid" class="muted">当前订单不可支付。</text>
+      <text v-if="payable" class="muted">演示环境使用模拟支付，无需付款。</text>
+      <text v-else-if="!paid && !refunded && !paymentUnknown && expired && !error" class="muted">订单已超过支付时限。</text>
+      <text v-else-if="!paid && !refunded && !paymentUnknown && !error" class="muted">当前订单不可支付。</text>
       <text v-if="error" class="error" role="alert">{{ error }}</text>
-      <button v-if="payable && !paid" class="primary" :disabled="submitting" @click="pay">
+      <button v-if="payable" class="primary" :disabled="submitting" @click="pay">
         {{ submitting ? '确认中…' : '确认模拟支付' }}
+      </button>
+      <button v-else-if="paymentUnknown" class="primary" :disabled="submitting" @click="load">
+        {{ submitting ? '确认中…' : '查询支付结果' }}
       </button>
       <button class="secondary" :disabled="submitting" @click="viewOrder">查看订单</button>
     </view>
@@ -34,14 +37,20 @@ const order = ref(null)
 const loading = ref(true)
 const submitting = ref(false)
 const paid = ref(false)
+const paymentUnknown = ref(false)
 const error = ref('')
 const now = ref(Date.now())
 const expiredByServer = ref(false)
 const pending = computed(() => Number(order.value?.status) === 0)
+const refunded = computed(() => Number(order.value?.status) === 5)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
-const payable = computed(() => Boolean(token.value) && !loading.value && pending.value && !expired.value)
+const payable = computed(() => Boolean(token.value) && !loading.value && pending.value &&
+  !paid.value && !paymentUnknown.value && !expired.value)
+const paymentNotFoundCode = 50010001
+const paymentAlreadyPaidCode = 50010002
 const paymentExpiredCode = 50010020
+const paymentUnknownMessage = '暂未确认支付结果，请继续查询'
 let orderNo = ''
 let clock
 let visible = false
@@ -74,6 +83,7 @@ watch(token, () => {
   invalidatePaymentRequests(requestState)
   order.value = null
   paid.value = false
+  paymentUnknown.value = false
   expiredByServer.value = false
   submitting.value = false
   loading.value = false
@@ -87,13 +97,29 @@ function stopClock() {
 }
 
 async function checkPayment() {
-  const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
-  return result.code === 200 && Number(result.data?.status) === 1
+  try {
+    const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
+    const status = Number(result.data?.status)
+    if (result.code === 200 && status === 1) return 'paid'
+    if (result.code === 200 && status === 3) return 'refunded'
+    if (result.code === paymentNotFoundCode) return 'unpaid'
+  } catch {
+    // A failed lookup leaves the payment result unknown.
+  }
+  return 'unknown'
+}
+
+function applyPaymentStatus(status) {
+  paid.value = status === 'paid'
+  if (status === 'refunded') order.value = { ...order.value, status: 5 }
+  paymentUnknown.value = status === 'unknown'
+  if (paymentUnknown.value) error.value = paymentUnknownMessage
 }
 
 async function load() {
   if (submitting.value) return
   const requestId = beginPaymentRequest(requestState)
+  const wasUnknown = paymentUnknown.value
   order.value = null
   paid.value = false
   loading.value = true
@@ -113,12 +139,21 @@ async function load() {
       error.value = result.message || '订单加载失败'
       return
     }
-    const loadedOrder = result.data
-    let loadedPaid = [1, 2, 3].includes(Number(loadedOrder.status))
-    if (!loadedPaid && Number(loadedOrder.status) === 0) loadedPaid = await checkPayment()
+    const loadedStatus = Number(result.data.status)
+    const paymentStatus = loadedStatus === 0 ? await checkPayment() : null
     if (!isCurrentPaymentRequest(requestState, requestId)) return
-    order.value = loadedOrder
-    paid.value = loadedPaid
+    order.value = result.data
+    if (loadedStatus === 0) {
+      applyPaymentStatus(paymentStatus)
+      if (wasUnknown && paymentStatus === 'unpaid' && !expired.value) {
+        error.value = '暂未查到支付记录，可重试支付'
+      }
+    } else {
+      paid.value = [1, 2, 3].includes(loadedStatus)
+      paymentUnknown.value = false
+    }
+  } catch {
+    if (isCurrentPaymentRequest(requestState, requestId)) error.value = '订单加载失败，请重试'
   } finally {
     finishPaymentRequest(requestState, requestId)
     loading.value = requestState.loading
@@ -127,7 +162,7 @@ async function load() {
 
 async function pay() {
   now.value = Date.now()
-  if (!payable.value || paid.value || submitting.value) return
+  if (!payable.value || submitting.value) return
   const requestId = requestState.requestId
   submitting.value = true
   error.value = ''
@@ -137,16 +172,18 @@ async function pay() {
       method: 'POST',
       timeout: 10000,
       data: { orderNo, orderId: order.value.id, amount: order.value.totalAmount, payMethod: 'mock' }
-    })
+    }).catch(() => ({ code: -1 }))
     if (!isCurrentPaymentRequest(requestState, requestId)) return
-    if (result.code === paymentExpiredCode) expiredByServer.value = true
-    const confirmed = result.code === 200 || await checkPayment()
-    if (!isCurrentPaymentRequest(requestState, requestId)) return
-    paid.value = confirmed
-    if (!paid.value) {
-      error.value = result.code === -1
-        ? '暂未确认支付结果，可在订单详情核对后重试'
-        : result.message || '支付失败，请刷新订单'
+    if (result.code === 200) {
+      applyPaymentStatus('paid')
+    } else if (result.code === -1 || (result.code >= 500 && result.code < 600) || result.code === paymentAlreadyPaidCode) {
+      const status = await checkPayment()
+      if (!isCurrentPaymentRequest(requestState, requestId)) return
+      // The original request may still commit after an immediate lookup.
+      applyPaymentStatus(status === 'unpaid' ? 'unknown' : status)
+    } else {
+      if (result.code === paymentExpiredCode) expiredByServer.value = true
+      error.value = result.message || '支付失败，请刷新订单'
     }
   } finally {
     if (isCurrentPaymentRequest(requestState, requestId)) {
