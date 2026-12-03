@@ -68,12 +68,17 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
 
 test('优惠券查询超时后可明确选择无券下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const couponPath = '/api/v1/coupons/mine/summaries'
+  let couponRequestFailed = false
   let submittedCoupon: unknown
+  page.on('requestfailed', request => {
+    if (new URL(request.url()).pathname === couponPath) couponRequestFailed = true
+  })
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
     // Keep the coupon request pending to reproduce an unresponsive service.
-    if (pathname.endsWith('/coupons/mine/summaries')) return
+    if (pathname === couponPath) return
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       submittedCoupon = request.postDataJSON().userCouponId
       return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-TIMEOUT', status: 0 } } })
@@ -87,6 +92,7 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
   await expect(page.getByText('正在加载优惠券…')).toBeVisible()
   await expect(submit).toBeDisabled()
   await expect(page.getByRole('alert')).toHaveText('优惠券查询超时', { timeout: 8000 })
+  await expect.poll(() => couponRequestFailed).toBe(true)
   await expect(page.getByText('正在加载优惠券…')).toBeHidden()
   await expect(page.getByRole('button', { name: '重试优惠券查询' })).toBeVisible()
   await expect(submit).toBeDisabled()
