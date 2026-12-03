@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-function sse(event: string, data: unknown) {
-  return `event:${event}\ndata:${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`
+function sse(event: string, data: unknown, lineEnding = '\n') {
+  return `event: ${event}${lineEnding}data: ${typeof data === 'string' ? data : JSON.stringify(data)}${lineEnding}${lineEnding}`
 }
 
 test('客服只继续当前页面的会话，不采用同一浏览器留下的旧会话', async ({ page, baseURL }) => {
@@ -15,7 +15,7 @@ test('客服只继续当前页面的会话，不采用同一浏览器留下的�
     sessions.push(route.request().postDataJSON().sessionId)
     return route.fulfill({
       contentType: 'text/event-stream; charset=utf-8',
-      body: sse('start', 'current-session') + sse('answer', { answer: `回答 ${sessions.length}` }),
+      body: sse('start', '123456') + sse('answer', { answer: `回答 ${sessions.length}` }),
     })
   })
   await page.goto('/knowledge')
@@ -24,10 +24,10 @@ test('客服只继续当前页面的会话，不采用同一浏览器留下的�
     await page.getByRole('button', { name: '发送' }).click()
     await expect(page.getByText(`回答 ${turn}`)).toBeVisible()
   }
-  expect(sessions).toEqual([undefined, 'current-session'])
+  expect(sessions).toEqual([undefined, '123456'])
 })
 
-test('knowledge page should render streaming chunks from chat stream endpoint', async ({ page }) => {
+test('客服显示不同换行格式的流式文本并保留空格和引号', async ({ page }) => {
   await page.context().addCookies([
     {
       name: 'token',
@@ -48,9 +48,11 @@ test('knowledge page should render streaming chunks from chat stream endpoint', 
         sse('start', 'stream-session'),
         sse('lightRoute', 'RAG_FAQ_CHANNEL'),
         sse('route', 'RAG_FAQ'),
-        sse('chunk', '第一段'),
+        sse('chunk', '第一段', '\r\n'),
+        sse('chunk', ' ', '\r'),
+        sse('chunk', 'null'),
+        sse('chunk', ' "保留引号" ', '\r\n'),
         sse('chunk', '第二段'),
-        sse('answer', { answer: '第一段第二段', sessionId: 'stream-session', sources: [] }),
         sse('done', 'stream-session'),
       ].join(''),
     })
@@ -61,7 +63,7 @@ test('knowledge page should render streaming chunks from chat stream endpoint', 
   await page.getByRole('button', { name: '发送' }).click()
 
   await expect.poll(() => streamEndpointHit).toBeTruthy()
-  await expect(page.getByText('第一段第二段')).toBeVisible()
+  await expect(page.getByText('第一段 null "保留引号" 第二段', { exact: true })).toBeVisible()
 })
 
 test('knowledge page should show login hint when chat stream returns 401', async ({ page }) => {
