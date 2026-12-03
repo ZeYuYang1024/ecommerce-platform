@@ -7,9 +7,13 @@ import type { APIResponse, Response } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
 async function result(response: APIResponse | Response) {
-  expect(response.ok(), `${response.url()} returned HTTP ${response.status()}`).toBe(true)
-  const body = await response.json()
-  expect(body.code, body.message).toBe(200)
+  const path = new URL(response.url()).pathname
+  const responseSummary = `${path} returned HTTP ${response.status()}`
+  expect(response.ok(), responseSummary).toBe(true)
+  const body = await response.json().catch(error => {
+    throw new Error(`${responseSummary} with invalid JSON`, { cause: error })
+  })
+  expect(body?.code, `${responseSummary}. ${body?.message ?? 'Expected API code 200'}`).toBe(200)
   return body.data
 }
 
@@ -67,6 +71,10 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
   await page.getByRole('button', { name: '去结算' }).click()
   await expect(page).toHaveURL(/\/checkout$/)
   await expect(page.getByText(/测试地址 1 号/)).toBeVisible()
+  const couponSelect = page.getByLabel('优惠券', { exact: true })
+  const continueWithoutCoupon = page.getByRole('button', { name: '不使用优惠券，继续结算' })
+  await expect(couponSelect.or(continueWithoutCoupon)).toBeVisible({ timeout: 15_000 })
+  if (await continueWithoutCoupon.isVisible()) await continueWithoutCoupon.click()
   const submitted = page.waitForResponse(res =>
     new URL(res.url()).pathname === '/api/v1/orders' && res.request().method() === 'POST')
   await page.getByRole('button', { name: '提交订单' }).click()
@@ -75,6 +83,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
   expect(orderNo).toMatch(/^[A-Z0-9]+$/)
   const checkout = submission.request().postDataJSON()
   expect(checkout.clientRequestId).toBeTruthy()
+  expect(checkout.userCouponId).toBeNull()
   const retried = await result(await request.post('/api/v1/orders', { headers, data: checkout }))
   expect(retried.orderNo).toBe(orderNo)
   await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))

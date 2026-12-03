@@ -1,5 +1,12 @@
-import { expect, test } from '@playwright/test'
+import { expect, test as baseTest } from '@playwright/test'
 import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot'
+
+const test = baseTest.extend({
+  page: async ({ page }, use) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
+    await use(page)
+  },
+})
 
 const cartRow = (skuId: number, name: string, available = true) => ({
   skuId, spuId: skuId, name, quantity: 1, checked: true, available, price: 20
@@ -57,6 +64,35 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
   await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
   await submit.click()
   await expect.poll(() => submittedCoupon).toBe(userCouponId)
+})
+
+test('优惠券查询超时后可明确选择无券下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submittedCoupon: unknown
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    // Keep the coupon request pending to reproduce an unresponsive service.
+    if (pathname.endsWith('/coupons/mine/summaries')) return
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submittedCoupon = request.postDataJSON().userCouponId
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-TIMEOUT', status: 0 } } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单' })
+  await expect(page.getByText('正在加载优惠券…')).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('alert')).toHaveText('优惠券查询超时', { timeout: 8000 })
+  await expect(page.getByText('正在加载优惠券…')).toBeHidden()
+  await expect(page.getByRole('button', { name: '重试优惠券查询' })).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
+  await submit.click()
+  await expect.poll(() => submittedCoupon).toBeNull()
 })
 
 test('地址刷新失败时不能用已删除地址提交，重试后可明确选择无券下单', async ({ page, baseURL }) => {
@@ -371,7 +407,6 @@ test('修改数量后的订单只使用匹配该订单的购物车快照', async
   const requests: { clientRequestId: string; items: { quantity: number }[] }[] = []
   let quantity = 1
   let cleanup: unknown
-  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
