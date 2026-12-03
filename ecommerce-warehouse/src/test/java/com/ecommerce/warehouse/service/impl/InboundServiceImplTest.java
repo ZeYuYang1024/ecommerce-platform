@@ -96,6 +96,24 @@ class InboundServiceImplTest {
         assertThat(result.getRecords()).hasSize(1);
         assertThat(result.getRecords().get(0).getInboundType()).isEqualTo(InboundType.PURCHASE);
         assertThat(result.getRecords().get(0).getInboundTypeText()).isEqualTo("采购入库");
+        assertThat(result.getRecords().get(0).getItems())
+                .extracting(InboundOrderVO.Item::getReceivedQty)
+                .containsExactly(0);
+    }
+
+    @Test
+    void shouldReturnStoredReceivedQuantityInInboundDetail() {
+        inboundOrder.setStatus(InboundStatus.RECEIVED);
+        inboundItem.setReceivedQty(24);
+        when(inboundOrderMapper.selectById(10L)).thenReturn(inboundOrder);
+        when(inboundOrderItemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(inboundItem));
+
+        InboundOrderVO result = service.getInbound(10L);
+
+        assertThat(result.getItems()).singleElement().satisfies(item -> {
+            assertThat(item.getQuantity()).isEqualTo(30);
+            assertThat(item.getReceivedQty()).isEqualTo(24);
+        });
     }
 
     @Test
