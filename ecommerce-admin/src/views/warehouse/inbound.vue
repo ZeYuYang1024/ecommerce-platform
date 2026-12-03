@@ -41,6 +41,8 @@
           <template #default="{ row }">
             <el-button v-if="row.status === 0" size="small" type="primary" @click="confirmReceive(row)">确认收货</el-button>
             <el-button v-if="row.status === 1" size="small" type="success" @click="confirmShelve(row)">确认上架</el-button>
+            <el-button v-if="row.status === 2" size="small" type="success" :loading="completingInboundId === row.id"
+              :disabled="completingInboundId !== null" @click="completeInbound(row)">完成入库</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -48,20 +50,21 @@
         :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
-    <el-dialog v-model="shelvingVisible" title="为收货明细选择库位" width="640px">
+    <el-dialog v-model="shelvingVisible" :title="`选择库位 · ${shelvingNo}`" width="640px"
+      :show-close="!shelving" :close-on-click-modal="!shelving" :close-on-press-escape="!shelving">
       <el-table :data="placements">
         <el-table-column prop="skuId" label="SKU" />
         <el-table-column prop="receivedQty" label="收货数量" />
         <el-table-column label="库位">
           <template #default="{ row }">
-            <el-select v-model="row.binId" placeholder="选择库位" filterable>
+            <el-select v-model="row.binId" placeholder="选择库位" :disabled="shelving" filterable>
               <el-option v-for="bin in bins" :key="bin.id" :label="bin.binCode" :value="bin.id" />
             </el-select>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
-        <el-button @click="shelvingVisible = false">取消</el-button>
+        <el-button :disabled="shelving" @click="shelvingVisible = false">取消</el-button>
         <el-button type="primary" :disabled="!placements.length || placements.some(item => item.binId == null)"
           :loading="shelving" @click="submitShelving">确认上架</el-button>
       </template>
@@ -122,6 +125,8 @@ const creating = ref(false)
 const shelvingVisible = ref(false)
 const shelving = ref(false)
 const shelvingId = ref(null)
+const shelvingNo = ref('')
+const completingInboundId = ref(null)
 const placements = ref([])
 const bins = ref([])
 const warehouseOptions = ref([])
@@ -143,6 +148,7 @@ const inboundStatusTag = (status) => {
 }
 
 let listRequestVersion = 0
+let shelvingRequestVersion = 0
 
 function changePage(page) {
   currentPage.value = page
@@ -219,33 +225,56 @@ const confirmReceive = async (row) => {
 }
 
 const confirmShelve = async (row) => {
+  if (shelving.value) return
+  const version = ++shelvingRequestVersion
+  shelvingVisible.value = false
   try {
     const [inbound, warehouseBins] = await Promise.all([
       axios.get(`/api/v1/admin/warehouse/inbounds/${row.id}`),
       axios.get(`/api/v1/admin/warehouses/${row.warehouseId}/bins`)
     ])
+    if (version !== shelvingRequestVersion) return
     if (inbound.data.code !== 200 || warehouseBins.data.code !== 200) {
       throw new Error(inbound.data.message || warehouseBins.data.message)
     }
     shelvingId.value = row.id
+    shelvingNo.value = row.inboundNo
     placements.value = inbound.data.data.items.map(item => ({ ...item, itemId: item.id, binId: item.binId ?? null }))
     bins.value = warehouseBins.data.data
     shelvingVisible.value = true
-  } catch (error) { ElMessage.error(error.message || '无法读取上架明细') }
+  } catch (error) {
+    if (version === shelvingRequestVersion) ElMessage.error(error.message || '无法读取上架明细')
+  }
 }
 
 const submitShelving = async () => {
+  if (!shelvingVisible.value || shelving.value || !placements.value.length || placements.value.some(item => item.binId == null)) return
   shelving.value = true
   try {
     const { data } = await axios.put(`/api/v1/admin/warehouse/inbounds/${shelvingId.value}/shelve`, {
       placements: placements.value.map(({ itemId, binId }) => ({ itemId, binId }))
     })
     if (data.code !== 200) throw new Error(data.message)
-    ElMessage.success('已确认上架')
+    ElMessage.success('已上架并完成入库')
     shelvingVisible.value = false
     await fetchData()
   } catch (error) { ElMessage.error(error.message || '上架失败') }
   finally { shelving.value = false }
+}
+
+async function completeInbound(row) {
+  if (completingInboundId.value !== null) return
+  completingInboundId.value = row.id
+  try {
+    const { data } = await axios.put(`/api/v1/admin/warehouse/inbounds/${row.id}/complete`)
+    if (data.code !== 200) throw new Error(data.message)
+    ElMessage.success('已完成入库')
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.message || '完成入库失败')
+  } finally {
+    completingInboundId.value = null
+  }
 }
 
 onMounted(() => {

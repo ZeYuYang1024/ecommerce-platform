@@ -63,7 +63,7 @@
         </el-table-column>
         <el-table-column label="操作" width="120" align="center" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" type="primary" @click="openUpdate(row)">更新库存</el-button>
+            <el-button size="small" type="primary" :disabled="loading" @click="openUpdate(row)">更新库存</el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -132,6 +132,7 @@ const size = ref(10)
 const total = ref(0)
 const skuIdFilter = ref('')
 const stockStatus = ref(null)
+let latestInventoryRequest = 0
 
 const updateVisible = ref(false)
 const updateForm = ref({})
@@ -144,6 +145,7 @@ function handleSizeChange() {
 }
 
 async function fetchData() {
+  const requestId = ++latestInventoryRequest
   loading.value = true
   try {
     const params = { page: page.value, size: size.value }
@@ -151,11 +153,18 @@ async function fetchData() {
     if (sid) params.skuId = sid
     if (stockStatus.value !== null && stockStatus.value !== '') params.stockStatus = stockStatus.value
     const { data } = await axios.get(listUrl.value, { params })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestInventoryRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+  } catch (error) {
+    if (requestId !== latestInventoryRequest) return
+    tableData.value = []
+    total.value = 0
+    ElMessage.error(error.message || '库存加载失败')
+  } finally {
+    if (requestId === latestInventoryRequest) loading.value = false
+  }
 }
 
 function search() {
@@ -165,6 +174,7 @@ function search() {
 }
 
 function openUpdate(row) {
+  if (loading.value || !tableData.value.includes(row)) return
   updateForm.value = { ...row }
   newStock.value = row.totalStock
   updateVisible.value = true

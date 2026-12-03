@@ -53,6 +53,10 @@
           <span>积分明细</span>
           <span class="text-gray-300">→</span>
         </NuxtLink>
+        <NuxtLink v-if="auth.isLoggedIn" to="/user/settings" class="flex items-center justify-between py-2 hover:text-amber-600 transition-colors">
+          <span>账号设置</span>
+          <span class="text-gray-300">→</span>
+        </NuxtLink>
       </div>
     </div>
   </div>

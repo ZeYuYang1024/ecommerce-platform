@@ -1,5 +1,28 @@
 import { expect, test } from '@playwright/test'
 
+test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索', async ({ page }) => {
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url())
+    const keyword = url.searchParams.get('keyword')
+    const data = url.pathname.endsWith('/search')
+      ? { records: [{ id: '31', name: `搜索结果 ${keyword}`, minPrice: 10 }], total: 1 }
+      : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/search?keyword=old')
+  await expect(page.getByText('搜索结果 old')).toBeVisible()
+  const query = page.getByPlaceholder('搜索商品...')
+  await query.fill('new')
+  await query.press('Enter')
+  await expect(page).toHaveURL(/\/search\?keyword=new$/)
+  await page.getByText('搜索结果 new').click()
+  await expect(page).toHaveURL(/\/products\/31$/)
+  await page.goBack()
+  await expect(query).toHaveValue('new')
+  await page.reload()
+  await expect(page.getByText('搜索结果 new')).toBeVisible()
+})
+
 test('父分类搜索包含子分类，也可以单独选择子分类', async ({ page }) => {
   await page.route('**/api/v1/categories', route => route.fulfill({
     json: { code: 200, data: [{ id: '1', name: '父分类', children: [{ id: '2', name: '子分类' }] }] },

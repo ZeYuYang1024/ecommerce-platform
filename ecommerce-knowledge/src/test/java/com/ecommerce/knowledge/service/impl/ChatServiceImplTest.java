@@ -339,6 +339,27 @@ class ChatServiceImplTest {
     }
 
     @Test
+    void chat_shouldScopeConversationMemoryByAccountEvenWithTheSameSessionId() throws Exception {
+        ChatRequest request = new ChatRequest();
+        request.setQuestion("what is the return policy");
+        request.setSessionId("shared-session");
+        ChatServiceImpl service = createService(knowledgeQueryClassifier);
+        setField(service, "platformAgent", knowledgeAgent);
+        when(knowledgeQueryClassifier.classify(request.getQuestion())).thenReturn(KnowledgeQueryRoute.RAG_FAQ);
+        Result<String> answer = agentResult("answer");
+        when(knowledgeAgent.chat(anyString(), anyString())).thenReturn(answer);
+        setField(service, "faqCacheEnabled", false);
+
+        service.chat(request, 1001L, "USER");
+        service.chat(request, 1002L, "USER");
+        service.chat(request, null, null);
+
+        verify(knowledgeAgent).chat(eq("platform:user:USER:1001:shared-session"), anyString());
+        verify(knowledgeAgent).chat(eq("platform:user:USER:1002:shared-session"), anyString());
+        verify(knowledgeAgent).chat(eq("platform:guest:shared-session"), anyString());
+    }
+
+    @Test
     void chat_shouldUseAgentPathForFaqQuestion() throws Exception {
         ChatRequest request = new ChatRequest();
         request.setQuestion("what is the return policy");

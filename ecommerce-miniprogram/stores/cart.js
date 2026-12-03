@@ -38,14 +38,20 @@ async function addToCart(item) {
   return res
 }
 
-async function updateQuantity(skuId, quantity) {
-  if (quantity <= 0) return removeItem(skuId)
-  const requestToken = token.value
-  const res = await request({ url: `/api/v1/cart/items/${skuId}`, method: 'PUT', data: { quantity } })
-  if (res.code === 200 && requestToken === token.value) {
-    items.value = items.value.map(item => item.skuId === skuId ? { ...item, quantity } : item)
-    await fetchCart()
-  }
+async function adjustQuantity(skuId, delta) {
+  const session = sessionVersion
+  const res = await request({
+    url: `/api/v1/cart/items/${encodeURIComponent(skuId)}/quantity-adjustment`,
+    method: 'POST',
+    data: { delta }
+  })
+  if (session !== sessionVersion) return { code: 401 }
+  const uncertain = res.code === -1 || (res.code >= 500 && res.code < 600)
+  if (res.code !== 200 && !uncertain) return res
+  const refreshed = await fetchCart()
+  if (session !== sessionVersion) return { code: 401 }
+  if (refreshed.code !== 200) return { ...refreshed, needsRefresh: true, message: '购物车数量暂未核实，请先刷新' }
+  if (uncertain) return { ...res, message: '调整结果待确认，购物车数量已重新查询' }
   return res
 }
 
@@ -94,7 +100,7 @@ export function useCartStore() {
     get checkedAmount() { return checkedAmount.value },
     fetchCart,
     addToCart,
-    updateQuantity,
+    adjustQuantity,
     removeItem,
     toggleCheck,
     toggleAll

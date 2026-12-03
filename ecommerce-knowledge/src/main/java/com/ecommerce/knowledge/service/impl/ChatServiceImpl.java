@@ -266,7 +266,7 @@ public class ChatServiceImpl implements ChatService {
             throw new BusinessException(KnowledgeErrorCode.VALIDATION_ERROR);
         }
 
-        String memoryId = buildMemoryId(ownerType, merchantId, sessionId);
+        String memoryId = buildMemoryId(ownerType, merchantId, userId, userType, sessionId);
         AgentUserContext userContext = new AgentUserContext(userId, userType);
         AgentUserContextHolder.set(userContext);
         try {
@@ -427,7 +427,7 @@ public class ChatServiceImpl implements ChatService {
             throw new BusinessException(KnowledgeErrorCode.VALIDATION_ERROR);
         }
 
-        String memoryId = buildMemoryId(ownerType, merchantId, sessionId);
+        String memoryId = buildMemoryId(ownerType, merchantId, userId, userType, sessionId);
 
         try {
             AgentUserContextHolder.set(new AgentUserContext(userId, userType));
@@ -770,11 +770,10 @@ public class ChatServiceImpl implements ChatService {
         return filter;
     }
 
-    private String buildMemoryId(String ownerType, Long merchantId, String sessionId) {
-        if (OWNER_MERCHANT.equals(ownerType)) {
-            return "merchant:" + merchantId + ":" + sessionId;
-        }
-        return "platform:" + sessionId;
+    private String buildMemoryId(String ownerType, Long merchantId, Long userId, String userType, String sessionId) {
+        String scope = OWNER_MERCHANT.equals(ownerType) ? "merchant:" + merchantId : "platform";
+        String account = userId == null ? "guest" : "user:" + userType + ":" + userId;
+        return scope + ":" + account + ":" + sessionId;
     }
 
     private String buildPromptInput(String question, Long userId, String userType, String ownerType, Long merchantId) {
@@ -1303,6 +1302,7 @@ public class ChatServiceImpl implements ChatService {
 
         KbChatSession session = chatSessionMapper.selectOne(new LambdaQueryWrapper<KbChatSession>()
                 .eq(KbChatSession::getSessionId, sessionId)
+                .eq(KbChatSession::getUserId, userId)
                 .last("limit 1"));
 
         if (session == null) {

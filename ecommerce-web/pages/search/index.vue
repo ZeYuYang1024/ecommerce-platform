@@ -35,7 +35,7 @@
         <ProductCard v-for="p in products" :key="p.id" :product="p" />
       </div>
 
-      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="fetchData" />
+      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
     </div>
   </div>
 </template>
@@ -45,10 +45,11 @@ type Category = { id: string | number; name: string; children?: Category[] }
 type CategoryOption = { id: string; label: string; scope: string[] }
 
 const route = useRoute()
+const router = useRouter()
 const api = useApi()
-const keyword = ref((route.query.keyword as string) || '')
-const categoryId = ref((route.query.categoryId as string) || '')
-const sort = ref((route.query.sort as string) || '')
+const keyword = ref(queryText(route.query.keyword))
+const categoryId = ref(queryText(route.query.categoryId))
+const sort = ref(queryText(route.query.sort))
 const categoryOptions = ref<CategoryOption[]>([])
 const products = ref<any[]>([])
 const loading = ref(true)
@@ -59,8 +60,21 @@ const searchError = ref('')
 let searchRequestVersion = 0
 let categoriesLoaded = false
 
+function queryText(value: unknown) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 onMounted(() => {
-  void fetchData()
+  watch(() => [route.query.keyword, route.query.categoryId, route.query.sort, route.query.page, route.query.size], () => {
+    keyword.value = queryText(route.query.keyword)
+    categoryId.value = queryText(route.query.categoryId)
+    sort.value = queryText(route.query.sort)
+    const requestedPage = Number(queryText(route.query.page))
+    const requestedSize = Number(queryText(route.query.size))
+    page.value = Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 2147483647 ? requestedPage : 1
+    size.value = [10, 12, 20, 50, 100].includes(requestedSize) ? requestedSize : 12
+    void fetchData()
+  }, { immediate: true })
   if (!categoryId.value) void loadCategories().catch(() => {})
 })
 
@@ -89,8 +103,9 @@ async function fetchData() {
   searchError.value = ''
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
-    if (keyword.value) params.set('keyword', keyword.value)
-    const selectedCategoryId = categoryId.value
+    const submittedKeyword = queryText(route.query.keyword)
+    if (submittedKeyword) params.set('keyword', submittedKeyword)
+    const selectedCategoryId = queryText(route.query.categoryId)
     if (selectedCategoryId) {
       await loadCategories()
       if (version !== searchRequestVersion) return
@@ -98,7 +113,8 @@ async function fetchData() {
       if (selected && selected.scope.length > 1) params.set('categoryIds', selected.scope.join(','))
       else params.set('categoryId', selectedCategoryId)
     }
-    if (sort.value) params.set('sort', sort.value)
+    const submittedSort = queryText(route.query.sort)
+    if (submittedSort) params.set('sort', submittedSort)
     const res: any = await api.get(`/search?${params}`)
     if (version !== searchRequestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
@@ -115,6 +131,24 @@ async function fetchData() {
 
 function search() {
   page.value = 1
-  fetchData()
+  return updateSearchUrl(keyword.value.trim(), categoryId.value, sort.value)
+}
+
+function changePage() {
+  return updateSearchUrl(queryText(route.query.keyword), queryText(route.query.categoryId), queryText(route.query.sort))
+}
+
+function updateSearchUrl(queryKeyword: string, queryCategory: string, querySort: string) {
+  const query = {
+    keyword: queryKeyword || undefined,
+    categoryId: queryCategory || undefined,
+    sort: querySort || undefined,
+    page: page.value === 1 ? undefined : String(page.value),
+    size: size.value === 12 ? undefined : String(size.value)
+  }
+  if (Object.entries(query).every(([key, value]) => (queryText(route.query[key]) || undefined) === value)) {
+    return fetchData()
+  }
+  return router.push({ query: { ...route.query, ...query } })
 }
 </script>

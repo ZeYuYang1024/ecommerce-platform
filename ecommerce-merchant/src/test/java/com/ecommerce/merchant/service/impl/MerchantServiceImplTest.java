@@ -242,6 +242,21 @@ class MerchantServiceImplTest {
         }
 
         @Test
+        void shouldRejectBlankRejectionReasonBeforeChangingStatus() {
+            MerchantAuditRequest req = new MerchantAuditRequest();
+            req.setAction(2);
+            req.setComment("   ");
+
+            assertThatThrownBy(() -> service.audit(1L, req, 1L))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
+                    .isEqualTo(MerchantErrorCode.REJECTION_REASON_REQUIRED.getCode());
+
+            verify(merchantMapper, never()).update(eq(null), any());
+            verify(auditMapper, never()).insert(any(MerchantAudit.class));
+        }
+
+        @Test
         void shouldAuditWithReject() {
             when(merchantMapper.selectById(1L)).thenReturn(merchant);
             when(merchantMapper.update(eq(null), any())).thenReturn(1);

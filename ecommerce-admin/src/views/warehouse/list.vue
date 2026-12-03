@@ -154,14 +154,16 @@
                   <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
                 </el-select>
               </div>
-              <el-button type="primary" @click="showBinAddDialog" :disabled="!binWarehouseId">新增库位</el-button>
+              <el-button type="primary" @click="showBinAddDialog" :disabled="!zoneOptions.length || binLoading">新增库位</el-button>
             </div>
           </template>
           <el-table :data="binTableData" v-loading="binLoading" stripe>
             <el-table-column prop="id" label="ID" width="80" />
             <el-table-column prop="binName" label="库位名称" width="150" />
             <el-table-column prop="binCode" label="库位编码" width="120" />
-            <el-table-column prop="zoneName" label="所属库区" width="120" />
+            <el-table-column label="所属库区" width="120">
+              <template #default="{ row }">{{ binZoneLabel(row.zoneId) }}</template>
+            </el-table-column>
             <el-table-column prop="capacity" label="容量" width="100" />
             <el-table-column label="操作" width="180">
               <template #default="{ row }">
@@ -183,7 +185,8 @@
               <el-input v-model="binForm.binCode" :disabled="binIsEdit" placeholder="如 BIN-A-0101" />
             </el-form-item>
             <el-form-item label="所属库区" required>
-              <el-select v-model="binForm.zoneId" placeholder="请选择库区">
+              <span v-if="binIsEdit">{{ binZoneLabel(binForm.zoneId) }}</span>
+              <el-select v-else v-model="binForm.zoneId" placeholder="请选择库区">
                 <el-option v-for="z in zoneOptions" :key="z.id" :label="z.zoneName" :value="z.id" />
               </el-select>
             </el-form-item>
@@ -361,30 +364,45 @@ const binTableData = ref([])
 const binDialogVisible = ref(false)
 const binIsEdit = ref(false)
 const savingBin = ref(false)
+let binRequest = 0
 const binForm = reactive({
   id: null, binName: '', binCode: '', zoneId: null, capacity: 0
 })
 
-const fetchZonesForWarehouse = async () => {
-  if (!binWarehouseId.value) return
+function binZoneLabel(zoneId) {
+  if (zoneId == null) return '—'
+  return zoneOptions.value.find(zone => String(zone.id) === String(zoneId))?.zoneName || String(zoneId)
+}
+
+const fetchZonesForWarehouse = async (warehouseId, requestId) => {
   try {
-    const { data } = await axios.get(`/api/v1/admin/warehouses/${binWarehouseId.value}/zones`)
-    if (data.code === 200) {
-      zoneOptions.value = data.data || []
-    }
-  } catch { /* ignore */ }
+    const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/zones`)
+    if (requestId !== binRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    zoneOptions.value = data.data || []
+  } catch (error) {
+    if (requestId === binRequest) ElMessage.error(error.message || '库区加载失败')
+  }
 }
 
 const fetchBins = async () => {
-  if (!binWarehouseId.value) return
-  binLoading.value = true
-  fetchZonesForWarehouse()
+  const warehouseId = binWarehouseId.value
+  const requestId = ++binRequest
+  zoneOptions.value = []
+  binTableData.value = []
+  binLoading.value = Boolean(warehouseId)
+  if (!warehouseId) return
+  void fetchZonesForWarehouse(warehouseId, requestId)
   try {
-    const { data } = await axios.get(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins`)
-    if (data.code === 200) {
-      binTableData.value = data.data || []
-    }
-  } finally { binLoading.value = false }
+    const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/bins`)
+    if (requestId !== binRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    binTableData.value = data.data || []
+  } catch (error) {
+    if (requestId === binRequest) ElMessage.error(error.message || '库位加载失败')
+  } finally {
+    if (requestId === binRequest) binLoading.value = false
+  }
 }
 
 const showBinAddDialog = () => {
@@ -404,9 +422,10 @@ const submitBinForm = async () => {
   savingBin.value = true
   try {
     const url = `/api/v1/admin/warehouses/${binWarehouseId.value}/bins`
+    const { id, binName, capacity, binCode, zoneId } = binForm
     const { data } = binIsEdit.value
-      ? await axios.put(`${url}/${binForm.id}`, binForm)
-      : await axios.post(url, binForm)
+      ? await axios.put(`${url}/${id}`, { binName, capacity })
+      : await axios.post(url, { binName, capacity, binCode, zoneId })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(binIsEdit.value ? '编辑成功' : '新增成功')
     binDialogVisible.value = false

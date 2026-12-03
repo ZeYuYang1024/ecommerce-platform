@@ -68,7 +68,8 @@
     </el-card>
 
     <!-- 审核弹窗 -->
-    <el-dialog v-model="auditVisible" title="商家审核" width="520px">
+    <el-dialog v-model="auditVisible" title="商家审核" width="520px"
+      :show-close="!auditing" :close-on-click-modal="!auditing" :close-on-press-escape="!auditing">
       <div class="audit-info">
         <div class="audit-row"><span class="audit-label">店铺名称</span><span>{{ auditForm.name }}</span></div>
         <div class="audit-row"><span class="audit-label">联系人</span><span>{{ auditForm.contactName }}</span></div>
@@ -80,12 +81,12 @@
       </div>
       <div style="margin-top:20px">
         <label class="audit-label" style="margin-bottom:8px;display:block">审核意见</label>
-        <el-input v-model="auditComment" type="textarea" :rows="3" placeholder="驳回时请填写原因" />
+        <el-input v-model="auditComment" :disabled="auditing" type="textarea" :rows="3" placeholder="驳回时请填写原因" />
       </div>
       <template #footer>
-        <el-button @click="auditVisible = false">取消</el-button>
-        <el-button type="danger" @click="doAudit(2)">驳回</el-button>
-        <el-button type="primary" @click="doAudit(1)">通过</el-button>
+        <el-button :disabled="auditing" @click="auditVisible = false">取消</el-button>
+        <el-button type="danger" :disabled="auditing" @click="doAudit(2)">驳回</el-button>
+        <el-button type="primary" :disabled="auditing" @click="doAudit(1)">通过</el-button>
       </template>
     </el-dialog>
 
@@ -115,6 +116,7 @@ const total = ref(0)
 const statusFilter = ref(null)
 
 const auditVisible = ref(false)
+const auditing = ref(false)
 const auditForm = ref({})
 const auditComment = ref('')
 
@@ -152,12 +154,23 @@ function openAudit(row) {
 }
 
 async function doAudit(action) {
-  await axios.put(`/api/v1/admin/merchants/${auditForm.value.id}/audit`, {
-    action,
-    comment: auditComment.value
-  })
-  auditVisible.value = false
-  fetchData()
+  if (auditing.value) return
+  const comment = auditComment.value.trim()
+  if (action === 2 && !comment) {
+    ElMessage.warning('请填写驳回原因')
+    return
+  }
+  auditing.value = true
+  try {
+    const { data } = await axios.put(`/api/v1/admin/merchants/${auditForm.value.id}/audit`, { action, comment })
+    if (data.code !== 200) throw new Error(data.message)
+    auditVisible.value = false
+    void fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
+  } finally {
+    auditing.value = false
+  }
 }
 
 function banMerchant(row) {

@@ -233,4 +233,24 @@ class AdminWarehouseControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(WarehouseErrorCode.WAREHOUSE_FORBIDDEN.getCode()));
     }
+
+    @Test
+    void shouldOnlyCompletePreviouslyShelvedInboundsWithinMerchantScope() throws Exception {
+        InboundOrderVO inbound = new InboundOrderVO();
+        inbound.setId(10L);
+        inbound.setMerchantId(66L);
+        when(inboundService.getInbound(10L)).thenReturn(inbound);
+
+        mockMvc.perform(put("/api/v1/admin/warehouse/inbounds/10/complete")
+                        .header("X-User-Type", "merchant")
+                        .header("X-Merchant-Id", "88"))
+                .andExpect(jsonPath("$.code").value(WarehouseErrorCode.WAREHOUSE_FORBIDDEN.getCode()));
+        verify(inboundService, never()).completeInbound(10L);
+
+        mockMvc.perform(put("/api/v1/admin/warehouse/inbounds/10/complete")
+                        .header("X-User-Type", "merchant")
+                        .header("X-Merchant-Id", "66"))
+                .andExpect(jsonPath("$.code").value(200));
+        verify(inboundService).completeInbound(10L);
+    }
 }

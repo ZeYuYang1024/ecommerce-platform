@@ -26,6 +26,15 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('iPhone')).toBeVisible({ timeout: 5000 })
   })
 
+  test('订单列表收到 401 后提示登录并保留返回地址', async ({ page }) => {
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({ status: 401, json: { message: '会话过期' } }))
+    await page.goto('/user/orders')
+    await expect(page.getByText('登录后查看订单')).toBeVisible()
+    const login = await page.getByRole('link', { name: '去登录' }).getAttribute('href')
+    expect(new URL(login!, page.url()).searchParams.get('returnTo')).toBe('/user/orders')
+    await expect(page.getByText('暂无订单')).toHaveCount(0)
+  })
+
   test('an earlier account order response cannot replace the current account orders', async ({ page }) => {
     await page.context().addCookies([{ name: 'token', value: 'account-a', domain: 'localhost', path: '/' }])
     let releaseOldResponse: (() => Promise<void>) | undefined

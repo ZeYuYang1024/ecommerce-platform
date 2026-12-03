@@ -1,5 +1,14 @@
 import { expect, test } from '@playwright/test'
 
+test('游客领券会跳转登录并保留返回地址', async ({ page }) => {
+  await page.route('**/api/v1/coupons/available?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '14', name: '访客可见券', type: 'FLAT', discountAmount: 5 }], total: 1 } },
+  }))
+  await page.goto('/coupon?source=home')
+  await page.getByRole('button', { name: '立即领取' }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('returnTo') === '/coupon?source=home')
+})
+
 test('signed-in shoppers can claim a public coupon and see it in their personal list', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
 

@@ -51,10 +51,51 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
   await expect(page.getByRole('alert')).toHaveText('优惠券服务暂不可用')
   await expect(page.getByText('当前订单没有可用优惠券')).toHaveCount(0)
   await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
+  await expect(submit).toBeEnabled()
   await page.getByRole('button', { name: '重试优惠券查询' }).click()
   await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
   await submit.click()
   await expect.poll(() => submittedCoupon).toBe(userCouponId)
+})
+
+test('地址刷新失败时不能用已删除地址提交，重试后可明确选择无券下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let deleted = false
+  let addressQueries = 0
+  let submitted: { receiverName: string; userCouponId: string | null } | undefined
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/addresses/1') && request.method() === 'DELETE') deleted = true
+    if (pathname.endsWith('/addresses')) {
+      addressQueries++
+      if (deleted && addressQueries === 2) return route.fulfill({ status: 503, json: { message: '地址服务暂不可用' } })
+      return route.fulfill({ json: { code: 200, data: deleted ? [addresses[1]] : addresses.slice(0, 2) } })
+    }
+    if (pathname.endsWith('/coupons/mine/summaries')) {
+      return route.fulfill({ json: { code: 503, message: '优惠券服务暂不可用' } })
+    }
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submitted = request.postDataJSON()
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON', status: 0 } } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  page.on('dialog', dialog => dialog.accept())
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '删除', exact: true }).first().click()
+  await expect(page.getByText('地址服务暂不可用')).toBeVisible()
+  await expect(page.getByText('收货人 1', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '请选择收货地址' })).toBeDisabled()
+  expect(submitted).toBeUndefined()
+  await page.getByRole('button', { name: '重试加载收货地址' }).click()
+  await page.getByRole('button', { name: '提交订单', exact: true }).click()
+  await expect.poll(() => submitted).toMatchObject({ receiverName: '收货人 2', userCouponId: null })
 })
 
 test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {

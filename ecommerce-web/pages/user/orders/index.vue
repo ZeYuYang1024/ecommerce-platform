@@ -5,7 +5,12 @@
     <p v-if="loadError" role="alert" class="mt-4 text-sm text-red-600">{{ loadError }}</p>
     <p v-if="cancelError" role="alert" class="mt-4 text-sm text-red-600">{{ cancelError }}</p>
 
-    <div v-if="orders.length === 0 && !loading && !loadError" class="mt-8 text-center py-16 text-gray-400">
+    <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-400">
+      登录后查看订单
+      <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="text-amber-700">去登录</NuxtLink>
+    </div>
+
+    <div v-else-if="orders.length === 0 && !loading && !loadError" class="mt-8 text-center py-16 text-gray-400">
       暂无订单
       <NuxtLink to="/" class="text-amber-600">去逛逛 →</NuxtLink>
     </div>
@@ -29,7 +34,7 @@
           </div>
         </NuxtLink>
         <div class="mt-4 flex justify-between items-center">
-          <span class="text-sm text-gray-500">共 {{ order.items?.length || 0 }} 件</span>
+          <span class="text-sm text-gray-500">共 {{ orderQuantity(order) }} 件</span>
           <div>
             <span class="text-lg font-bold text-amber-600">¥{{ order.totalAmount }}</span>
             <NuxtLink v-if="order.status === 0" :to="`/payment/${order.orderNo}`" class="ml-4 text-sm px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors">去支付</NuxtLink>
@@ -54,6 +59,7 @@ const cancelError = ref('')
 const loadError = ref('')
 const api = useApi()
 const auth = useAuthStore()
+const route = useRoute()
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 let latestOrderRequest = 0
 let observedAccountToken = auth.token
@@ -65,6 +71,8 @@ watch(() => auth.token, token => {
   total.value = 0
   page.value = 1
   loadError.value = ''
+  cancelError.value = ''
+  cancelling.value = false
   loading.value = !!token
   if (import.meta.client && token) void fetchOrders()
 }, { flush: 'sync' })
@@ -74,7 +82,12 @@ function statusClass(status: number) {
   return map[status] || 'text-gray-400'
 }
 
+function orderQuantity(order: { items?: { quantity?: string | number }[] }) {
+  return (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+}
+
 async function fetchOrders() {
+  if (!auth.isLoggedIn) return
   const requestId = ++latestOrderRequest
   const token = auth.token
   const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
@@ -104,11 +117,13 @@ async function fetchOrders() {
 }
 
 async function cancelOrder(id: number | string) {
-  if (cancelling.value) return
+  const token = auth.token
+  if (!token || cancelling.value) return
   cancelling.value = true
   cancelError.value = ''
   try {
     const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(id)}/cancel`)
+    if (token !== auth.token) return
     if (result?.code !== 200) throw new Error(result?.message || '取消订单失败，请重试')
     const order = orders.value.find(order => order.id === id)
     if (order) {
@@ -117,9 +132,9 @@ async function cancelOrder(id: number | string) {
     }
     await fetchOrders()
   } catch (error) {
-    cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
+    if (token === auth.token) cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
   } finally {
-    cancelling.value = false
+    if (token === auth.token) cancelling.value = false
   }
 }
 

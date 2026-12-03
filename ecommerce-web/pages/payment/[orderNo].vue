@@ -44,7 +44,8 @@
 
     <div v-else-if="loadError" class="mt-8 text-center py-16">
       <p class="text-gray-400 text-lg">{{ loadError }}</p>
-      <NuxtLink to="/user/orders" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">查看我的订单 →</NuxtLink>
+      <NuxtLink v-if="!auth.isLoggedIn" :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">去登录</NuxtLink>
+      <NuxtLink v-else to="/user/orders" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">查看我的订单 →</NuxtLink>
     </div>
 
     <div v-else class="mt-8 text-center py-16 text-gray-400">
@@ -58,6 +59,7 @@ import { parsePlatformTime } from '~/utils/platformTime'
 
 const route = useRoute()
 const api = useApi()
+const auth = useAuthStore()
 const order = ref<any>(null)
 const paying = ref(false)
 const paid = ref(false)
@@ -70,7 +72,7 @@ const expiredByServer = ref(false)
 const orderStatus = computed(() => order.value?.status)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
-const canPay = computed(() => orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
+const canPay = computed(() => auth.isLoggedIn && orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
 const paymentStatus = computed(() => {
   if (checkingPayment.value) return '正在确认支付状态…'
   if (paid.value) return '已支付'
@@ -83,14 +85,41 @@ const loadError = ref('')
 const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 let paymentClock: ReturnType<typeof setInterval> | undefined
+let paymentContext = 0
 
-onUnmounted(() => clearInterval(paymentClock))
+onBeforeUnmount(() => {
+  paymentContext++
+  clearInterval(paymentClock)
+})
 
-onMounted(async () => {
+onMounted(() => {
   now.value = Date.now()
   paymentClock = setInterval(() => { now.value = Date.now() }, 1000)
+  watch([() => auth.token, () => route.params.orderNo], loadOrder, { immediate: true, flush: 'sync' })
+})
+
+async function loadOrder() {
+  const context = ++paymentContext
+  order.value = null
+  paid.value = false
+  paying.value = false
+  checkingPayment.value = false
+  paymentUnknown.value = false
+  expiredByServer.value = false
+  errorMsg.value = ''
+  loadError.value = ''
+  if (!auth.isLoggedIn) {
+    loadError.value = '请先登录后查看订单'
+    return
+  }
+  const orderNo = route.params.orderNo
+  if (typeof orderNo !== 'string' || !orderNo) {
+    loadError.value = '缺少订单号'
+    return
+  }
   try {
-    const res: any = await api.get(`/orders/no/${route.params.orderNo}`)
+    const res: any = await api.get(`/orders/no/${encodeURIComponent(orderNo)}`)
+    if (context !== paymentContext) return
     if (res.code === 200 && res.data) {
       paid.value = [1, 2, 3].includes(res.data.status)
       checkingPayment.value = res.data.status === 0
@@ -98,25 +127,28 @@ onMounted(async () => {
       if (checkingPayment.value) {
         try {
           const payment = await lookupPayment(res.data.orderNo)
+          if (context !== paymentContext) return
           paid.value = payment?.code === 200 && payment.data?.status === 1
         } catch {
           // The payment endpoint will still validate the order on submission.
         } finally {
-          checkingPayment.value = false
+          if (context === paymentContext) checkingPayment.value = false
         }
       }
-      const items = order.value?.items || []
+      if (context !== paymentContext) return
+      const items = order.value.items || []
       await primeImageUrls(items.map((item: any) => item.image))
       await Promise.all(items.map(async (item: any) => {
-        item.resolvedImage = await resolveImageUrl(item.image)
+        const image = await resolveImageUrl(item.image)
+        if (context === paymentContext) item.resolvedImage = image
       }))
     } else {
       loadError.value = '订单不存在'
     }
   } catch {
-    loadError.value = '加载失败，请稍后重试'
+    if (context === paymentContext) loadError.value = '加载失败，请稍后重试'
   }
-})
+}
 
 function lookupPayment(orderNo: string) {
   return api.get<{ code: number; data?: { status: number } }>(
@@ -125,12 +157,14 @@ function lookupPayment(orderNo: string) {
 }
 
 async function checkPaymentResult() {
-  if (checkingPayment.value || !order.value) return
+  if (!auth.isLoggedIn || checkingPayment.value || !order.value) return
+  const context = paymentContext
   checkingPayment.value = true
   paymentUnknown.value = true
   errorMsg.value = ''
   try {
     const res = await lookupPayment(order.value.orderNo)
+    if (context !== paymentContext) return
     if (res.code === 200 && res.data?.status === 1) {
       paid.value = true
       paymentUnknown.value = false
@@ -144,15 +178,16 @@ async function checkPaymentResult() {
       errorMsg.value = '暂未确认支付结果，请继续查询'
     }
   } catch {
-    errorMsg.value = '暂未确认支付结果，请继续查询'
+    if (context === paymentContext) errorMsg.value = '暂未确认支付结果，请继续查询'
   } finally {
-    checkingPayment.value = false
+    if (context === paymentContext) checkingPayment.value = false
   }
 }
 
 async function doPay() {
   now.value = Date.now()
   if (!canPay.value || paying.value) return
+  const context = paymentContext
   paying.value = true
   errorMsg.value = ''
   try {
@@ -161,7 +196,8 @@ async function doPay() {
       orderId: order.value.id,
       amount: order.value.totalAmount,
       payMethod: 'wx_jsapi'
-    })
+    }, { signal: AbortSignal.timeout(10000) })
+    if (context !== paymentContext) return
     if (res.code === 200 || res.code === alreadyPaidCode) {
       paid.value = true
     } else if (res.code === paymentExpiredCode) {
@@ -172,13 +208,14 @@ async function doPay() {
       errorMsg.value = res.message || '支付失败'
     }
   } catch (error) {
+    if (context !== paymentContext) return
     if ((error as { body?: { code?: number } })?.body?.code === paymentExpiredCode) {
       expiredByServer.value = true
     } else {
       await checkPaymentResult()
     }
   } finally {
-    paying.value = false
+    if (context === paymentContext) paying.value = false
   }
 }
 </script>

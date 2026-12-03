@@ -131,6 +131,9 @@ public class MerchantServiceImpl implements MerchantService {
         if (request.getAction() < 1 || request.getAction() > 3) {
             throw new BusinessException(MerchantErrorCode.INVALID_AUDIT_ACTION);
         }
+        if (request.getAction() == 2 && (request.getComment() == null || request.getComment().isBlank())) {
+            throw new BusinessException(MerchantErrorCode.REJECTION_REASON_REQUIRED);
+        }
 
         Merchant merchant = merchantMapper.selectById(id);
         if (merchant == null) {

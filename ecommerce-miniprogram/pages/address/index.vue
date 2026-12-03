@@ -1,6 +1,14 @@
 <template>
   <view class="page">
-    <view v-if="loading" class="empty">加载中...</view>
+    <view v-if="!token" class="empty">
+      <text>登录后查看收货地址</text>
+      <button size="mini" @click="goLogin">立即登录</button>
+    </view>
+    <view v-else-if="loading" class="empty">加载中...</view>
+    <view v-else-if="loadError" class="empty" role="alert">
+      <text>{{ loadError }}</text>
+      <button size="mini" @click="fetchAddresses">重试加载地址</button>
+    </view>
 
     <view v-else-if="addresses.length" class="address-list">
       <view v-for="item in addresses" :key="item.id" class="address-card">
@@ -23,7 +31,7 @@
       <text class="empty-tip">添加地址后，下单时可快速选择</text>
     </view>
 
-    <view class="form-card">
+    <view v-if="token" class="form-card">
       <text class="form-title">{{ editingId ? '编辑收货地址' : '新增收货地址' }}</text>
       <input v-model="form.receiverName" class="input" placeholder="收货人姓名" />
       <input v-model="form.receiverPhone" class="input" placeholder="手机号" />
@@ -44,12 +52,13 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { onHide, onShow, onUnload, onLoad } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey, token } from '@/utils/session'
 
 const loading = ref(false)
+const loadError = ref('')
 const submitting = ref(false)
 const deleting = ref(false)
 const settingDefault = ref(false)
@@ -67,17 +76,41 @@ let fromCheckout = false
 const editingId = ref(null)
 let version = 0
 let addressRequest = 0
-onHide(() => { version++ })
-onUnload(() => { version++ })
-onShow(() => { void fetchAddresses() })
+let visible = false
+function leavePage() {
+  visible = false
+  version++
+}
+onHide(leavePage)
+onUnload(() => {
+  leavePage()
+  addressRequest++
+})
+onShow(() => {
+  visible = true
+  void fetchAddresses()
+})
 onLoad(options => { fromCheckout = options?.fromCheckout === '1' })
 
-
+watch(token, () => {
+  version++
+  addressRequest++
+  addresses.value = []
+  loadError.value = ''
+  loading.value = false
+  submitting.value = false
+  deleting.value = false
+  settingDefault.value = false
+  resetForm()
+  if (visible && token.value) void fetchAddresses()
+}, { flush: 'sync' })
 
 async function fetchAddresses() {
-  const currentRequest = ++addressRequest
   const session = token.value
+  if (!session) return
+  const currentRequest = ++addressRequest
   loading.value = true
+  loadError.value = ''
   try {
     const res = await request({ url: '/api/v1/users/addresses' })
     if (currentRequest !== addressRequest || session !== token.value) return
@@ -85,12 +118,14 @@ async function fetchAddresses() {
       addresses.value = res.data || []
       if (editingId.value != null && !addresses.value.some(item => String(item.id) === String(editingId.value))) resetForm()
     } else {
-      uni.showToast({ title: res.message || '获取地址失败', icon: 'none' })
+      loadError.value = res.message || '获取地址失败'
     }
   } finally {
     if (currentRequest === addressRequest) loading.value = false
   }
 }
+
+function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 function fullAddress(item) {
   return [item.province, item.city, item.district, item.detail].filter(Boolean).join('')
@@ -121,7 +156,7 @@ function editAddress(item) {
 }
 
 async function saveAddress() {
-  if (submitting.value || deleting.value || !validateForm()) return
+  if (!token.value || submitting.value || deleting.value || !validateForm()) return
   const currentVersion = version
   const currentToken = token.value
   const id = editingId.value
@@ -141,15 +176,17 @@ async function saveAddress() {
       uni.navigateBack()
     } else void fetchAddresses()
   } finally {
-    submitting.value = false
+    if (currentToken === token.value) submitting.value = false
   }
 }
 
 async function setDefault(item) {
-  if (item.isDefault === 1 || settingDefault.value) return
+  const session = token.value
+  if (!session || item.isDefault === 1 || settingDefault.value) return
   settingDefault.value = true
   try {
     const res = await request({ url: `/api/v1/users/addresses/${item.id}/default`, method: 'PUT' })
+    if (session !== token.value) return
     if (res.code === 200) {
       addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
       uni.showToast({ title: '设置成功', icon: 'success' })
@@ -158,7 +195,7 @@ async function setDefault(item) {
       uni.showToast({ title: res.message || '设置失败', icon: 'none' })
     }
   } finally {
-    settingDefault.value = false
+    if (session === token.value) settingDefault.value = false
   }
 }
 
@@ -179,7 +216,9 @@ async function removeAddress(item) {
     } else {
       uni.showToast({ title: res.message || '删除失败', icon: 'none' })
     }
-  } finally { deleting.value = false }
+  } finally {
+    if (session === token.value) deleting.value = false
+  }
 }
 </script>
 

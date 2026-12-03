@@ -65,6 +65,7 @@ export async function postJsonSse({
   headers = {},
   fetchImpl = fetch,
   onEvent,
+  signal = undefined,
 }) {
   const response = await fetchImpl(url, {
     method: 'POST',
@@ -74,6 +75,7 @@ export async function postJsonSse({
       ...headers,
     },
     body: JSON.stringify(payload),
+    signal,
   })
 
   if (!response.ok) {

@@ -329,6 +329,7 @@ public class CouponServiceImpl implements CouponService {
             CouponVO vo = new CouponVO();
             vo.setId(userCoupon.getTemplateId());
             vo.setUserCouponId(userCoupon.getId());
+            vo.setMerchantId(template != null ? template.getMerchantId() : null);
             vo.setName(template != null ? template.getName() : "");
             vo.setType(template != null ? template.getType() : "");
             vo.setMinAmount(template != null ? template.getMinAmount() : null);
