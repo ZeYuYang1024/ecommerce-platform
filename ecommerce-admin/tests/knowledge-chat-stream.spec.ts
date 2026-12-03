@@ -79,6 +79,43 @@ test('merchant knowledge chat page should stream from merchant knowledge endpoin
   await expect(page.locator('.conversation-panel').getByText('商家发货', { exact: true })).toBeVisible()
 })
 
+test('知识问答处理 CRLF 多行事件，忽略未结束的答案并沿用会话', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'ops')
+  })
+  const payloads: { question: string; sessionId?: string }[] = []
+  await page.route('**/api/v1/admin/knowledge/chat/stream', route => {
+    payloads.push(route.request().postDataJSON())
+    return route.fulfill({
+      contentType: 'text/event-stream; charset=utf-8',
+      body: payloads.length === 1
+        ? [
+          ': 心跳', '',
+          'event: start', 'data: session-21', '',
+          'event: chunk', 'data: 第一行', 'data: 第二行', '',
+          'event: done', 'data: session-21', '',
+          'event: answer', 'data: {"answer":"未结束的答案"}',
+        ].join('\r\n')
+        : sse('answer', { answer: '继续回答', sessionId: 'session-21' }),
+    })
+  })
+
+  await page.goto('/knowledge/chat')
+  const input = page.getByPlaceholder('输入问题或调试语句')
+  await input.fill('第一个问题')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(input).toBeEnabled()
+  const answer = page.locator('.conversation-panel .assistant .message-content')
+  await expect(answer).toHaveJSProperty('textContent', '第一行\n第二行')
+  await expect(page.getByText('未结束的答案', { exact: true })).toHaveCount(0)
+
+  await input.fill('第二个问题')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(answer.last()).toHaveText('继续回答')
+  expect(payloads).toEqual([{ question: '第一个问题' }, { question: '第二个问题', sessionId: 'session-21' }])
+})
+
 test('platform knowledge chat page should show login expired message on 401 stream response', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
