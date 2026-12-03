@@ -23,6 +23,8 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.util.List;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -219,6 +221,23 @@ class AdminWarehouseControllerTest {
                 .andExpect(jsonPath("$.code").value(WarehouseErrorCode.WAREHOUSE_FORBIDDEN.getCode()));
 
         verify(warehouseService, never()).deleteWarehouse(1L);
+    }
+
+    @Test
+    void shouldIncludeReceivedQuantityInInboundDetail() throws Exception {
+        InboundOrderVO.Item item = new InboundOrderVO.Item();
+        item.setQuantity(30);
+        item.setReceivedQty(25);
+        InboundOrderVO inbound = new InboundOrderVO();
+        inbound.setId(10L);
+        inbound.setItems(List.of(item));
+        when(inboundService.getInbound(10L)).thenReturn(inbound);
+
+        mockMvc.perform(get("/api/v1/admin/warehouse/inbounds/10"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.items[0].quantity").value(30))
+                .andExpect(jsonPath("$.data.items[0].receivedQty").value(25));
     }
 
     @Test
