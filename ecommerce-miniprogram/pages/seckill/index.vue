@@ -1,62 +1,68 @@
 <template>
   <view class="page">
-    <view v-for="(pending, itemId) in pendingRequests" :key="itemId" class="pending-request">
-      <text>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</text>
-      <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId)">
-        {{ pending.orderNo ? '继续查询订单' : '查询提交结果' }}
-      </button>
-      <button v-if="retryableRequests[itemId]" size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
+    <view v-if="!auth.isLogin" class="empty">
+      <text>登录后查看秒杀活动</text>
+      <button size="mini" @click="goLogin">去登录</button>
     </view>
-    <text v-if="recoveryMessage" class="empty recovery-message">{{ recoveryMessage }}</text>
-    <view class="session-filters">
-      <button v-if="target" size="mini" @click="browseSessions(true)">查看秒杀场次</button>
-      <template v-else>
-        <button size="mini" :disabled="activeOnly" @click="browseSessions(true)">进行中</button>
-        <button size="mini" :disabled="!activeOnly" @click="browseSessions(false)">全部场次</button>
-      </template>
-    </view>
-    <view v-if="loading" class="empty">加载中…</view>
-    <view v-else-if="loadError" class="empty">
-      <text>{{ loadError }}</text>
-      <button v-if="!targetUnavailable" size="mini" @click="loadSessions">重试</button>
-    </view>
-    <view v-else-if="!sessions.length" class="empty">{{ activeOnly ? '暂无进行中的秒杀活动' : '暂无秒杀活动' }}</view>
-    <view v-for="s in sessions" :key="s.id" class="session">
-      <view class="session-header">
-        <text class="session-title">{{ s.name }}</text>
-        <text class="countdown">{{ sessionTiming(s) }}</text>
+    <template v-else>
+      <view v-for="(pending, itemId) in pendingRequests" :key="itemId" class="pending-request">
+        <text>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</text>
+        <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId)">
+          {{ pending.orderNo ? '继续查询订单' : '查询提交结果' }}
+        </button>
+        <button v-if="retryableRequests[itemId]" size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
       </view>
-      <view v-for="item in itemsBySession[s.id]" :key="item.id" class="seckill-card">
-        <view class="card-left">
-          <text class="price">¥{{ item.seckillPrice }}</text>
-          <text class="original">¥{{ item.originalPrice }}</text>
+      <text v-if="recoveryMessage" class="empty recovery-message">{{ recoveryMessage }}</text>
+      <view class="session-filters">
+        <button v-if="target" size="mini" @click="browseSessions(true)">查看秒杀场次</button>
+        <template v-else>
+          <button size="mini" :disabled="activeOnly" @click="browseSessions(true)">进行中</button>
+          <button size="mini" :disabled="!activeOnly" @click="browseSessions(false)">全部场次</button>
+        </template>
+      </view>
+      <view v-if="loading" class="empty">加载中…</view>
+      <view v-else-if="loadError" class="empty">
+        <text>{{ loadError }}</text>
+        <button v-if="!targetUnavailable" size="mini" @click="loadSessions">重试</button>
+      </view>
+      <view v-else-if="!sessions.length" class="empty">{{ activeOnly ? '暂无进行中的秒杀活动' : '暂无秒杀活动' }}</view>
+      <view v-for="s in sessions" :key="s.id" class="session">
+        <view class="session-header">
+          <text class="session-title">{{ s.name }}</text>
+          <text class="countdown">{{ sessionTiming(s) }}</text>
         </view>
-        <view class="card-mid">
-          <text class="name">{{ item.name }}</text>
-          <view class="progress-bar">
-            <view class="progress-fill" :style="{width: progress(item)}"></view>
+        <view v-for="item in itemsBySession[s.id]" :key="item.id" class="seckill-card">
+          <view class="card-left">
+            <text class="price">¥{{ item.seckillPrice }}</text>
+            <text class="original">¥{{ item.originalPrice }}</text>
           </view>
-          <text class="stock">剩余 {{ item.remainingCount }} 件</text>
+          <view class="card-mid">
+            <text class="name">{{ item.name }}</text>
+            <view class="progress-bar">
+              <view class="progress-fill" :style="{width: progress(item)}"></view>
+            </view>
+            <text class="stock">剩余 {{ item.remainingCount }} 件</text>
+          </view>
+          <button class="purchase-button" :disabled="submittingItemId !== null || (!pendingRequests[item.id] && !canPurchase(s, item, now))" @click="placeOrder(item, s)">
+            {{ purchaseLabel(s, item) }}
+          </button>
         </view>
-        <button class="purchase-button" :disabled="submittingItemId !== null || (!pendingRequests[item.id] && !canPurchase(s, item, now))" @click="placeOrder(item, s)">
-          {{ purchaseLabel(s, item) }}
-        </button>
+        <view v-if="!target" class="item-pagination">
+          <text v-if="itemPages[s.id]?.error">{{ itemPages[s.id].error }}</text>
+          <button v-if="itemPages[s.id]?.error || itemPages[s.id]?.hasMore" size="mini"
+            :loading="itemPages[s.id]?.loading" :disabled="itemPages[s.id]?.loading" @click="loadItems(s.id)">
+            {{ itemPages[s.id]?.error ? '重试' : '加载更多商品' }}
+          </button>
+          <text v-else-if="itemPages[s.id]?.loading">商品加载中…</text>
+          <text v-else-if="!itemsBySession[s.id]?.length">暂无秒杀商品</text>
+        </view>
       </view>
-      <view v-if="!target" class="item-pagination">
-        <text v-if="itemPages[s.id]?.error">{{ itemPages[s.id].error }}</text>
-        <button v-if="itemPages[s.id]?.error || itemPages[s.id]?.hasMore" size="mini"
-          :loading="itemPages[s.id]?.loading" :disabled="itemPages[s.id]?.loading" @click="loadItems(s.id)">
-          {{ itemPages[s.id]?.error ? '重试' : '加载更多商品' }}
-        </button>
-        <text v-else-if="itemPages[s.id]?.loading">商品加载中…</text>
-        <text v-else-if="!itemsBySession[s.id]?.length">暂无秒杀商品</text>
+      <view v-if="!target && sessionPages > 1" class="session-pagination">
+        <button size="mini" :disabled="loading || sessionPage <= 1" @click="changeSessionPage(-1)">上一页</button>
+        <text>{{ sessionPage }} / {{ sessionPages }}</text>
+        <button size="mini" :disabled="loading || sessionPage >= sessionPages" @click="changeSessionPage(1)">下一页</button>
       </view>
-    </view>
-    <view v-if="!target && sessionPages > 1" class="session-pagination">
-      <button size="mini" :disabled="loading || sessionPage <= 1" @click="changeSessionPage(-1)">上一页</button>
-      <text>{{ sessionPage }} / {{ sessionPages }}</text>
-      <button size="mini" :disabled="loading || sessionPage >= sessionPages" @click="changeSessionPage(1)">下一页</button>
-    </view>
+    </template>
   </view>
 </template>
 
@@ -90,6 +96,8 @@ let loadVersion = 0
 let pageVersion = 0
 let countdownTimer
 let nextEmptyRefresh = 0
+let sessionsCheckedAt = 0
+let visible = false
 
 onLoad(options => {
   if (options?.sessionId && options?.itemId) {
@@ -101,14 +109,18 @@ function invalidateOrderLookup() {
   pageVersion++
 }
 
-function stopCountdown() {
+function leavePage() {
+  visible = false
+  loadVersion++
   clearInterval(countdownTimer)
   invalidateOrderLookup()
 }
 
-onHide(stopCountdown)
-onUnload(stopCountdown)
+onHide(leavePage)
+onUnload(leavePage)
+onUnmounted(leavePage)
 onShow(() => {
+  visible = true
   now.value = Date.now()
   clearInterval(countdownTimer)
   countdownTimer = setInterval(tick, 1000)
@@ -121,16 +133,15 @@ watch([() => auth.token, () => auth.userInfo], () => {
   recoveryMessage.value = ''
   refreshPendingRequests()
 }, { flush: 'sync' })
-onUnmounted(() => {
-  loadVersion++
-  clearInterval(countdownTimer)
-})
+watch(() => auth.token, () => {
+  if (visible) void loadSessions()
+}, { flush: 'sync' })
 
 function tick() {
-  const previous = now.value
   now.value = Date.now()
-  if (loading.value || loadError.value || submittingItemId.value !== null) return
-  const sessionChanged = sessions.value.some(session => sessionPhase(session, previous) !== sessionPhase(session, now.value))
+  if (!auth.isLogin || loading.value || loadError.value || submittingItemId.value !== null) return
+  const sessionChanged = sessions.value.some(session =>
+    sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
   const checkForNewSessions = activeOnly.value && !target.value && !sessions.value.length && now.value >= nextEmptyRefresh
   if (sessionChanged || checkForNewSessions) void loadSessions()
 }
@@ -152,7 +163,8 @@ function changeSessionPage(delta) {
 
 async function loadSessions() {
   const version = ++loadVersion
-  nextEmptyRefresh = Date.now() + emptyRefreshInterval
+  sessionsCheckedAt = Date.now()
+  nextEmptyRefresh = sessionsCheckedAt + emptyRefreshInterval
   loading.value = true
   loadError.value = ''
   targetUnavailable.value = false
@@ -160,6 +172,7 @@ async function loadSessions() {
   itemsBySession.value = {}
   itemPages.value = {}
   try {
+    if (!auth.isLogin) return
     if (target.value) {
       const { sessionId, itemId } = target.value
       const result = await request({
@@ -258,7 +271,14 @@ function purchaseLabel(session, item) {
   }
 }
 
-function progress(item) { return `${((item.stockCount - item.remainingCount) / item.stockCount * 100).toFixed(0)}%` }
+function progress(item) {
+  const stock = Number(item.stockCount)
+  const remaining = Number(item.remainingCount)
+  if (!Number.isFinite(stock) || stock <= 0 || !Number.isFinite(remaining)) return '0%'
+  return `${Math.min(100, Math.max(0, (stock - remaining) / stock * 100)).toFixed(0)}%`
+}
+
+function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 function requestPrefix() {
   if (!auth.isLogin) return ''
@@ -359,7 +379,7 @@ async function placeOrder(item, session) {
   now.value = Date.now()
   if (submittingItemId.value !== null || !canPurchase(session, item, now.value)) return
   if (!auth.isLogin) {
-    uni.navigateTo({ url: '/pages/login/index' })
+    goLogin()
     return
   }
   const token = auth.token
@@ -428,7 +448,11 @@ async function waitForOrder(orderNo, token, version, key, id) {
   for (let attempt = 0; attempt < 10 && canContinue(); attempt += 1) {
     const result = await readOrder(orderNo)
     if (!canContinue()) return
-    if (result.code === 200 && result.data?.orderNo) {
+    if (result.code === 200 && result.data?.orderNo === orderNo) {
+      const pending = uni.getStorageSync(key)
+      if (pending?.id === id && pending.orderNo !== orderNo) {
+        uni.setStorageSync(key, { id, name: pending.name || '', orderNo })
+      }
       uni.navigateTo({
         url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}`,
         success: () => {
@@ -438,7 +462,11 @@ async function waitForOrder(orderNo, token, version, key, id) {
       })
       return
     }
-    await new Promise(resolve => setTimeout(resolve, 500))
+    if (result.code !== 40010001) {
+      recoveryMessage.value = '暂时无法确认秒杀订单，请重试。'
+      return
+    }
+    if (attempt < 9) await new Promise(resolve => setTimeout(resolve, 500))
   }
   if (canContinue()) recoveryMessage.value = '秒杀订单生成中，请稍后继续查询。'
 }

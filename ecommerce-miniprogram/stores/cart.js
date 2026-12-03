@@ -6,12 +6,12 @@ const items = ref([])
 const totalCount = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
 const checkedItems = computed(() => items.value.filter(item => item.checked && isPurchasable(item)))
 const checkedAmount = computed(() => checkedItems.value.reduce((sum, item) => sum + item.price * item.quantity, 0))
-let fetchSequence = 0
 let sessionVersion = 0
+let latestFetch
 
 watch(token, () => {
   sessionVersion++
-  fetchSequence++
+  latestFetch = null
   items.value = []
 }, { flush: 'sync' })
 
@@ -21,21 +21,36 @@ export function isPurchasable(item) {
 }
 
 async function fetchCart() {
-  const sequence = ++fetchSequence
   if (!token.value) return { code: 401, message: '请先登录' }
-  const res = await request({ url: '/api/v1/cart' })
-  if (res.code === 200 && sequence === fetchSequence) {
-    const list = Array.isArray(res.data) ? res.data : (res.data?.items || [])
-    items.value = list.map(item => ({ ...item, checked: item.checked !== false }))
-  }
-  return res
+  const session = sessionVersion
+  const pending = request({ url: '/api/v1/cart' }).then(res => {
+    if (session !== sessionVersion) return { code: 401, message: '请先登录' }
+    // Only the latest refresh can publish cart data.
+    if (pending !== latestFetch) return latestFetch
+    if (res.code === 200) {
+      const list = Array.isArray(res.data) ? res.data : (res.data?.items || [])
+      items.value = list.map(item => ({ ...item, checked: item.checked !== false }))
+    }
+    return res
+  })
+  latestFetch = pending
+  const result = await pending
+  return session === sessionVersion ? result : { code: 401, message: '请先登录' }
 }
 
 async function addToCart(item) {
   const requestToken = token.value
+  const session = sessionVersion
   const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: item })
-  if (res.code === 200 && requestToken === token.value) await fetchCart()
-  return res
+  if (session === sessionVersion) {
+    if (res.code === 200 && requestToken === token.value) await fetchCart()
+    if (session === sessionVersion) return res
+  }
+  return token.value ? { code: 409, message: '登录状态已变化，请重试' } : { code: 401 }
+}
+
+function isUncertain(result) {
+  return result.code === -1 || (result.code >= 500 && result.code < 600)
 }
 
 async function adjustQuantity(skuId, delta) {
@@ -46,7 +61,7 @@ async function adjustQuantity(skuId, delta) {
     data: { delta }
   })
   if (session !== sessionVersion) return { code: 401 }
-  const uncertain = res.code === -1 || (res.code >= 500 && res.code < 600)
+  const uncertain = isUncertain(res)
   if (res.code !== 200 && !uncertain) return res
   const refreshed = await fetchCart()
   if (session !== sessionVersion) return { code: 401 }
@@ -57,12 +72,18 @@ async function adjustQuantity(skuId, delta) {
 
 async function removeItem(skuId) {
   const session = sessionVersion
-  const res = await request({ url: `/api/v1/cart/items/${skuId}`, method: 'DELETE' })
-  if (res.code === 200 && session === sessionVersion) {
-    fetchSequence++
-    items.value = items.value.filter(item => item.skuId !== skuId)
+  const res = await request({ url: `/api/v1/cart/items/${encodeURIComponent(skuId)}`, method: 'DELETE' })
+  if (session !== sessionVersion) return { code: 401 }
+  if (res.code === 200) items.value = items.value.filter(item => item.skuId !== skuId)
+  else if (!isUncertain(res)) return res
+  const refreshed = await fetchCart()
+  if (session !== sessionVersion) return { code: 401 }
+  if (res.code === 200) return res
+  if (refreshed.code !== 200) return { ...refreshed, needsRefresh: true, message: '购物车状态暂未核实，请先刷新' }
+  if (items.value.some(item => item.skuId === skuId)) {
+    return { ...res, message: '移除结果待确认，购物车已重新查询' }
   }
-  return res
+  return { code: 200 }
 }
 
 async function updateChecks(candidates, checked) {
@@ -73,7 +94,6 @@ async function updateChecks(candidates, checked) {
   })))
   if (session !== sessionVersion) return { code: 401 }
   const updated = new Set(results.filter(({ result }) => result.code === 200).map(({ id }) => id))
-  fetchSequence++
   items.value = items.value.map(item => updated.has(item.skuId) ? { ...item, checked } : item)
   const refreshed = await fetchCart()
   if (session !== sessionVersion) return { code: 401 }
