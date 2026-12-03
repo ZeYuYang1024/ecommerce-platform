@@ -212,6 +212,7 @@ public class InboundServiceImpl implements InboundService {
                 voItem.setId(item.getId());
                 voItem.setSkuId(item.getSkuId());
                 voItem.setQuantity(item.getQuantity());
+                voItem.setReceivedQty(item.getReceivedQty());
                 voItem.setBinId(item.getBinId());
                 voItems.add(voItem);
             }

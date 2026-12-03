@@ -24,6 +24,7 @@ public class InboundOrderVO {
         private Long id;
         private Long skuId;
         private Integer quantity;
+        private Integer receivedQty;
         private Long binId;
     }
 }
