@@ -31,7 +31,7 @@
 const props = defineProps<{ page: number; size: number; total: number }>()
 const emit = defineEmits<{ 'update:page': [p: number]; 'update:size': [s: number]; change: [] }>()
 
-const sizeOptions = [10, 20, 50, 100]
+const sizeOptions = [10, 12, 20, 50, 100]
 
 const localPage = ref(props.page)
 const localSize = ref(props.size)

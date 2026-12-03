@@ -83,9 +83,16 @@ test.describe('Merchant List', () => {
 
   test('P0: reject merchant', async ({ page }) => {
     await page.locator('button:has-text("审核")').first().click()
-    await page.locator('.el-dialog button:has-text("驳回")').click()
-    await page.waitForTimeout(300)
-    await expect(page.locator('.el-dialog')).not.toBeVisible({ timeout: 3000 })
+    const dialog = page.getByRole('dialog', { name: '商家审核' })
+    const reject = dialog.getByRole('button', { name: '驳回' })
+    await reject.click()
+    await expect(page.getByText('请填写驳回原因')).toBeVisible()
+    await expect(dialog).toBeVisible()
+    await dialog.getByPlaceholder('驳回时请填写原因').fill('申请资料不全')
+    const auditRequest = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/audit'))
+    await reject.click()
+    expect((await auditRequest).postDataJSON()).toEqual({ action: 2, comment: '申请资料不全' })
+    await expect(dialog).not.toBeVisible()
   })
 
   // P1 主要交互 / P1 main interactions

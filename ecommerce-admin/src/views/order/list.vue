@@ -81,8 +81,9 @@
     </el-card>
 
     <!-- 发货弹窗 -->
-    <el-dialog v-model="shipDialogVisible" title="订单发货" width="500px">
-      <el-form :model="shipForm" label-width="100px">
+    <el-dialog v-model="shipDialogVisible" title="订单发货" width="500px"
+      :show-close="!shipSubmitting" :close-on-click-modal="!shipSubmitting" :close-on-press-escape="!shipSubmitting">
+      <el-form :model="shipForm" :disabled="shipSubmitting" label-width="100px">
         <el-form-item label="订单号"><span>{{ shipForm.orderNo }}</span></el-form-item>
         <el-form-item label="发货方式" required>
           <el-select v-model="shipForm.route" placeholder="选择托管仓或自行发货">
@@ -104,7 +105,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="shipDialogVisible = false">取消</el-button>
+        <el-button :disabled="shipSubmitting" @click="shipDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="shipSubmitting" @click="submitShip">确认发货</el-button>
       </template>
     </el-dialog>
@@ -130,6 +131,7 @@ const shipDialogVisible = ref(false)
 const shipSubmitting = ref(false)
 const providers = ref([])
 const warehouses = ref([])
+let latestShipDialogRequest = 0
 const shipForm = reactive({
   orderId: null,
   orderNo: '',
@@ -201,16 +203,27 @@ async function fetchData() {
 }
 
 const openShipDialog = async (row) => {
-  // 加载物流公司列表
-  if (providers.value.length === 0) {
-    const { data } = await axios.get('/api/v1/admin/logistics/providers/all')
-    if (data.code === 200) providers.value = data.data || []
+  if (shipSubmitting.value) return
+  const requestId = ++latestShipDialogRequest
+  shipDialogVisible.value = false
+  try {
+    if (providers.value.length === 0) {
+      const { data } = await axios.get('/api/v1/admin/logistics/providers/all')
+      if (requestId !== latestShipDialogRequest) return
+      if (data.code !== 200) throw new Error(data.message)
+      providers.value = data.data || []
+    }
+  } catch (error) {
+    if (requestId === latestShipDialogRequest) ElMessage.error(error.message || '无法加载物流公司')
+    return
   }
   try {
     const { data } = await axios.get('/api/v1/admin/warehouses', { params: { size: 999 } })
-    warehouses.value = (data.data?.records || []).filter(warehouse => warehouse.stockMode === 1 && warehouse.status === 1)
+    if (requestId !== latestShipDialogRequest) return
     if (data.code !== 200) throw new Error(data.message)
+    warehouses.value = (data.data?.records || []).filter(warehouse => warehouse.stockMode === 1 && warehouse.status === 1)
   } catch {
+    if (requestId !== latestShipDialogRequest) return
     warehouses.value = []
     ElMessage.warning('暂时无法加载托管仓，请稍后重试')
   }
@@ -228,6 +241,7 @@ const openShipDialog = async (row) => {
 }
 
 const submitShip = async () => {
+  if (!shipDialogVisible.value || shipSubmitting.value) return
   if (!shipForm.route || !shipForm.providerId || !shipForm.trackingNo) {
     ElMessage.warning('请选择发货方式和物流公司，并填写运单号')
     return

@@ -7,6 +7,7 @@
           <el-button type="primary" @click="showAddDialog">新增模板</el-button>
         </div>
       </template>
+      <el-alert title="运费模板和包邮条件尚未用于商城结算" type="info" :closable="false" class="template-notice" />
       <el-table :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="templateName" label="模板名称" width="150" />
@@ -17,7 +18,7 @@
         <el-table-column prop="continueFee" label="续费(元)" width="100" />
         <el-table-column label="包邮条件" min-width="200">
           <template #default="{ row }">
-            <span>{{ row.freeCondition || '无条件' }}</span>
+            <span>{{ row.freeCondition || '未配置' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="180" fixed="right">
@@ -59,7 +60,7 @@
           <el-input-number v-model="form.continueFee" :min="0" :precision="2" style="width: 200px" />
         </el-form-item>
         <el-form-item label="包邮条件">
-          <el-input v-model="form.freeCondition" placeholder='如 {"type":"amount","threshold":99} 表示满99包邮' type="textarea" :rows="3" />
+          <el-input v-model="form.freeCondition" placeholder='如 {"type":"amount","threshold":99}（尚未用于商城结算）' type="textarea" :rows="3" />
         </el-form-item>
         <el-form-item label="地区规则">
           <el-input v-model="form.regionRules" placeholder='如 {"110000":{"firstFee":10,"continueFee":5}}' type="textarea" :rows="3" />
@@ -200,5 +201,6 @@ onMounted(fetchData)
 
 <style scoped>
 .card-header { display: flex; justify-content: space-between; align-items: center; }
+.template-notice { margin-bottom: 16px; }
 .tip { margin-left: 8px; font-size: 12px; color: #9CA3AF; }
 </style>

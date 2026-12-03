@@ -251,6 +251,16 @@ public class AdminWarehouseController {
         return Result.ok();
     }
 
+    @PutMapping("/warehouse/inbounds/{id}/complete")
+    public Result<Void> completeInbound(@PathVariable Long id,
+                                        @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType,
+                                        @RequestHeader(value = "X-Merchant-Id", required = false) Long headerMerchantId) {
+        requireInbound(id, MerchantTenantSupport.resolveRequestMerchantId(
+                userType, headerMerchantId, WarehouseErrorCode.WAREHOUSE_FORBIDDEN));
+        inboundService.completeInbound(id);
+        return Result.ok();
+    }
+
     // ===== 出库管理 =====
 
     @GetMapping("/warehouse/outbounds")

@@ -3,7 +3,8 @@
     <view v-if="loading" class="card state">正在查询订单…</view>
     <view v-else-if="error && !order" class="card state">
       <text>{{ error }}</text>
-      <button class="secondary" @click="load">重试</button>
+      <button v-if="!token" class="secondary" @click="goLogin">去登录</button>
+      <button v-else class="secondary" @click="load">重试</button>
     </view>
     <view v-else-if="order" class="card">
       <text class="title">{{ paid ? '支付成功' : '订单支付' }}</text>
@@ -22,11 +23,12 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { token } from '@/utils/session'
 import { parsePlatformTime } from '@/utils/platformTime'
-import { createPaymentRequestState, beginPaymentRequest, finishPaymentRequest, isCurrentPaymentRequest } from '@/utils/paymentRequestState'
+import { createPaymentRequestState, beginPaymentRequest, finishPaymentRequest, invalidatePaymentRequests, isCurrentPaymentRequest } from '@/utils/paymentRequestState'
 
 const order = ref(null)
 const loading = ref(true)
@@ -38,24 +40,47 @@ const expiredByServer = ref(false)
 const pending = computed(() => Number(order.value?.status) === 0)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
-const payable = computed(() => pending.value && !expired.value)
+const payable = computed(() => Boolean(token.value) && !loading.value && pending.value && !expired.value)
 const paymentExpiredCode = 50010020
 let orderNo = ''
 let clock
+let visible = false
+let reloadAfterPayment = false
 const requestState = createPaymentRequestState()
 
 onLoad(options => {
   orderNo = options?.orderNo || ''
-  void load()
 })
 
 onShow(() => {
+  visible = true
   stopClock()
   now.value = Date.now()
   clock = setInterval(() => { now.value = Date.now() }, 1000)
+  if (submitting.value) reloadAfterPayment = true
+  else void load()
 })
-onHide(stopClock)
-onUnload(stopClock)
+onHide(() => {
+  visible = false
+  stopClock()
+})
+onUnload(() => {
+  visible = false
+  stopClock()
+  invalidatePaymentRequests(requestState)
+})
+
+watch(token, () => {
+  invalidatePaymentRequests(requestState)
+  order.value = null
+  paid.value = false
+  expiredByServer.value = false
+  submitting.value = false
+  loading.value = false
+  reloadAfterPayment = false
+  error.value = token.value ? '' : '请先登录后查看订单'
+  if (visible && token.value) void load()
+}, { flush: 'sync' })
 
 function stopClock() {
   clearInterval(clock)
@@ -67,10 +92,17 @@ async function checkPayment() {
 }
 
 async function load() {
+  if (submitting.value) return
   const requestId = beginPaymentRequest(requestState)
+  order.value = null
+  paid.value = false
   loading.value = true
   error.value = ''
   try {
+    if (!token.value) {
+      error.value = '请先登录后查看订单'
+      return
+    }
     if (!orderNo) {
       if (isCurrentPaymentRequest(requestState, requestId)) error.value = '缺少订单号'
       return
@@ -96,6 +128,7 @@ async function load() {
 async function pay() {
   now.value = Date.now()
   if (!payable.value || paid.value || submitting.value) return
+  const requestId = requestState.requestId
   submitting.value = true
   error.value = ''
   try {
@@ -105,17 +138,28 @@ async function pay() {
       timeout: 10000,
       data: { orderNo, orderId: order.value.id, amount: order.value.totalAmount, payMethod: 'mock' }
     })
+    if (!isCurrentPaymentRequest(requestState, requestId)) return
     if (result.code === paymentExpiredCode) expiredByServer.value = true
-    paid.value = result.code === 200 || await checkPayment()
+    const confirmed = result.code === 200 || await checkPayment()
+    if (!isCurrentPaymentRequest(requestState, requestId)) return
+    paid.value = confirmed
     if (!paid.value) {
       error.value = result.code === -1
         ? '暂未确认支付结果，可在订单详情核对后重试'
         : result.message || '支付失败，请刷新订单'
     }
   } finally {
-    submitting.value = false
+    if (isCurrentPaymentRequest(requestState, requestId)) {
+      submitting.value = false
+      if (reloadAfterPayment) {
+        reloadAfterPayment = false
+        if (visible) void load()
+      }
+    }
   }
 }
+
+function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 function viewOrder() {
   const pages = getCurrentPages()

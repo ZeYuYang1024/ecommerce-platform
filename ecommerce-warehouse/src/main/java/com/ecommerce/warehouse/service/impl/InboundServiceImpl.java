@@ -161,7 +161,7 @@ public class InboundServiceImpl implements InboundService {
             stockService.addStock(order.getWarehouseId(), item.getSkuId(), binId, item.getReceivedQty());
         }
 
-        order.setStatus(InboundStatus.SHELVED);
+        order.setStatus(InboundStatus.COMPLETED);
         inboundOrderMapper.updateById(order);
     }
 

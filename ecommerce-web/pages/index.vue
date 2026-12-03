@@ -9,6 +9,10 @@
           <input v-model="keyword" @keyup.enter="search" placeholder="搜索商品..." class="flex-1 h-12 px-5 rounded-xl border border-gray-200 focus:outline-none focus:ring-2 focus:ring-amber-300 focus:border-amber-400 text-sm" />
           <button @click="search" class="h-12 px-6 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-xl transition-colors">搜索</button>
         </div>
+        <nav aria-label="商城活动" class="mt-5 flex flex-wrap justify-center gap-3">
+          <NuxtLink to="/coupon" class="rounded-lg border border-amber-200 bg-white px-4 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100">优惠券中心</NuxtLink>
+          <NuxtLink to="/seckill" class="rounded-lg border border-amber-200 bg-white px-4 py-2 text-sm font-medium text-amber-800 hover:bg-amber-100">限时秒杀</NuxtLink>
+        </nav>
       </div>
     </section>
 

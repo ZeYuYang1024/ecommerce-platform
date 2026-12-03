@@ -1,5 +1,32 @@
 import { expect, test } from '@playwright/test'
 
+test('编辑库位只能改名称和容量，库区按 ID 显示名称', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let update: unknown
+  await page.route('**/api/v1/admin/warehouses**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() === 'PUT') update = route.request().postDataJSON()
+    const warehouse = { id: '1', warehouseName: '测试仓' }
+    const data = path.endsWith('/zones') ? [{ id: '2', zoneName: 'A 库区' }]
+      : path.endsWith('/bins') ? [{ id: '3', zoneId: '2', binCode: 'A-01', binName: '原库位', capacity: 10 }]
+        : { records: [warehouse], total: 1 }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/warehouse/list')
+  await page.getByRole('tab', { name: '库位管理' }).click()
+  const panel = page.getByRole('tabpanel', { name: '库位管理' })
+  await panel.getByText('选择仓库', { exact: true }).click()
+  await page.getByRole('option', { name: '测试仓' }).click()
+  await expect(panel.getByRole('cell', { name: 'A 库区' })).toBeVisible()
+  await panel.getByRole('button', { name: '编辑', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑库位' })
+  await expect(dialog.getByText('A 库区', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('combobox')).toHaveCount(0)
+  await dialog.getByPlaceholder('如 A-01-01').fill('新库位名')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect.poll(() => update).toEqual({ binName: '新库位名', capacity: 10 })
+})
+
 test('同一 SKU 的盘点行和录入弹窗均标明各自库位', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))

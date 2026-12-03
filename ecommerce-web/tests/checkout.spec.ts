@@ -16,10 +16,10 @@ const MOCK_ADDRESSES = [
 
 test.describe('PC Checkout', () => {
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, baseURL }) => {
     await page.context().addCookies([
-      { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
-      { name: 'username', value: 'testuser', domain: 'localhost', path: '/' }
+      { name: 'token', value: 'mock-token', url: baseURL! },
+      { name: 'username', value: 'testuser', url: baseURL! }
     ])
     await page.route('**/api/v1/cart', async (route) => {
       await route.fulfill({

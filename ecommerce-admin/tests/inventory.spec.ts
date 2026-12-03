@@ -139,6 +139,37 @@ test.describe('Inventory Management', () => {
     await expect(page.getByText('暂无库存记录')).toBeVisible()
   })
 
+  test('旧库存查询返回后仍更新当前筛选的 SKU', async ({ page }) => {
+    let releaseFirst!: () => void
+    const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
+    await page.route('**/api/v1/admin/inventory?*', async route => {
+      const skuId = new URL(route.request().url()).searchParams.get('skuId')
+      if (skuId === '101') await delayed
+      return route.fulfill({ json: { code: 200, data: { records: [createInventoryRow({ skuId })], total: 1 } } })
+    })
+    const searchInput = page.getByPlaceholder('SKU ID')
+    try {
+      const firstRequest = page.waitForRequest('**/api/v1/admin/inventory?*skuId=101')
+      await searchInput.fill('101')
+      await searchInput.press('Enter')
+      await firstRequest
+      await searchInput.fill('102')
+      await searchInput.press('Enter')
+      await expect(page.getByRole('cell', { name: '102', exact: true })).toBeVisible()
+      const firstResponse = page.waitForResponse('**/api/v1/admin/inventory?*skuId=101')
+      releaseFirst()
+      await (await firstResponse).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(page.getByRole('cell', { name: '102', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: '更新库存' }).click()
+      const updateRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/api/v1/admin/inventory/'))
+      await page.getByRole('button', { name: '确认更新' }).click()
+      expect(new URL((await updateRequest).url()).pathname).toBe('/api/v1/admin/inventory/102')
+    } finally {
+      releaseFirst()
+    }
+  })
+
   test('P2: all stock fields are displayed correctly', async ({ page }) => {
     const row = page.locator('.el-table__body tr').first()
     await expect(row).toContainText('101')

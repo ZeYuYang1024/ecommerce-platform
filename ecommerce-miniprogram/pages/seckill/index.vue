@@ -83,27 +83,38 @@ const pendingRequests = ref({})
 const retryableRequests = ref({})
 const recoveryMessage = ref('')
 const now = ref(Date.now())
+const emptyRefreshInterval = 15000
 const sessionPageSize = 10
 const itemPageSize = 20
 let loadVersion = 0
 let pageVersion = 0
 let countdownTimer
+let nextEmptyRefresh = 0
 
 onLoad(options => {
   if (options?.sessionId && options?.itemId) {
     target.value = { sessionId: options.sessionId, itemId: options.itemId }
   }
-  countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
-  void loadSessions()
 })
 
 function invalidateOrderLookup() {
   pageVersion++
 }
 
-onHide(invalidateOrderLookup)
-onUnload(invalidateOrderLookup)
-onShow(refreshPendingRequests)
+function stopCountdown() {
+  clearInterval(countdownTimer)
+  invalidateOrderLookup()
+}
+
+onHide(stopCountdown)
+onUnload(stopCountdown)
+onShow(() => {
+  now.value = Date.now()
+  clearInterval(countdownTimer)
+  countdownTimer = setInterval(tick, 1000)
+  refreshPendingRequests()
+  void loadSessions()
+})
 watch([() => auth.token, () => auth.userInfo], () => {
   invalidateOrderLookup()
   retryableRequests.value = {}
@@ -114,6 +125,15 @@ onUnmounted(() => {
   loadVersion++
   clearInterval(countdownTimer)
 })
+
+function tick() {
+  const previous = now.value
+  now.value = Date.now()
+  if (loading.value || loadError.value || submittingItemId.value !== null) return
+  const sessionChanged = sessions.value.some(session => sessionPhase(session, previous) !== sessionPhase(session, now.value))
+  const checkForNewSessions = activeOnly.value && !target.value && !sessions.value.length && now.value >= nextEmptyRefresh
+  if (sessionChanged || checkForNewSessions) void loadSessions()
+}
 
 function browseSessions(onlyActive) {
   target.value = null
@@ -132,6 +152,7 @@ function changeSessionPage(delta) {
 
 async function loadSessions() {
   const version = ++loadVersion
+  nextEmptyRefresh = Date.now() + emptyRefreshInterval
   loading.value = true
   loadError.value = ''
   targetUnavailable.value = false

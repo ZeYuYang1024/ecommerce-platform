@@ -63,13 +63,15 @@
         </view>
         <view class="checkout-card">
           <text class="label">优惠券</text>
-          <picker :range="couponOptions" range-key="label" :value="couponIndex" :disabled="!couponsReady || submitting" @change="chooseCoupon">
+          <picker v-if="couponsReady" :range="couponOptions" range-key="label" :value="couponIndex" :disabled="submitting" @change="chooseCoupon">
             <view class="hint">{{ couponOptions[couponIndex]?.label || '不使用优惠券' }}</view>
           </picker>
           <text v-if="couponLoading" class="hint">正在加载优惠券…</text>
           <view v-else-if="couponError">
             <text class="submit-error">{{ couponError }}</text>
-            <button class="secondary" @click="loadCoupons">重试优惠券查询</button>
+            <button class="secondary" :disabled="submitting" @click="loadCoupons">重试优惠券查询</button>
+            <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="checkoutWithoutCoupon = true">不使用优惠券，继续结算</button>
+            <text v-else class="hint">本次结算不使用优惠券</text>
           </view>
           <text v-if="discountCents > 0" class="hint">优惠券抵扣 ¥{{ (discountCents / 100).toFixed(2) }}</text>
         </view>
@@ -77,7 +79,7 @@
 
         <view class="submit-bar">
           <text class="total">应付 ¥{{ ((totalCents - discountCents) / 100).toFixed(2) }}</text>
-          <button class="submit-button" :disabled="submitting || !couponsReady || (pendingOrder && !editPending)" @click="submitOrder">
+          <button class="submit-button" :disabled="submitting || !canSubmitCouponChoice || (pendingOrder && !editPending)" @click="submitOrder">
             {{ submitting ? '处理中…' : editPending ? '提交修改后的订单' : '提交订单' }}
           </button>
         </view>
@@ -121,6 +123,8 @@ const coupons = ref([])
 const couponsReady = ref(false)
 const couponLoading = ref(false)
 const couponError = ref('')
+const checkoutWithoutCoupon = ref(false)
+const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedCouponId = ref(null)
 const couponOptions = computed(() => [
   { id: null, label: '不使用优惠券' },
@@ -137,7 +141,7 @@ watch(couponOptions, options => {
   if (!options.some(option => option.id === selectedCouponId.value)) selectedCouponId.value = null
 })
 const couponIndex = computed(() => Math.max(0, couponOptions.value.findIndex(option => option.id === selectedCouponId.value)))
-const selectedCoupon = computed(() => couponOptions.value[couponIndex.value]?.coupon)
+const selectedCoupon = computed(() => couponsReady.value ? couponOptions.value[couponIndex.value]?.coupon : undefined)
 const discountCents = computed(() => {
   const coupon = selectedCoupon.value
   if (!coupon) return 0
@@ -194,6 +198,7 @@ watch(() => auth.token, () => {
   couponsReady.value = false
   couponLoading.value = false
   couponError.value = ''
+  checkoutWithoutCoupon.value = false
   if (visible && auth.isLogin) void loadCheckout()
 })
 
@@ -275,6 +280,7 @@ async function loadCoupons() {
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
       couponsReady.value = true
+      checkoutWithoutCoupon.value = false
     } else {
       couponError.value = res.message || '优惠券加载失败'
     }
@@ -424,7 +430,7 @@ async function retryCartCleanup() {
 }
 
 async function submitOrder() {
-  if (submitting.value || !auth.isLogin || !items.value.length || confirmedOrder.value || !couponsReady.value
+  if (submitting.value || !auth.isLogin || !items.value.length || confirmedOrder.value || !canSubmitCouponChoice.value
     || (pendingOrder.value && !editPending.value)) return
   const recipient = address.value
   if (!recipient) {

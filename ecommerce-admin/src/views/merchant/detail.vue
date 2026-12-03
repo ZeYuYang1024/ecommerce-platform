@@ -30,9 +30,9 @@
       </el-descriptions>
 
       <div class="detail-actions" v-if="merchant.status === 0">
-        <el-input v-model="auditComment" type="textarea" :rows="2" placeholder="审核意见（驳回时必填）" style="margin-bottom:12px" />
-        <el-button type="danger" @click="doAudit(2)">驳回</el-button>
-        <el-button type="primary" @click="doAudit(1)">通过审核</el-button>
+        <el-input v-model="auditComment" :disabled="auditing" type="textarea" :rows="2" placeholder="审核意见（驳回时必填）" style="margin-bottom:12px" />
+        <el-button type="danger" :disabled="auditing" @click="doAudit(2)">驳回</el-button>
+        <el-button type="primary" :disabled="auditing" @click="doAudit(1)">通过审核</el-button>
       </div>
     </el-card>
   </div>
@@ -42,11 +42,13 @@
 import { ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
+import { ElMessage } from 'element-plus'
 
 const route = useRoute()
 const loading = ref(false)
 const merchant = ref(null)
 const auditComment = ref('')
+const auditing = ref(false)
 
 function statusType(status) {
   const map = { 0: 'warning', 1: 'success', 2: 'danger', 3: 'info' }
@@ -62,13 +64,23 @@ onMounted(async () => {
 })
 
 async function doAudit(action) {
-  await axios.put(`/api/v1/admin/merchants/${route.params.id}/audit`, {
-    action,
-    comment: auditComment.value
-  })
-  // refresh
-  const { data } = await axios.get(`/api/v1/admin/merchants/${route.params.id}`)
-  if (data.code === 200) merchant.value = data.data
+  if (auditing.value) return
+  const comment = auditComment.value.trim()
+  if (action === 2 && !comment) {
+    ElMessage.warning('请填写驳回原因')
+    return
+  }
+  auditing.value = true
+  try {
+    const { data } = await axios.put(`/api/v1/admin/merchants/${route.params.id}/audit`, { action, comment })
+    if (data.code !== 200) throw new Error(data.message)
+    merchant.value = data.data ?? { ...merchant.value, status: action, reason: comment }
+    auditComment.value = ''
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
+  } finally {
+    auditing.value = false
+  }
 }
 </script>
 

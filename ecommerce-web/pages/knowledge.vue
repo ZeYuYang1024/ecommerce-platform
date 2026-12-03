@@ -120,7 +120,9 @@ const msgList = ref<HTMLElement>()
 const lastLightRoute = ref('')
 const lastRoute = ref('')
 const showDebugMeta = ref(false)
+const auth = useAuthStore()
 const { streamKnowledgeChat } = useChatStream()
+let activeStream: AbortController | null = null
 
 const quickQuestions = ['如何退换货？', '优惠券怎么用？', '支付方式有哪些？', '订单多久发货？']
 
@@ -129,9 +131,24 @@ function renderAssistantMessage(content: string) {
 }
 
 onMounted(() => {
-  sessionId.value = localStorage.getItem('kb_session') || ''
   showDebugMeta.value = localStorage.getItem('kb_debug') === '1'
 })
+
+function stopStream() {
+  activeStream?.abort()
+  activeStream = null
+}
+
+watch(() => auth.token, () => {
+  stopStream()
+  messages.value = []
+  input.value = ''
+  sessionId.value = ''
+  lastLightRoute.value = ''
+  lastRoute.value = ''
+  sending.value = false
+}, { flush: 'sync' })
+onBeforeUnmount(stopStream)
 
 function goBack() {
   if (import.meta.client && window.history.length > 1) {
@@ -163,6 +180,8 @@ async function send(quick?: string) {
   const aiMsg = createStreamingAssistantMessage(messages)
   scrollBottom()
 
+  const stream = new AbortController()
+  activeStream = stream
   sending.value = true
   try {
     await streamKnowledgeChat(
@@ -171,10 +190,11 @@ async function send(quick?: string) {
         sessionId: sessionId.value || undefined,
       },
       {
+        signal: stream.signal,
         onEvent: ({ event, data }) => {
+          if (activeStream !== stream) return
           if (event === 'start' && typeof data === 'string') {
             sessionId.value = data
-            localStorage.setItem('kb_session', data)
             return
           }
 
@@ -201,7 +221,6 @@ async function send(quick?: string) {
             aiMsg.content = answer || aiMsg.content || '抱歉，我暂时无法回答这个问题。'
             if (typeof data === 'object' && data?.sessionId) {
               sessionId.value = data.sessionId
-              localStorage.setItem('kb_session', data.sessionId)
             }
             scrollBottom()
             return
@@ -215,9 +234,11 @@ async function send(quick?: string) {
         },
       }
     )
+    if (activeStream !== stream) return
     aiMsg.loading = false
     aiMsg.content = aiMsg.content || '抱歉，我暂时无法回答这个问题。'
   } catch (e: any) {
+    if (activeStream !== stream) return
     aiMsg.loading = false
     if (e?.status === 401) {
       aiMsg.content = '请先登录后再使用智能客服。'
@@ -225,8 +246,11 @@ async function send(quick?: string) {
       aiMsg.content = '网络异常，请稍后再试。'
     }
   } finally {
-    sending.value = false
-    scrollBottom()
+    if (activeStream === stream) {
+      activeStream = null
+      sending.value = false
+      scrollBottom()
+    }
   }
 }
 </script>

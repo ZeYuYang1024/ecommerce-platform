@@ -62,8 +62,9 @@
       />
     </div>
 
-    <el-dialog v-model="showDialog" :title="editing ? '编辑文档' : '新建文档'" width="640px" destroy-on-close>
-      <el-form :model="form" label-width="80px">
+    <el-dialog v-model="showDialog" :title="editing ? '编辑文档' : '新建文档'" width="640px" destroy-on-close
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-width="80px">
         <el-form-item label="标题">
           <el-input v-model="form.title" placeholder="文档标题" />
         </el-form-item>
@@ -90,7 +91,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showDialog = false">取消</el-button>
+        <el-button :disabled="saving" @click="showDialog = false">取消</el-button>
         <el-button type="primary" @click="save" :loading="saving">保存</el-button>
       </template>
     </el-dialog>
@@ -100,6 +101,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import { formatDateTime } from '@/utils/dateTime'
 
@@ -164,10 +166,11 @@ async function fetchData() {
     if (filterCategoryId.value) params.categoryId = filterCategoryId.value
     if (filterStatus.value) params.status = filterStatus.value
     const { data } = await axios.get(documentApiBase.value, { params })
-    if (isSuccess(data.code)) {
-      list.value = (data.data?.records || []).map((row) => ({ ...row, _reindexing: false }))
-      total.value = Number(data.data?.total) || list.value.length
-    }
+    if (!isSuccess(data.code)) throw new Error(data.message)
+    list.value = (data.data?.records || []).map((row) => ({ ...row, _reindexing: false }))
+    total.value = Number(data.data?.total) || list.value.length
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '文档列表加载失败')
   } finally {
     loading.value = false
   }
@@ -208,17 +211,19 @@ function openEdit(row) {
 }
 
 async function save() {
+  if (saving.value) return
   saving.value = true
   try {
     const payload = { ...form.value }
-    if (editing.value) {
-      await axios.put(`${documentApiBase.value}/${payload.id}`, payload)
-    } else {
-      await axios.post(documentApiBase.value, payload)
-    }
+    const { data } = editing.value
+      ? await axios.put(`${documentApiBase.value}/${payload.id}`, payload)
+      : await axios.post(documentApiBase.value, payload)
+    if (!isSuccess(data.code)) throw new Error(data.message)
     showDialog.value = false
     resetForm()
     fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '文档保存失败')
   } finally {
     saving.value = false
   }
@@ -226,20 +231,23 @@ async function save() {
 
 async function handleDelete(row) {
   try {
-    await axios.delete(`${documentApiBase.value}/${row.id}`)
+    const { data } = await axios.delete(`${documentApiBase.value}/${row.id}`)
+    if (!isSuccess(data.code)) throw new Error(data.message)
     fetchData()
-  } catch {
-    // ignore
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '文档删除失败')
   }
 }
 
 async function handleReindex(row) {
+  if (row._reindexing) return
   row._reindexing = true
   try {
-    await axios.post(`${documentApiBase.value}/${row.id}/reindex`)
+    const { data } = await axios.post(`${documentApiBase.value}/${row.id}/reindex`)
+    if (!isSuccess(data.code)) throw new Error(data.message)
     fetchData()
-  } catch {
-    // ignore
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '重新索引失败')
   } finally {
     row._reindexing = false
   }

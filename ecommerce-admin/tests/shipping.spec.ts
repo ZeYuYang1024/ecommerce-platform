@@ -1,5 +1,38 @@
 import { expect, test } from '@playwright/test'
 
+test('迟到的仓库响应不会切换发货订单或清空运单号', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const orders = [101, 102].map(id => ({ id, orderNo: `ORD-${id}`, status: 1, inventoryReserved: true, items: [] }))
+  await page.route('**/api/v1/admin/orders?*', route => route.fulfill({ json: { code: 200, data: { records: orders, total: 2 } } }))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({ json: { code: 200, data: [] } }))
+  let releaseFirst!: () => void
+  const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
+  let warehouseLookups = 0
+  await page.route('**/api/v1/admin/warehouses?*', async route => {
+    if (++warehouseLookups === 1) await delayed
+    return route.fulfill({ json: { code: 200, data: { records: [] } } })
+  })
+
+  try {
+    await page.goto('/orders')
+    const firstRequest = page.waitForRequest('**/api/v1/admin/warehouses?*')
+    await page.getByRole('row').filter({ hasText: 'ORD-101' }).getByRole('button', { name: '发货', exact: true }).click()
+    await firstRequest
+    await page.getByRole('row').filter({ hasText: 'ORD-102' }).getByRole('button', { name: '发货', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '订单发货' })
+    await expect(dialog.getByText('ORD-102')).toBeVisible()
+    await dialog.getByPlaceholder('输入运单号').fill('TRACK-102')
+    const firstResponse = page.waitForResponse('**/api/v1/admin/warehouses?*')
+    releaseFirst()
+    await (await firstResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(dialog.getByText('ORD-102')).toBeVisible()
+    await expect(dialog.getByPlaceholder('输入运单号')).toHaveValue('TRACK-102')
+  } finally {
+    releaseFirst()
+  }
+})
+
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   let created: any
@@ -14,17 +47,18 @@ test('运费模板支持留空及清除规则，输入无效时拦截保存', as
     return route.fulfill({ json: { code: 200, data } })
   })
   await page.goto('/logistics/template')
+  await expect(page.getByText('运费模板和包邮条件尚未用于商城结算')).toBeVisible()
   await page.getByRole('button', { name: '新增模板' }).click()
   await page.getByPlaceholder('如 全国统一运费').fill('全国统一运费')
-  await page.getByPlaceholder(/如 .*表示满99包邮/).fill('[]')
+  await page.getByPlaceholder(/threshold/).fill('[]')
   await page.getByRole('button', { name: '确认', exact: true }).click()
   await expect(page.getByText(/包邮条件请输入有效的 JSON 对象/)).toBeVisible()
   expect(created).toBeUndefined()
-  await page.getByPlaceholder(/如 .*表示满99包邮/).clear()
+  await page.getByPlaceholder(/threshold/).clear()
   await page.getByRole('button', { name: '确认', exact: true }).click()
   await expect.poll(() => created).toMatchObject({ freeCondition: null, regionRules: null })
   await page.getByRole('button', { name: '编辑', exact: true }).click()
-  await page.getByPlaceholder(/如 .*表示满99包邮/).clear()
+  await page.getByPlaceholder(/threshold/).clear()
   await page.getByRole('button', { name: '确认', exact: true }).click()
   await expect.poll(() => updated).toMatchObject({ freeCondition: '' })
 })

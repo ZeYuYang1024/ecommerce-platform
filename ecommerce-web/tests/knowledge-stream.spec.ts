@@ -4,6 +4,29 @@ function sse(event: string, data: unknown) {
   return `event:${event}\ndata:${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`
 }
 
+test('客服只继续当前页面的会话，不采用同一浏览器留下的旧会话', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-b', url: baseURL! }])
+  await page.addInitScript(() => localStorage.setItem('kb_session', 'previous-buyer-session'))
+  const sessions: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    if (!new URL(route.request().url()).pathname.endsWith('/chat/stream')) {
+      return route.fulfill({ json: { code: 200, data: [] } })
+    }
+    sessions.push(route.request().postDataJSON().sessionId)
+    return route.fulfill({
+      contentType: 'text/event-stream; charset=utf-8',
+      body: sse('start', 'current-session') + sse('answer', { answer: `回答 ${sessions.length}` }),
+    })
+  })
+  await page.goto('/knowledge')
+  for (const turn of [1, 2]) {
+    await page.getByPlaceholder('输入您的问题...').fill(`问题 ${turn}`)
+    await page.getByRole('button', { name: '发送' }).click()
+    await expect(page.getByText(`回答 ${turn}`)).toBeVisible()
+  }
+  expect(sessions).toEqual([undefined, 'current-session'])
+})
+
 test('knowledge page should render streaming chunks from chat stream endpoint', async ({ page }) => {
   await page.context().addCookies([
     {

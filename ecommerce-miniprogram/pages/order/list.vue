@@ -1,53 +1,60 @@
 <template>
   <view class="page">
-    <view class="tabs">
-      <view v-for="(t,i) in tabs" :key="i" :class="['tab', activeTab === i ? 'active' : '']" @click="switchTab(i)">{{ t }}</view>
+    <view v-if="!token" class="empty">
+      <text>登录后查看订单</text>
+      <button size="mini" class="retry-button" @click="goLogin">立即登录</button>
     </view>
+    <template v-else>
+      <view class="tabs">
+        <view v-for="(t,i) in tabs" :key="i" :class="['tab', activeTab === i ? 'active' : '']" @click="switchTab(i)">{{ t }}</view>
+      </view>
 
-    <scroll-view v-if="orders.length" scroll-y class="order-scroll" @scrolltolower="!loadError && loadMore()">
-      <view class="total-info">共 {{ total }} 笔订单</view>
-      <view v-for="o in orders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
-        <view class="order-header">
-          <text class="order-no">{{ o.orderNo }}</text>
-          <text :class="['status', statusClass(o.status)]">{{ o.status === 5 ? '已退款' : o.statusText }}</text>
-        </view>
-        <view v-for="item in o.items" :key="item.id" class="order-item">
-          <ProductImage :source="item.image" width="100rpx" height="100rpx" radius="8rpx" />
-          <view class="item-info">
-            <text class="item-name">{{ item.name }}</text>
-            <text>¥{{ item.price }} × {{ item.quantity }}</text>
+      <scroll-view v-if="orders.length" scroll-y class="order-scroll" @scrolltolower="!loadError && loadMore()">
+        <view class="total-info">共 {{ total }} 笔订单</view>
+        <view v-for="o in orders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
+          <view class="order-header">
+            <text class="order-no">{{ o.orderNo }}</text>
+            <text :class="['status', statusClass(o.status)]">{{ o.status === 5 ? '已退款' : o.statusText }}</text>
+          </view>
+          <view v-for="item in o.items" :key="item.id" class="order-item">
+            <ProductImage :source="item.image" width="100rpx" height="100rpx" radius="8rpx" />
+            <view class="item-info">
+              <text class="item-name">{{ item.name }}</text>
+              <text>¥{{ item.price }} × {{ item.quantity }}</text>
+            </view>
+          </view>
+          <view class="order-footer">
+            <text>共 {{ orderQuantity(o) }} 件</text>
+            <text class="amount">合计 ¥{{ o.totalAmount }}</text>
           </view>
         </view>
-        <view class="order-footer">
-          <text>共 {{ o.items ? o.items.length : 0 }} 件</text>
-          <text class="amount">合计 ¥{{ o.totalAmount }}</text>
+        <view class="load-tip">
+          <text v-if="loading" class="text-muted">加载中...</text>
+          <view v-else-if="loadError">
+            <text class="text-muted">{{ loadError }}</text>
+            <button size="mini" class="retry-button" @click="loadMore">重试</button>
+          </view>
+          <text v-else-if="noMore" class="text-muted">没有更多了</text>
         </view>
+      </scroll-view>
+      <view v-else-if="loading" class="empty">加载中...</view>
+      <view v-else-if="loadError" class="empty">
+        <text>{{ loadError }}</text>
+        <button size="mini" class="retry-button" @click="refreshOrders">重试</button>
       </view>
-      <view class="load-tip">
-        <text v-if="loading" class="text-muted">加载中...</text>
-        <view v-else-if="loadError">
-          <text class="text-muted">{{ loadError }}</text>
-          <button size="mini" class="retry-button" @click="loadMore">重试</button>
-        </view>
-        <text v-else-if="noMore" class="text-muted">没有更多了</text>
+      <view v-else class="empty">
+        <image src="/static/empty_order.png" mode="aspectFit" class="empty-img" />
+        <text>暂无订单</text>
       </view>
-    </scroll-view>
-    <view v-else-if="loading" class="empty">加载中...</view>
-    <view v-else-if="loadError" class="empty">
-      <text>{{ loadError }}</text>
-      <button size="mini" class="retry-button" @click="refreshOrders">重试</button>
-    </view>
-    <view v-else class="empty">
-      <image src="/static/empty_order.png" mode="aspectFit" class="empty-img" />
-      <text>暂无订单</text>
-    </view>
+    </template>
   </view>
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { onLoad, onShow } from '@dcloudio/uni-app'
+import { ref, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 
 const tabs = ['全部','待付款','待发货','待收货','已完成']
@@ -61,15 +68,30 @@ const loading = ref(true)
 const loadError = ref('')
 const noMore = ref(false)
 let requestVersion = 0
+let visible = false
 
 onLoad((query = {}) => {
   const status = Number(query.status)
   const tabIndex = statusMap.findIndex(value => value === status)
   if (tabIndex > 0) activeTab.value = tabIndex
 })
-onShow(refreshOrders)
+onShow(() => {
+  visible = true
+  void refreshOrders()
+})
+onHide(() => { visible = false })
+onUnload(() => {
+  visible = false
+  requestVersion++
+})
+
+watch(token, () => {
+  resetOrders()
+  if (visible && token.value) void fetchOrderPage(1)
+}, { flush: 'sync' })
 
 async function fetchOrderPage(nextPage) {
+  if (!token.value) return
   const version = ++requestVersion
   loading.value = true
   loadError.value = ''
@@ -97,11 +119,18 @@ function loadMore() {
   return fetchOrderPage(page.value + 1)
 }
 
-function refreshOrders() {
+function resetOrders() {
+  requestVersion++
   page.value = 1
   orders.value = []
   total.value = 0
   noMore.value = false
+  loadError.value = ''
+  loading.value = false
+}
+
+function refreshOrders() {
+  resetOrders()
   return fetchOrderPage(1)
 }
 
@@ -111,6 +140,10 @@ function switchTab(i) {
 }
 
 function statusClass(s) { return { 0: 'amber', 1: 'green', 2: 'blue', 3: 'gray', 4: 'red' }[s] || '' }
+function orderQuantity(order) {
+  return (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+}
+function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 function goDetail(orderNo) { uni.navigateTo({ url: `/pages/order-detail/index?orderNo=${orderNo}` }) }
 </script>
 

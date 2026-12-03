@@ -33,6 +33,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -110,7 +111,7 @@ class InboundServiceImplTest {
     }
 
     @Test
-    void shouldConfirmShelved() {
+    void shouldCompleteInboundWhenShelvingIsConfirmed() {
         inboundOrder.setStatus(InboundStatus.RECEIVED);
         when(inboundOrderMapper.selectOne(any())).thenReturn(inboundOrder);
         when(inboundOrderItemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(inboundItem));
@@ -123,8 +124,20 @@ class InboundServiceImplTest {
         service.confirmShelved(10L, new com.ecommerce.warehouse.dto.request.ShelveInboundRequest(List.of(
                 new com.ecommerce.warehouse.dto.request.ShelveInboundRequest.Placement(inboundItem.getId(), 5L))));
 
-        assertThat(inboundOrder.getStatus()).isEqualTo(InboundStatus.SHELVED);
+        assertThat(inboundOrder.getStatus()).isEqualTo(InboundStatus.COMPLETED);
         verify(stockService, times(1)).addStock(eq(1L), eq(200L), eq(5L), eq(30));
+    }
+
+    @Test
+    void shouldCompletePreviouslyShelvedInboundWithoutAddingStockAgain() {
+        inboundOrder.setStatus(InboundStatus.SHELVED);
+        when(inboundOrderMapper.selectOne(any())).thenReturn(inboundOrder);
+
+        service.completeInbound(10L);
+
+        assertThat(inboundOrder.getStatus()).isEqualTo(InboundStatus.COMPLETED);
+        verify(inboundOrderMapper).updateById(inboundOrder);
+        verifyNoInteractions(stockService);
     }
 
     @Test

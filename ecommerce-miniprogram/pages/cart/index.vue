@@ -27,15 +27,15 @@
           <template v-if="isPurchasable(item)">
             <text class="text-price">¥{{ Number(item.price).toFixed(2) }}</text>
             <view class="qty-row">
-              <button class="qty-btn" :disabled="busy || needsRefresh" aria-label="减少数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity - 1))">−</button>
+              <button class="qty-btn" :disabled="busy || needsRefresh || item.quantity <= 1" aria-label="减少数量" @click="update(() => cartStore.adjustQuantity(item.skuId, -1))">−</button>
               <text>{{ item.quantity }}</text>
-              <button class="qty-btn" :disabled="busy || needsRefresh" aria-label="增加数量" @click="update(() => cartStore.updateQuantity(item.skuId, item.quantity + 1))">+</button>
+              <button class="qty-btn" :disabled="busy || needsRefresh" aria-label="增加数量" @click="update(() => cartStore.adjustQuantity(item.skuId, 1))">+</button>
             </view>
           </template>
           <template v-else>
             <text class="text-muted">当前不可购买</text>
-            <button class="entry-button remove-button" :disabled="busy || needsRefresh" @click="update(() => cartStore.removeItem(item.skuId))">移除</button>
           </template>
+          <button class="entry-button remove-button" :disabled="busy || needsRefresh" @click="update(() => cartStore.removeItem(item.skuId))">移除</button>
         </view>
       </view>
     </view>
