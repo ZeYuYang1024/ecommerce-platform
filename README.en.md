@@ -22,6 +22,8 @@ After `Demo ready.` appears, open `http://127.0.0.1:3000` and sign in with `test
 
 Press `Ctrl+C` to stop the apps launched by the script. Logs are in `.build-local/demo/`. The middleware stays up for reuse. Run `docker compose stop` to stop it. On Windows, use the PowerShell steps below. See [Contributing](CONTRIBUTING.md) for local testing and CI.
 
+Set a nonzero `DEMO_PORT_OFFSET` to run a separate demo alongside an existing one. The offset applies to application and middleware ports. The script removes that instance's containers and volumes on exit.
+
 ### 1. Install the tools and clone the repository
 
 | Tool | What to install |

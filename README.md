@@ -27,6 +27,8 @@ bash scripts/start-demo.sh
 
 脚本在前台运行，按 `Ctrl+C` 停止它启动的应用。日志位于 `.build-local/demo/`。中间件继续运行以便下次复用，可以用 `docker compose stop` 停止。Windows 使用下文的 PowerShell 步骤。修改代码和运行回归测试见 [贡献说明](CONTRIBUTING.md)。
 
+设置非零 `DEMO_PORT_OFFSET` 可以并行运行另一套演示环境。应用和中间件都会使用偏移后的端口，退出时会清理该实例的容器和数据卷。
+
 ### 1. 安装工具并克隆仓库
 
 | 工具 | 建议 |

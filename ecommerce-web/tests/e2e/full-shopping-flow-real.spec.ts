@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { APIResponse } from '@playwright/test'
@@ -60,14 +60,14 @@ test('reads available stock from the configured inventory service', async () => 
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
 
-function orderSql(statement: string) {
+function orderSql(compose: string[], statement: string) {
   return execFileSync('docker', [
-    'compose', 'exec', '-T', 'mysql', 'sh', '-c',
+    'compose', ...compose, 'exec', '-T', 'mysql', 'sh', '-c',
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -Nse "$1" ecommerce_order', 'mysql', statement,
   ], { cwd: repository, encoding: 'utf-8', timeout: 5000 }).trim()
 }
 
-test('buys and fully refunds a seeded SKU, restoring available stock', async ({ page, request }) => {
+test('buys and fully refunds a seeded SKU, restoring available stock', async ({ page, request, baseURL }) => {
   test.setTimeout(150_000)
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
   const login = { username: `e2e_${randomUUID().slice(0, 12)}`, password: randomUUID().slice(0, 30) }
@@ -150,16 +150,27 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
 
   if (process.env.PLAYWRIGHT_VERIFY_OUTBOX === '1') {
     await test.step('reclaim an expired send and consume the replay without deducting stock again', async () => {
+      const storefrontPort = new URL(baseURL!).port
+      const defaultLogs = storefrontPort === '3000' ? '.build-local/demo' : `.build-local/demo/${storefrontPort}`
+      const logs = resolve(repository, process.env.DEMO_LOG_DIR || defaultLogs)
+      const binding = resolve(logs, 'compose-project')
+      const compose: string[] = []
+      if (existsSync(binding) || storefrontPort !== '3000') {
+        const [port, project] = readFileSync(binding, 'utf-8').trim().split(' ')
+        expect(port, `Expected ${binding} to match ${baseURL}`).toBe(storefrontPort)
+        expect(project, `Expected a demo Compose project in ${binding}`).toMatch(/^ecommerce-demo-[a-z0-9]+$/)
+        compose.push('--project-name', project)
+      }
       const sending = 1
       const sent = 2
-      const id = orderSql(`SELECT id FROM message_outbox
+      const id = orderSql(compose, `SELECT id FROM message_outbox
                            WHERE aggregate_type = 'order' AND aggregate_id = '${orderNo}' AND topic = 'order-created'`)
       expect(id, `Expected one order-created Outbox row for ${orderNo}`).toMatch(/^\d+$/)
-      const status = () => orderSql(`SELECT status FROM message_outbox WHERE id = ${id}`)
+      const status = () => orderSql(compose, `SELECT status FROM message_outbox WHERE id = ${id}`)
       await expect.poll(status, { timeout: 30_000 }).toBe(String(sent))
-      const log = resolve(repository, process.env.DEMO_LOG_DIR || '.build-local/demo', 'ecommerce-inventory.log')
+      const log = resolve(logs, 'ecommerce-inventory.log')
       const logOffset = readFileSync(log).length
-      expect(orderSql(`UPDATE message_outbox SET status = ${sending}, next_retry_at = '2000-01-01 00:00:00'
+      expect(orderSql(compose, `UPDATE message_outbox SET status = ${sending}, next_retry_at = '2000-01-01 00:00:00'
                        WHERE id = ${id} AND status = ${sent}; SELECT ROW_COUNT()`)).toBe('1')
       await expect.poll(status, { timeout: 30_000 }).toBe(String(sent))
       await expect.poll(() => readFileSync(log).subarray(logOffset).toString('utf-8'), { timeout: 30_000 })

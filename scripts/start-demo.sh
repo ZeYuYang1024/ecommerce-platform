@@ -33,9 +33,13 @@ for option in "$@"; do
 done
 
 offset=${DEMO_PORT_OFFSET:-0}
-middleware_offset=0
 if "$verify_shopping"; then
   offset=${DEMO_PORT_OFFSET:-$((12000 + RANDOM % 20000))}
+fi
+isolated_middleware=false
+middleware_offset=0
+if "$verify_shopping" || (( offset != 0 )); then
+  isolated_middleware=true
   middleware_offset=$offset
 fi
 mysql_port=${DEMO_MYSQL_PORT:-$((3306 + middleware_offset))}
@@ -50,10 +54,11 @@ admin_port=$((5173 + offset))
 export DEMO_GATEWAY_URL="http://127.0.0.1:$((8080 + offset))"
 export DEMO_ELASTICSEARCH_URL="http://127.0.0.1:$search_port"
 export DEV_GATEWAY_URL="$DEMO_GATEWAY_URL"
-logs="${DEMO_LOG_DIR:-$root/.build-local/demo}"
+default_logs="$root/.build-local/demo"
+if (( offset != 0 )); then default_logs="$default_logs/$web_port"; fi
+logs="${DEMO_LOG_DIR:-$default_logs}"
 mkdir -p "$logs"
 logs=$(cd "$logs" && pwd)
-if "$verify_shopping"; then logs=$(mktemp -d "$logs/verify.XXXXXXXX"); fi
 export DEMO_LOG_DIR="$logs"
 
 middleware=(mysql redis nacos rocketmq-namesrv rocketmq-broker minio)
@@ -67,9 +72,10 @@ modules+=(gateway:8080)
 
 ports=("$web_port")
 if ! "$shop_only"; then ports+=("$admin_port"); fi
-if "$verify_shopping"; then
+if "$isolated_middleware"; then
   ports+=("$mysql_port" "$redis_port" "$nacos_port" "$((nacos_port + 1000))"
-          "$rocket_port" "$broker_port" "$((broker_port - 2))" "$minio_port" "$search_port")
+          "$rocket_port" "$broker_port" "$((broker_port - 2))" "$minio_port")
+  if ! "$shop_only"; then ports+=("$search_port"); fi
 fi
 for entry in "${modules[@]}"; do
   port=${entry#*:}
@@ -89,13 +95,17 @@ for port in ports:
 PY
 
 pids=()
-isolated_middleware=false
+compose_started=false
+project_binding=
 cleanup() {
   if [[ -n ${pids[0]:-} ]]; then
     kill "${pids[@]}" 2>/dev/null || true
     wait "${pids[@]}" 2>/dev/null || true
   fi
-  if "$isolated_middleware"; then
+  if "$compose_started"; then
+    if [[ -n $project_binding && $(cat "$logs/compose-project" 2>/dev/null) == "$project_binding" ]]; then
+      rm -f "$logs/compose-project"
+    fi
     docker compose logs --no-color >"$logs/middleware.log" 2>&1 || true
     docker compose down --volumes || true
   fi
@@ -141,12 +151,12 @@ start_app() {
   pids+=("$!")
 }
 
-if "$verify_shopping"; then
-  # Keep the Compose settings inherited by the image seeder and Playwright's SQL replay.
-  project_id=$(printf '%s' "${logs##*.}" | tr '[:upper:]' '[:lower:]')
+if "$isolated_middleware"; then
+  compose_dir=$(mktemp -d "$logs/compose.XXXXXXXX")
+  project_id=$(printf '%s' "${compose_dir##*.}" | tr '[:upper:]' '[:lower:]')
   export COMPOSE_PROJECT_NAME="ecommerce-demo-$project_id"
-  export COMPOSE_FILE="$root/docker-compose.yml:$logs/compose.yml"
-  cat > "$logs/compose.yml" <<YAML
+  export COMPOSE_FILE="$root/docker-compose.yml:$compose_dir/compose.yml"
+  cat > "$compose_dir/compose.yml" <<YAML
 services:
   mysql:
     container_name: !reset null
@@ -173,8 +183,11 @@ services:
   minio:
     container_name: !reset null
     ports: !override ["127.0.0.1:$minio_port:9000"]
+  elasticsearch:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$search_port:9200"]
 YAML
-  isolated_middleware=true
+  compose_started=true
 fi
 
 docker compose up -d "${middleware[@]}"
@@ -264,6 +277,11 @@ if ! "$shop_only"; then
   start_app admin "$root/ecommerce-admin" ./node_modules/.bin/vite --host 127.0.0.1 --port "$admin_port" --strictPort
   await_ready admin http "http://127.0.0.1:$admin_port"
   printf 'Admin %s (admin / admin123)\n' "http://127.0.0.1:$admin_port"
+fi
+if "$isolated_middleware"; then
+  # Standalone Playwright runs use this project for SQL against the matching storefront.
+  project_binding="$web_port $COMPOSE_PROJECT_NAME"
+  printf '%s\n' "$project_binding" > "$logs/compose-project"
 fi
 printf 'Demo ready. Logs: %s\n' "$logs"
 if "$verify_shopping"; then

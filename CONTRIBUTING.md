@@ -19,6 +19,6 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npx playwright test tests/e2e/full-sho
 
 The smoke test uses the storefront at `http://127.0.0.1:3000` for shopping and the inventory service at `http://127.0.0.1:8083` for stock assertions. Set `PLAYWRIGHT_BASE_URL` and `PLAYWRIGHT_INVENTORY_URL` if your demo uses different addresses, for example when starting it with `DEMO_PORT_OFFSET`.
 
-Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. CI enables this check and attaches test results and application logs when it fails.
+Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. If you set `DEMO_LOG_DIR` when starting the demo, pass the same directory to Playwright so it can find the Compose project and inventory log. CI enables this check and attaches test results and application logs when it fails.
 
 For a pull request, describe the change and how you verified it. Update both READMEs when setup commands or supported workflows change.
