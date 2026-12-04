@@ -49,6 +49,7 @@ const payable = computed(() => Boolean(token.value) && !loading.value && pending
   !paid.value && !paymentUnknown.value && !expired.value)
 const paymentNotFoundCode = 50010001
 const paymentAlreadyPaidCode = 50010002
+const paymentOrderNotPayableCode = 50010003
 const paymentExpiredCode = 50010020
 const paymentUnknownMessage = '暂未确认支付结果，请继续查询'
 let orderNo = ''
@@ -140,10 +141,10 @@ async function load() {
       return
     }
     const loadedStatus = Number(result.data.status)
-    const paymentStatus = loadedStatus === 0 ? await checkPayment() : null
+    const paymentStatus = loadedStatus === 5 ? null : await checkPayment()
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     order.value = result.data
-    if (loadedStatus === 0) {
+    if (loadedStatus === 0 || paymentStatus === 'refunded') {
       applyPaymentStatus(paymentStatus)
       if (wasUnknown && paymentStatus === 'unpaid' && !expired.value) {
         error.value = '暂未查到支付记录，可重试支付'
@@ -176,6 +177,8 @@ async function pay() {
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     if (result.code === 200) {
       applyPaymentStatus('paid')
+    } else if (result.code === paymentOrderNotPayableCode) {
+      reloadAfterPayment = true
     } else if (result.code === -1 || (result.code >= 500 && result.code < 600) || result.code === paymentAlreadyPaidCode) {
       const status = await checkPayment()
       if (!isCurrentPaymentRequest(requestState, requestId)) return
@@ -190,7 +193,7 @@ async function pay() {
       submitting.value = false
       if (reloadAfterPayment) {
         reloadAfterPayment = false
-        if (visible) void load()
+        if (visible) await load()
       }
     }
   }

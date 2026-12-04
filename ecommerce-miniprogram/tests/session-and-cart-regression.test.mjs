@@ -303,15 +303,87 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
   assert.equal(page.payable.value, false)
 })
 
+test('logistics clears tracking on session changes and ignores requests from expired sessions and hidden pages', async () => {
+  const setup = await readPageScript('../pages/logistics/detail.vue')
+  const token = ref('')
+  let show, hide, unload, tokenChanged
+  const queries = []
+  const page = runInNewContext(`${setup}\n;({ tracking, tracks, loading, loadError })`, {
+    ref, computed, token,
+    onLoad(callback) { callback({ orderNo: 'ORDER/1' }) },
+    onShow(callback) { show = callback },
+    onHide(callback) { hide = callback },
+    onUnload(callback) { unload = callback },
+    watch(_source, callback, options) {
+      assert.equal(options.flush, 'sync')
+      tokenChanged = callback
+    },
+    request({ url }) {
+      assert.equal(url, '/api/v1/orders/no/ORDER%2F1/logistics')
+      return new Promise(resolve => { queries.push({ token: token.value, resolve }) })
+    }
+  })
+  function switchSession(value) {
+    token.value = value
+    tokenChanged()
+  }
+  const response = { code: 200, data: { trackingNo: 'WAYBILL-1', tracks: [{ desc: '已揽收' }] } }
+
+  show()
+  assert.equal(queries.length, 0)
+  assert.equal(page.loadError.value, '请先登录后查看物流')
+  switchSession('session-a')
+  assert.equal(queries[0].token, 'session-a')
+  queries[0].resolve(response)
+  await flush()
+  assert.equal(page.tracking.value?.trackingNo, 'WAYBILL-1')
+  assert.equal(page.tracks.value[0].desc, '已揽收')
+
+  switchSession('')
+  assert.equal(page.tracking.value, null)
+  assert.equal(page.tracks.value.length, 0)
+  switchSession('session-a')
+  assert.equal(queries[1].token, 'session-a')
+  switchSession('')
+  assert.equal(page.loadError.value, '请先登录后查看物流')
+  assert.equal(page.loading.value, false)
+  switchSession('session-b')
+  assert.equal(queries[2].token, 'session-b')
+  queries[1].resolve(response)
+  await flush()
+  assert.equal(page.tracking.value, null)
+  assert.equal(page.loading.value, true)
+  queries[2].resolve({ code: 404, message: '订单不存在' })
+  await flush()
+  assert.equal(page.loadError.value, '订单不存在')
+  assert.equal(page.tracks.value.length, 0)
+
+  hide()
+  switchSession('session-a')
+  assert.equal(queries.length, 3)
+  show()
+  hide()
+  show()
+  queries[3].resolve({ code: 503, message: '旧请求失败' })
+  await flush()
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.loading.value, true)
+  unload()
+  queries[4].resolve(response)
+  await flush()
+  assert.equal(page.tracking.value, null)
+  assert.equal(page.loading.value, false)
+})
+
 test('home keeps the seckill entry visible and refreshes featured items when shown again', async () => {
   const source = await readSource('../pages/index/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
   const token = ref('')
   let show, hide, tokenChanged
-  let itemId = '1'
+  let firstSessionHasItems = false
   const queries = []
   const navigation = []
-  const page = runInNewContext(`${setup}\n({ seckillItems, goSeckill })`, {
+  const page = runInNewContext(`${setup}\n({ seckillItems, goSeckill, goSeckillItem })`, {
     ref, token, reactive: value => value, getCurrentInstance: () => null, async loadRecommendations() {},
     onMounted() {}, onUnload() {},
     onShow(callback) { show = callback },
@@ -320,7 +392,13 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
     uni: { navigateTo({ url }) { navigation.push(url) } },
     async request({ url }) {
       queries.push(url)
-      return { code: 200, data: { records: [{ id: url.includes('/items') ? itemId : '10' }] } }
+      const path = new URL(url, 'https://ecommerce.test')
+      if (path.pathname.endsWith('/sessions')) return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }] } }
+      if (path.searchParams.get('sessionId') === '10') {
+        return { code: 200, data: { records: firstSessionHasItems ? [{ id: '2' }] : [] } }
+      }
+      assert.equal(path.searchParams.get('sessionId'), '20')
+      return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1) })) }
     }
   })
   assert.match(source, /<view class="section">\s+<view class="section-header" @click="goSeckill">/)
@@ -336,12 +414,20 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
   assert.equal(queries.length, 0)
   show()
   await flush()
-  assert.equal(page.seckillItems.value[0].id, '1')
+  assert.equal(page.seckillItems.value.length, 5)
+  const featuredItem = page.seckillItems.value[0]
+  assert.equal(featuredItem.id, '1')
+  page.goSeckillItem(featuredItem)
+  assert.equal(navigation.at(-1), '/pages/seckill/index?sessionId=20&itemId=1')
+  assert.equal(queries.length, 3)
   hide()
-  itemId = '2'
+  firstSessionHasItems = true
   show()
   await flush()
   assert.equal(page.seckillItems.value[0].id, '2')
+  page.goSeckillItem(page.seckillItems.value[0])
+  assert.equal(navigation.at(-1), '/pages/seckill/index?sessionId=10&itemId=2')
+  assert.equal(queries.length, 5)
 })
 
 async function createSeckillPage({ auth, options, now, request, uni = {} }) {
