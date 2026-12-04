@@ -3,7 +3,8 @@
     <view v-if="loading" class="loading"><text>查询中...</text></view>
     <view v-else-if="loadError" class="empty">
       <text class="empty-text">{{ loadError }}</text>
-      <button v-if="orderNo" class="retry" size="mini" @click="fetchTracking">重试</button>
+      <button v-if="!token && orderNo" class="retry" size="mini" @click="goLogin">去登录</button>
+      <button v-else-if="orderNo" class="retry" size="mini" @click="fetchTracking">重试</button>
     </view>
     <template v-else-if="tracking">
       <view class="header-card">
@@ -34,32 +35,42 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { token } from '@/utils/session'
 
 const loading = ref(false)
 const tracking = ref(null)
-const tracks = ref([])
+const tracks = computed(() => tracking.value?.tracks || [])
 const loadError = ref('')
 const orderNo = ref('')
+let requestVersion = 0
+let visible = false
 
-const fetchTracking = async () => {
-  if (loading.value) return
+async function fetchTracking() {
+  if (!visible || loading.value) return
   if (!orderNo.value) {
     loadError.value = '缺少订单号'
     return
   }
+  if (!token.value) {
+    loadError.value = '请先登录后查看物流'
+    return
+  }
+  const version = ++requestVersion
   loading.value = true
   loadError.value = ''
   try {
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo.value)}/logistics` })
+    if (version !== requestVersion) return
     if (res.code !== 200 || !res.data) throw new Error(res.message || '物流查询失败')
     tracking.value = res.data
-    tracks.value = res.data.tracks || []
   } catch (error) {
-    loadError.value = error.message || '物流查询失败'
-  } finally { loading.value = false }
+    if (version === requestVersion) loadError.value = error?.message || '物流查询失败'
+  } finally {
+    if (version === requestVersion) loading.value = false
+  }
 }
 
 const formatTime = (time) => {
@@ -69,8 +80,33 @@ const formatTime = (time) => {
 
 onLoad(options => {
   orderNo.value = options?.orderNo || ''
+})
+onShow(() => {
+  visible = true
   void fetchTracking()
 })
+onHide(hideTracking)
+onUnload(hideTracking)
+watch(token, () => {
+  resetTracking()
+  if (visible) void fetchTracking()
+}, { flush: 'sync' })
+
+function resetTracking() {
+  requestVersion++
+  tracking.value = null
+  loading.value = false
+  loadError.value = ''
+}
+
+function hideTracking() {
+  visible = false
+  resetTracking()
+}
+
+function goLogin() {
+  uni.navigateTo({ url: '/pages/login/index' })
+}
 </script>
 
 <style scoped>

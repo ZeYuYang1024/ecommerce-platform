@@ -105,7 +105,6 @@ const banners = [
 const categories = ref([])
 const products = ref([])
 const seckillItems = ref([])
-const featuredSessionId = ref('')
 const sections = reactive({
   categories: { loading: true, error: false, version: 0 },
   products: { loading: true, error: false, version: 0 },
@@ -161,7 +160,6 @@ watch(token, () => {
   sections.seckill.version++
   sections.seckill.loading = false
   sections.seckill.error = false
-  featuredSessionId.value = ''
   seckillItems.value = []
   if (visible) {
     void refreshRecommendations()
@@ -213,16 +211,18 @@ function loadProducts() {
 
 function loadSeckill() {
   return loadSection(sections.seckill, async () => {
-    const requestToken = token.value
-    if (!requestToken) return { id: '', items: [] }
+    if (!token.value) return []
+    const version = sections.seckill.version
     const data = await sectionData('/api/v1/seckill/sessions?activeOnly=true', true)
-    const session = (data?.records || data || [])[0]
-    if (!session || requestToken !== token.value) return { id: '', items: [] }
-    const id = String(session.id)
-    const items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(id)}`, true)
-    return { id, items: (items?.records || items || []).slice(0, 5) }
-  }, ({ id, items }) => {
-    featuredSessionId.value = id
+    for (const session of data?.records || data || []) {
+      if (version !== sections.seckill.version) return []
+      const sessionId = String(session.id)
+      const items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`, true)
+      const records = items?.records || items || []
+      if (records.length) return records.slice(0, 5).map(item => ({ ...item, sessionId }))
+    }
+    return []
+  }, items => {
     seckillItems.value = items
   })
 }
@@ -246,7 +246,7 @@ function goCategory(id) {
 }
 const goSeckill = () => uni.navigateTo({ url: '/pages/seckill/index' })
 function goSeckillItem(item) {
-  const sessionId = encodeURIComponent(featuredSessionId.value)
+  const sessionId = encodeURIComponent(item.sessionId)
   const itemId = encodeURIComponent(item.id)
   uni.navigateTo({ url: `/pages/seckill/index?sessionId=${sessionId}&itemId=${itemId}` })
 }
