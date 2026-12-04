@@ -109,7 +109,7 @@ const fetchData = async () => {
     })
     if (data.code === 200) {
       tableData.value = data.data.records || []
-      total.value = data.data.total || 0
+      total.value = Number(data.data.total) || 0
     }
   } finally { loading.value = false }
 }

@@ -257,3 +257,36 @@ test.describe('Product List', () => {
     await expect(page.locator('.el-pagination')).toContainText(String(MOCK_PRODUCTS.length))
   })
 })
+
+for (const { label, failure } of [
+  { label: '文件服务请求失败', failure: { status: 503, json: { code: 503 } } },
+  { label: '文件服务返回空 URL', failure: { json: { code: 200, data: '' } } },
+]) {
+  test(`${label}后商品详情重试，同一图片成功后复用 URL`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+    const product = { ...MOCK_PRODUCTS[0], images: '' }
+    const previewUrl = '/test-product-preview.png'
+    await page.route('**/api/v1/admin/products?*', route => route.fulfill({
+      json: { code: 200, data: { records: [product], total: 1 } },
+    }))
+    await page.route(`**/api/v1/admin/products/${product.id}`, route => route.fulfill({
+      json: { code: 200, data: { spu: product, skus: [] } },
+    }))
+    await page.route(`**${previewUrl}`, route => route.fulfill({
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=', 'base64'),
+    }))
+    let imageRequests = 0
+    await page.route(`**/api/v1/files/${product.mainImage}/url`, route => route.fulfill(
+      ++imageRequests === 1 ? failure : { json: { code: 200, data: previewUrl } },
+    ))
+
+    await page.goto('/products')
+    await expect(page.locator('.thumb')).not.toHaveCSS('background-image', /test-product-preview\.png/)
+    await page.getByRole('link', { name: product.name }).click()
+    await expect(page.locator('img.main-image')).toHaveAttribute('src', previewUrl)
+    await page.getByRole('button', { name: '返回商品列表' }).click()
+    await expect(page.locator('.thumb')).toHaveCSS('background-image', /test-product-preview\.png/)
+    expect(imageRequests).toBe(2)
+  })
+}

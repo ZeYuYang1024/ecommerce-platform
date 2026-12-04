@@ -92,7 +92,43 @@ test('editing a role waits for the permission tree and keeps its existing permis
   await expect(save).toBeDisabled()
   await page.getByRole('button', { name: '重试' }).click()
   await expect(save).toBeEnabled()
+  await page.locator('[role="treeitem"][data-key="2"] .el-tree-node__expand-icon').first().click()
+  await expect(page.locator('[role="treeitem"][data-key="3"]')).toHaveAttribute('aria-checked', 'false')
   const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/roles/1'))
   await save.click()
   expect((await saved).postDataJSON()).toMatchObject({ permissionIds: [2], description: '只修改描述' })
+})
+
+test('添加单个权限不会授予已勾选子权限的父权限', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const existingIds = ['1987654321098765432', '1987654321098765433']
+  const parentId = '1987654321098765431'
+  const addedId = '1987654321098765434'
+  await page.route('**/api/v1/admin/roles?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '1', name: '订单管理员', permissionIds: existingIds }], total: 1 } },
+  }))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({
+    json: { code: 200, data: [
+      {
+        id: parentId,
+        name: '订单管理',
+        children: [{ id: existingIds[0], name: '查看订单' }, { id: existingIds[1], name: '取消订单' }],
+      },
+      { id: addedId, name: '查看商品' },
+    ] },
+  }))
+  await page.route('**/api/v1/admin/roles/1', route => route.fulfill({ json: { code: 200 } }))
+
+  await page.goto('/roles')
+  await page.getByRole('row').filter({ hasText: '订单管理员' }).getByRole('button', { name: '编辑' }).click()
+  const parent = page.locator(`[role="treeitem"][data-key="${parentId}"]`)
+  await expect(parent).toHaveAttribute('aria-checked', 'false')
+  await parent.locator('.el-tree-node__expand-icon').first().click()
+  for (const id of existingIds) {
+    await expect(parent.locator(`[role="treeitem"][data-key="${id}"]`)).toHaveAttribute('aria-checked', 'true')
+  }
+  await page.locator(`[role="treeitem"][data-key="${addedId}"] .el-checkbox__inner`).click()
+  const saved = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/roles/1'))
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await saved).postDataJSON().permissionIds.sort()).toEqual([...existingIds, addedId])
 })

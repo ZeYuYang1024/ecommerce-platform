@@ -172,7 +172,7 @@ const fetchData = async () => {
     if (version !== listRequestVersion) return
     if (data.code !== 200) throw new Error(data.message)
     tableData.value = data.data.records || []
-    total.value = data.data.total || 0
+    total.value = Number(data.data.total) || 0
   } catch (error) {
     if (version === listRequestVersion) ElMessage.error(error.response?.data?.message || error.message || '入库单加载失败')
   } finally {

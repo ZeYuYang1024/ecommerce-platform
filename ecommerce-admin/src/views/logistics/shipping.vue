@@ -79,7 +79,7 @@ const fetchData = async () => {
     })
     if (version === listRequestVersion && data.code === 200) {
       tableData.value = data.data.records || []
-      total.value = data.data.total || 0
+      total.value = Number(data.data.total) || 0
     }
   } finally {
     if (version === listRequestVersion) loading.value = false
