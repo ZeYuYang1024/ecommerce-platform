@@ -1,11 +1,19 @@
 import { defineConfig } from '@playwright/test'
 
+const externalBaseURL = process.env.PLAYWRIGHT_BASE_URL
+const baseURL = externalBaseURL || 'http://127.0.0.1:3310'
+
 export default defineConfig({
   testDir: './tests',
   timeout: 15000,
   retries: 0,
+  webServer: externalBaseURL ? undefined : {
+    command: 'npm run dev -- --host 127.0.0.1 --port 3310',
+    url: baseURL,
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
+  },
   use: {
-    baseURL: process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:3000',
+    baseURL,
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
   },
