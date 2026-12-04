@@ -2,7 +2,7 @@
   <div class="max-w-7xl mx-auto px-4 py-8">
     <div class="flex flex-wrap items-center gap-3 mb-8">
       <input v-model="keyword" @keyup.enter="search" placeholder="搜索商品..." class="flex-1 min-w-[200px] h-11 px-4 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300" />
-      <select v-model="categoryId" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
+      <select v-model="categoryId" aria-label="商品分类" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">全部分类</option>
         <option v-for="c in categoryOptions" :key="c.id" :value="c.id">{{ c.label }}</option>
       </select>
@@ -14,6 +14,10 @@
         <option value="sales">销量最高</option>
       </select>
     </div>
+    <div v-if="categoryError" class="mb-4 text-sm text-red-600">
+      <span role="alert">{{ categoryError }}</span>
+      <button type="button" :disabled="categoriesLoading" class="ml-2 text-amber-700" @click="retryCategories">重试加载分类</button>
+    </div>
 
     <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
       <div v-for="i in 8" :key="i" class="bg-white rounded-2xl border border-gray-100 aspect-square animate-pulse" />
@@ -24,19 +28,21 @@
       <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
     </div>
 
-    <div v-else-if="products.length === 0" class="text-center py-16 text-gray-400">
-      未找到相关商品
-      <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
-    </div>
-
-    <div v-else>
-      <p class="text-sm text-gray-400 mb-4">找到 {{ total }} 件商品</p>
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
-        <ProductCard v-for="p in products" :key="p.id" :product="p" />
+    <template v-else-if="!categoryId || !categoryError">
+      <div v-if="products.length === 0" class="text-center py-16 text-gray-400">
+        未找到相关商品
+        <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
       </div>
 
-      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
-    </div>
+      <div v-else>
+        <p class="text-sm text-gray-400 mb-4">找到 {{ total }} 件商品</p>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
+          <ProductCard v-for="p in products" :key="p.id" :product="p" />
+        </div>
+
+        <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
+      </div>
+    </template>
   </div>
 </template>
 
@@ -51,6 +57,8 @@ const keyword = ref(queryText(route.query.keyword))
 const categoryId = ref(queryText(route.query.categoryId))
 const sort = ref(queryText(route.query.sort))
 const categoryOptions = ref<CategoryOption[]>([])
+const categoriesLoading = ref(false)
+const categoryError = ref('')
 const products = ref<any[]>([])
 const loading = ref(true)
 const page = ref(1)
@@ -58,7 +66,7 @@ const size = ref(12)
 const total = ref(0)
 const searchError = ref('')
 let searchRequestVersion = 0
-let categoriesLoaded = false
+let categoriesRequest: Promise<boolean> | undefined
 
 function queryText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -75,7 +83,7 @@ onMounted(() => {
     size.value = [10, 12, 20, 50, 100].includes(requestedSize) ? requestedSize : 12
     void fetchData()
   }, { immediate: true })
-  if (!categoryId.value) void loadCategories().catch(() => {})
+  if (!categoryId.value) void loadCategories()
 })
 
 function collectCategories(categories: Category[], depth = 0): CategoryOption[] {
@@ -89,12 +97,30 @@ function collectCategories(categories: Category[], depth = 0): CategoryOption[] 
   })
 }
 
-async function loadCategories() {
-  if (categoriesLoaded) return
-  const response = await api.get<{ code: number; message?: string; data?: Category[] }>('/categories')
-  if (response.code !== 200) throw new Error(response.message || '分类加载失败，请重试')
-  categoryOptions.value = collectCategories(response.data || [])
-  categoriesLoaded = true
+function loadCategories() {
+  return categoriesRequest ??= fetchCategories()
+}
+
+async function fetchCategories() {
+  categoriesLoading.value = true
+  try {
+    const response = await api.get<{ code: number; message?: string; data?: Category[] }>('/categories')
+    if (response?.code !== 200) throw new Error(response?.message || '分类加载失败')
+    categoryOptions.value = collectCategories(response.data || [])
+    categoryError.value = ''
+    return true
+  } catch (error) {
+    categoryError.value = error instanceof Error ? error.message : '分类加载失败'
+    categoriesRequest = undefined
+    return false
+  } finally {
+    categoriesLoading.value = false
+  }
+}
+
+function retryCategories() {
+  if (queryText(route.query.categoryId)) return fetchData()
+  return loadCategories()
 }
 
 async function fetchData() {
@@ -107,8 +133,8 @@ async function fetchData() {
     if (submittedKeyword) params.set('keyword', submittedKeyword)
     const selectedCategoryId = queryText(route.query.categoryId)
     if (selectedCategoryId) {
-      await loadCategories()
-      if (version !== searchRequestVersion) return
+      const categoriesReady = await loadCategories()
+      if (!categoriesReady || version !== searchRequestVersion) return
       const selected = categoryOptions.value.find(category => category.id === selectedCategoryId)
       if (selected && selected.scope.length > 1) params.set('categoryIds', selected.scope.join(','))
       else params.set('categoryId', selectedCategoryId)

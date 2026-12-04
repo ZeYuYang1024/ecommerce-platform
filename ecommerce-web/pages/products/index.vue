@@ -2,10 +2,14 @@
   <div class="max-w-7xl mx-auto px-4 py-8">
     <div class="flex items-center gap-4 mb-8">
       <input v-model="keyword" @keyup.enter="search" placeholder="搜索商品..." class="flex-1 max-w-md h-11 px-4 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300" />
-      <select v-model="categoryId" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
+      <select v-model="categoryId" aria-label="商品分类" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">全部分类</option>
-        <option v-for="c in flattenCategories(categories)" :key="c.id" :value="c.id">{{ c.label }}</option>
+        <option v-for="c in categoryOptions" :key="c.id" :value="c.id">{{ c.label }}</option>
       </select>
+    </div>
+    <div v-if="categoryError" class="mb-4 text-sm text-red-600">
+      <span role="alert">{{ categoryError }}</span>
+      <button type="button" :disabled="categoriesLoading" class="ml-2 text-amber-700" @click="loadCategories">重试加载分类</button>
     </div>
 
     <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
@@ -37,7 +41,9 @@ const router = useRouter()
 const api = useApi()
 const keyword = ref('')
 const categoryId = ref('')
-const categories = ref<any[]>([])
+const categoryOptions = ref<ReturnType<typeof flattenCategories>>([])
+const categoriesLoading = ref(false)
+const categoryError = ref('')
 const products = ref<any[]>([])
 const loading = ref(true)
 const page = ref(1)
@@ -46,18 +52,30 @@ const total = ref(0)
 const loadError = ref('')
 let requestVersion = 0
 
-onMounted(async () => {
+onMounted(() => {
   watch([() => route.query.keyword, () => route.query.categoryId], ([queryKeyword, queryCategory]) => {
     keyword.value = typeof queryKeyword === 'string' ? queryKeyword : ''
     categoryId.value = typeof queryCategory === 'string' ? queryCategory : ''
     page.value = 1
     void fetchData()
   }, { immediate: true })
-  try {
-    const catRes: any = await api.get('/categories')
-    if (catRes.code === 200) categories.value = catRes.data || []
-  } catch {}
+  void loadCategories()
 })
+
+async function loadCategories() {
+  if (categoriesLoading.value) return
+  categoriesLoading.value = true
+  try {
+    const response = await api.get<{ code: number; message?: string; data?: Parameters<typeof flattenCategories>[0] }>('/categories')
+    if (response?.code !== 200) throw new Error(response?.message || '分类加载失败')
+    categoryOptions.value = flattenCategories(response.data || [])
+    categoryError.value = ''
+  } catch (error) {
+    categoryError.value = error instanceof Error ? error.message : '分类加载失败'
+  } finally {
+    categoriesLoading.value = false
+  }
+}
 
 async function fetchData() {
   const version = ++requestVersion

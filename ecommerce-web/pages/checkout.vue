@@ -177,6 +177,7 @@ type PendingCheckout = { id: string; payload?: CheckoutPayload; signature?: stri
 type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutPayload> & { orderNo: string; status: number } }
 const orderNotFound = 40010001
 const checkoutConflict = 40010020
+const checkoutRequestTimeout = 5000
 
 const pendingCheckout = shallowRef<PendingCheckout | null>(null)
 const canRetryPending = ref(false)
@@ -524,14 +525,19 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
   orderError.value = ''
   try {
     const payload = savedPayload(pending)
-    const lookup = () => api.get<CheckoutResult>(`/orders/checkout/${encodeURIComponent(pending.id)}`, undefined, { cache: 'no-store' })
+    const lookup = () => api.get<CheckoutResult>(`/orders/checkout/${encodeURIComponent(pending.id)}`, undefined, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(checkoutRequestTimeout)
+    })
     const isSubmission = action === 'submit' || action === 'update'
     let result = isSubmission ? null : await lookup()
     let matchedSubmission = false
     if (!isCurrent()) return
     if (isSubmission || (action === 'retry' && result?.code === orderNotFound)) {
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
-      result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id })
+      result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
+        signal: AbortSignal.timeout(checkoutRequestTimeout)
+      })
       if (!isCurrent()) return
       if (result.code === checkoutConflict) {
         result = await lookup()
@@ -558,6 +564,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       const orderNo = encodeURIComponent(result.data.orderNo)
       const orderPath = Number(result.data.status) === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
       confirmedOrderPath.value = orderPath
+      canUpdatePending.value = false
       const lines = acceptedCartLines(pending, result.data, matchedSubmission)
       if (!lines && ![4, 5].includes(Number(result.data.status))) {
         legacyCartReview.value = true
@@ -566,7 +573,9 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       }
       if (lines?.length && ![4, 5].includes(Number(result.data.status))) {
         try {
-          const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines })
+          const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines }, {
+            signal: AbortSignal.timeout(checkoutRequestTimeout)
+          })
           if (cleanup.code !== 200) throw new Error('购物车更新失败')
         } catch {
           if (isCurrent()) orderError.value = '订单已生成，购物车更新失败。可重试查询或先查看订单。'

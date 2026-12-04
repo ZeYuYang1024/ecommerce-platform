@@ -23,10 +23,50 @@ test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索',
   await expect(page.getByText('搜索结果 new')).toBeVisible()
 })
 
-test('父分类搜索包含子分类，也可以单独选择子分类', async ({ page }) => {
-  await page.route('**/api/v1/categories', route => route.fulfill({
-    json: { code: 200, data: [{ id: '1', name: '父分类', children: [{ id: '2', name: '子分类' }] }] },
-  }))
+for (const { path, failure } of [
+  { path: '/products', failure: { json: { code: 503, message: '分类服务暂不可用' } } },
+  { path: '/search', failure: { status: 503, json: { message: '分类服务暂不可用' } } },
+]) {
+  test(`${path} 可以独立重试分类加载并保留商品结果`, async ({ page }) => {
+    let categoryRequests = 0
+    const productFilters: (string | null)[] = []
+    await page.route('**/api/v1/categories', route => {
+      if (++categoryRequests === 1) return route.fulfill(failure)
+      return route.fulfill({ json: { code: 200, data: [{ id: '2', name: '可选分类' }] } })
+    })
+    await page.route(`**/api/v1${path}?*`, route => {
+      const filter = new URL(route.request().url()).searchParams.get('categoryId')
+      productFilters.push(filter)
+      const records = [{ id: '31', name: filter ? '分类商品' : '现有商品', minPrice: 10 }]
+      return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+    })
+
+    await page.goto(path + '?keyword=test')
+    await expect(page.getByText('现有商品', { exact: true })).toBeVisible()
+    const alert = page.getByRole('alert')
+    await expect(alert).toHaveText('分类服务暂不可用')
+    await page.getByRole('button', { name: '重试加载分类' }).click()
+    const category = page.getByRole('combobox', { name: '商品分类' })
+    await expect(category.locator('option[value="2"]')).toHaveText('可选分类')
+    await expect(alert).toHaveCount(0)
+    await expect(page.getByText('现有商品', { exact: true })).toBeVisible()
+    expect(productFilters).toEqual([null])
+    expect(categoryRequests).toBe(2)
+
+    await category.selectOption('2')
+    await expect(page.getByText('分类商品', { exact: true })).toBeVisible()
+    expect(productFilters).toEqual([null, '2'])
+  })
+}
+
+test('父分类搜索可以重试分类加载，并支持选择子分类', async ({ page }) => {
+  let categoryRequests = 0
+  await page.route('**/api/v1/categories', route => {
+    if (++categoryRequests === 1) return route.abort()
+    return route.fulfill({
+      json: { code: 200, data: [{ id: '1', name: '父分类', children: [{ id: '2', name: '子分类' }] }] },
+    })
+  })
   await page.route('**/api/v1/search?*', route => {
     const params = new URL(route.request().url()).searchParams
     const matches = params.get('categoryIds') === '1,2' || params.get('categoryId') === '2'
@@ -35,6 +75,8 @@ test('父分类搜索包含子分类，也可以单独选择子分类', async ({
   })
 
   await page.goto('/search?categoryId=1')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await page.getByRole('button', { name: '重试加载分类' }).click()
   await expect(page.getByText('子分类商品')).toBeVisible()
   const category = page.getByRole('combobox').first()
   await expect(category).toHaveValue('1')

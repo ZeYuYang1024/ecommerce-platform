@@ -9,15 +9,18 @@
       </button>
       <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
       <p class="text-sm text-gray-400 text-center">
-        已有账号？<NuxtLink to="/login" class="text-amber-600">去登录</NuxtLink>
+        已有账号？<NuxtLink :to="{ path: '/login', query: authDestinationQuery(route.query) }" class="text-amber-600">去登录</NuxtLink>
       </p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { authDestination, authDestinationQuery } from '~/utils/authDestination'
+
 const auth = useAuthStore()
 const router = useRouter()
+const route = useRoute()
 const loading = ref(false)
 const error = ref('')
 const form = reactive({ username: '', password: '' })
@@ -28,7 +31,7 @@ async function doRegister() {
   loading.value = true
   try {
     const ok = await auth.register(form)
-    if (ok) router.push('/')
+    if (ok) await router.push(authDestination(route.query))
   } catch (failure) {
     error.value = failure instanceof Error ? failure.message : '注册失败，请重试'
   } finally { loading.value = false }

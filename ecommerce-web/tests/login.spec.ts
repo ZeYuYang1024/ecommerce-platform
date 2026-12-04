@@ -1,4 +1,5 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
+import { authDestination, authDestinationQuery } from '../utils/authDestination'
 
 test.describe('PC Login', () => {
 
@@ -50,5 +51,69 @@ test.describe('PC Login', () => {
   test('P1: register link navigates', async ({ page }) => {
     await page.click('a:has-text("立即注册")')
     await page.waitForURL('**/register')
+  })
+})
+
+test('登录和注册仅保留有效的站内回跳地址和商品规格', () => {
+  for (const returnTo of [
+    'https://example.com', '//example.com', '/\\example.com', '/\t/example.com',
+    '/a/..//example.com', '/login?next=1', '/REGISTER/', ['/coupon'],
+  ]) {
+    expect(authDestination({ returnTo })).toBe('/')
+    expect(authDestinationQuery({ returnTo }).returnTo).toBeUndefined()
+  }
+  expect(authDestination({ returnTo: '/coupon?source=home#available', product: '31', sku: '42' }))
+    .toBe('/coupon?source=home#available')
+  expect(authDestination({ returnTo: '//example.com', product: '31', sku: '42' }))
+    .toEqual({ path: '/products/31', query: { sku: '42' } })
+  expect(authDestinationQuery({ product: '31', sku: ['42'] })).toEqual({ product: '31' })
+  expect(authDestination({ product: '../coupon', sku: '42' })).toBe('/')
+})
+
+async function register(page: Page) {
+  await page.getByPlaceholder('用户名（3-32位）').fill('newbuyer')
+  await page.getByPlaceholder('密码（6-32位）').fill('test-password')
+  await page.getByRole('button', { name: '注 册' }).click()
+}
+
+test.describe('注册后的返回地址', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/auth/register', route => route.fulfill({
+      json: { code: 200, data: { token: 'new-buyer-token', username: 'newbuyer' } },
+    }))
+  })
+
+  test('从领券入口转到注册后返回原优惠券页面', async ({ page }) => {
+    await page.route('**/api/v1/coupons/available?*', route => route.fulfill({
+      json: { code: 200, data: { records: [{ id: '14', name: '新人券', type: 'FLAT', discountAmount: 5 }], total: 1 } },
+    }))
+    const destination = '/coupon?source=home#available'
+    await page.goto(destination)
+    await page.getByRole('button', { name: '立即领取' }).click()
+    await page.getByRole('link', { name: '立即注册' }).click()
+    await expect(page).toHaveURL(url => url.pathname === '/register' && url.searchParams.get('returnTo') === destination)
+    const login = await page.getByRole('link', { name: '去登录' }).getAttribute('href')
+    expect(new URL(login!, page.url()).searchParams.get('returnTo')).toBe(destination)
+    await register(page)
+    await expect(page).toHaveURL(new URL(destination, page.url()).href)
+    await expect(page.getByRole('heading', { name: '优惠券中心' })).toBeVisible()
+  })
+
+  test('从商品入口转到注册后恢复选中的规格', async ({ page }) => {
+    await page.route('**/api/v1/products/31', route => route.fulfill({
+      json: { code: 200, data: {
+        spu: { id: '31', name: '陶瓷杯', status: 1 },
+        skus: [{ id: '41', name: '墨黑款', price: 20 }, { id: '42', name: '米白款', price: 20, spec: { 颜色: '米白' } }],
+      } },
+    }))
+    await page.goto('/products/31')
+    await page.getByRole('button', { name: /米白款/ }).click()
+    await page.getByRole('button', { name: '加入购物车' }).click()
+    await page.getByRole('link', { name: '立即注册' }).click()
+    await expect(page).toHaveURL(url => url.pathname === '/register' && url.searchParams.get('product') === '31' && url.searchParams.get('sku') === '42')
+    await register(page)
+    await expect(page).toHaveURL(/\/products\/31\?sku=42$/)
+    await expect(page.getByText('已选规格', { exact: true }).locator('..').getByText('米白', { exact: true })).toBeVisible()
   })
 })
