@@ -31,6 +31,21 @@ test('missing legacy cart lines are not attached to the old checkout payload', (
   expect(acceptedCartLines({ ...retained, cartLines: currentLines }, stalePayload, false)).toBeUndefined()
 })
 
+test('查询到原带券订单时只匹配原购物车快照', () => {
+  const originalPayload = {
+    receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '测试地址',
+    userCouponId: '1987654321098765432', items: [{ skuId: 41, quantity: 1 }]
+  }
+  const originalLines = [{ skuId: 41, quantity: 1, lineId: 'original-line', addedCount: '3' }]
+  const original = retainCartSnapshots(null, undefined, originalPayload, originalLines)
+  const updatedPayload = { ...originalPayload, userCouponId: null }
+  const updatedLines = [{ skuId: 41, quantity: 1, lineId: 'new-line', addedCount: '1' }]
+  const pending = retainCartSnapshots(original, originalPayload, updatedPayload, updatedLines)
+
+  expect(acceptedCartLines(pending, originalPayload, false)).toEqual(originalLines)
+  expect(acceptedCartLines(pending, updatedPayload, false)).toEqual(updatedLines)
+})
+
 for (const failure of [
   { name: '业务错误', response: { json: { code: 503, message: '优惠券服务暂不可用' } }, alert: '优惠券服务暂不可用' },
   { name: 'HTTP 503', response: { status: 503, body: 'Service Unavailable' }, alert: 'HTTP 503' },
@@ -327,6 +342,92 @@ test('查不到上次订单时只重试原请求 ID 和原订单内容', async (
   await expect(page).toHaveURL(/\/payment\/ORDER-RETRIED$/)
   expect(submissions).toHaveLength(2)
   expect(submissions[1]).toEqual(submissions[0])
+})
+
+test('下单、查询和购物车清理无响应后可继续恢复同一订单', async ({ page, baseURL }) => {
+  test.setTimeout(35000)
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const userCouponId = '1987654321098765432'
+  const line = { skuId: 41, quantity: 1, lineId: 'checkout-line', addedCount: '3' }
+  const order = { orderNo: 'ORDER-TIMEOUT', status: 0 }
+  const submissions: Record<string, unknown>[] = []
+  const lookups: string[] = []
+  const cleanups: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submissions.push(request.postDataJSON())
+      if (submissions.length === 1) return
+      return route.fulfill({ json: { code: 200, data: order } })
+    }
+    if (pathname.includes('/orders/checkout/')) {
+      lookups.push(pathname)
+      if (lookups.length === 1) return
+      if (lookups.length === 4) return route.abort()
+      return route.fulfill({ json: submissions.length === 1 || lookups.length === 5
+        ? { code: 40010001 }
+        : { code: 200, data: { ...submissions[0], ...order } } })
+    }
+    if (pathname.endsWith('/cart-cleanup')) {
+      cleanups.push(request.postDataJSON())
+      if (cleanups.length === 1) return
+      return route.fulfill({ json: { code: 200 } })
+    }
+    const data = pathname.endsWith('/cart') ? [{ ...cartRow(41, '测试商品'), ...line }]
+      : pathname.endsWith('/addresses') ? addresses
+      : pathname.endsWith('/coupons/mine/summaries') ? [{ userCouponId, name: '测试券', status: 0, type: 'FLAT', discountAmount: 5 }]
+      : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const coupon = page.getByLabel('优惠券', { exact: true })
+  const query = page.getByRole('button', { name: '查询上次订单' })
+  const retry = page.getByRole('button', { name: '重试上次提交' })
+  const storedCheckout = () => page.evaluate(() => sessionStorage.getItem('pending-checkout:buyer'))
+  await coupon.selectOption(userCouponId)
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect(query).toBeDisabled()
+  await expect(query).toBeEnabled({ timeout: 8000 })
+  await expect(page.getByText('暂未确认下单结果，请查询上次订单')).toBeVisible()
+  const originalCheckout = await storedCheckout()
+  expect(JSON.parse(originalCheckout!)).toMatchObject({
+    id: submissions[0].clientRequestId,
+    payload: { userCouponId },
+    cartLines: [line]
+  })
+
+  await query.click()
+  await expect(query).toBeEnabled({ timeout: 8000 })
+  await expect(page.getByText('订单查询失败，请重试')).toBeVisible()
+  expect(await storedCheckout()).toBe(originalCheckout)
+  await query.click()
+  await expect(retry).toBeEnabled()
+  await coupon.selectOption({ label: '不使用优惠券' })
+  await retry.click()
+  await expect(query).toBeEnabled({ timeout: 8000 })
+  await expect(page.getByText('订单已生成，购物车更新失败。可重试查询或先查看订单。')).toBeVisible()
+  await expect(page.getByRole('link', { name: '查看已生成的订单' })).toHaveAttribute('href', '/payment/ORDER-TIMEOUT')
+  expect(await storedCheckout()).toBe(originalCheckout)
+  await query.click()
+  const confirmedLookupError = page.getByText('订单已生成，暂时无法查询。可重试查询或先查看订单。')
+  for (const lookupCount of [4, 5]) {
+    await expect(query).toBeEnabled()
+    await expect(confirmedLookupError).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect(lookups).toHaveLength(lookupCount)
+    expect(await storedCheckout()).toBe(originalCheckout)
+    await query.click()
+  }
+  await expect(page).toHaveURL(/\/payment\/ORDER-TIMEOUT$/)
+  await expect.poll(storedCheckout).toBeNull()
+  expect(lookups).toEqual(Array(6).fill('/api/v1/orders/checkout/' + submissions[0].clientRequestId))
+  expect(submissions).toEqual([submissions[0], submissions[0]])
+  expect(cleanups).toEqual([{ lines: [line] }, { lines: [line] }])
 })
 
 test('缺失可信购物车快照的待处理订单不清理当前购物车商品', async ({ page, baseURL }) => {

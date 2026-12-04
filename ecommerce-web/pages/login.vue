@@ -9,13 +9,15 @@
       </button>
       <p v-if="error" class="text-sm text-red-500 text-center">{{ error }}</p>
       <p class="text-sm text-gray-400 text-center">
-        还没有账号？<NuxtLink to="/register" class="text-amber-600">立即注册</NuxtLink>
+        还没有账号？<NuxtLink :to="{ path: '/register', query: authDestinationQuery(route.query) }" class="text-amber-600">立即注册</NuxtLink>
       </p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { authDestination, authDestinationQuery } from '~/utils/authDestination'
+
 const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
@@ -26,33 +28,12 @@ const form = reactive({ username: '', password: '' })
 
 onMounted(() => { ready.value = true })
 
-function safeReturnTo(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\\\')) return null
-  try {
-    const target = new URL(value, window.location.origin)
-    if (target.origin !== window.location.origin || target.pathname === '/login' || target.pathname.startsWith('/login/')) return null
-    return `${target.pathname}${target.search}${target.hash}`
-  } catch {
-    return null
-  }
-}
-
 async function doLogin() {
   error.value = ''
   loading.value = true
   try {
     const ok = await auth.login(form)
-    if (ok) {
-      const { product, sku, returnTo } = route.query
-      const destination = safeReturnTo(returnTo)
-      if (destination) {
-        await router.push(destination)
-      } else if (typeof product === 'string' && /^\d+$/.test(product)) {
-        await router.push({ path: `/products/${product}`, query: typeof sku === 'string' && /^\d+$/.test(sku) ? { sku } : {} })
-      } else {
-        await router.push('/')
-      }
-    }
+    if (ok) await router.push(authDestination(route.query))
     else error.value = '登录失败，请检查用户名和密码'
   } catch { error.value = '网络错误' }
   finally { loading.value = false }
