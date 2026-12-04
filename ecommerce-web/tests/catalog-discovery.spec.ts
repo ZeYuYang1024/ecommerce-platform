@@ -76,7 +76,7 @@ test('父分类搜索可以重试分类加载，并支持选择子分类', async
   })
 
   await page.goto('/search?categoryId=1')
-  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText('分类加载失败')
   await page.getByRole('button', { name: '重试加载分类' }).click()
   await expect(page.getByText('子分类商品')).toBeVisible()
   const category = page.getByRole('combobox').first()

@@ -28,7 +28,7 @@
       <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
     </div>
 
-    <template v-else-if="!categoryId || !categoryError">
+    <template v-else-if="!submittedCategory || !categoryError">
       <div v-if="products.length === 0" class="text-center py-16 text-gray-400">
         未找到相关商品
         <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
@@ -54,7 +54,8 @@ const route = useRoute()
 const router = useRouter()
 const api = useApi()
 const keyword = ref(queryText(route.query.keyword))
-const categoryId = ref(queryText(route.query.categoryId))
+const submittedCategory = computed(() => queryText(route.query.categoryId))
+const categoryId = ref(submittedCategory.value)
 const sort = ref(queryText(route.query.sort))
 const categoryOptions = ref<CategoryOption[]>([])
 const categoriesLoading = ref(false)
@@ -75,7 +76,7 @@ function queryText(value: unknown) {
 onMounted(() => {
   watch(() => [route.query.keyword, route.query.categoryId, route.query.sort, route.query.page, route.query.size], () => {
     keyword.value = queryText(route.query.keyword)
-    categoryId.value = queryText(route.query.categoryId)
+    categoryId.value = submittedCategory.value
     sort.value = queryText(route.query.sort)
     const requestedPage = Number(queryText(route.query.page))
     const requestedSize = Number(queryText(route.query.size))
@@ -83,7 +84,7 @@ onMounted(() => {
     size.value = [10, 12, 20, 50, 100].includes(requestedSize) ? requestedSize : 12
     void fetchData()
   }, { immediate: true })
-  if (!categoryId.value) void loadCategories()
+  if (!submittedCategory.value) void loadCategories()
 })
 
 function collectCategories(categories: Category[], depth = 0): CategoryOption[] {
@@ -112,7 +113,7 @@ async function fetchCategories() {
     categoryError.value = ''
     return true
   } catch (error) {
-    categoryError.value = error instanceof Error ? error.message : '分类加载失败'
+    categoryError.value = error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
     categoriesRequest = undefined
     return false
   } finally {
@@ -121,7 +122,7 @@ async function fetchCategories() {
 }
 
 function retryCategories() {
-  if (queryText(route.query.categoryId)) return fetchData()
+  if (submittedCategory.value) return fetchData()
   return loadCategories()
 }
 
@@ -133,7 +134,7 @@ async function fetchData() {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
     const submittedKeyword = queryText(route.query.keyword)
     if (submittedKeyword) params.set('keyword', submittedKeyword)
-    const selectedCategoryId = queryText(route.query.categoryId)
+    const selectedCategoryId = submittedCategory.value
     if (selectedCategoryId) {
       const categoriesReady = await loadCategories()
       if (!categoriesReady || version !== searchRequestVersion) return
@@ -163,7 +164,7 @@ function search() {
 }
 
 function changePage() {
-  return updateSearchUrl(queryText(route.query.keyword), queryText(route.query.categoryId), queryText(route.query.sort))
+  return updateSearchUrl(queryText(route.query.keyword), submittedCategory.value, queryText(route.query.sort))
 }
 
 function updateSearchUrl(queryKeyword: string, queryCategory: string, querySort: string) {

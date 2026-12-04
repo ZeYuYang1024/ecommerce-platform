@@ -73,7 +73,7 @@ async function loadCategories() {
     categoryOptions.value = flattenCategories(response.data)
     categoryError.value = ''
   } catch (error) {
-    categoryError.value = error instanceof Error ? error.message : '分类加载失败'
+    categoryError.value = error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
   } finally {
     categoriesLoading.value = false
   }

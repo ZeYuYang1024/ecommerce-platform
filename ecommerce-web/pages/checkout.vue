@@ -178,6 +178,7 @@ type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutP
 const orderNotFound = 40010001
 const checkoutConflict = 40010020
 const checkoutRequestTimeout = 5000
+const confirmedLookupError = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
 
 const pendingCheckout = shallowRef<PendingCheckout | null>(null)
 const canRetryPending = ref(false)
@@ -517,7 +518,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
   if (submitting.value) return
   const token = auth.token
   const key = checkoutStorageKey.value
-  const isSameCheckout = () => token === auth.token && key === checkoutStorageKey.value && pendingCheckout.value === pending
+  const isSameSession = () => token === auth.token && key === checkoutStorageKey.value
+  const isSameCheckout = () => isSameSession() && pendingCheckout.value === pending
   const isCurrent = () => active && isSameCheckout()
   submitting.value = true
   canRetryPending.value = false
@@ -590,7 +592,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         else clearPendingCheckout(key, pending.id)
       }
     } else if (confirmedOrderPath.value) {
-      orderError.value = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
+      orderError.value = confirmedLookupError
     } else if (result?.code === orderNotFound) {
       canRetryPending.value = Boolean(payload)
       orderError.value = '暂未查到上次订单，可继续查询或重试上次提交'
@@ -598,9 +600,12 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       orderError.value = '暂未确认下单结果，请查询上次订单'
     }
   } catch {
-    if (isCurrent()) orderError.value = action === 'lookup' ? '订单查询失败，请重试' : '暂未确认下单结果，请查询上次订单'
+    if (isCurrent()) {
+      if (confirmedOrderPath.value) orderError.value = confirmedLookupError
+      else orderError.value = action === 'lookup' ? '订单查询失败，请重试' : '暂未确认下单结果，请查询上次订单'
+    }
   } finally {
-    if (token === auth.token && key === checkoutStorageKey.value) submitting.value = false
+    if (isSameSession() && (!pendingCheckout.value || isSameCheckout())) submitting.value = false
   }
 }
 </script>
