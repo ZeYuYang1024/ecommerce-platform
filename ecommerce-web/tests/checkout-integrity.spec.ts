@@ -31,23 +31,61 @@ test('missing legacy cart lines are not attached to the old checkout payload', (
   expect(acceptedCartLines({ ...retained, cartLines: currentLines }, stalePayload, false)).toBeUndefined()
 })
 
-test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', async ({ page, baseURL }) => {
+for (const failure of [
+  { name: '业务错误', response: { json: { code: 503, message: '优惠券服务暂不可用' } }, alert: '优惠券服务暂不可用' },
+  { name: 'HTTP 503', response: { status: 503, body: 'Service Unavailable' }, alert: 'HTTP 503' },
+]) {
+  test(`优惠券查询返回${failure.name}时暂停结算，重试后保留完整券 ID`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    const userCouponId = '1987654321098765432'
+    let couponQueries = 0
+    let submittedCoupon: unknown
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/coupons/mine/summaries')) {
+        if (++couponQueries === 1) return route.fulfill(failure.response)
+        return route.fulfill({
+          json: { code: 200, data: [{ userCouponId, name: '新人券', status: 0, type: 'FLAT', discountAmount: 5 }] }
+        })
+      }
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        submittedCoupon = request.postDataJSON().userCouponId
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'TEST-COUPON', status: 0 } } })
+      }
+      const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/checkout')
+    const submit = page.getByRole('button', { name: '提交订单' })
+    await expect(page.getByRole('alert')).toHaveText(failure.alert)
+    await expect(page.getByText('当前订单没有可用优惠券')).toBeHidden()
+    await expect(submit).toBeDisabled()
+    expect(submittedCoupon).toBeUndefined()
+    await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
+    await expect(submit).toBeEnabled()
+    await page.getByRole('button', { name: '重试优惠券查询' }).click()
+    await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
+    await submit.click()
+    await expect(page).toHaveURL(/\/payment\/TEST-COUPON$/)
+    expect(submittedCoupon).toBe(userCouponId)
+    expect(couponQueries).toBe(2)
+  })
+}
+
+test('优惠券查询返回空响应时，明确选择无券后才以 null 下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
-  const userCouponId = '1987654321098765432'
-  let couponQueries = 0
-  let submittedCoupon: unknown
+  const submittedCoupons: unknown[] = []
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
     if (pathname.endsWith('/coupons/mine/summaries')) {
-      return route.fulfill({ json: ++couponQueries === 1
-        ? { code: 503, message: '优惠券服务暂不可用' }
-        : { code: 200, data: [{ userCouponId, name: '新人券', status: 0, type: 'FLAT', discountAmount: 5 }] }
-      })
+      return route.fulfill({ status: 200, body: '' })
     }
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
-      submittedCoupon = request.postDataJSON().userCouponId
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'TEST-COUPON', status: 0 } } })
+      submittedCoupons.push(request.postDataJSON().userCouponId)
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-EMPTY', status: 0 } } })
     }
     const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
     return route.fulfill({ json: { code: 200, data } })
@@ -55,15 +93,15 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
 
   await page.goto('/checkout')
   const submit = page.getByRole('button', { name: '提交订单' })
-  await expect(page.getByRole('alert')).toHaveText('优惠券服务暂不可用')
-  await expect(page.getByText('当前订单没有可用优惠券')).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveText('优惠券加载失败')
+  await expect(page.getByText('当前订单没有可用优惠券')).toBeHidden()
   await expect(submit).toBeDisabled()
+  expect(submittedCoupons).toEqual([])
   await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
-  await expect(submit).toBeEnabled()
-  await page.getByRole('button', { name: '重试优惠券查询' }).click()
-  await page.getByLabel('优惠券', { exact: true }).selectOption(userCouponId)
+  await expect(page.getByText('本次结算不使用优惠券')).toBeVisible()
   await submit.click()
-  await expect.poll(() => submittedCoupon).toBe(userCouponId)
+  await expect(page).toHaveURL(/\/payment\/NO-COUPON-EMPTY$/)
+  expect(submittedCoupons).toEqual([null])
 })
 
 test('优惠券查询超时后可明确选择无券下单', async ({ page, baseURL }) => {
