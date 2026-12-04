@@ -1,9 +1,9 @@
 import { defineConfig } from '@playwright/test'
 
 const demoPortOffset = Number(process.env.DEMO_PORT_OFFSET || 0)
-const storefrontPort = 3000 + demoPortOffset
+const storefrontPort = 3100 + demoPortOffset
 const externalBaseURL = process.env.PLAYWRIGHT_BASE_URL
-const baseURL = externalBaseURL || `http://127.0.0.1:${storefrontPort}`
+const baseURL = externalBaseURL || `http://localhost:${storefrontPort}`
 
 export default defineConfig({
   testDir: './tests',
@@ -15,7 +15,7 @@ export default defineConfig({
       DEV_GATEWAY_URL: process.env.DEV_GATEWAY_URL || `http://127.0.0.1:${8080 + demoPortOffset}`,
     },
     url: baseURL,
-    reuseExistingServer: true,
+    reuseExistingServer: false,
     gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
   },
   use: {

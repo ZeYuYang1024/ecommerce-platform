@@ -14,9 +14,9 @@ With the demo running, test the shopping flow in Chromium:
 ```bash
 cd ecommerce-web
 npx playwright install chromium
-npx playwright test tests/e2e/full-shopping-flow-real.spec.ts
+PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npx playwright test tests/e2e/full-shopping-flow-real.spec.ts
 ```
 
-Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. CI enables this check and attaches test results and application logs when it fails.
+Use the storefront URL printed by the demo if its port differs. Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. CI enables this check and attaches test results and application logs when it fails.
 
 For a pull request, describe the change and how you verified it. Update both READMEs when setup commands or supported workflows change.
