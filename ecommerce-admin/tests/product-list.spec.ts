@@ -156,6 +156,32 @@ test.describe('Product List', () => {
     await page.waitForTimeout(300)
   })
 
+  test('shows why publishing was rejected and only disables the updating switch', async ({ page }) => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/v1/admin/products/2/status', async route => {
+      await pending
+      await route.fulfill({ json: { code: 20010013, message: '商家当前不可销售商品' } })
+    })
+
+    const blockedRow = page.getByRole('row').filter({ hasText: 'AirPods Pro' })
+    const blockedSwitch = blockedRow.getByRole('switch')
+    const otherSwitch = page.getByRole('row').filter({ hasText: 'iPhone 15' }).getByRole('switch')
+    const request = page.waitForRequest('**/api/v1/admin/products/2/status')
+    await blockedRow.locator('.el-switch').click()
+    try {
+      expect((await request).postDataJSON()).toEqual({ status: 1 })
+      await expect(blockedSwitch).toBeDisabled()
+      await expect(otherSwitch).toBeEnabled()
+    } finally {
+      release()
+    }
+
+    await expect(page.getByText('商家当前不可销售商品')).toBeVisible()
+    await expect(blockedSwitch).toBeEnabled()
+    await expect(blockedSwitch).not.toBeChecked()
+  })
+
   test('P1: product name is a clickable link', async ({ page }) => {
     const nameLink = page.locator('.el-table__body a').first()
     await expect(nameLink).toBeVisible()

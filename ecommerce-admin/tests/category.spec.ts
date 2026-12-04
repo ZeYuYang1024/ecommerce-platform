@@ -9,13 +9,13 @@ test.describe('Category Management', () => {
       localStorage.setItem('username', 'admin')
     })
 
-    // 模拟后台分类接口（平铺列表） / mock admin categories (flat list)
+    // 后台查询接口只返回根分类。
     await page.route('**/api/v1/admin/categories', async (route) => {
       if (route.request().method() === 'GET') {
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ code: 200, data: MOCK_CATEGORIES_ALL })
+          body: JSON.stringify({ code: 200, data: MOCK_CATEGORIES_ALL.filter(category => category.parentId === 0) })
         })
       } else if (route.request().method() === 'POST') {
         await route.fulfill({
@@ -68,8 +68,8 @@ test.describe('Category Management', () => {
   })
 
   test('P1: level badges are shown on tree nodes', async ({ page }) => {
-    // 一级节点应该显示“一级”标签 / first-level nodes should have "一级" badge
-    await expect(page.locator('.level-tag').first()).toContainText('一级')
+    await expect(page.locator('.level-tag').first()).toHaveText('第1级')
+    await expect(page.locator('.level-tag').filter({ hasText: '第2级' }).first()).toBeVisible()
   })
 
   test('P1: "新增分类" opens dialog', async ({ page }) => {
@@ -84,9 +84,30 @@ test.describe('Category Management', () => {
     await page.fill('input[placeholder="请输入分类名称"]', '新分类')
     await page.click('.el-dialog button:has-text("保存")')
 
-    await page.waitForTimeout(500)
-    // 弹窗应该关闭 / dialog should close
     await expect(page.locator('.el-dialog')).not.toBeVisible()
+  })
+
+  test('can select a second-level parent and reports rejected creation', async ({ page }) => {
+    await page.route('**/api/v1/admin/categories', route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      return route.fulfill({ json: { code: 20010011, message: '上级分类不存在或会形成循环' } })
+    })
+    await page.getByRole('button', { name: '新增分类' }).click()
+    const dialog = page.getByRole('dialog')
+    const name = dialog.getByPlaceholder('请输入分类名称')
+    await name.fill('摄影手机')
+    await dialog.getByText('不选则为一级分类').click()
+    const dropdown = page.locator('.el-select__popper:visible')
+    const root = dropdown.locator('.el-tree-node__content').filter({ hasText: '手机数码' })
+    await root.locator('.el-tree-node__expand-icon').click()
+    await dropdown.getByText('智能手机', { exact: true }).click()
+    const submit = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/admin/categories'))
+    await dialog.getByRole('button', { name: '保存' }).click()
+
+    expect((await submit).postDataJSON()).toMatchObject({ name: '摄影手机', parentId: 3 })
+    await expect(page.getByText('上级分类不存在或会形成循环')).toBeVisible()
+    await expect(dialog).toBeVisible()
+    await expect(name).toHaveValue('摄影手机')
   })
 
   test('P1: "编辑" opens dialog with data', async ({ page }) => {
@@ -96,6 +117,21 @@ test.describe('Category Management', () => {
     await expect(page.locator('.el-dialog__title')).toContainText('编辑')
     // 名称应该被预填充 / name should be pre-filled
     await expect(page.locator('input[placeholder="请输入分类名称"]')).not.toHaveValue('')
+  })
+
+  test('keeps the edit form and reports a rejected update', async ({ page }) => {
+    await page.route('**/api/v1/admin/categories/1', route => route.fulfill({
+      json: { code: 20010011, message: '上级分类不存在或会形成循环' }
+    }))
+    await page.getByRole('button', { name: '编辑' }).first().click()
+    const dialog = page.getByRole('dialog')
+    const name = dialog.getByPlaceholder('请输入分类名称')
+    await name.fill('待修改分类')
+    await dialog.getByRole('button', { name: '保存' }).click()
+
+    await expect(page.getByText('上级分类不存在或会形成循环')).toBeVisible()
+    await expect(dialog).toBeVisible()
+    await expect(name).toHaveValue('待修改分类')
   })
 
   test('P1: "子分类" button opens dialog for child', async ({ page }) => {
@@ -118,10 +154,33 @@ test.describe('Category Management', () => {
   })
 
   test('P1: confirm delete removes category', async ({ page }) => {
-    const before = await page.locator('.el-tree-node').count()
-    await page.locator('button:has-text("删除")').first().click()
-    await page.locator('.el-popconfirm__action .el-button--primary').first().click()
-    await page.waitForTimeout(500)
+    let deleted = false
+    await page.route('**/api/v1/admin/categories/3', route => {
+      deleted = true
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 200, data: MOCK_CATEGORIES_TREE.map(category => ({
+        ...category,
+        children: category.children.filter(child => !deleted || child.id !== 3),
+      })) }
+    }))
+    const child = page.locator('.tree-node').filter({ hasText: '智能手机' })
+    await child.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确定' }).click()
+    await expect(child).toHaveCount(0)
+  })
+
+  test('keeps categories visible and reports a rejected deletion', async ({ page }) => {
+    await page.route('**/api/v1/admin/categories/1', route => route.fulfill({
+      json: { code: 20010012, message: '分类下仍有子分类或商品' }
+    }))
+    const root = page.locator('.tree-node').filter({ hasText: '手机数码' })
+    await root.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确定' }).click()
+
+    await expect(page.getByText('分类下仍有子分类或商品')).toBeVisible()
+    await expect(root).toBeVisible()
   })
 
   // P2 边界场景 / P2 edge cases

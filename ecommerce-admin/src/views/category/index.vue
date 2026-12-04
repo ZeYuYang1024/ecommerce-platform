@@ -60,8 +60,9 @@
         <el-form-item label="上级分类">
           <el-tree-select
             v-model="form.parentId"
-            :data="allCategories"
-            :props="{ children: 'children', label: 'name', value: 'id' }"
+            :data="categories"
+            node-key="id"
+            :props="{ children: 'children', label: 'name' }"
             placeholder="不选则为一级分类"
             clearable
             check-strictly
@@ -82,11 +83,10 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElTreeSelect } from 'element-plus'
+import { ElMessage, ElTreeSelect } from 'element-plus'
 import axios from 'axios'
 
 const categories = ref([])
-const allCategories = ref([])
 const page = ref(1)
 const size = ref(10)
 const dialogVisible = ref(false)
@@ -110,13 +110,13 @@ function handleSizeChange() {
 }
 
 async function fetchData() {
-  const { data } = await axios.get('/api/v1/admin/categories')
-  if (data.code === 200) allCategories.value = data.data
-
-  const { data: treeData } = await axios.get('/api/v1/categories')
-  if (treeData.code === 200) {
-    categories.value = treeData.data
+  try {
+    const { data } = await axios.get('/api/v1/categories')
+    if (data?.code !== 200) throw new Error(data?.message)
+    categories.value = data.data
     if (page.value > 1 && paginatedCategories.value.length === 0) page.value -= 1
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '加载分类失败')
   }
 }
 
@@ -141,18 +141,28 @@ async function submit() {
     parentId: form.parentId || 0,
     sort: form.sort
   }
-  if (editingId.value) {
-    await axios.put(`/api/v1/admin/categories/${editingId.value}`, payload)
-  } else {
-    await axios.post('/api/v1/admin/categories', payload)
+  try {
+    const { data } = editingId.value
+      ? await axios.put(`/api/v1/admin/categories/${editingId.value}`, payload)
+      : await axios.post('/api/v1/admin/categories', payload)
+    if (data?.code !== 200) throw new Error(data?.message)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '保存分类失败')
+    return
   }
   dialogVisible.value = false
-  fetchData()
+  await fetchData()
 }
 
 async function handleDelete(id) {
-  await axios.delete(`/api/v1/admin/categories/${id}`)
-  fetchData()
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/categories/${id}`)
+    if (data?.code !== 200) throw new Error(data?.message)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '删除分类失败')
+    return
+  }
+  await fetchData()
 }
 
 onMounted(fetchData)

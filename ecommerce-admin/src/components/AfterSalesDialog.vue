@@ -49,6 +49,7 @@ const rows = ref([])
 const filter = ref('PENDING')
 const page = ref(1)
 const total = ref(0)
+let latestRequestId = 0
 const statuses = {
   PENDING: '待审核', REFUNDING: '退款处理中', REFUNDED: '已退款', REJECTED: '已拒绝', FAILED: '退款失败'
 }
@@ -68,22 +69,26 @@ function changeFilter() {
 }
 
 async function load() {
+  const requestId = ++latestRequestId
+  const requestedPage = page.value
   loading.value = true
   try {
     const { data } = await axios.get(endpoint(), {
-      params: { page: page.value, size: 10, ...(filter.value ? { status: filter.value } : {}) }
+      params: { page: requestedPage, size: 10, ...(filter.value ? { status: filter.value } : {}) }
     })
+    if (requestId !== latestRequestId) return
     if (data.code !== 200) throw new Error(data.message)
     rows.value = data.data.records
     total.value = Number(data.data.total)
-    if (page.value > 1 && !rows.value.length && total.value > 0) {
-      page.value = Math.ceil(total.value / 10)
+    const lastPage = Math.ceil(total.value / 10)
+    if (lastPage > 0 && requestedPage > lastPage && !rows.value.length) {
+      page.value = lastPage
       await load()
     }
   } catch (error) {
-    ElMessage.error(error.message || '加载售后申请失败')
+    if (requestId === latestRequestId) ElMessage.error(error.message || '加载售后申请失败')
   } finally {
-    loading.value = false
+    if (requestId === latestRequestId) loading.value = false
   }
 }
 
