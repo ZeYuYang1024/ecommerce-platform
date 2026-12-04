@@ -272,6 +272,21 @@ test.describe('Product Form', () => {
     await expect.poll(() => updateBody?.skus?.[0]).toMatchObject({ id: 101, name: '128GB 黑色改名' })
   })
 
+  test('clearing an existing SKU original price sends explicit null', async ({ page }) => {
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({
+      json: route.request().method() === 'PUT' ? { code: 200 } : { code: 200, data: MOCK_PRODUCT_DETAIL }
+    }))
+    await gotoEditForm(page)
+    const originalPrice = page.getByPlaceholder('原价').first()
+    await expect(originalPrice).toHaveValue('7999.00')
+    await originalPrice.fill('')
+
+    const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/products/1'))
+    await page.getByRole('button', { name: '保存修改' }).click()
+    expect((await update).postDataJSON().skus[0]).toMatchObject({ id: 101, originalPrice: null })
+    await page.waitForURL('**/products')
+  })
+
   test('原商品资料等待或加载失败时禁止编辑，重试后恢复原 SKU', async ({ page }) => {
     let release!: () => void
     const delay = new Promise<void>(resolve => { release = resolve })

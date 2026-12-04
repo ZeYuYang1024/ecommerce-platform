@@ -35,7 +35,7 @@
         </el-table-column>
         <el-table-column label="状态" width="110" align="center">
           <template #default="{ row }">
-            <el-switch :model-value="row.status === 1" @change="toggleStatus(row)" size="small" />
+            <el-switch :model-value="row.status === 1" :loading="updating.has(row.id)" @change="toggleStatus(row)" size="small" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="220" align="center" fixed="right">
@@ -68,8 +68,9 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { Search } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import { resolveImageUrls } from '@/utils/image'
 
@@ -81,6 +82,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const imageMap = ref({})
+const updating = reactive(new Set())
 let latestRequestId = 0
 
 function handleSizeChange() {
@@ -119,10 +121,18 @@ async function fetchData() {
 }
 
 async function toggleStatus(row) {
+  if (updating.has(row.id)) return
   const newStatus = row.status === 1 ? 0 : 1
-  const { data } = await axios.put(`/api/v1/admin/products/${row.id}/status`, { status: newStatus })
-  if (data.code !== 200) return
-  await fetchData()
+  updating.add(row.id)
+  try {
+    const { data } = await axios.put(`/api/v1/admin/products/${row.id}/status`, { status: newStatus })
+    if (data?.code !== 200) throw new Error(data?.message)
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '商品状态更新失败')
+  } finally {
+    updating.delete(row.id)
+  }
 }
 
 async function handleDelete(id) {

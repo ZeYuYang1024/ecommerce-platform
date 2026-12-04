@@ -57,3 +57,66 @@ test('重新查询时服务端明确拒绝的退款可以编辑金额', async ({
   await expect(dialog.getByLabel('退款金额')).toBeEditable()
   await expect(dialog.getByRole('button', { name: '确认退款' })).toBeEnabled()
 })
+
+test('切换售后状态后旧响应不会覆盖记录、总数或加载状态', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/orders?*', route => route.fulfill({
+    json: { code: 200, data: { total: 0, records: [] } }
+  }))
+  const release = new Map<string, () => void>()
+  const lists = new Map(['PENDING', 'REFUNDED', 'FAILED'].map(status => [status, new Promise<void>(resolve => {
+    release.set(status, resolve)
+  })]))
+  await page.route('**/api/v1/admin/orders/after-sales?*', async route => {
+    const status = new URL(route.request().url()).searchParams.get('status')!
+    await lists.get(status)
+    await route.fulfill({ json: { code: 200, data: {
+      records: [{ id: status, orderNo: `ORD-${status}`, status }], total: status === 'FAILED' ? 1 : 25,
+    } } })
+  })
+
+  await page.goto('/orders')
+  const dialog = page.getByRole('dialog', { name: '售后申请' })
+  const filter = dialog.locator('.el-select__wrapper')
+  const loading = dialog.locator('.el-loading-mask')
+  const listUrl = (status: string) => `**/api/v1/admin/orders/after-sales?*status=${status}`
+
+  async function completeList(status: string) {
+    const response = page.waitForResponse(listUrl(status))
+    release.get(status)!()
+    await (await response).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  }
+
+  try {
+    const pending = page.waitForRequest(listUrl('PENDING'))
+    await page.getByRole('button', { name: '售后申请' }).click()
+    await pending
+
+    const refunded = page.waitForRequest(listUrl('REFUNDED'))
+    await filter.click()
+    await page.getByRole('option', { name: '已退款' }).click()
+    await refunded
+
+    const failed = page.waitForRequest(listUrl('FAILED'))
+    await filter.click()
+    await page.getByRole('option', { name: '退款失败' }).click()
+    await failed
+    await expect(loading).toBeVisible()
+
+    await completeList('REFUNDED')
+    await expect(loading).toBeVisible()
+    await expect(dialog.getByText('ORD-REFUNDED')).toHaveCount(0)
+
+    await completeList('FAILED')
+    await expect(dialog.getByText('ORD-FAILED')).toBeVisible()
+    await expect(loading).toBeHidden()
+
+    await completeList('PENDING')
+    await expect(dialog.getByText('ORD-FAILED')).toBeVisible()
+    await expect(dialog.getByText('ORD-PENDING')).toHaveCount(0)
+    await expect(dialog.locator('.btn-next')).toBeDisabled()
+  } finally {
+    for (const finish of release.values()) finish()
+  }
+})
