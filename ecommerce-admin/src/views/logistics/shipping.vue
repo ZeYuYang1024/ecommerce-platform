@@ -23,7 +23,11 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="shippingNo" label="发货单号" width="180" />
         <el-table-column prop="orderNo" label="订单号" width="180" />
         <el-table-column prop="providerName" label="物流公司" width="120" />
@@ -57,6 +61,7 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -73,14 +78,22 @@ function changePage(page) {
 const fetchData = async () => {
   const version = ++listRequestVersion
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/shipping', {
       params: { page: currentPage.value, size: pageSize.value, ...query }
     })
-    if (version === listRequestVersion && data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = Number(data.data.total) || 0
-    }
+    if (version !== listRequestVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '发货单加载失败')
+    tableData.value = data.data.records || []
+    total.value = Number(data.data.total) || 0
+  } catch (error) {
+    if (version !== listRequestVersion) return
+    tableData.value = []
+    total.value = 0
+    loadError.value = error.response?.status === 403
+      ? '当前账号没有查看发货单的权限'
+      : error.response?.data?.message || '发货单加载失败'
   } finally {
     if (version === listRequestVersion) loading.value = false
   }

@@ -223,17 +223,20 @@ public class CartServiceImpl implements CartService {
         for (int attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt++) {
             Boolean committed = redisTemplate.execute(new SessionCallback<Boolean>() {
                 @Override
-                @SuppressWarnings({"unchecked", "rawtypes"})
-                public Boolean execute(RedisOperations operations) {
-                    operations.watch(List.of(key, receipt));
-                    if (Boolean.TRUE.equals(operations.hasKey(receipt))) {
-                        operations.unwatch();
+                public <K, V> Boolean execute(RedisOperations<K, V> operations) {
+                    // The cart template uses StringRedisSerializer for both keys and values.
+                    @SuppressWarnings("unchecked")
+                    RedisOperations<String, String> cart = (RedisOperations<String, String>) operations;
+                    cart.watch(List.of(key, receipt));
+                    if (Boolean.TRUE.equals(cart.hasKey(receipt))) {
+                        cart.unwatch();
                         return true;
                     }
+                    var items = cart.<String, String>opsForHash();
                     Map<String, String> changes = new LinkedHashMap<>();
                     for (CheckoutCartLine line : lines) {
                         String field = line.skuId().toString();
-                        CartItem item = deserialize(operations.opsForHash().get(key, field));
+                        CartItem item = deserialize(items.get(key, field));
                         if (item == null || !line.lineId().equals(Objects.requireNonNullElse(item.getLineId(), ""))) continue;
                         long laterAdded = Math.max(0, addedCount(item) - line.addedCount());
                         long purchased = Math.min(line.quantity(), Math.max(0, item.getQuantity() - laterAdded));
@@ -241,13 +244,22 @@ public class CartServiceImpl implements CartService {
                         item.setQuantity(item.getQuantity() - (int) purchased);
                         changes.put(field, item.getQuantity() == 0 ? null : serialize(item));
                     }
-                    operations.multi();
-                    changes.forEach((field, updated) -> {
-                        if (updated == null) operations.opsForHash().delete(key, field);
-                        else operations.opsForHash().put(key, field, updated);
-                    });
-                    operations.opsForValue().set(receipt, "true");
-                    return operations.exec() != null;
+                    cart.multi();
+                    try {
+                        changes.forEach((field, updated) -> {
+                            if (updated == null) items.delete(key, field);
+                            else items.put(key, field, updated);
+                        });
+                        cart.opsForValue().set(receipt, "true");
+                    } catch (RuntimeException failure) {
+                        try {
+                            cart.discard();
+                        } catch (RuntimeException discardFailure) {
+                            failure.addSuppressed(discardFailure);
+                        }
+                        throw failure;
+                    }
+                    return cart.exec() != null;
                 }
             });
             if (Boolean.TRUE.equals(committed)) return;

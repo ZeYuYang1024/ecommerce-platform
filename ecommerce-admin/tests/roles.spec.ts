@@ -1,4 +1,55 @@
+import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
+
+test('管理端真实网关角色权限保留原有子权限并保存新增权限', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  type Permission = { id: string; children?: Permission[] }
+  type Role = { id: string; permissionIds: string[] }
+  const api = '/api/v1/admin'
+  const permissions = await gatewayData<Permission[]>(await page.request.get(`${api}/permissions`, { headers }))
+  const parent = permissions.find(permission => permission.children?.length)!
+  expect(parent, '测试需要至少一组父子权限').toBeDefined()
+  const childIds = parent.children!.map(child => child.id)
+  const extra = permissions.find(permission => !permission.children?.length)!
+  expect(extra, '测试需要一个可独立选择的权限').toBeDefined()
+
+  const code = `pw_${randomUUID().slice(0, 8)}`
+  const role = await gatewayData<Role>(await page.request.post(`${api}/roles`, {
+    headers, data: { code, name: code, permissionIds: childIds },
+  }))
+  const rolePath = `${api}/roles/${role.id}`
+  try {
+    const roleList = () => page.waitForResponse(response =>
+      new URL(response.url()).pathname === `${api}/roles` && response.request().method() === 'GET')
+    const listResponse = roleList()
+    await page.goto('/roles')
+    const list = await gatewayData<{ pages: string; records: Role[] }>(await listResponse)
+    if (!list.records.some(record => record.id === role.id)) {
+      const jump = page.locator('.el-pagination__jump input')
+      await jump.fill(String(list.pages))
+      await jump.press('Enter')
+    }
+    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: code, exact: true }) })
+    await row.getByRole('button', { name: '编辑' }).click()
+    const node = (id: string) => page.locator(`[role="treeitem"][data-key="${id}"]`)
+    await expect(node(parent.id)).toHaveAttribute('aria-checked', 'false')
+    await node(parent.id).locator('.el-tree-node__expand-icon').first().click()
+    for (const id of childIds) await expect(node(id)).toHaveAttribute('aria-checked', 'true')
+    await node(extra.id).locator('.el-checkbox__inner').click()
+
+    const saved = page.waitForResponse(response =>
+      new URL(response.url()).pathname === rolePath && response.request().method() === 'PUT')
+    const refreshed = roleList()
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await gatewayData(await saved)
+    const persisted = await gatewayData<{ records: Role[] }>(await refreshed)
+    expect(persisted.records.find(record => record.id === role.id)?.permissionIds.sort())
+      .toEqual([...childIds, extra.id].sort())
+  } finally {
+    await gatewayData(await page.request.delete(rolePath, { headers }))
+  }
+})
 
 test('role permissions load for the selected role and are saved', async ({ page }) => {
   await page.addInitScript(() => {

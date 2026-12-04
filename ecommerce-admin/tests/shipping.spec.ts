@@ -1,4 +1,43 @@
 import { expect, test } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
+
+test('管理端真实网关分页可从商品列表切换到第二页', async ({ page }) => {
+  await signInAdmin(page)
+  const productPage = (pageNumber: string) => page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/v1/admin/products'
+      && url.searchParams.get('page') === pageNumber && response.request().method() === 'GET'
+  })
+  type ProductPage = { total: string; size: string; records: { id: string }[] }
+  const firstResponse = productPage('1')
+  await page.goto('/products')
+  const first = await gatewayData<ProductPage>(await firstResponse)
+  expect(Number(first.total)).toBeGreaterThan(Number(first.size))
+  const rows = page.locator('.el-table__body tbody tr')
+  await expect(rows).toHaveCount(first.records.length)
+  await expect(rows.first().getByRole('cell').first()).toHaveText(first.records[0].id)
+
+  const secondResponse = productPage('2')
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  const second = await gatewayData<ProductPage>(await secondResponse)
+  expect(second.records[0]?.id).not.toBe(first.records[0].id)
+  await expect(rows).toHaveCount(second.records.length)
+  await expect(rows.first().getByRole('cell').first()).toHaveText(second.records[0].id)
+})
+
+test('发货单查询被拒绝时提示权限问题并可重试', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let attempts = 0
+  await page.route('**/api/v1/admin/logistics/shipping?*', route => {
+    if (++attempts === 1) return route.fulfill({ status: 403 })
+    return route.fulfill({ json: { code: 200, data: { records: [{ orderNo: 'ORD-RETRY' }], total: '1' } } })
+  })
+  await page.goto('/logistics/shipping')
+  await expect(page.getByRole('alert')).toHaveText('当前账号没有查看发货单的权限')
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.getByRole('cell', { name: 'ORD-RETRY' })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
 
 test('迟到的仓库响应不会切换发货订单或清空运单号', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))

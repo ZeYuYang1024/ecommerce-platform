@@ -381,6 +381,8 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
   const token = ref('')
   let show, hide, tokenChanged
   let firstSessionHasItems = false
+  let deferSessions = false
+  let finishSessions
   const queries = []
   const navigation = []
   const page = runInNewContext(`${setup}\n({ seckillItems, goSeckill, goSeckillItem })`, {
@@ -393,7 +395,10 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
     async request({ url }) {
       queries.push(url)
       const path = new URL(url, 'https://ecommerce.test')
-      if (path.pathname.endsWith('/sessions')) return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }] } }
+      if (path.pathname.endsWith('/sessions')) {
+        if (deferSessions) return new Promise(resolve => { finishSessions = resolve })
+        return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }] } }
+      }
       if (path.searchParams.get('sessionId') === '10') {
         return { code: 200, data: { records: firstSessionHasItems ? [{ id: '2' }] : [] } }
       }
@@ -428,6 +433,14 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
   page.goSeckillItem(page.seckillItems.value[0])
   assert.equal(navigation.at(-1), '/pages/seckill/index?sessionId=10&itemId=2')
   assert.equal(queries.length, 5)
+
+  hide()
+  deferSessions = true
+  show()
+  hide()
+  finishSessions({ code: 200, data: { records: [{ id: '10' }] } })
+  await flush()
+  assert.equal(queries.length, 6, 'hidden homepage must not continue with a request for session items')
 })
 
 async function createSeckillPage({ auth, options, now, request, uni = {} }) {

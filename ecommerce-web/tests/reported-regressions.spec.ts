@@ -1,8 +1,39 @@
-import { expect, test } from '@playwright/test'
+import { expect, test as liveTest } from '@playwright/test'
 import { MOCK_ORDERS } from './mocks/data'
+import { registerBuyer } from './liveGateway'
 
-test.beforeEach(async ({ page }) => {
-  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+liveTest('C 端真实网关会话失效后清空旧资料和登录状态', async ({ page, baseURL }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  const { username } = await registerBuyer(page, baseURL!)
+  const profilePath = '/api/v1/auth/me'
+  await page.route(`**${profilePath}`, async route => {
+    const request = route.request()
+    if (request.method() !== 'PUT') return route.continue()
+    // Invalidate the credential at the gateway while the original profile is still visible.
+    return route.continue({ headers: { ...await request.allHeaders(), authorization: 'Bearer invalid-session' } })
+  })
+
+  await page.goto('/user/settings')
+  await expect(page.getByRole('heading', { name: username })).toBeVisible()
+  const phone = page.getByPlaceholder('输入手机号')
+  await phone.fill('13900000000')
+  const rejected = page.waitForResponse(response =>
+    new URL(response.url()).pathname === profilePath && response.request().method() === 'PUT')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+
+  expect((await rejected).status()).toBe(401)
+  await expect(page.getByText('请先登录后查看个人资料')).toBeVisible()
+  await expect(page.getByRole('heading', { name: username })).toHaveCount(0)
+  await expect(phone).toHaveCount(0)
+  await expect.poll(async () => (await page.context().cookies(baseURL!))
+    .filter(cookie => cookie.name === 'token' || cookie.name === 'username')).toEqual([])
+})
+
+const test = liveTest.extend({
+  page: async ({ page }, use) => {
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await use(page)
+  },
 })
 
 test('分类加载失败显示错误并可重试', async ({ page }) => {

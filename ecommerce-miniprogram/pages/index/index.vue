@@ -149,13 +149,15 @@ onShow(() => {
   void refreshRecommendations()
   void loadSeckill()
 })
-function hideRecommendations() {
+function hideHome() {
   visible = false
   ++loadVersion
+  sections.seckill.version++
+  sections.seckill.loading = false
   stopObserving()
 }
-onHide(hideRecommendations)
-onUnload(hideRecommendations)
+onHide(hideHome)
+onUnload(hideHome)
 watch(token, () => {
   sections.seckill.version++
   sections.seckill.loading = false

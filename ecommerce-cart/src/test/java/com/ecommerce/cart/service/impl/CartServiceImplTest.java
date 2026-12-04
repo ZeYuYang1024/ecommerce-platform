@@ -216,6 +216,28 @@ class CartServiceImplTest {
             verify(redisTemplate).exec();
             verify(redisTemplate).unwatch();
         }
+
+        @Test
+        @SuppressWarnings("unchecked")
+        void checkoutCleanupDiscardsQueuedChangesWhenReceiptCannotBeWritten() {
+            ValueOperations<String, Object> values = mock(ValueOperations.class);
+            when(redisTemplate.opsForValue()).thenReturn(values);
+            when(hashOps.get("cart:user:1", "1")).thenReturn(
+                    "{\"skuId\":1,\"quantity\":1,\"lineId\":\"first-line\",\"addedCount\":0}");
+            doThrow(new IllegalStateException("receipt write failed")).doNothing()
+                    .when(values).set("cart:user:1:checkout:9", "true");
+            var lines = List.of(new CheckoutCartLine(1L, 1, "first-line", 0L));
+
+            assertThatThrownBy(() -> service.removePurchased(1L, 9L, lines))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("receipt write failed");
+            verify(redisTemplate).discard();
+            verify(redisTemplate, never()).exec();
+
+            service.removePurchased(1L, 9L, lines);
+
+            verify(redisTemplate).exec();
+        }
     }
 
     @Nested

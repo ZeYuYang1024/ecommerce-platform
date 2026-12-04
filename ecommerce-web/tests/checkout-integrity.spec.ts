@@ -1,11 +1,82 @@
 import { expect, test as baseTest } from '@playwright/test'
 import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot'
+import { gatewayData, registerBuyer } from './liveGateway'
 
 const test = baseTest.extend({
   page: async ({ page }, use) => {
     await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await use(page)
   },
+})
+
+test('C 端真实网关结算校验拒绝无效地址后可以重新提交', async ({ page, baseURL }) => {
+  test.setTimeout(45_000)
+  const { headers, username } = await registerBuyer(page, baseURL!)
+  const addressPath = '/api/v1/users/addresses'
+  const orderPath = '/api/v1/orders'
+  const addressIds: string[] = []
+  let cartSeeded = false
+  let orderId: string | undefined
+  try {
+    for (const [isDefault, receiverName] of [[1, '校验默认收货人'], [0, '校验备用收货人']] as const) {
+      const address = await gatewayData<{ id: string }>(await page.request.post(addressPath, {
+        headers, data: { receiverName, receiverPhone: '13800000001', detail: '结算校验测试地址', isDefault },
+      }))
+      addressIds.push(address.id)
+    }
+    await gatewayData(await page.request.post('/api/v1/cart/items', {
+      headers, data: { skuId: '1', quantity: 1, checked: true },
+    }))
+    cartSeeded = true
+
+    // Exercise order-service validation with an invalid field in only the first submission.
+    let rejectedRequestId: string | undefined
+    await page.route(`**${orderPath}`, route => {
+      const request = route.request()
+      if (request.method() !== 'POST' || rejectedRequestId) return route.continue()
+      const payload = request.postDataJSON()
+      rejectedRequestId = payload.clientRequestId
+      return route.continue({ postData: { ...payload, receiverName: '' } })
+    })
+    const submittedOrder = () => page.waitForResponse(response =>
+      new URL(response.url()).pathname === orderPath && response.request().method() === 'POST')
+    await page.goto('/checkout')
+    await expect(page.getByText('校验默认收货人')).toBeVisible()
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    const rejected = submittedOrder()
+    await submit.click()
+    const validation = await rejected
+    expect(validation.status()).toBe(400)
+    const validationBody = await validation.json()
+    expect(validationBody).toMatchObject({ code: 400, message: expect.stringContaining('receiverName') })
+    await expect(page.getByText(validationBody.message)).toBeVisible()
+    await expect(page.getByRole('button', { name: '查询上次订单' })).toHaveCount(0)
+    expect(await page.evaluate(key => sessionStorage.getItem(key), `pending-checkout:${username}`)).toBeNull()
+
+    await page.getByRole('button', { name: '管理地址' }).click()
+    await page.getByRole('radio', { name: /校验备用收货人/ }).click()
+    const submitted = submittedOrder()
+    await submit.click()
+    const response = await submitted
+    const order = await gatewayData<{ id: string; orderNo: string }>(response)
+    orderId = order.id
+    const payload = response.request().postDataJSON()
+    expect(payload).toMatchObject({ receiverName: '校验备用收货人', userCouponId: null })
+    expect(payload.clientRequestId).toBeTruthy()
+    expect(rejectedRequestId).toBeTruthy()
+    expect(payload.clientRequestId).not.toBe(rejectedRequestId)
+    const confirmed = page.getByRole('link', { name: '查看已生成的订单' })
+    await expect(page.getByRole('heading', { name: '确认支付' }).or(confirmed)).toBeVisible()
+    if (await confirmed.isVisible()) {
+      await expect(submit).toBeDisabled()
+      await confirmed.click()
+    }
+    await expect(page).toHaveURL(new RegExp(`/payment/${order.orderNo}$`))
+  } finally {
+    if (orderId) await gatewayData(await page.request.put(`${orderPath}/${orderId}/cancel`, { headers }))
+    if (cartSeeded) await gatewayData(await page.request.delete('/api/v1/cart/items/1', { headers }))
+    for (const id of addressIds) await gatewayData(await page.request.delete(`${addressPath}/${id}`, { headers }))
+  }
 })
 
 const cartRow = (skuId: number, name: string, available = true) => ({
