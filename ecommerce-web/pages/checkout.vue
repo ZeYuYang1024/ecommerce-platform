@@ -440,12 +440,13 @@ async function finishLegacyCartReview() {
 async function loadCoupons() {
   if (!auth.isLoggedIn || couponsLoading.value) return
   const token = auth.token
-  const signal = AbortSignal.timeout(5000)
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 5000)
   couponsLoading.value = true
   couponsReady.value = false
   couponError.value = ''
   try {
-    const response: any = await api.get('/coupons/mine/summaries', undefined, { signal })
+    const response: any = await api.get('/coupons/mine/summaries', undefined, { signal: controller.signal })
     if (token !== auth.token) return
     if (response?.code !== 200 || !Array.isArray(response.data)) {
       throw new Error(response?.message || '优惠券加载失败')
@@ -455,8 +456,9 @@ async function loadCoupons() {
     checkoutWithoutCoupon.value = false
   } catch (error) {
     if (token !== auth.token) return
-    couponError.value = signal.aborted ? '优惠券查询超时' : error instanceof Error ? error.message : '优惠券加载失败'
+    couponError.value = controller.signal.aborted ? '优惠券查询超时' : error instanceof Error ? error.message : '优惠券加载失败'
   } finally {
+    clearTimeout(timeout)
     if (token === auth.token) couponsLoading.value = false
   }
 }
