@@ -30,10 +30,13 @@ test('发货单查询被拒绝时提示权限问题并可重试', async ({ page 
   let attempts = 0
   await page.route('**/api/v1/admin/logistics/shipping?*', route => {
     if (++attempts === 1) return route.fulfill({ status: 403 })
+    if (attempts === 2) return route.fulfill({ json: { code: 503, message: '发货单查询暂不可用' } })
     return route.fulfill({ json: { code: 200, data: { records: [{ orderNo: 'ORD-RETRY' }], total: '1' } } })
   })
   await page.goto('/logistics/shipping')
   await expect(page.getByRole('alert')).toHaveText('当前账号没有查看发货单的权限')
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.getByRole('alert')).toHaveText('发货单查询暂不可用')
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.getByRole('cell', { name: 'ORD-RETRY' })).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)

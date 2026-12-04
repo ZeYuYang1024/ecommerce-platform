@@ -93,7 +93,7 @@ const fetchData = async () => {
     total.value = 0
     loadError.value = error.response?.status === 403
       ? '当前账号没有查看发货单的权限'
-      : error.response?.data?.message || '发货单加载失败'
+      : error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '发货单加载失败'
   } finally {
     if (version === listRequestVersion) loading.value = false
   }

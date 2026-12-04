@@ -145,7 +145,7 @@
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
           <button v-if="canRetryPending" type="button" :disabled="submitting" @click="retryPendingCheckout">重试上次提交</button>
-          <NuxtLink v-if="confirmedOrderPath" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
+          <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
           <button v-if="legacyCartReview" type="button" @click="finishLegacyCartReview">已核对购物车</button>
         </div>

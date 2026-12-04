@@ -34,7 +34,7 @@ async function createPaymentPage(request) {
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const ref = value => ({ value })
   let show
-  const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunded, payable, error, paymentUnknown })`, {
+  const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, error, paymentUnknown })`, {
     ...paymentRequests, ref, computed: get => ({ get value() { return get() } }),
     token: ref('session-a'), parsePlatformTime: Date.parse, request,
     watch() {}, onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
@@ -78,7 +78,7 @@ test('payment rejection for an order cancelled elsewhere refreshes the order and
   assert.equal(submissions, 1)
 })
 
-test('full refunds take precedence over a paid order status while the order service catches up', async () => {
+test('refund status takes precedence while the order service catches up', async () => {
   let orderStatus = 1
   let lookup = { code: 503 }
   let paymentQueries = 0
@@ -94,11 +94,21 @@ test('full refunds take precedence over a paid order status while the order serv
   assert.equal(page.paymentUnknown.value, false)
   assert.equal(page.payable.value, false)
 
+  lookup = { code: 200, data: { status: 2 } }
+  for (const status of [0, 1]) {
+    orderStatus = status
+    await page.load()
+    assert.equal(page.paid.value, false)
+    assert.equal(page.refunding.value, true)
+    assert.equal(page.payable.value, false)
+  }
+
   lookup = { code: 200, data: { status: 3 } }
   for (const status of [1, 2, 3, 4]) {
     orderStatus = status
     await page.load()
     assert.equal(page.paid.value, false)
+    assert.equal(page.refunding.value, false)
     assert.equal(page.refunded.value, true)
     assert.equal(page.payable.value, false)
   }
@@ -106,7 +116,7 @@ test('full refunds take precedence over a paid order status while the order serv
   orderStatus = 5
   await page.load()
   assert.equal(page.refunded.value, true)
-  assert.equal(paymentQueries, 5)
+  assert.equal(paymentQueries, 7)
 })
 
 test('already checked response shows informational toast rather than failure toast', async () => {

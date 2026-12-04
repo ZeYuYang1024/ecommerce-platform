@@ -7,18 +7,18 @@
       <button v-else class="secondary" @click="load">重试</button>
     </view>
     <view v-else-if="order" class="card">
-      <text class="title">{{ paid ? '支付成功' : refunded ? '订单已退款' : '订单支付' }}</text>
+      <text class="title">{{ paid ? '支付成功' : refunded ? '订单已退款' : refunding ? '退款中' : '订单支付' }}</text>
       <text class="muted">订单号 {{ order.orderNo }}</text>
       <text class="amount">¥{{ Number(order.totalAmount).toFixed(2) }}</text>
       <text v-if="payable" class="muted">演示环境使用模拟支付，无需付款。</text>
-      <text v-else-if="!paid && !refunded && !paymentUnknown && expired && !error" class="muted">订单已超过支付时限。</text>
-      <text v-else-if="!paid && !refunded && !paymentUnknown && !error" class="muted">当前订单不可支付。</text>
+      <text v-else-if="!paid && !refunded && !refunding && !paymentUnknown && expired && !error" class="muted">订单已超过支付时限。</text>
+      <text v-else-if="!paid && !refunded && !refunding && !paymentUnknown && !error" class="muted">当前订单不可支付。</text>
       <text v-if="error" class="error" role="alert">{{ error }}</text>
       <button v-if="payable" class="primary" :disabled="submitting" @click="pay">
         {{ submitting ? '确认中…' : '确认模拟支付' }}
       </button>
-      <button v-else-if="paymentUnknown" class="primary" :disabled="submitting" @click="load">
-        {{ submitting ? '确认中…' : '查询支付结果' }}
+      <button v-else-if="paymentUnknown || refunding" class="primary" :disabled="submitting" @click="load">
+        {{ submitting ? '确认中…' : refunding ? '查询退款进度' : '查询支付结果' }}
       </button>
       <button class="secondary" :disabled="submitting" @click="viewOrder">查看订单</button>
     </view>
@@ -37,6 +37,7 @@ const order = ref(null)
 const loading = ref(true)
 const submitting = ref(false)
 const paid = ref(false)
+const refunding = ref(false)
 const paymentUnknown = ref(false)
 const error = ref('')
 const now = ref(Date.now())
@@ -46,7 +47,7 @@ const refunded = computed(() => Number(order.value?.status) === 5)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
 const payable = computed(() => Boolean(token.value) && !loading.value && pending.value &&
-  !paid.value && !paymentUnknown.value && !expired.value)
+  !paid.value && !refunding.value && !paymentUnknown.value && !expired.value)
 const paymentNotFoundCode = 50010001
 const paymentAlreadyPaidCode = 50010002
 const paymentOrderNotPayableCode = 50010003
@@ -84,6 +85,7 @@ watch(token, () => {
   invalidatePaymentRequests(requestState)
   order.value = null
   paid.value = false
+  refunding.value = false
   paymentUnknown.value = false
   expiredByServer.value = false
   submitting.value = false
@@ -102,6 +104,7 @@ async function checkPayment() {
     const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
     const status = Number(result.data?.status)
     if (result.code === 200 && status === 1) return 'paid'
+    if (result.code === 200 && status === 2) return 'refunding'
     if (result.code === 200 && status === 3) return 'refunded'
     if (result.code === paymentNotFoundCode) return 'unpaid'
   } catch {
@@ -112,6 +115,7 @@ async function checkPayment() {
 
 function applyPaymentStatus(status) {
   paid.value = status === 'paid'
+  refunding.value = status === 'refunding'
   if (status === 'refunded') order.value = { ...order.value, status: 5 }
   paymentUnknown.value = status === 'unknown'
   if (paymentUnknown.value) error.value = paymentUnknownMessage
@@ -123,6 +127,7 @@ async function load() {
   const wasUnknown = paymentUnknown.value
   order.value = null
   paid.value = false
+  refunding.value = false
   loading.value = true
   error.value = ''
   try {
@@ -144,7 +149,7 @@ async function load() {
     const paymentStatus = loadedStatus === 5 ? null : await checkPayment()
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     order.value = result.data
-    if (loadedStatus === 0 || paymentStatus === 'refunded') {
+    if (loadedStatus === 0 || paymentStatus === 'refunding' || paymentStatus === 'refunded') {
       applyPaymentStatus(paymentStatus)
       if (wasUnknown && paymentStatus === 'unpaid' && !expired.value) {
         error.value = '暂未查到支付记录，可重试支付'
