@@ -36,7 +36,7 @@ export const useApi = () => {
     if (requestToken) {
       headers['Authorization'] = `Bearer ${requestToken}`
     }
-    const res = await fetch(`${base}${path}`, { ...options, headers })
+    const res = await fetch(`${base}${path}`, { credentials: 'omit', ...options, headers })
     const text = await res.text()
     const body = parseBody(text)
 

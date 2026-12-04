@@ -89,6 +89,7 @@ test.describe('PC Product Detail', () => {
 test('加购请求未返回时重复点击只发出一次请求', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/recommendations/events', route => route.fulfill({ json: { code: 200 } }))
   let release!: () => void
   const delay = new Promise<void>(resolve => { release = resolve })
   let submissions = 0

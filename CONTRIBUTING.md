@@ -9,7 +9,7 @@ mvn -B -ntp test
 mvn -B -ntp -Dmaven.test.skip=true package
 ```
 
-With the demo running, test the shopping flow in Chromium:
+With the demo for your current revision running, test the shopping flow in Chromium:
 
 ```bash
 cd ecommerce-web
@@ -17,6 +17,8 @@ npx playwright install chromium
 PLAYWRIGHT_BASE_URL=http://127.0.0.1:3000 npx playwright test tests/e2e/full-shopping-flow-real.spec.ts
 ```
 
-Use the storefront URL printed by the demo if its port differs. Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. CI enables this check and attaches test results and application logs when it fails.
+The smoke test uses the storefront at `http://127.0.0.1:3000` for shopping and the inventory service at `http://127.0.0.1:8083` for stock assertions. Set `PLAYWRIGHT_BASE_URL` and `PLAYWRIGHT_INVENTORY_URL` if your demo uses different addresses, for example when starting it with `DEMO_PORT_OFFSET`.
+
+Set `PLAYWRIGHT_VERIFY_OUTBOX=1` to also exercise recovery from an expired Outbox send lease against the demo's MySQL and RocketMQ. CI enables this check and attaches test results and application logs when it fails.
 
 For a pull request, describe the change and how you verified it. Update both READMEs when setup commands or supported workflows change.

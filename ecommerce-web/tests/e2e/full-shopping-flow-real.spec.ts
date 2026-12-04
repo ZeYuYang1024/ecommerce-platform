@@ -3,19 +3,59 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { APIResponse, Response } from '@playwright/test'
+import type { APIResponse } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
-async function result(response: APIResponse | Response) {
-  const path = new URL(response.url()).pathname
-  const responseSummary = `${path} returned HTTP ${response.status()}`
-  expect(response.ok(), responseSummary).toBe(true)
-  const body = await response.json().catch(error => {
-    throw new Error(`${responseSummary} with invalid JSON`, { cause: error })
-  })
-  expect(body?.code, `${responseSummary}. ${body?.message ?? 'Expected API code 200'}`).toBe(200)
+type ResultResponse = Pick<APIResponse, 'ok' | 'url' | 'status' | 'text'>
+
+async function result(response: ResultResponse) {
+  const status = `${response.url()} returned HTTP ${response.status()}`
+  expect(response.ok(), status).toBe(true)
+  const text = await response.text()
+  expect(text.trim(), `${status} with an empty response body`).not.toBe('')
+  const body = JSON.parse(text)
+  expect(body.code, body.message).toBe(200)
   return body.data
 }
+
+async function availableStock(
+  request: { get(url: string): Promise<ResultResponse> },
+  skuId: string,
+  inventoryUrl = process.env.PLAYWRIGHT_INVENTORY_URL || 'http://127.0.0.1:8083',
+): Promise<number> {
+  const url = new URL(`/api/v1/inventory/${skuId}`, inventoryUrl).href
+  const stock = await result(await request.get(url))
+  return stock.availableStock
+}
+
+test('reports the URL and status when an API response is empty', async () => {
+  const url = 'http://127.0.0.1:8083/api/v1/inventory/1'
+  const response: ResultResponse = {
+    ok: () => true,
+    status: () => 200,
+    url: () => url,
+    text: async () => '',
+  }
+
+  await expect(result(response)).rejects.toThrow(`${url} returned HTTP 200 with an empty response body`)
+})
+
+test('reads available stock from the configured inventory service', async () => {
+  const inventoryUrl = 'http://127.0.0.1:18083'
+  const request = {
+    async get(url: string) {
+      expect(url).toBe(`${inventoryUrl}/api/v1/inventory/1`)
+      return {
+        ok: () => true,
+        status: () => 200,
+        url: () => url,
+        text: async () => JSON.stringify({ code: 200, data: { availableStock: 0, totalStock: 3 } }),
+      }
+    },
+  }
+
+  await expect(availableStock(request, '1', inventoryUrl)).resolves.toBe(0)
+})
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url))
 
@@ -41,8 +81,9 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
   }))
 
   const skuId = '1'
-  const stockBefore = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
-  expect(stockBefore.availableStock).toBeGreaterThan(0)
+  const getAvailableStock = () => availableStock(request, skuId)
+  const stockBefore = await getAvailableStock()
+  expect(stockBefore).toBeGreaterThan(0)
 
   await page.goto('/login')
   await page.getByPlaceholder('用户名').fill(login.username)
@@ -92,10 +133,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
     return cart.map((item: { skuId: string | number }) => String(item.skuId))
   }).toEqual([uncheckedSkuId])
 
-  await expect.poll(async () => {
-    const stock = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
-    return stock.availableStock
-  }, { timeout: 30_000 }).toBe(stockBefore.availableStock - 1)
+  await expect.poll(getAvailableStock, { timeout: 30_000 }).toBe(stockBefore - 1)
 
   await page.getByRole('button', { name: '确认支付' }).click()
   await expect(page.getByText('支付成功！')).toBeVisible()
@@ -105,8 +143,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
   expect(order.orderNo).toBe(orderNo)
   expect(order.items).toMatchObject([{ skuId, quantity: 1 }])
 
-  const stockAfter = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
-  expect(stockAfter.availableStock).toBe(stockBefore.availableStock - 1)
+  expect(await getAvailableStock()).toBe(stockBefore - 1)
   await page.getByRole('link', { name: /查看订单/ }).click()
   await expect(page.getByText(orderNo, { exact: false })).toBeVisible()
 
@@ -122,8 +159,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
       const log = resolve(repository, process.env.DEMO_LOG_DIR || '.build-local/demo', 'ecommerce-inventory.log')
       await expect.poll(() => readFileSync(log, 'utf-8'), { timeout: 30_000 })
         .toContain(`Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`)
-      const stock = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
-      expect(stock.availableStock).toBe(stockBefore.availableStock - 1)
+      expect(await getAvailableStock()).toBe(stockBefore - 1)
       expect((await getOrder()).status).toBe(1)
     })
   }
@@ -153,10 +189,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
     }))
     expect(reviewed.status).toBe('REFUNDING')
     await expect.poll(async () => (await getOrder()).status, { timeout: 45_000 }).toBe(5)
-    await expect.poll(async () => {
-      const stock = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
-      return stock.availableStock
-    }, { timeout: 30_000 }).toBe(stockBefore.availableStock)
+    await expect.poll(getAvailableStock, { timeout: 30_000 }).toBe(stockBefore)
 
     const payment = await result(await request.get(`/api/v1/payment/orders/${orderNo}`, { headers }))
     expect(payment.status).toBe(3)
