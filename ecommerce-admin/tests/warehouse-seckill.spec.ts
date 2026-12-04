@@ -54,6 +54,52 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('仓库列表总数为字符串时可翻页', async ({ page }) => {
+  await page.route('**/api/v1/admin/warehouses?*', route => {
+    const pageNumber = new URL(route.request().url()).searchParams.get('page')
+    const warehouse = { id: `198765432109876543${pageNumber}`, warehouseName: `测试仓-${pageNumber}` }
+    return route.fulfill({
+      json: { code: 200, data: { records: [warehouse], total: '21' } },
+    })
+  })
+
+  await page.goto('/warehouse/list')
+  await expect(page.getByRole('cell', { name: '测试仓-1', exact: true })).toBeVisible()
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  await expect(page.getByRole('cell', { name: '测试仓-2', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: '1987654321098765432', exact: true })).toBeVisible()
+})
+
+for (const { path, endpoint, numberField, label } of [
+  { path: '/warehouse/check', endpoint: 'checks', numberField: 'checkNo', label: '盘点单' },
+  { path: '/warehouse/inbound', endpoint: 'inbounds', numberField: 'inboundNo', label: '入库单' },
+]) {
+  test(`${label}总数为字符串时可翻页，按仓库筛选回到第一页`, async ({ page }) => {
+    const warehouse = { id: '1987654321098765432', warehouseName: '筛选仓' }
+    await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+      json: { code: 200, data: { records: [warehouse] } },
+    }))
+    await page.route(`**/api/v1/admin/warehouse/${endpoint}?*`, route => {
+      const params = new URL(route.request().url()).searchParams
+      const pageNumber = params.get('page')
+      const filtered = params.get('warehouseId') === warehouse.id
+      const number = `${filtered ? '筛选结果' : label}-${pageNumber}`
+      return route.fulfill({
+        json: { code: 200, data: { records: [{ [numberField]: number }], total: filtered ? '1' : '21' } },
+      })
+    })
+
+    await page.goto(path)
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(page.getByRole('cell', { name: `${label}-2`, exact: true })).toBeVisible()
+    await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+    await page.getByRole('option', { name: warehouse.warehouseName }).click()
+    await page.getByRole('button', { name: '查询', exact: true }).click()
+    await expect(page.getByRole('cell', { name: '筛选结果-1', exact: true })).toBeVisible()
+    await expect(page.locator('.el-pagination')).toBeHidden()
+  })
+}
+
 test('入库单显示所属仓库，上架明细采用实收数量并提交完整 ID', async ({ page }) => {
   const warehouse = { id: '1987654321098765432', warehouseName: '上海托管仓', stockMode: 1, status: 1 }
   const inbound = { id: '21', inboundNo: 'IN-21', warehouseId: warehouse.id, status: 1 }

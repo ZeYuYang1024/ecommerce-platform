@@ -121,7 +121,27 @@ test('运费模板支持留空及清除规则，输入无效时拦截保存', as
   await expect.poll(() => updated).toMatchObject({ freeCondition: '' })
 })
 
-test('发货单筛选回到第一页并能打开详情', async ({ page }) => {
+for (const { path, endpoint, nameField, label } of [
+  { path: '/logistics/providers', endpoint: 'providers', nameField: 'providerName', label: '物流公司' },
+  { path: '/logistics/template', endpoint: 'templates', nameField: 'templateName', label: '运费模板' },
+]) {
+  test(`${label}总数为字符串时可翻页`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+    await page.route(`**/api/v1/admin/logistics/${endpoint}?*`, route => {
+      const pageNumber = new URL(route.request().url()).searchParams.get('page')
+      return route.fulfill({
+        json: { code: 200, data: { records: [{ [nameField]: `${label}-${pageNumber}` }], total: '21' } },
+      })
+    })
+
+    await page.goto(path)
+    await expect(page.getByRole('cell', { name: `${label}-1`, exact: true })).toBeVisible()
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(page.getByRole('cell', { name: `${label}-2`, exact: true })).toBeVisible()
+  })
+}
+
+test('发货单总数为字符串时可翻页，筛选回到第一页并能打开详情', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const shipping = {
     id: '21', shippingNo: 'SH-21', orderNo: 'ORD-21', shippingStatus: 1,
@@ -134,7 +154,7 @@ test('发货单筛选回到第一页并能打开详情', async ({ page }) => {
     const records = filtered
       ? pageNumber === '1' ? [shipping] : []
       : pageNumber === '2' ? [shipping] : [{ ...shipping, id: '1', orderNo: 'ORD-01' }]
-    return route.fulfill({ json: { code: 200, data: { records, total: filtered ? 1 : 21 } } })
+    return route.fulfill({ json: { code: 200, data: { records, total: filtered ? '1' : '21' } } })
   })
   await page.route('**/api/v1/admin/logistics/shipping/21', route => route.fulfill({
     json: { code: 200, data: { ...shipping, items: [{ id: '1', orderItemId: '77', skuId: '88', quantity: 2 }] } },
@@ -147,6 +167,7 @@ test('发货单筛选回到第一页并能打开详情', async ({ page }) => {
   const filteredRequest = page.waitForRequest(request => new URL(request.url()).searchParams.get('orderNo') === shipping.orderNo)
   await page.getByRole('button', { name: '查询' }).click()
   expect(new URL((await filteredRequest).url()).searchParams.get('page')).toBe('1')
+  await expect(page.locator('.el-pagination')).toBeHidden()
   await expect(page.getByText(shipping.orderNo)).toBeVisible()
   await page.getByRole('button', { name: '详情' }).click()
   await expect(page).toHaveURL(/\/logistics\/shipping\/21$/)

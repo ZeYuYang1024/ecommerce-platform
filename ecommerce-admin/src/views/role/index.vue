@@ -75,6 +75,7 @@
             :props="{ children: 'children', label: 'name' }"
             node-key="id"
             show-checkbox
+            check-strictly
             :default-checked-keys="form.permissionIds || []"
             @check="permissionsChanged = true"
             style="max-height:300px;overflow:auto"

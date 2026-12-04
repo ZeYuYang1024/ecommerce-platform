@@ -16,14 +16,11 @@ export async function resolveImageUrl(src) {
       src,
       axios.get(`/api/v1/files/${encodeURIComponent(src)}/url`)
         .then(({ data }) => {
-          const resolved = data?.code === 200 && typeof data?.data === 'string' ? data.data : ''
-          resolvedImageMap.set(src, resolved)
+          const resolved = data?.code === 200 && typeof data?.data === 'string' ? data.data.trim() : ''
+          if (resolved) resolvedImageMap.set(src, resolved)
           return resolved
         })
-        .catch(() => {
-          resolvedImageMap.set(src, '')
-          return ''
-        })
+        .catch(() => '')
         .finally(() => {
           pendingImageMap.delete(src)
         })
