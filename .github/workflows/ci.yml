@@ -26,31 +26,38 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: ecommerce-web/package-lock.json
+      - name: Test demo startup checks
+        shell: bash
+        run: |
+          bash -n scripts/start-demo.sh
+          docker compose config -q
+          source scripts/start-demo.sh
+          db() {
+            case "$2" in
+              'SELECT client_request_id, checkout_fingerprint, coupon_discount_amount, user_coupon_id'*)
+                [[ $checkout_columns == present ]] ;;
+              'SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX)'*'NON_UNIQUE=0')
+                printf '%s\n' "$checkout_index" ;;
+              *) return 1 ;;
+            esac
+          }
+          checkout_columns=present
+          checkout_index=user_id,client_request_id
+          verify_checkout_schema
+          if (checkout_columns=missing; verify_checkout_schema); then
+            echo 'Startup accepted missing checkout columns.' >&2
+            exit 1
+          fi
+          if (checkout_index=client_request_id; verify_checkout_schema) 2>/dev/null; then
+            echo 'Startup accepted the wrong checkout key.' >&2
+            exit 1
+          fi
       - name: Run all Java tests
         run: mvn -B -ntp test
       - name: Package runnable service JARs
         run: mvn -B -ntp -Dmaven.test.skip=true package
-      - name: Start the demo and verify checkout in Chromium
-        env:
-          PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3000'
-          PLAYWRIGHT_VERIFY_OUTBOX: '1'
-        run: |
-          mkdir -p .build-local
-          bash scripts/start-demo.sh --shop-only --skip-java-build > .build-local/ci-demo.log 2>&1 &
-          demo_pid=$!
-          trap 'kill "$demo_pid" 2>/dev/null || true; wait "$demo_pid" 2>/dev/null || true' EXIT
-          for attempt in {1..450}; do
-            if grep -q '^Demo ready\.' .build-local/ci-demo.log; then break; fi
-            if ! kill -0 "$demo_pid" 2>/dev/null; then
-              cat .build-local/ci-demo.log
-              exit 1
-            fi
-            sleep 2
-          done
-          grep -q '^Demo ready\.' .build-local/ci-demo.log
-          cd ecommerce-web
-          npx playwright install --with-deps chromium
-          npx playwright test tests/e2e/full-shopping-flow-real.spec.ts
+      - name: Verify shopping, refund, Outbox replay and coupon recovery
+        run: bash scripts/start-demo.sh --verify-shopping --skip-java-build
       - name: Collect failure logs and reports
         if: failure()
         uses: actions/upload-artifact@v7

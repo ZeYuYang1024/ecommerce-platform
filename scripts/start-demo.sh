@@ -1,26 +1,50 @@
 #!/usr/bin/env bash
 # Start a local demo and keep the application processes attached to this script.
+verify_checkout_schema() {
+  local index_columns
+  db -Nse 'SELECT client_request_id, checkout_fingerprint, coupon_discount_amount, user_coupon_id
+           FROM ecommerce_order.`order` LIMIT 0' || return 1
+  index_columns=$(db -Nse "SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX)
+    FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA='ecommerce_order' AND TABLE_NAME='order'
+      AND INDEX_NAME='uk_order_checkout' AND NON_UNIQUE=0") || return 1
+  if [[ $index_columns != user_id,client_request_id ]]; then
+    echo 'Missing unique checkout key (user_id, client_request_id) on ecommerce_order.order.' >&2
+    return 1
+  fi
+}
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
+
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 
 shop_only=false
 skip_java_build=false
+verify_shopping=false
 for option in "$@"; do
   case "$option" in
     --shop-only) shop_only=true ;;
     --skip-java-build) skip_java_build=true ;;
-    *) echo "Usage: bash scripts/start-demo.sh [--shop-only] [--skip-java-build]" >&2; exit 2 ;;
+    --verify-shopping) shop_only=true; verify_shopping=true ;;
+    *) echo "Usage: bash scripts/start-demo.sh [--shop-only] [--skip-java-build] [--verify-shopping]" >&2; exit 2 ;;
   esac
 done
 
 offset=${DEMO_PORT_OFFSET:-0}
-mysql_port=${DEMO_MYSQL_PORT:-3306}
-redis_port=${DEMO_REDIS_PORT:-6379}
-nacos_port=${DEMO_NACOS_PORT:-8848}
-rocket_port=${DEMO_ROCKETMQ_PORT:-9876}
-minio_port=${DEMO_MINIO_PORT:-9000}
-search_port=${DEMO_ELASTICSEARCH_PORT:-9200}
+middleware_offset=0
+if "$verify_shopping"; then
+  offset=${DEMO_PORT_OFFSET:-$((12000 + RANDOM % 20000))}
+  middleware_offset=$offset
+fi
+mysql_port=${DEMO_MYSQL_PORT:-$((3306 + middleware_offset))}
+redis_port=${DEMO_REDIS_PORT:-$((6379 + middleware_offset))}
+nacos_port=${DEMO_NACOS_PORT:-$((8848 + middleware_offset))}
+rocket_port=${DEMO_ROCKETMQ_PORT:-$((9876 + middleware_offset))}
+minio_port=${DEMO_MINIO_PORT:-$((9000 + middleware_offset))}
+search_port=${DEMO_ELASTICSEARCH_PORT:-$((9200 + middleware_offset))}
+broker_port=$((10911 + middleware_offset))
 web_port=$((3000 + offset))
 admin_port=$((5173 + offset))
 export DEMO_GATEWAY_URL="http://127.0.0.1:$((8080 + offset))"
@@ -28,6 +52,9 @@ export DEMO_ELASTICSEARCH_URL="http://127.0.0.1:$search_port"
 export DEV_GATEWAY_URL="$DEMO_GATEWAY_URL"
 logs="${DEMO_LOG_DIR:-$root/.build-local/demo}"
 mkdir -p "$logs"
+logs=$(cd "$logs" && pwd)
+if "$verify_shopping"; then logs=$(mktemp -d "$logs/verify.XXXXXXXX"); fi
+export DEMO_LOG_DIR="$logs"
 
 middleware=(mysql redis nacos rocketmq-namesrv rocketmq-broker minio)
 modules=(auth:8091 user:8081 product:8082 inventory:8083 cart:8086 order:8084 payment:8085
@@ -40,6 +67,10 @@ modules+=(gateway:8080)
 
 ports=("$web_port")
 if ! "$shop_only"; then ports+=("$admin_port"); fi
+if "$verify_shopping"; then
+  ports+=("$mysql_port" "$redis_port" "$nacos_port" "$((nacos_port + 1000))"
+          "$rocket_port" "$broker_port" "$((broker_port - 2))" "$minio_port" "$search_port")
+fi
 for entry in "${modules[@]}"; do
   port=${entry#*:}
   ports+=("$((port + offset))")
@@ -48,17 +79,25 @@ python3 - "${ports[@]}" <<'PY'
 import socket
 import sys
 
-for port in map(int, sys.argv[1:]):
+ports = list(map(int, sys.argv[1:]))
+if len(ports) != len(set(ports)):
+    sys.exit("The demo configuration assigns the same port to multiple services.")
+for port in ports:
     with socket.socket() as sock:
         if sock.connect_ex(("127.0.0.1", port)) == 0:
-            sys.exit(f"Application port {port} is already in use. Stop the existing app before starting the demo.")
+            sys.exit(f"Demo port {port} is already in use. Set DEMO_PORT_OFFSET to use different ports.")
 PY
 
 pids=()
+isolated_middleware=false
 cleanup() {
   if [[ -n ${pids[0]:-} ]]; then
     kill "${pids[@]}" 2>/dev/null || true
     wait "${pids[@]}" 2>/dev/null || true
+  fi
+  if "$isolated_middleware"; then
+    docker compose logs --no-color >"$logs/middleware.log" 2>&1 || true
+    docker compose down --volumes || true
   fi
 }
 trap cleanup EXIT
@@ -102,7 +141,47 @@ start_app() {
   pids+=("$!")
 }
 
+if "$verify_shopping"; then
+  # Keep the Compose settings inherited by the image seeder and Playwright's SQL replay.
+  project_id=$(printf '%s' "${logs##*.}" | tr '[:upper:]' '[:lower:]')
+  export COMPOSE_PROJECT_NAME="ecommerce-demo-$project_id"
+  export COMPOSE_FILE="$root/docker-compose.yml:$logs/compose.yml"
+  cat > "$logs/compose.yml" <<YAML
+services:
+  mysql:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$mysql_port:3306"]
+  redis:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$redis_port:6379"]
+  nacos:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$nacos_port:8848", "127.0.0.1:$((nacos_port + 1000)):9848"]
+  rocketmq-namesrv:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$rocket_port:9876"]
+  rocketmq-broker:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$broker_port:$broker_port", "127.0.0.1:$((broker_port - 2)):$((broker_port - 2))"]
+    command:
+      - sh
+      - -ec
+      - |
+        cat /home/rocketmq/conf/broker.conf > /tmp/demo-broker.conf
+        echo "listenPort=$broker_port" >> /tmp/demo-broker.conf
+        exec sh mqbroker -n rocketmq-namesrv:9876 -c /tmp/demo-broker.conf
+  minio:
+    container_name: !reset null
+    ports: !override ["127.0.0.1:$minio_port:9000"]
+YAML
+  isolated_middleware=true
+fi
+
 docker compose up -d "${middleware[@]}"
+if [[ $(docker compose port mysql 3306) != "127.0.0.1:$mysql_port" ]]; then
+  echo "MySQL in this Compose project is not published at 127.0.0.1:$mysql_port." >&2
+  exit 1
+fi
 await_ready MySQL db -Nse 'SELECT 1'
 await_ready Redis redis_ready
 await_ready Nacos nacos_ready
@@ -124,10 +203,15 @@ db < "$migrations/2026-06-02-order-points-reservation.sql"
 db < "$migrations/2026-11-28-buyer-after-sale.sql"
 db < "$migrations/2026-11-28-commerce-consistency.sql"
 db < "$migrations/2026-11-28-checkout-operations.sql"
+db < "$migrations/2026-11-29-order-coupon-checkout.sql"
 db < "$migrations/2026-11-28-fulfillment-refund-integrity.sql"
 db < "$migrations/2026-11-29-seckill-stock-release.sql"
-for schema in ecommerce_inventory ecommerce_order ecommerce_payment; do
+verify_checkout_schema
+outbox_schemas=(ecommerce_product ecommerce_inventory ecommerce_order ecommerce_payment)
+if ! "$shop_only"; then outbox_schemas+=(ecommerce_merchant); fi
+for schema in "${outbox_schemas[@]}"; do
   db "$schema" < "$migrations/2026-05-28-transactional-outbox.sql"
+  db "$schema" -Nse 'SELECT status, next_retry_at FROM message_outbox LIMIT 0'
 done
 if [[ $(db -Nse "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='ecommerce_payment' AND TABLE_NAME='payment' AND INDEX_NAME='uk_payment_order_no'") == 0 ]]; then
   db ecommerce_payment < "$migrations/2026-05-29-payment-order-unique.sql"
@@ -182,6 +266,25 @@ if ! "$shop_only"; then
   printf 'Admin %s (admin / admin123)\n' "http://127.0.0.1:$admin_port"
 fi
 printf 'Demo ready. Logs: %s\n' "$logs"
+if "$verify_shopping"; then
+  export PLAYWRIGHT_BASE_URL="http://127.0.0.1:$web_port"
+  export PLAYWRIGHT_INVENTORY_URL="http://127.0.0.1:$((8083 + offset))"
+  export PLAYWRIGHT_VERIFY_OUTBOX=1
+  cd "$root/ecommerce-web"
+  if [[ -z ${PLAYWRIGHT_BROWSER_CHANNEL:-} ]]; then
+    if [[ ${CI:-} == true ]]; then
+      ./node_modules/.bin/playwright install --with-deps chromium
+    elif command -v google-chrome >/dev/null; then
+      export PLAYWRIGHT_BROWSER_CHANNEL=chrome
+    else
+      ./node_modules/.bin/playwright install chromium
+    fi
+  fi
+  ./node_modules/.bin/playwright test --workers=1 \
+    tests/e2e/full-shopping-flow-real.spec.ts tests/checkout-integrity.spec.ts
+  exit
+fi
+
 # Wait for application failures on both macOS Bash and newer Bash releases.
 while true; do
   for pid in "${pids[@]}"; do
