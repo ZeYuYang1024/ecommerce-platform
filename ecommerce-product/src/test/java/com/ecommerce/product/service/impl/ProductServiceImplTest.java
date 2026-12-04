@@ -1,7 +1,10 @@
 package com.ecommerce.product.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.dto.ProductSearchSyncMessage;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.product.client.MerchantSalesClient;
@@ -16,17 +19,25 @@ import com.ecommerce.product.mapper.CategoryMapper;
 import com.ecommerce.product.mapper.SkuMapper;
 import com.ecommerce.product.mapper.SpuMapper;
 import com.ecommerce.common.outbox.OutboxService;
+import org.apache.ibatis.mapping.Environment;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -281,6 +292,50 @@ class ProductServiceImplTest {
             verify(skuMapper, never()).deleteById(100L);
             verify(outboxService).enqueue(eq("product"), eq("1"), eq("product-created"),
                     any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+        }
+
+        @ParameterizedTest
+        @CsvSource(textBlock = """
+                '{}', 129.00
+                '{"originalPrice":null}',
+                '{"originalPrice":"159.00"}', 159.00
+                """)
+        void updateProduct_shouldPersistOriginalPriceFromJson(String json, BigDecimal expected) throws SQLException {
+            JdbcDataSource dataSource = new JdbcDataSource();
+            dataSource.setURL("jdbc:h2:mem:product_sku_original_price");
+            MybatisConfiguration configuration = new MybatisConfiguration();
+            configuration.setEnvironment(new Environment("test", new JdbcTransactionFactory(), dataSource));
+            configuration.setMapUnderscoreToCamelCase(true);
+            configuration.addMapper(SkuMapper.class);
+
+            try (SqlSession session = new MybatisSqlSessionFactoryBuilder().build(configuration).openSession()) {
+                try (var statement = session.getConnection().createStatement()) {
+                    statement.execute("""
+                            CREATE TABLE sku (
+                                id BIGINT PRIMARY KEY, spu_id BIGINT NOT NULL, name VARCHAR(256) NOT NULL,
+                                spec VARCHAR(256), price DECIMAL(10, 2) NOT NULL, original_price DECIMAL(10, 2),
+                                image VARCHAR(512), created_at TIMESTAMP, updated_at TIMESTAMP, deleted INT NOT NULL
+                            )
+                            """);
+                }
+                SkuMapper mappedSkuMapper = session.getMapper(SkuMapper.class);
+                sku.setDeleted(0);
+                mappedSkuMapper.insert(sku);
+                ProductServiceImpl service = new ProductServiceImpl(
+                        categoryMapper, spuMapper, mappedSkuMapper, outboxService, merchantSales);
+                CreateProductRequest.SkuRequest request = JsonMapper.builder().build()
+                        .readValue(json, CreateProductRequest.SkuRequest.class);
+                request.setId(sku.getId());
+                request.setPrice("109.00");
+
+                service.updateProduct(spu, List.of(request));
+
+                Sku saved = mappedSkuMapper.selectById(sku.getId());
+                assertThat(saved.getPrice()).isEqualByComparingTo("109.00");
+                assertThat(saved.getOriginalPrice()).isEqualTo(expected);
+                verify(outboxService).enqueue("product", "1", "product-search-sync",
+                        new ProductSearchSyncMessage(1L, ProductSearchSyncMessage.Action.UPSERT));
+            }
         }
 
         @Test

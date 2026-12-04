@@ -1,6 +1,7 @@
 package com.ecommerce.product.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.SnowflakeUtils;
@@ -415,6 +416,11 @@ public class ProductServiceImpl implements ProductService {
                     skuMapper.insert(sku);
                     outboxService.enqueue("product", String.valueOf(spu.getId()), "product-created",
                             new ProductCreatedMessage(spu.getId(), sku.getId()));
+                } else if (request.shouldClearOriginalPrice()) {
+                    skuMapper.update(sku, new LambdaUpdateWrapper<Sku>()
+                            .eq(Sku::getId, sku.getId())
+                            .eq(Sku::getSpuId, spu.getId())
+                            .set(Sku::getOriginalPrice, null));
                 } else {
                     skuMapper.updateById(sku);
                 }
