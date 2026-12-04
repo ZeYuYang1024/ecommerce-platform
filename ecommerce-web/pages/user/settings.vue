@@ -2,7 +2,11 @@
   <div class="max-w-2xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">账号设置</h1>
 
-    <div v-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
+    <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-400">
+      请先登录后查看个人资料
+      <NuxtLink :to="{ path: '/login', query: { returnTo: '/user/settings' } }" class="ml-2 text-amber-600">去登录</NuxtLink>
+    </div>
+    <div v-else-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
     <div v-else-if="loadError" role="alert" class="mt-8 text-center py-8 text-red-600">
       <p>{{ loadError }}</p>
       <button type="button" class="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-white" @click="loadProfile">重试</button>
@@ -37,6 +41,7 @@
 
 <script setup lang="ts">
 const api = useApi()
+const auth = useAuthStore()
 const profile = ref<any>(null)
 const phone = ref('')
 const avatar = ref('')
@@ -45,27 +50,46 @@ const loading = ref(true)
 const loadError = ref('')
 const saved = ref(false)
 const saveError = ref('')
+let sessionVersion = 0
 
 async function loadProfile() {
+  if (!auth.isLoggedIn) return
+  const session = sessionVersion
   loading.value = true
   loadError.value = ''
   try {
     const res: any = await api.get('/auth/me')
+    if (session !== sessionVersion) return
     if (res.code !== 200 || !res.data) throw new Error(res.message || '个人资料加载失败，请重试')
     profile.value = res.data
     phone.value = res.data.phone || ''
     avatar.value = res.data.avatar || ''
-  } catch (error: any) {
-    loadError.value = error?.message || '网络错误，请重试'
+  } catch (error) {
+    if (session === sessionVersion) loadError.value = error instanceof Error ? error.message : '网络错误，请重试'
   } finally {
-    loading.value = false
+    if (session === sessionVersion) loading.value = false
   }
 }
 
-onMounted(loadProfile)
+onMounted(() => {
+  watch(() => auth.token, token => {
+    sessionVersion++
+    profile.value = null
+    phone.value = ''
+    avatar.value = ''
+    loading.value = false
+    saving.value = false
+    loadError.value = ''
+    saveError.value = ''
+    saved.value = false
+    if (token) void loadProfile()
+  }, { immediate: true, flush: 'sync' })
+})
+onBeforeUnmount(() => { sessionVersion++ })
 
 async function save() {
-  if (saving.value) return
+  if (!auth.isLoggedIn || !profile.value || saving.value) return
+  const session = sessionVersion
   saving.value = true
   saved.value = false
   saveError.value = ''
@@ -74,12 +98,13 @@ async function save() {
       phone: phone.value,
       avatar: avatar.value,
     })
+    if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
     saved.value = true
   } catch (error) {
-    saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
+    if (session === sessionVersion) saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
   } finally {
-    saving.value = false
+    if (session === sessionVersion) saving.value = false
   }
 }
 </script>

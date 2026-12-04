@@ -65,11 +65,14 @@ const paying = ref(false)
 const paid = ref(false)
 const checkingPayment = ref(false)
 const paymentUnknown = ref(false)
+const refunding = ref(false)
 const paymentNotFoundCode = 50010001
 const alreadyPaidCode = 50010002
+const orderNotPayableCode = 50010003
 const paymentExpiredCode = 50010020
 const now = ref(0)
 const expiredByServer = ref(false)
+let paymentRejection: number | undefined
 const orderStatus = computed(() => order.value?.status)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
@@ -77,6 +80,7 @@ const canPay = computed(() => auth.isLoggedIn && orderStatus.value === 0 && !pai
 const paymentStatus = computed(() => {
   if (checkingPayment.value) return '正在确认支付状态…'
   if (paid.value) return '已支付'
+  if (refunding.value) return '退款中'
   if (paymentUnknown.value) return '支付结果待确认'
   if (expired.value) return '订单已超过支付时限'
   return ({ 0: '待支付', 4: '已取消', 5: '已退款' } as Record<number, string>)[orderStatus.value] || '当前订单不可支付'
@@ -106,6 +110,8 @@ async function loadOrder() {
   paying.value = false
   checkingPayment.value = false
   paymentUnknown.value = false
+  refunding.value = false
+  paymentRejection = undefined
   expiredByServer.value = false
   errorMsg.value = ''
   loadError.value = ''
@@ -123,8 +129,7 @@ async function loadOrder() {
     if (context !== paymentContext) return
     if (res.code === 200 && res.data) {
       order.value = res.data
-      paid.value = [1, 2, 3].includes(res.data.status)
-      if (orderStatus.value === 0) await checkPaymentResult('initial')
+      if ([0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
       if (context !== paymentContext) return
       const items = order.value.items || []
       await primeImageUrls(items.map((item: any) => item.image))
@@ -143,22 +148,35 @@ async function loadOrder() {
 async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   if (!auth.isLoggedIn || checkingPayment.value || !order.value) return
   const context = paymentContext
+  const orderNo = encodeURIComponent(order.value.orderNo)
   checkingPayment.value = true
   errorMsg.value = ''
 
   const res = await api.get<{ code: number; data?: { status: number } }>(
-    `/payment/orders/${encodeURIComponent(order.value.orderNo)}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
+    `/payment/orders/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
   ).catch(() => null)
   if (context !== paymentContext) return
 
   const status = res?.code === 200 ? res.data?.status : undefined
   paid.value = status === 1
+  refunding.value = status === 2
   if (status === 3) order.value.status = 5
+  const notFound = res?.code === paymentNotFoundCode
+  if (notFound && paymentRejection === orderNotPayableCode) {
+    const latest = await api.get<{ code: number; data?: { status: number } }>(
+      `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
+    ).catch(() => null)
+    if (context !== paymentContext) return
+    if (latest?.code === 200 && (latest.data?.status === 4 || latest.data?.status === 5)) {
+      order.value.status = latest.data.status
+    }
+  }
+  const closed = orderStatus.value === 4 || orderStatus.value === 5
   // The original submission may still commit after the automatic lookup.
-  const noPayment = mode !== 'automatic' && res?.code === paymentNotFoundCode
-  paymentUnknown.value = !paid.value && status !== 3 && !noPayment
+  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection
+  paymentUnknown.value = !paid.value && !closed && !noPayment
   now.value = Date.now()
-  if (paymentUnknown.value) {
+  if (paymentUnknown.value && !refunding.value) {
     errorMsg.value = '暂未确认支付结果，请继续查询'
   } else if (mode === 'manual' && noPayment && !expired.value) {
     errorMsg.value = '暂未查到支付记录，可重试支付'
@@ -173,28 +191,31 @@ async function doPay() {
   paying.value = true
   errorMsg.value = ''
   try {
-    const res: any = await api.post('/payment/pay', {
+    const res = await api.post<{ code: number; message?: string }>('/payment/pay', {
       orderNo: order.value.orderNo,
       orderId: order.value.id,
       amount: order.value.totalAmount,
       payMethod: 'wx_jsapi'
-    }, { signal: AbortSignal.timeout(10000) })
+    }, { signal: AbortSignal.timeout(10000) }).catch((error: { body?: { code?: number } }) => {
+      const code = error?.body?.code
+      if (code === paymentExpiredCode || code === alreadyPaidCode || code === orderNotPayableCode) {
+        return { code, message: undefined }
+      }
+      return null
+    })
     if (context !== paymentContext) return
-    if (res.code === 200) {
+    const code = res?.code
+    if (code === 200) {
       paid.value = true
-    } else if (res.code === paymentExpiredCode) {
+    } else if (code === paymentExpiredCode) {
       expiredByServer.value = true
-    } else if (res.code === alreadyPaidCode || (res.code >= 500 && res.code < 600)) {
+    } else if (code === alreadyPaidCode || code === orderNotPayableCode) {
+      paymentRejection = code
+      await checkPaymentResult('automatic')
+    } else if (code == null || (code >= 500 && code < 600)) {
       await checkPaymentResult('automatic')
     } else {
-      errorMsg.value = res.message || '支付失败'
-    }
-  } catch (error) {
-    if (context !== paymentContext) return
-    if ((error as { body?: { code?: number } })?.body?.code === paymentExpiredCode) {
-      expiredByServer.value = true
-    } else {
-      await checkPaymentResult('automatic')
+      errorMsg.value = res?.message || '支付失败'
     }
   } finally {
     if (context === paymentContext) paying.value = false

@@ -2,7 +2,7 @@
   <div class="max-w-2xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">个人中心</h1>
 
-    <div class="mt-6 bg-gradient-to-r from-amber-50 to-orange-50 rounded-2xl border border-amber-100 p-6">
+    <div v-if="member" class="mt-6 bg-gradient-to-r from-amber-50 to-orange-50 rounded-2xl border border-amber-100 p-6">
       <div class="flex items-center justify-between mb-3">
         <div class="flex items-center gap-3">
           <span class="text-2xl">{{ levelIcon }}</span>
@@ -12,7 +12,7 @@
           </div>
         </div>
         <div class="text-right">
-          <div class="text-2xl font-bold text-amber-700">{{ member.availablePoints || 0 }}</div>
+          <div class="text-2xl font-bold text-amber-700">{{ member.availablePoints }}</div>
           <div class="text-xs text-amber-500">可用积分</div>
         </div>
       </div>
@@ -27,11 +27,25 @@
         </div>
       </div>
     </div>
+    <div v-else-if="auth.isLoggedIn" class="mt-6 rounded-2xl border border-amber-100 p-6 text-sm">
+      <template v-if="memberError">
+        <p role="alert" class="text-red-600">{{ memberError }}</p>
+        <button type="button" class="mt-2 text-amber-700" @click="fetchMember">重试加载会员资料</button>
+      </template>
+      <p v-else role="status" class="text-gray-500">会员资料加载中…</p>
+    </div>
 
-    <div class="mt-3 flex justify-end">
+    <div v-if="auth.isLoggedIn" class="mt-3 text-right text-sm">
+      <template v-if="checkInStatusError">
+        <p role="alert" class="text-red-600">{{ checkInStatusError }}</p>
+        <button type="button" class="mt-2 text-amber-700" @click="fetchCheckInStatus">重试查询签到状态</button>
+      </template>
+      <p v-else-if="checkedIn === null" role="status" class="text-gray-500">签到状态查询中…</p>
       <button
+        v-else
+        type="button"
         class="text-sm px-4 py-2 rounded-lg border border-amber-300 text-amber-700 hover:bg-amber-50 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-        :disabled="!auth.isLoggedIn || checkedIn || checkingIn"
+        :disabled="checkedIn || checkingIn"
         @click="doCheckIn"
       >
         {{ checkedIn ? '今日已签到' : checkingIn ? '签到中…' : `每日签到 +${checkInPoints} 积分` }}
@@ -74,20 +88,16 @@ interface MemberProfile {
   availablePoints: number
 }
 
-const emptyMember: MemberProfile = {
-  growthValue: 0,
-  totalGrowthValue: 0,
-  nextLevelGrowth: null,
-  availablePoints: 0
-}
-const member = ref<MemberProfile>(emptyMember)
-const checkedIn = ref(false)
+const member = ref<MemberProfile | null>(null)
+const memberError = ref('')
+const checkedIn = ref<boolean | null>(null)
 const checkInPoints = ref(1)
 const checkingIn = ref(false)
+const checkInStatusError = ref('')
 const checkInError = ref('')
 const alreadyCheckedInCode = 10020003
 let memberVersion = 0
-let checkInStatusVersion = 0
+let sessionVersion = 0
 
 const levelIcon = computed(() => {
   const map: Record<string, string> = {
@@ -96,51 +106,59 @@ const levelIcon = computed(() => {
     GOLD: '🥇',
     DIAMOND: '💎'
   }
-  return map[member.value.level?.levelCode || ''] || '🥉'
+  return map[member.value?.level?.levelCode || ''] || '🥉'
 })
 
 const progressPercent = computed(() => {
-  if (!member.value.nextLevelGrowth) return 100
+  if (!member.value?.nextLevelGrowth) return 100
   return Math.min(100, Math.round(((member.value.growthValue || 0) / member.value.nextLevelGrowth) * 100))
 })
 
 async function fetchMember() {
+  if (!auth.isLoggedIn) return
   const version = ++memberVersion
+  memberError.value = ''
   try {
-    const data = await api.get<any>('/member/profile')
-    if (version === memberVersion && data.code === 200) {
-      member.value = data.data || member.value
+    const res = await api.get<{ code: number; data?: MemberProfile }>('/member/profile')
+    if (version !== memberVersion) return
+    if (res?.code !== 200 || res.data?.availablePoints == null) {
+      throw new Error('会员资料加载失败')
     }
+    member.value = res.data
   } catch {
-    // ignore if not logged in
+    if (version === memberVersion) {
+      member.value = null
+      memberError.value = '会员资料加载失败'
+    }
   }
 }
 
 async function fetchCheckInStatus() {
-  const version = ++checkInStatusVersion
+  if (!auth.isLoggedIn) return
+  const session = sessionVersion
+  checkInStatusError.value = ''
   try {
-    const data = await api.get<any>('/member/check-in/status')
-    if (version === checkInStatusVersion && data.code === 200) {
-      checkedIn.value = data.data?.checkedToday || false
-      if (data.data?.pointsAwardedToday) {
-        checkInPoints.value = data.data.pointsAwardedToday
-      }
+    const res = await api.get<{ code: number; data?: { checkedToday: boolean; pointsAwardedToday: number } }>('/member/check-in/status')
+    if (session !== sessionVersion) return
+    if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean') {
+      throw new Error('签到状态查询失败')
     }
+    checkedIn.value = res.data.checkedToday
+    checkInPoints.value = res.data.pointsAwardedToday || 1
   } catch {
-    // ignore
+    if (session === sessionVersion) checkInStatusError.value = '签到状态查询失败'
   }
 }
 
 async function doCheckIn() {
-  const token = auth.token
-  if (!token || checkedIn.value || checkingIn.value) return
+  if (!auth.isLoggedIn || checkedIn.value !== false || checkingIn.value) return
+  const session = sessionVersion
   checkingIn.value = true
   checkInError.value = ''
   try {
     const data = await api.post<any>('/member/check-in')
-    if (auth.token !== token) return
+    if (session !== sessionVersion) return
     if (data.code === 200 || data.code === alreadyCheckedInCode) {
-      checkInStatusVersion++
       checkedIn.value = true
       checkInPoints.value = data.data?.pointsAwardedToday ?? checkInPoints.value
       void fetchMember()
@@ -148,25 +166,31 @@ async function doCheckIn() {
       checkInError.value = data.message || '签到失败，请重试'
     }
   } catch (error) {
-    if (auth.token === token) checkInError.value = error instanceof Error ? error.message : '签到失败，请重试'
+    if (session === sessionVersion) checkInError.value = error instanceof Error ? error.message : '签到失败，请重试'
   } finally {
-    if (auth.token === token) checkingIn.value = false
+    if (session === sessionVersion) checkingIn.value = false
   }
 }
 
 onMounted(() => {
   watch(() => auth.token, token => {
     memberVersion++
-    checkInStatusVersion++
-    member.value = emptyMember
-    checkedIn.value = false
+    sessionVersion++
+    member.value = null
+    memberError.value = ''
+    checkedIn.value = null
     checkInPoints.value = 1
     checkingIn.value = false
+    checkInStatusError.value = ''
     checkInError.value = ''
     if (token) {
       void fetchMember()
       void fetchCheckInStatus()
     }
   }, { immediate: true, flush: 'sync' })
+})
+onBeforeUnmount(() => {
+  memberVersion++
+  sessionVersion++
 })
 </script>

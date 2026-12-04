@@ -539,6 +539,9 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)
+      }).catch((error: Error & { status?: number }): CheckoutResult => {
+        if (error?.status !== 400) throw error
+        return { code: 400, message: error.message }
       })
       if (!isCurrent()) return
       if (result.code === checkoutConflict) {
