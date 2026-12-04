@@ -9,12 +9,13 @@
       <button class="secondary open-confirmed-order" :disabled="submitting || openingOrder" @click="openConfirmedOrder">查看订单</button>
       <button v-if="confirmedOrder.cartLines?.length" class="secondary retry-cart-cleanup" :disabled="submitting || openingOrder" @click="retryCartCleanup">重试购物车更新</button>
     </view>
+    <view v-else-if="confirmedCheckout" class="notice">本次结算已完成，请返回后重新发起结算</view>
     <view v-if="auth.isLogin && pendingOrder" class="checkout-card">
       <text>{{ submitError || '正在确认上次下单结果' }}</text>
       <button class="secondary" :disabled="submitting" @click="resolvePreviousOrder(false)">查询上次订单</button>
       <button v-if="retryOriginal" class="secondary" :disabled="submitting" @click="resolvePreviousOrder(true)">重试上次提交</button>
     </view>
-    <template v-if="auth.isLogin && !confirmedOrder">
+    <template v-if="auth.isLogin && !confirmedCheckout">
       <view v-if="loading" class="notice">正在准备订单…</view>
       <view v-else-if="error" class="notice">
         <text>{{ error }}</text>
@@ -157,7 +158,10 @@ const submitting = ref(false)
 const openingOrder = ref(false)
 const error = ref('')
 const submitError = ref('')
-const confirmedOrder = ref(null)
+const confirmedCheckout = ref(null)
+const confirmedOrder = computed(() => auth.isLogin && confirmedCheckout.value?.key === checkoutStorageKey()
+  ? confirmedCheckout.value.order
+  : null)
 const pendingOrder = ref(null)
 const retryOriginal = ref(false)
 const editPending = ref(false)
@@ -187,7 +191,6 @@ watch(() => auth.token, () => {
   unavailableCount.value = 0
   submitError.value = ''
   showAddresses.value = false
-  confirmedOrder.value = null
   pendingOrder.value = null
   retryOriginal.value = false
   editPending.value = false
@@ -226,14 +229,16 @@ async function loadItems(session) {
 }
 
 async function loadCheckout() {
-  if (!auth.isLogin || submitting.value || loading.value || openingOrder.value) return
-  const saved = uni.getStorageSync(checkoutStorageKey())
-  confirmedOrder.value = saved?.orderNo ? saved : null
-  if (confirmedOrder.value) {
-    if (confirmedOrder.value.cartLines?.length) {
+  if (!auth.isLogin || confirmedCheckout.value || submitting.value || loading.value || openingOrder.value) return
+  const key = checkoutStorageKey()
+  const saved = uni.getStorageSync(key)
+  if (saved?.orderNo) {
+    pendingOrder.value = null
+    confirmedCheckout.value = { key, order: saved }
+    if (saved.cartLines?.length) {
       submitError.value = '订单已提交，购物车尚未更新'
     } else if (visible) {
-      openOrder(checkoutStorageKey(), confirmedOrder.value)
+      openOrder(key, saved)
     }
     return
   }
@@ -275,7 +280,7 @@ async function loadCoupons() {
   couponsReady.value = false
   couponError.value = ''
   try {
-    const res = await request({ url: '/api/v1/coupons/mine/summaries' })
+    const res = await request({ url: '/api/v1/coupons/mine/summaries', timeout: 8000 })
     if (session !== sessionVersion) return
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
@@ -284,6 +289,8 @@ async function loadCoupons() {
     } else {
       couponError.value = res.message || '优惠券加载失败'
     }
+  } catch {
+    if (session === sessionVersion) couponError.value = '优惠券加载失败'
   } finally {
     if (session === sessionVersion) couponLoading.value = false
   }
@@ -387,9 +394,10 @@ function openOrder(key, order) {
 }
 
 function openConfirmedOrder() {
-  const key = checkoutStorageKey()
-  const order = uni.getStorageSync(key)
-  if (order?.orderNo) openOrder(key, order)
+  const order = confirmedOrder.value
+  if (!order) return
+  if (!order.cartLines?.length) submitError.value = ''
+  openOrder(checkoutStorageKey(), order)
 }
 
 async function cleanConfirmedCart(key, order, currentSession) {
@@ -405,14 +413,15 @@ async function cleanConfirmedCart(key, order, currentSession) {
     return false
   }
   const updated = { ...order, cartLines: [] }
-  uni.setStorageSync(key, updated)
-  confirmedOrder.value = updated
+  if (uni.getStorageSync(key)?.id === order.id) uni.setStorageSync(key, updated)
+  confirmedCheckout.value = { key, order: updated }
   void cartStore.fetchCart()
   return true
 }
 
 async function retryCartCleanup() {
-  if (submitting.value || openingOrder.value || !confirmedOrder.value) return
+  const order = confirmedOrder.value
+  if (submitting.value || openingOrder.value || !order?.cartLines?.length) return
   const session = sessionVersion
   const version = pageVersion
   const token = auth.token
@@ -421,16 +430,18 @@ async function retryCartCleanup() {
   submitError.value = ''
   try {
     const key = checkoutStorageKey()
-    if (await cleanConfirmedCart(key, confirmedOrder.value, currentSession) && visible && version === pageVersion) {
+    if (await cleanConfirmedCart(key, order, currentSession) && currentSession() && visible && version === pageVersion) {
       openOrder(key, confirmedOrder.value)
     }
+  } catch {
+    if (currentSession()) submitError.value = '订单已提交，购物车更新失败'
   } finally {
     if (currentSession()) submitting.value = false
   }
 }
 
 async function submitOrder() {
-  if (submitting.value || !auth.isLogin || !items.value.length || confirmedOrder.value || !canSubmitCouponChoice.value
+  if (submitting.value || !auth.isLogin || !items.value.length || confirmedCheckout.value || !canSubmitCouponChoice.value
     || (pendingOrder.value && !editPending.value)) return
   const recipient = address.value
   if (!recipient) {
@@ -484,7 +495,7 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
   }
   uni.setStorageSync(key, confirmation)
   pendingOrder.value = null
-  confirmedOrder.value = confirmation
+  confirmedCheckout.value = { key, order: confirmation }
 }
 
 async function resolveOrder(order, action) {
