@@ -67,8 +67,10 @@ async function loadCategories() {
   categoriesLoading.value = true
   try {
     const response = await api.get<{ code: number; message?: string; data?: Parameters<typeof flattenCategories>[0] }>('/categories')
-    if (response?.code !== 200) throw new Error(response?.message || '分类加载失败')
-    categoryOptions.value = flattenCategories(response.data || [])
+    if (response?.code !== 200 || !Array.isArray(response.data)) {
+      throw new Error(response?.message || '分类加载失败')
+    }
+    categoryOptions.value = flattenCategories(response.data)
     categoryError.value = ''
   } catch (error) {
     categoryError.value = error instanceof Error ? error.message : '分类加载失败'

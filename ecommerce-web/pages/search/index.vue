@@ -105,8 +105,10 @@ async function fetchCategories() {
   categoriesLoading.value = true
   try {
     const response = await api.get<{ code: number; message?: string; data?: Category[] }>('/categories')
-    if (response?.code !== 200) throw new Error(response?.message || '分类加载失败')
-    categoryOptions.value = collectCategories(response.data || [])
+    if (response?.code !== 200 || !Array.isArray(response.data)) {
+      throw new Error(response?.message || '分类加载失败')
+    }
+    categoryOptions.value = collectCategories(response.data)
     categoryError.value = ''
     return true
   } catch (error) {

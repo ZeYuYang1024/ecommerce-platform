@@ -352,7 +352,7 @@ test('下单、查询和购物车清理无响应后可继续恢复同一订单',
     if (pathname.includes('/orders/checkout/')) {
       lookups.push(pathname)
       if (lookups.length === 1) return
-      return route.fulfill({ json: submissions.length === 1
+      return route.fulfill({ json: submissions.length === 1 || lookups.length === 4
         ? { code: 40010001 }
         : { code: 200, data: { ...submissions[0], ...order } } })
     }
@@ -398,9 +398,13 @@ test('下单、查询和购物车清理无响应后可继续恢复同一订单',
   await expect(page.getByRole('link', { name: '查看已生成的订单' })).toHaveAttribute('href', '/payment/ORDER-TIMEOUT')
   expect(await storedCheckout()).toBe(originalCheckout)
   await query.click()
+  await expect(page.getByText('订单已生成，暂时无法查询。可重试查询或先查看订单。')).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect(await storedCheckout()).toBe(originalCheckout)
+  await query.click()
   await expect(page).toHaveURL(/\/payment\/ORDER-TIMEOUT$/)
   await expect.poll(storedCheckout).toBeNull()
-  expect(lookups).toEqual(Array(4).fill('/api/v1/orders/checkout/' + submissions[0].clientRequestId))
+  expect(lookups).toEqual(Array(5).fill('/api/v1/orders/checkout/' + submissions[0].clientRequestId))
   expect(submissions).toEqual([submissions[0], submissions[0]])
   expect(cleanups).toEqual([{ lines: [line] }, { lines: [line] }])
 })

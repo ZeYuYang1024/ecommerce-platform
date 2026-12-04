@@ -23,11 +23,12 @@ test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索',
   await expect(page.getByText('搜索结果 new')).toBeVisible()
 })
 
-for (const { path, failure } of [
-  { path: '/products', failure: { json: { code: 503, message: '分类服务暂不可用' } } },
-  { path: '/search', failure: { status: 503, json: { message: '分类服务暂不可用' } } },
+for (const { path, failure, message } of [
+  { path: '/products', failure: { json: { code: 503, message: '分类服务暂不可用' } }, message: '分类服务暂不可用' },
+  { path: '/search', failure: { status: 503, json: { message: '分类服务暂不可用' } }, message: '分类服务暂不可用' },
+  { path: '/search', failure: { json: { code: 200, data: null } }, message: '分类加载失败' },
 ]) {
-  test(`${path} 可以独立重试分类加载并保留商品结果`, async ({ page }) => {
+  test(`${path} 显示“${message}”后可以独立重试分类加载并保留商品结果`, async ({ page }) => {
     let categoryRequests = 0
     const productFilters: (string | null)[] = []
     await page.route('**/api/v1/categories', route => {
@@ -44,7 +45,7 @@ for (const { path, failure } of [
     await page.goto(path + '?keyword=test')
     await expect(page.getByText('现有商品', { exact: true })).toBeVisible()
     const alert = page.getByRole('alert')
-    await expect(alert).toHaveText('分类服务暂不可用')
+    await expect(alert).toHaveText(message)
     await page.getByRole('button', { name: '重试加载分类' }).click()
     const category = page.getByRole('combobox', { name: '商品分类' })
     await expect(category.locator('option[value="2"]')).toHaveText('可选分类')

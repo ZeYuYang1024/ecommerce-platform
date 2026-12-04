@@ -589,6 +589,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         if (failure) orderError.value = '订单已生成，打开失败，请重试查询'
         else clearPendingCheckout(key, pending.id)
       }
+    } else if (confirmedOrderPath.value) {
+      orderError.value = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
     } else if (result?.code === orderNotFound) {
       canRetryPending.value = Boolean(payload)
       orderError.value = '暂未查到上次订单，可继续查询或重试上次提交'
