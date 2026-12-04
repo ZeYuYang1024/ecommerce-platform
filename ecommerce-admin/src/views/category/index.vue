@@ -61,7 +61,8 @@
           <el-tree-select
             v-model="form.parentId"
             :data="categories"
-            :props="{ children: 'children', label: 'name', value: 'id' }"
+            node-key="id"
+            :props="{ children: 'children', label: 'name' }"
             placeholder="不选则为一级分类"
             clearable
             check-strictly

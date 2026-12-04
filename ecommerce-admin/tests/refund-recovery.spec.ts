@@ -79,6 +79,7 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
   const dialog = page.getByRole('dialog', { name: '售后申请' })
   const filter = dialog.locator('.el-select__wrapper')
   const loading = dialog.locator('.el-loading-mask')
+  const nextPage = dialog.locator('.btn-next')
   const listUrl = (status: string) => `**/api/v1/admin/orders/after-sales?*status=${status}`
 
   async function completeList(status: string) {
@@ -106,7 +107,9 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
 
     await completeList('REFUNDED')
     await expect(loading).toBeVisible()
+    await expect(loading).not.toHaveClass(/el-loading-fade-leave-active/)
     await expect(dialog.getByText('ORD-REFUNDED')).toHaveCount(0)
+    await expect(nextPage).toBeDisabled()
 
     await completeList('FAILED')
     await expect(dialog.getByText('ORD-FAILED')).toBeVisible()
@@ -115,7 +118,7 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
     await completeList('PENDING')
     await expect(dialog.getByText('ORD-FAILED')).toBeVisible()
     await expect(dialog.getByText('ORD-PENDING')).toHaveCount(0)
-    await expect(dialog.locator('.btn-next')).toBeDisabled()
+    await expect(nextPage).toBeDisabled()
   } finally {
     for (const finish of release.values()) finish()
   }

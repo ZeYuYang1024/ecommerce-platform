@@ -71,8 +71,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const isMerchantView = localStorage.getItem('type') === 'merchant'
-const listUrl = isMerchantView ? '/api/v1/admin/merchant/reviews' : '/api/v1/admin/reviews'
-const deleteBaseUrl = isMerchantView ? '/api/v1/admin/merchant/reviews' : '/api/v1/admin/reviews'
+const reviewsUrl = isMerchantView ? '/api/v1/admin/merchant/reviews' : '/api/v1/admin/reviews'
 
 function handleSizeChange() {
   page.value = 1
@@ -82,7 +81,7 @@ function handleSizeChange() {
 async function fetchData(failureMessage = '加载评论列表失败') {
   loading.value = true
   try {
-    const { data } = await axios.get(listUrl, {
+    const { data } = await axios.get(reviewsUrl, {
       params: { page: page.value, size: size.value }
     })
     if (data?.code !== 200) throw new Error(data?.message)
@@ -96,7 +95,7 @@ async function fetchData(failureMessage = '加载评论列表失败') {
 
 async function doDelete(id) {
   try {
-    const { data } = await axios.delete(`${deleteBaseUrl}/${id}`)
+    const { data } = await axios.delete(`${reviewsUrl}/${id}`)
     if (data?.code !== 200) throw new Error(data?.message)
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '删除评论失败')
