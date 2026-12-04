@@ -105,6 +105,21 @@ class CartServiceImplTest {
         }
 
         @Test
+        void catalogFailureIsDistinctFromAnUnavailableSku() {
+            CartItem item = createItem(1L, BigDecimal.ONE, 1);
+            when(products.getSkus(List.of(1L)))
+                    .thenReturn(Result.fail(503, "暂时无法读取商品信息"), Result.ok(List.of()));
+
+            assertThatThrownBy(() -> service.addItem(1L, item))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            failure -> assertThat(failure.getErrorCode()).isEqualTo(CartErrorCode.CATALOG_UNAVAILABLE));
+            assertThatThrownBy(() -> service.addItem(1L, item))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            failure -> assertThat(failure.getErrorCode()).isEqualTo(CartErrorCode.PRODUCT_UNAVAILABLE));
+            verifyNoInteractions(hashOps);
+        }
+
+        @Test
         void shouldRejectNegativeQuantity() {
             CartItem item = createItem(1L, new BigDecimal("99.00"), -1);
             assertThatThrownBy(() -> service.addItem(1L, item))

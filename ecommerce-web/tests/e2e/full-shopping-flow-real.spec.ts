@@ -8,13 +8,18 @@ import { expect, test } from '@playwright/test'
 
 type ResultResponse = Pick<APIResponse, 'ok' | 'url' | 'status' | 'text'>
 const inventoryPort = 8083 + Number(process.env.DEMO_PORT_OFFSET || 0)
+const catalogUnavailable = 35010004
 
-async function result(response: ResultResponse) {
+async function responseBody(response: ResultResponse) {
   const status = `${response.url()} returned HTTP ${response.status()}`
   expect(response.ok(), status).toBe(true)
   const text = await response.text()
   expect(text.trim(), `${status} with an empty response body`).not.toBe('')
-  const body = JSON.parse(text)
+  return JSON.parse(text)
+}
+
+async function result(response: ResultResponse) {
+  const body = await responseBody(response)
   expect(body.code, body.message).toBe(200)
   return body.data
 }
@@ -86,6 +91,16 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
   const stockBefore = await getAvailableStock()
   expect(stockBefore).toBeGreaterThan(0)
 
+  const uncheckedSkuId = '2'
+  // The cart returns a catalog failure before writing the line.
+  await expect.poll(async () => {
+    const body = await responseBody(await request.post('/api/v1/cart/items', {
+      headers, data: { skuId: uncheckedSkuId, quantity: 1, checked: false },
+    }))
+    if (body.code !== catalogUnavailable) expect(body.code, body.message).toBe(200)
+    return body.code
+  }, { message: 'Cart can resolve the seeded SKU through the catalog service', timeout: 45_000 }).toBe(200)
+
   await page.goto('/login')
   await page.getByPlaceholder('用户名').fill(login.username)
   await page.getByPlaceholder('密码').fill(login.password)
@@ -103,11 +118,6 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
   await page.getByRole('button', { name: '加入购物车', exact: true }).click()
   await result(await added)
 
-  const uncheckedSkuId = '2'
-  await result(await request.post('/api/v1/cart/items', {
-    headers, data: { skuId: uncheckedSkuId, quantity: 1, checked: false },
-  }))
-
   await page.goto('/cart')
   await expect(page.getByText('海尔双开门冰箱 BCD-500 - BCD-500 银灰色')).toBeVisible()
   await page.getByRole('button', { name: '去结算' }).click()
@@ -119,6 +129,8 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
   if (await continueWithoutCoupon.isVisible()) await continueWithoutCoupon.click()
   const submitted = page.waitForResponse(res =>
     new URL(res.url()).pathname === '/api/v1/orders' && res.request().method() === 'POST')
+  const cleaned = page.waitForResponse(res =>
+    /^\/api\/v1\/orders\/no\/[^/]+\/cart-cleanup$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST')
   await page.getByRole('button', { name: '提交订单' }).click()
   const submission = await submitted
   const { orderNo } = await result(submission)
@@ -128,6 +140,7 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
   expect(checkout.userCouponId).toBeNull()
   const retried = await result(await request.post('/api/v1/orders', { headers, data: checkout }))
   expect(retried.orderNo).toBe(orderNo)
+  await result(await cleaned)
   await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
   await expect.poll(async () => {
     const cart = await result(await request.get('/api/v1/cart', { headers }))

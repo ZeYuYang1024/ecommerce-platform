@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -51,7 +52,9 @@ public class CartServiceImpl implements CartService {
         if (item.getSkuId() == null || item.getSkuId() <= 0) {
             throw new BusinessException(CartErrorCode.PRODUCT_UNAVAILABLE);
         }
-        SkuBatchVO snapshot = loadSnapshots(List.of(item.getSkuId())).get(item.getSkuId());
+        SkuBatchVO snapshot = loadSnapshots(List.of(item.getSkuId()))
+                .orElseThrow(() -> new BusinessException(CartErrorCode.CATALOG_UNAVAILABLE))
+                .get(item.getSkuId());
         if (!isAvailable(snapshot)) throw new BusinessException(CartErrorCode.PRODUCT_UNAVAILABLE);
         applySnapshot(item, snapshot);
         if (missingProduct(item)) throw new BusinessException(CartErrorCode.PRODUCT_UNAVAILABLE);
@@ -126,7 +129,7 @@ public class CartServiceImpl implements CartService {
     public List<CartItem> getCart(Long userId) {
         List<CartItem> items = readCart(userId);
         List<Long> skuIds = items.stream().map(CartItem::getSkuId).filter(java.util.Objects::nonNull).toList();
-        Map<Long, SkuBatchVO> snapshots = skuIds.isEmpty() ? Map.of() : loadSnapshots(skuIds);
+        Map<Long, SkuBatchVO> snapshots = skuIds.isEmpty() ? Map.of() : loadSnapshots(skuIds).orElseGet(Map::of);
         for (CartItem item : items) {
             SkuBatchVO snapshot = item.getSkuId() == null ? null : snapshots.get(item.getSkuId());
             applySnapshot(item, snapshot);
@@ -266,7 +269,7 @@ public class CartServiceImpl implements CartService {
         }
     }
 
-    private Map<Long, SkuBatchVO> loadSnapshots(List<Long> skuIds) {
+    private Optional<Map<Long, SkuBatchVO>> loadSnapshots(List<Long> skuIds) {
         try {
             var result = productClient.getSkus(skuIds);
             if (result != null && result.getCode() == 200 && result.getData() != null) {
@@ -274,12 +277,12 @@ public class CartServiceImpl implements CartService {
                 for (SkuBatchVO sku : result.getData()) {
                     if (sku != null && sku.getSkuId() != null) snapshots.put(sku.getSkuId(), sku);
                 }
-                return snapshots;
+                return Optional.of(snapshots);
             }
         } catch (RuntimeException ignored) {
             // Previously saved cart rows remain readable when the catalog is temporarily unavailable.
         }
-        return Map.of();
+        return Optional.empty();
     }
 
     private void applySnapshot(CartItem item, SkuBatchVO sku) {
