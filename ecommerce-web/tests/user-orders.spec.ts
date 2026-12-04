@@ -3,12 +3,13 @@ import { MOCK_ORDERS } from './mocks/data'
 
 test.describe('PC User Orders', () => {
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, baseURL }) => {
     await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await page.context().addCookies([
-      { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
-      { name: 'username', value: 'testuser', domain: 'localhost', path: '/' }
+      { name: 'token', value: 'mock-token', url: baseURL! },
+      { name: 'username', value: 'testuser', url: baseURL! }
     ])
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
     let orders = MOCK_ORDERS.map(order => ({ ...order }))
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({
       json: { code: 200, data: { records: orders, total: orders.length } }
@@ -35,8 +36,8 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('暂无订单')).toHaveCount(0)
   })
 
-  test('an earlier account order response cannot replace the current account orders', async ({ page }) => {
-    await page.context().addCookies([{ name: 'token', value: 'account-a', domain: 'localhost', path: '/' }])
+  test('an earlier account order response cannot replace the current account orders', async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'account-a', url: baseURL! }])
     let releaseOldResponse: (() => Promise<void>) | undefined
     let oldResponseStarted = false
     await page.unroute(/\/api\/v1\/orders(?:\?.*)?$/)
@@ -54,7 +55,7 @@ test.describe('PC User Orders', () => {
     })
     await page.goto('/user/orders')
     await expect.poll(() => oldResponseStarted).toBe(true)
-    await page.context().addCookies([{ name: 'token', value: 'account-b', domain: 'localhost', path: '/' }])
+    await page.context().addCookies([{ name: 'token', value: 'account-b', url: baseURL! }])
     await page.reload()
     await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
     await releaseOldResponse!()
@@ -99,7 +100,6 @@ test.describe('PC User Orders', () => {
     const order = { ...MOCK_ORDERS[0], receiverAddress: '模拟私有收货地址' }
     let release!: () => void
     const wait = new Promise<void>(resolve => { release = resolve })
-    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
     await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
     await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, async route => {
       await wait
