@@ -231,10 +231,11 @@ const fetchData = async () => {
     const { data } = await axios.get('/api/v1/admin/warehouses', {
       params: { page: currentPage.value, size: pageSize.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = data.data.total || 0
-    }
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data.records || []
+    total.value = data.data.total || 0
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '仓库加载失败')
   } finally { loading.value = false }
 }
 
@@ -283,18 +284,35 @@ const submitForm = async () => {
 
 const toggleStatus = async (row) => {
   const newStatus = row.status === 1 ? 0 : 1
-  await axios.put(`/api/v1/admin/warehouses/${row.id}/status`, null, { params: { status: newStatus } })
-  ElMessage.success(newStatus === 1 ? '已启用' : '已停用')
-  fetchData()
+  try {
+    const { data } = await axios.put(`/api/v1/admin/warehouses/${row.id}/status`, null, { params: { status: newStatus } })
+    if (data.code !== 200) throw new Error(data.message)
+    ElMessage.success(newStatus === 1 ? '已启用' : '已停用')
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '仓库状态更新失败')
+  }
 }
 
-const deleteWarehouse = async (row) => {
-  await ElMessageBox.confirm(`确定删除 ${row.warehouseName}？`, '确认删除', { type: 'warning' })
-  await axios.delete(`/api/v1/admin/warehouses/${row.id}`)
-  ElMessage.success('已删除')
+const deleteEntry = async (url, name, refresh) => {
+  try {
+    await ElMessageBox.confirm(`确定删除 ${name}？`, '确认删除', { type: 'warning' })
+  } catch { return }
+
+  try {
+    const { data } = await axios.delete(url)
+    if (data.code !== 200) throw new Error(data.message)
+    ElMessage.success('已删除')
+    refresh()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '删除失败')
+  }
+}
+
+const deleteWarehouse = (row) => deleteEntry(`/api/v1/admin/warehouses/${row.id}`, row.warehouseName, () => {
   fetchData()
   fetchWarehouseOptions()
-}
+})
 
 // ========== 库区管理 ==========
 const zoneWarehouseId = ref(null)
@@ -304,19 +322,27 @@ const zoneDialogVisible = ref(false)
 const zoneIsEdit = ref(false)
 const savingZone = ref(false)
 const zoneOptions = ref([])
+let zoneRequest = 0
 const zoneForm = reactive({
   id: null, zoneName: '', zoneCode: '', zoneType: 1, capacity: 0
 })
 
 const fetchZones = async () => {
-  if (!zoneWarehouseId.value) return
-  zoneLoading.value = true
+  const warehouseId = zoneWarehouseId.value
+  const requestId = ++zoneRequest
+  zoneTableData.value = []
+  zoneLoading.value = Boolean(warehouseId)
+  if (!warehouseId) return
   try {
-    const { data } = await axios.get(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones`)
-    if (data.code === 200) {
-      zoneTableData.value = data.data || []
-    }
-  } finally { zoneLoading.value = false }
+    const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/zones`)
+    if (requestId !== zoneRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    zoneTableData.value = data.data || []
+  } catch (error) {
+    if (requestId === zoneRequest) ElMessage.error(error.response?.data?.message || error.message || '库区加载失败')
+  } finally {
+    if (requestId === zoneRequest) zoneLoading.value = false
+  }
 }
 
 const showZoneAddDialog = () => {
@@ -350,12 +376,7 @@ const submitZoneForm = async () => {
   }
 }
 
-const deleteZone = async (row) => {
-  await ElMessageBox.confirm(`确定删除 ${row.zoneName}？`, '确认删除', { type: 'warning' })
-  await axios.delete(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones/${row.id}`)
-  ElMessage.success('已删除')
-  fetchZones()
-}
+const deleteZone = (row) => deleteEntry(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones/${row.id}`, row.zoneName, fetchZones)
 
 // ========== 库位管理 ==========
 const binWarehouseId = ref(null)
@@ -437,12 +458,7 @@ const submitBinForm = async () => {
   }
 }
 
-const deleteBin = async (row) => {
-  await ElMessageBox.confirm(`确定删除 ${row.binName}？`, '确认删除', { type: 'warning' })
-  await axios.delete(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${row.id}`)
-  ElMessage.success('已删除')
-  fetchBins()
-}
+const deleteBin = (row) => deleteEntry(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${row.id}`, row.binName, fetchBins)
 
 onMounted(() => {
   fetchData()

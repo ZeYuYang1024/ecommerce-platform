@@ -98,7 +98,7 @@
           </el-select>
         </el-form-item>
         <el-form-item label="运单号" required>
-          <el-input v-model="shipForm.trackingNo" placeholder="输入运单号" />
+          <el-input v-model.trim="shipForm.trackingNo" placeholder="输入运单号" />
         </el-form-item>
         <el-form-item label="包裹重量(克)">
           <el-input-number v-model="shipForm.packageWeight" :min="0" />
@@ -246,6 +246,15 @@ const submitShip = async () => {
     ElMessage.warning('请选择发货方式和物流公司，并填写运单号')
     return
   }
+  const packageWeight = shipForm.packageWeight ?? 0
+  if (!Number.isInteger(packageWeight) || packageWeight < 0 || packageWeight > 2147483647) {
+    ElMessage.warning('包裹重量必须为 0 到 2147483647 克之间的整数')
+    return
+  }
+  if (!shipForm.items.length) {
+    ElMessage.warning('订单缺少发货明细，请刷新订单后重试')
+    return
+  }
   shipSubmitting.value = true
   try {
     const { data } = await axios.post('/api/v1/admin/logistics/shipping', {
@@ -254,7 +263,7 @@ const submitShip = async () => {
       warehouseId: shipForm.route === 'self' ? null : shipForm.route,
       providerId: shipForm.providerId,
       trackingNo: shipForm.trackingNo,
-      packageWeight: shipForm.packageWeight,
+      packageWeight,
       items: shipForm.items
     })
     if (data.code === 200) {
@@ -264,8 +273,8 @@ const submitShip = async () => {
     } else {
       ElMessage.error(data.message || '发货失败')
     }
-  } catch (e) {
-    ElMessage.error('发货失败')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '发货失败')
   } finally { shipSubmitting.value = false }
 }
 

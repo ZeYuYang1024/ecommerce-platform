@@ -33,6 +33,64 @@ test('迟到的仓库响应不会切换发货订单或清空运单号', async ({
   }
 })
 
+test('发货校验运单号和重量，并保留表单及幂等键供失败重试', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const order = {
+    id: '101', orderNo: 'ORD-101', status: 1, inventoryReserved: true,
+    items: [{ id: '77', skuId: '88', quantity: 2 }],
+  }
+  await page.route('**/api/v1/admin/orders?*', route => route.fulfill({
+    json: { code: 200, data: { records: [order], total: 1 } },
+  }))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  const requests: { trackingNo: string; clientRequestId: string }[] = []
+  await page.route('**/api/v1/admin/logistics/shipping', route => {
+    requests.push(route.request().postDataJSON())
+    return requests.length === 1
+      ? route.fulfill({ status: 409, json: { code: 409, message: '运单服务暂不可用' } })
+      : route.fulfill({ json: { code: 200, data: { shippingStatus: 1 } } })
+  })
+
+  await page.goto('/orders')
+  await page.getByRole('button', { name: '发货', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '订单发货' })
+  await dialog.getByText('选择托管仓或自行发货', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await dialog.getByText('选择物流公司', { exact: true }).click()
+  await page.getByRole('option', { name: '测试快递' }).click()
+  const tracking = dialog.getByPlaceholder('输入运单号')
+  const confirm = dialog.getByRole('button', { name: '确认发货' })
+  await tracking.fill('   ')
+  await confirm.click()
+  await expect(page.getByText('请选择发货方式和物流公司，并填写运单号')).toBeVisible()
+  expect(requests).toHaveLength(0)
+
+  const weight = dialog.getByRole('spinbutton')
+  await tracking.fill('  TRACK-101  ')
+  await weight.fill('0.5')
+  await confirm.click()
+  await expect(page.getByText(/包裹重量.*整数/)).toBeVisible()
+  expect(requests).toHaveLength(0)
+
+  await weight.fill('150')
+  await confirm.click()
+  await expect(page.getByText('运单服务暂不可用')).toBeVisible()
+  await expect(tracking).toHaveValue('TRACK-101')
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toMatchObject({
+    clientRequestId: expect.any(String), orderId: '101', warehouseId: null, providerId: '5',
+    trackingNo: 'TRACK-101', packageWeight: 150, items: [{ orderItemId: '77', skuId: '88', quantity: 2 }],
+  })
+  expect(requests[1]).toEqual(requests[0])
+})
+
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   let created: any

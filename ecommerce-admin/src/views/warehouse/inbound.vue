@@ -28,7 +28,9 @@
 
       <el-table :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="inboundNo" label="入库单号" width="180" />
-        <el-table-column prop="warehouseName" label="仓库" width="150" />
+        <el-table-column label="仓库" width="150">
+          <template #default="{ row }">{{ row.warehouseName || warehouseNames.get(String(row.warehouseId)) || row.warehouseId }}</template>
+        </el-table-column>
         <el-table-column prop="inboundTypeText" label="入库类型" width="100" />
         <el-table-column prop="sourceOrderNo" label="来源单号" width="180" />
         <el-table-column label="状态" width="100">
@@ -54,7 +56,9 @@
       :show-close="!shelving" :close-on-click-modal="!shelving" :close-on-press-escape="!shelving">
       <el-table :data="placements">
         <el-table-column prop="skuId" label="SKU" />
-        <el-table-column prop="receivedQty" label="收货数量" />
+        <el-table-column label="实收数量">
+          <template #default="{ row }">{{ row.receivedQty ?? '—' }}</template>
+        </el-table-column>
         <el-table-column label="库位">
           <template #default="{ row }">
             <el-select v-model="row.binId" placeholder="选择库位" :disabled="shelving" filterable>
@@ -71,8 +75,9 @@
     </el-dialog>
 
     <!-- 创建入库单弹窗 -->
-    <el-dialog v-model="dialogVisible" title="创建入库单" width="700px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" title="创建入库单" width="700px"
+      :show-close="!creating" :close-on-click-modal="!creating" :close-on-press-escape="!creating">
+      <el-form :model="form" :disabled="creating" label-width="100px">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
             <el-option v-for="w in inboundWarehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -94,7 +99,7 @@
         </el-form-item>
         <el-divider>入库明细</el-divider>
         <div v-for="(item, index) in form.items" :key="index" style="display: flex; gap: 10px; margin-bottom: 10px; align-items: center;">
-          <el-input v-model="item.skuId" placeholder="SKU ID" style="flex: 1" />
+          <el-input v-model.trim="item.skuId" inputmode="numeric" placeholder="SKU ID" style="flex: 1" />
           <el-input-number v-model="item.quantity" :min="1" placeholder="数量" />
           <el-button type="danger" circle @click="removeItem(index)" :disabled="form.items.length <= 1">
             <span>&times;</span>
@@ -103,7 +108,7 @@
         <el-button type="primary" size="small" @click="addItem">+ 添加明细</el-button>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="creating" @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="creating" @click="submitForm">确认创建</el-button>
       </template>
     </el-dialog>
@@ -114,6 +119,7 @@
 import { computed, ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
 const tableData = ref([])
@@ -130,6 +136,7 @@ const completingInboundId = ref(null)
 const placements = ref([])
 const bins = ref([])
 const warehouseOptions = ref([])
+const warehouseNames = computed(() => new Map(warehouseOptions.value.map(warehouse => [String(warehouse.id), warehouse.warehouseName])))
 const inboundWarehouseOptions = computed(() => warehouseOptions.value.filter(warehouse =>
   warehouse.stockMode === 1 && warehouse.status === 1
 ))
@@ -162,10 +169,12 @@ const fetchData = async () => {
     const { data } = await axios.get('/api/v1/admin/warehouse/inbounds', {
       params: { page: currentPage.value, size: pageSize.value, ...query }
     })
-    if (version === listRequestVersion && data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = data.data.total || 0
-    }
+    if (version !== listRequestVersion) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data.records || []
+    total.value = data.data.total || 0
+  } catch (error) {
+    if (version === listRequestVersion) ElMessage.error(error.response?.data?.message || error.message || '入库单加载失败')
   } finally {
     if (version === listRequestVersion) loading.value = false
   }
@@ -200,6 +209,18 @@ const submitForm = async () => {
     ElMessage.warning('请选择已启用的托管仓')
     return
   }
+  const invalidSku = form.items.findIndex(item => !isPositiveLongId(item.skuId))
+  if (invalidSku !== -1) {
+    ElMessage.warning(`请输入第 ${invalidSku + 1} 行有效的 SKU ID`)
+    return
+  }
+  const invalidQuantity = form.items.findIndex(({ quantity }) =>
+    !Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647
+  )
+  if (invalidQuantity !== -1) {
+    ElMessage.warning(`第 ${invalidQuantity + 1} 行数量必须为 1 到 2147483647 的整数`)
+    return
+  }
   creating.value = true
   try {
     const { data } = await axios.post('/api/v1/admin/warehouse/inbounds', form)
@@ -221,7 +242,7 @@ const confirmReceive = async (row) => {
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('已确认收货')
     await fetchData()
-  } catch (error) { ElMessage.error(error.message || '收货失败') }
+  } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '收货失败') }
 }
 
 const confirmShelve = async (row) => {
@@ -234,16 +255,15 @@ const confirmShelve = async (row) => {
       axios.get(`/api/v1/admin/warehouses/${row.warehouseId}/bins`)
     ])
     if (version !== shelvingRequestVersion) return
-    if (inbound.data.code !== 200 || warehouseBins.data.code !== 200) {
-      throw new Error(inbound.data.message || warehouseBins.data.message)
-    }
+    if (inbound.data.code !== 200) throw new Error(inbound.data.message)
+    if (warehouseBins.data.code !== 200) throw new Error(warehouseBins.data.message)
     shelvingId.value = row.id
     shelvingNo.value = row.inboundNo
-    placements.value = inbound.data.data.items.map(item => ({ ...item, itemId: item.id, binId: item.binId ?? null }))
-    bins.value = warehouseBins.data.data
+    placements.value = (inbound.data.data.items ?? []).map(item => ({ ...item, itemId: item.id, binId: item.binId ?? null }))
+    bins.value = warehouseBins.data.data ?? []
     shelvingVisible.value = true
   } catch (error) {
-    if (version === shelvingRequestVersion) ElMessage.error(error.message || '无法读取上架明细')
+    if (version === shelvingRequestVersion) ElMessage.error(error.response?.data?.message || error.message || '无法读取上架明细')
   }
 }
 
@@ -258,7 +278,7 @@ const submitShelving = async () => {
     ElMessage.success('已上架并完成入库')
     shelvingVisible.value = false
     await fetchData()
-  } catch (error) { ElMessage.error(error.message || '上架失败') }
+  } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '上架失败') }
   finally { shelving.value = false }
 }
 
@@ -271,7 +291,7 @@ async function completeInbound(row) {
     ElMessage.success('已完成入库')
     await fetchData()
   } catch (error) {
-    ElMessage.error(error.message || '完成入库失败')
+    ElMessage.error(error.response?.data?.message || error.message || '完成入库失败')
   } finally {
     completingInboundId.value = null
   }

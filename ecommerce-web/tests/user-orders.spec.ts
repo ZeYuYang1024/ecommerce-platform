@@ -41,7 +41,7 @@ test.describe('PC User Orders', () => {
     let oldResponseStarted = false
     await page.unroute(/\/api\/v1\/orders(?:\?.*)?$/)
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
-      if (route.request().headers().cookie?.includes('account-a') && !oldResponseStarted) {
+      if (route.request().headers().authorization === 'Bearer account-a' && !oldResponseStarted) {
         oldResponseStarted = true
         return new Promise<void>(resolve => {
           releaseOldResponse = async () => {

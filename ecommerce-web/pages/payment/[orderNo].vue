@@ -36,7 +36,7 @@
           <NuxtLink to="/user/orders" class="text-sm text-amber-600 hover:text-amber-700 mt-2 inline-block">查看订单 →</NuxtLink>
         </div>
         <div v-if="errorMsg" class="mt-4 text-center text-red-500 text-sm">{{ errorMsg }}</div>
-        <button v-if="paymentUnknown" type="button" :disabled="checkingPayment" class="mt-3 text-sm text-amber-700" @click="checkPaymentResult">
+        <button v-if="paymentUnknown" type="button" :disabled="checkingPayment" class="mt-3 text-sm text-amber-700" @click="checkPaymentResult('manual')">
           {{ checkingPayment ? '查询中…' : '查询支付结果' }}
         </button>
       </div>
@@ -65,6 +65,7 @@ const paying = ref(false)
 const paid = ref(false)
 const checkingPayment = ref(false)
 const paymentUnknown = ref(false)
+const paymentNotFoundCode = 50010001
 const alreadyPaidCode = 50010002
 const paymentExpiredCode = 50010020
 const now = ref(0)
@@ -121,20 +122,9 @@ async function loadOrder() {
     const res: any = await api.get(`/orders/no/${encodeURIComponent(orderNo)}`)
     if (context !== paymentContext) return
     if (res.code === 200 && res.data) {
-      paid.value = [1, 2, 3].includes(res.data.status)
-      checkingPayment.value = res.data.status === 0
       order.value = res.data
-      if (checkingPayment.value) {
-        try {
-          const payment = await lookupPayment(res.data.orderNo)
-          if (context !== paymentContext) return
-          paid.value = payment?.code === 200 && payment.data?.status === 1
-        } catch {
-          // The payment endpoint will still validate the order on submission.
-        } finally {
-          if (context === paymentContext) checkingPayment.value = false
-        }
-      }
+      paid.value = [1, 2, 3].includes(res.data.status)
+      if (orderStatus.value === 0) await checkPaymentResult('initial')
       if (context !== paymentContext) return
       const items = order.value.items || []
       await primeImageUrls(items.map((item: any) => item.image))
@@ -150,38 +140,30 @@ async function loadOrder() {
   }
 }
 
-function lookupPayment(orderNo: string) {
-  return api.get<{ code: number; data?: { status: number } }>(
-    `/payment/orders/${encodeURIComponent(orderNo)}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
-  )
-}
-
-async function checkPaymentResult() {
+async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   if (!auth.isLoggedIn || checkingPayment.value || !order.value) return
   const context = paymentContext
   checkingPayment.value = true
-  paymentUnknown.value = true
   errorMsg.value = ''
-  try {
-    const res = await lookupPayment(order.value.orderNo)
-    if (context !== paymentContext) return
-    if (res.code === 200 && res.data?.status === 1) {
-      paid.value = true
-      paymentUnknown.value = false
-    } else if (res.code === 50010001) {
-      paymentUnknown.value = false
-      errorMsg.value = '暂未查到支付记录，可重试支付'
-    } else if (res.code === 200 && res.data?.status === 3) {
-      order.value.status = 5
-      paymentUnknown.value = false
-    } else {
-      errorMsg.value = '暂未确认支付结果，请继续查询'
-    }
-  } catch {
-    if (context === paymentContext) errorMsg.value = '暂未确认支付结果，请继续查询'
-  } finally {
-    if (context === paymentContext) checkingPayment.value = false
+
+  const res = await api.get<{ code: number; data?: { status: number } }>(
+    `/payment/orders/${encodeURIComponent(order.value.orderNo)}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
+  ).catch(() => null)
+  if (context !== paymentContext) return
+
+  const status = res?.code === 200 ? res.data?.status : undefined
+  paid.value = status === 1
+  if (status === 3) order.value.status = 5
+  // The original submission may still commit after the automatic lookup.
+  const noPayment = mode !== 'automatic' && res?.code === paymentNotFoundCode
+  paymentUnknown.value = !paid.value && status !== 3 && !noPayment
+  now.value = Date.now()
+  if (paymentUnknown.value) {
+    errorMsg.value = '暂未确认支付结果，请继续查询'
+  } else if (mode === 'manual' && noPayment && !expired.value) {
+    errorMsg.value = '暂未查到支付记录，可重试支付'
   }
+  checkingPayment.value = false
 }
 
 async function doPay() {
@@ -198,12 +180,12 @@ async function doPay() {
       payMethod: 'wx_jsapi'
     }, { signal: AbortSignal.timeout(10000) })
     if (context !== paymentContext) return
-    if (res.code === 200 || res.code === alreadyPaidCode) {
+    if (res.code === 200) {
       paid.value = true
     } else if (res.code === paymentExpiredCode) {
       expiredByServer.value = true
-    } else if (res.code >= 500 && res.code < 600) {
-      await checkPaymentResult()
+    } else if (res.code === alreadyPaidCode || (res.code >= 500 && res.code < 600)) {
+      await checkPaymentResult('automatic')
     } else {
       errorMsg.value = res.message || '支付失败'
     }
@@ -212,7 +194,7 @@ async function doPay() {
     if ((error as { body?: { code?: number } })?.body?.code === paymentExpiredCode) {
       expiredByServer.value = true
     } else {
-      await checkPaymentResult()
+      await checkPaymentResult('automatic')
     }
   } finally {
     if (context === paymentContext) paying.value = false

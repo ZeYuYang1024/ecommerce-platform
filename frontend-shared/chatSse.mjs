@@ -1,60 +1,73 @@
-function parseEventData(data) {
-  const trimmed = data.trim()
-  if (!trimmed) {
-    return ''
+const plainTextEvents = new Set(['start', 'lightRoute', 'route', 'chunk', 'done', 'error'])
+
+function parseEventData(event, data) {
+  if (!data || plainTextEvents.has(event)) {
+    return data
   }
 
   try {
-    return JSON.parse(trimmed)
+    return JSON.parse(data)
   } catch {
-    return trimmed
-  }
-}
-
-function parseSseFrame(frame) {
-  let event = 'message'
-  const dataLines = []
-
-  for (const line of frame.split(/\r?\n/)) {
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim()
-    } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart())
-    }
-  }
-
-  if (!dataLines.length) {
-    return null
-  }
-
-  return {
-    event,
-    data: parseEventData(dataLines.join('\n')),
+    return data
   }
 }
 
 export function createSseEventStreamParser(onEvent) {
-  let buffer = ''
+  let pendingLine = ''
+  let eventName = ''
+  let atStart = true
+  let skipLeadingLf = false
+  const dataLines = []
+
+  function processLine(line) {
+    if (line === '') {
+      const event = eventName || 'message'
+      const data = dataLines.length ? dataLines.join('\n') : null
+      eventName = ''
+      dataLines.length = 0
+      if (data !== null) {
+        onEvent({ event, data: parseEventData(event, data) })
+      }
+      return
+    }
+
+    const colon = line.indexOf(':')
+    const field = colon === -1 ? line : line.slice(0, colon)
+    const value = colon === -1 ? '' : line.slice(colon + 1).replace(/^ /, '')
+    if (field === 'event') {
+      eventName = value
+    } else if (field === 'data') {
+      dataLines.push(value)
+    }
+  }
 
   return {
     pushChunk(chunk) {
-      buffer += chunk
-      const frames = buffer.split(/\r?\n\r?\n/)
-      buffer = frames.pop() || ''
+      if (!chunk) return
 
-      for (const frame of frames) {
-        const parsed = parseSseFrame(frame)
-        if (parsed) {
-          onEvent(parsed)
-        }
+      if (atStart) {
+        chunk = chunk.replace(/^\uFEFF/, '')
+        atStart = false
+      }
+
+      if (skipLeadingLf && chunk.startsWith('\n')) {
+        chunk = chunk.slice(1)
+      }
+      skipLeadingLf = chunk.endsWith('\r')
+
+      const lines = chunk.split(/\r\n?|\n/)
+      lines[0] = pendingLine + lines[0]
+      pendingLine = lines.pop()
+      for (const line of lines) {
+        processLine(line)
       }
     },
     flush() {
-      const parsed = parseSseFrame(buffer)
-      if (parsed) {
-        onEvent(parsed)
-      }
-      buffer = ''
+      pendingLine = ''
+      eventName = ''
+      dataLines.length = 0
+      atStart = true
+      skipLeadingLf = false
     },
   }
 }
@@ -89,18 +102,25 @@ export async function postJsonSse({
   }
 
   const reader = response.body.getReader()
-  const decoder = new TextDecoder('utf-8')
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   const parser = createSseEventStreamParser(onEvent)
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) {
-      break
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) {
+        break
+      }
+
+      parser.pushChunk(decoder.decode(value, { stream: true }))
     }
 
-    parser.pushChunk(decoder.decode(value, { stream: true }))
+    parser.pushChunk(decoder.decode())
+    parser.flush()
+  } catch (error) {
+    void reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
   }
-
-  parser.pushChunk(decoder.decode())
-  parser.flush()
 }
