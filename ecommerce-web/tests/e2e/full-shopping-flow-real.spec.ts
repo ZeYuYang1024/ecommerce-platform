@@ -7,6 +7,7 @@ import type { APIResponse } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
 type ResultResponse = Pick<APIResponse, 'ok' | 'url' | 'status' | 'text'>
+const inventoryPort = 8083 + Number(process.env.DEMO_PORT_OFFSET || 0)
 
 async function result(response: ResultResponse) {
   const status = `${response.url()} returned HTTP ${response.status()}`
@@ -21,7 +22,7 @@ async function result(response: ResultResponse) {
 async function availableStock(
   request: { get(url: string): Promise<ResultResponse> },
   skuId: string,
-  inventoryUrl = process.env.PLAYWRIGHT_INVENTORY_URL || 'http://127.0.0.1:8083',
+  inventoryUrl = process.env.PLAYWRIGHT_INVENTORY_URL || `http://127.0.0.1:${inventoryPort}`,
 ): Promise<number> {
   const url = new URL(`/api/v1/inventory/${skuId}`, inventoryUrl).href
   const stock = await result(await request.get(url))
@@ -66,7 +67,7 @@ function orderSql(statement: string) {
   ], { cwd: repository, encoding: 'utf-8', timeout: 5000 }).trim()
 }
 
-test('seeded SKU goes from cart to paid order and consumes one unit of available stock', async ({ page, request }) => {
+test('buys and fully refunds a seeded SKU, restoring available stock', async ({ page, request }) => {
   test.setTimeout(150_000)
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
   const login = { username: `e2e_${randomUUID().slice(0, 12)}`, password: randomUUID().slice(0, 30) }
@@ -149,15 +150,19 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
 
   if (process.env.PLAYWRIGHT_VERIFY_OUTBOX === '1') {
     await test.step('reclaim an expired send and consume the replay without deducting stock again', async () => {
-      const row = `aggregate_id = '${orderNo}' AND topic = 'order-created'`
-      const status = () => orderSql(`SELECT status FROM message_outbox WHERE ${row}`)
-      await expect.poll(status, { timeout: 30_000 }).toBe('2')
-      expect(orderSql(`UPDATE message_outbox SET status = 1, next_retry_at = '2000-01-01 00:00:00'
-                       WHERE ${row} AND status = 2; SELECT ROW_COUNT()`)).toBe('1')
-      await expect.poll(status, { timeout: 30_000 }).toBe('2')
-
+      const sending = 1
+      const sent = 2
+      const id = orderSql(`SELECT id FROM message_outbox
+                           WHERE aggregate_type = 'order' AND aggregate_id = '${orderNo}' AND topic = 'order-created'`)
+      expect(id, `Expected one order-created Outbox row for ${orderNo}`).toMatch(/^\d+$/)
+      const status = () => orderSql(`SELECT status FROM message_outbox WHERE id = ${id}`)
+      await expect.poll(status, { timeout: 30_000 }).toBe(String(sent))
       const log = resolve(repository, process.env.DEMO_LOG_DIR || '.build-local/demo', 'ecommerce-inventory.log')
-      await expect.poll(() => readFileSync(log, 'utf-8'), { timeout: 30_000 })
+      const logOffset = readFileSync(log).length
+      expect(orderSql(`UPDATE message_outbox SET status = ${sending}, next_retry_at = '2000-01-01 00:00:00'
+                       WHERE id = ${id} AND status = ${sent}; SELECT ROW_COUNT()`)).toBe('1')
+      await expect.poll(status, { timeout: 30_000 }).toBe(String(sent))
+      await expect.poll(() => readFileSync(log).subarray(logOffset).toString('utf-8'), { timeout: 30_000 })
         .toContain(`Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`)
       expect(await getAvailableStock()).toBe(stockBefore - 1)
       expect((await getOrder()).status).toBe(1)
@@ -173,6 +178,7 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
     await page.getByRole('button', { name: '提交退款申请' }).click()
     const application = await result(await applied)
     expect(application.status).toBe('PENDING')
+    expect(Number(application.amount)).toBe(Number(order.totalAmount))
     await expect(page.getByText('待审核', { exact: true })).toBeVisible()
 
     const duplicate = await result(await request.post(`/api/v1/orders/no/${orderNo}/after-sale`, {
