@@ -70,11 +70,7 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
   await page.clock.install()
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const couponPath = '/api/v1/coupons/mine/summaries'
-  let couponRequestFailed = false
   let submittedCoupon: unknown
-  page.on('requestfailed', request => {
-    if (new URL(request.url()).pathname === couponPath) couponRequestFailed = true
-  })
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
@@ -88,13 +84,18 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
     return route.fulfill({ json: { code: 200, data } })
   })
 
-  await page.goto('/checkout')
+  const [couponRequest] = await Promise.all([
+    page.waitForRequest(request => new URL(request.url()).pathname === couponPath),
+    page.goto('/checkout'),
+  ])
   const submit = page.getByRole('button', { name: '提交订单' })
   await expect(page.getByText('正在加载优惠券…')).toBeVisible()
   await expect(submit).toBeDisabled()
-  await page.clock.fastForward(5000)
+  await Promise.all([
+    page.waitForEvent('requestfailed', request => request === couponRequest),
+    page.clock.fastForward(5000),
+  ])
   await expect(page.getByRole('alert')).toHaveText('优惠券查询超时')
-  await expect.poll(() => couponRequestFailed).toBe(true)
   await expect(page.getByText('正在加载优惠券…')).toBeHidden()
   await expect(page.getByRole('button', { name: '重试优惠券查询' })).toBeVisible()
   await expect(submit).toBeDisabled()
