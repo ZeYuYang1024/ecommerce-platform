@@ -197,7 +197,7 @@ class CartServiceImplTest {
             verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"quantity\":1"));
             verify(hashOps, never()).put(eq("cart:user:1"), eq("2"), anyString());
             verify(hashOps, never()).delete(anyString(), any());
-            verify(values).set(receipt, true);
+            verify(values).set(receipt, "true");
             verify(redisTemplate).exec();
             verify(redisTemplate).unwatch();
         }

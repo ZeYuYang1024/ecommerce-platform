@@ -243,7 +243,7 @@ public class CartServiceImpl implements CartService {
                         if (updated == null) operations.opsForHash().delete(key, field);
                         else operations.opsForHash().put(key, field, updated);
                     });
-                    operations.opsForValue().set(receipt, true);
+                    operations.opsForValue().set(receipt, "true");
                     return operations.exec() != null;
                 }
             });
