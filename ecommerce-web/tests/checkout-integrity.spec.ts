@@ -31,6 +31,21 @@ test('missing legacy cart lines are not attached to the old checkout payload', (
   expect(acceptedCartLines({ ...retained, cartLines: currentLines }, stalePayload, false)).toBeUndefined()
 })
 
+test('查询到原带券订单时只匹配原购物车快照', () => {
+  const originalPayload = {
+    receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '测试地址',
+    userCouponId: '1987654321098765432', items: [{ skuId: 41, quantity: 1 }]
+  }
+  const originalLines = [{ skuId: 41, quantity: 1, lineId: 'original-line', addedCount: '3' }]
+  const original = retainCartSnapshots(null, undefined, originalPayload, originalLines)
+  const updatedPayload = { ...originalPayload, userCouponId: null }
+  const updatedLines = [{ skuId: 41, quantity: 1, lineId: 'new-line', addedCount: '1' }]
+  const pending = retainCartSnapshots(original, originalPayload, updatedPayload, updatedLines)
+
+  expect(acceptedCartLines(pending, originalPayload, false)).toEqual(originalLines)
+  expect(acceptedCartLines(pending, updatedPayload, false)).toEqual(updatedLines)
+})
+
 for (const failure of [
   { name: '业务错误', response: { json: { code: 503, message: '优惠券服务暂不可用' } }, alert: '优惠券服务暂不可用' },
   { name: 'HTTP 503', response: { status: 503, body: 'Service Unavailable' }, alert: 'HTTP 503' },
