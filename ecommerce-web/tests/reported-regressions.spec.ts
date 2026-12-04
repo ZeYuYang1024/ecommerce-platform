@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { MOCK_ORDERS } from './mocks/data'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+})
+
 test('分类加载失败显示错误并可重试', async ({ page }) => {
   let attempts = 0
   await page.route('**/api/v1/categories', route => {
@@ -16,10 +20,13 @@ test('分类加载失败显示错误并可重试', async ({ page }) => {
   expect(attempts).toBe(2)
 })
 
-test('订单详情响应按路由 id 更新且旧响应不能覆盖新订单', async ({ page }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', domain: 'localhost', path: '/' }])
+test('订单详情响应按路由 id 更新且旧响应不能覆盖新订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   const first = { ...MOCK_ORDERS[0], orderNo: 'ROUTE-ORDER-1', items: [] }
   const second = { ...MOCK_ORDERS[1], orderNo: 'ROUTE-ORDER-2', items: [] }
+  await page.route('**/api/v1/orders/no/*/after-sale', route => route.fulfill({
+    json: { code: 200, data: { canApply: false } }
+  }))
   let releaseFirst: (() => Promise<void>) | undefined
   await page.route('**/api/v1/orders/no/*', route => {
     if (route.request().url().endsWith('/ROUTE-ORDER-1')) {
@@ -37,8 +44,8 @@ test('订单详情响应按路由 id 更新且旧响应不能覆盖新订单', a
   await expect(page.getByText('ROUTE-ORDER-2')).toBeVisible()
 })
 
-test('个人资料加载失败显示错误并可重试', async ({ page }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', domain: 'localhost', path: '/' }])
+test('个人资料加载失败显示错误并可重试', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   let attempts = 0
   await page.route('**/api/v1/auth/me', route => {
     attempts++
@@ -51,4 +58,52 @@ test('个人资料加载失败显示错误并可重试', async ({ page }) => {
   await page.getByRole('button', { name: '重试' }).click()
   await expect(page.getByRole('heading', { name: '测试用户' })).toBeVisible()
   expect(attempts).toBe(2)
+})
+
+test('保存资料收到 401 后立即清空旧资料和表单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  await page.route('**/api/v1/auth/me', route => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 401, json: { code: 401 } })
+    : route.fulfill({ json: { code: 200, data: { username: '原账号', phone: '13800000000' } } }))
+  await page.goto('/user/settings')
+  await expect(page.getByRole('heading', { name: '原账号' })).toBeVisible()
+  await page.getByPlaceholder('输入手机号').fill('13900000000')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('请先登录后查看个人资料')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '原账号' })).toHaveCount(0)
+  await expect(page.getByPlaceholder('输入手机号')).toHaveCount(0)
+})
+
+test('切换账号后旧资料保存响应不影响当前表单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let finishSave: (() => Promise<void>) | undefined
+  await page.route('**/api/v1/auth/me', route => {
+    if (route.request().method() === 'PUT') {
+      return new Promise<void>(resolve => {
+        finishSave = async () => {
+          await route.fulfill({ json: { code: 200 } })
+          resolve()
+        }
+      })
+    }
+    const isBuyerA = route.request().headers().authorization === 'Bearer buyer-a'
+    return route.fulfill({ json: { code: 200, data: {
+      username: isBuyerA ? '原账号' : '新账号',
+      phone: isBuyerA ? '13800000000' : '13700000000',
+    } } })
+  })
+  await page.goto('/user/settings')
+  await expect(page.getByRole('heading', { name: '原账号' })).toBeVisible()
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => Boolean(finishSave)).toBe(true)
+  await page.evaluate(() => {
+    const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+    auth.token = 'buyer-b'
+  })
+  await expect(page.getByRole('heading', { name: '新账号' })).toBeVisible()
+  const response = page.waitForResponse(res => res.url().endsWith('/auth/me') && res.request().method() === 'PUT')
+  await finishSave!()
+  await (await response).finished()
+  await expect(page.getByPlaceholder('输入手机号')).toHaveValue('13700000000')
+  await expect(page.getByText('保存成功')).toHaveCount(0)
 })

@@ -1,5 +1,9 @@
 import { test, expect } from '@playwright/test'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+})
+
 function sse(event: string, data: unknown, lineEnding = '\n') {
   return `event: ${event}${lineEnding}data: ${typeof data === 'string' ? data : JSON.stringify(data)}${lineEnding}${lineEnding}`
 }
@@ -27,15 +31,8 @@ test('客服只继续当前页面的会话，不采用同一浏览器留下的�
   expect(sessions).toEqual([undefined, '123456'])
 })
 
-test('客服显示不同换行格式的流式文本并保留空格和引号', async ({ page }) => {
-  await page.context().addCookies([
-    {
-      name: 'token',
-      value: 'mock-token',
-      domain: 'localhost',
-      path: '/',
-    },
-  ])
+test('客服显示不同换行格式的流式文本并保留空格和引号', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
 
   let streamEndpointHit = false
 
@@ -66,8 +63,11 @@ test('客服显示不同换行格式的流式文本并保留空格和引号', as
   await expect(page.getByText('第一段 null "保留引号" 第二段', { exact: true })).toBeVisible()
 })
 
-test('knowledge page should show login hint when chat stream returns 401', async ({ page }) => {
+test('knowledge page should show login hint when chat stream returns 401', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  let requested = false
   await page.route('**/api/v1/knowledge/chat/stream', async (route) => {
+    requested = true
     await route.fulfill({
       status: 401,
       contentType: 'application/json',
@@ -80,17 +80,11 @@ test('knowledge page should show login hint when chat stream returns 401', async
   await page.getByRole('button', { name: '发送' }).click()
 
   await expect(page.getByText('请先登录后再使用智能客服。')).toBeVisible()
+  expect(requested).toBe(true)
 })
 
-test('knowledge page should show light route and route only in debug mode', async ({ page }) => {
-  await page.context().addCookies([
-    {
-      name: 'token',
-      value: 'mock-token',
-      domain: 'localhost',
-      path: '/',
-    },
-  ])
+test('knowledge page should show light route and route only in debug mode', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
 
   await page.addInitScript(() => {
     localStorage.setItem('kb_debug', '1')

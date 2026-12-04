@@ -314,6 +314,39 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
   expect(cleanupCount).toBe(1)
 })
 
+test('下单校验返回 HTTP 400 后可修正地址并重新提交', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const submissions: { clientRequestId: string; receiverName: string }[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submissions.push(request.postDataJSON())
+      return submissions.length === 1
+        ? route.fulfill({ status: 400, json: { code: 400, message: '收货地址不符合要求' } })
+        : route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-CORRECTED', status: 0 } } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await submit.click()
+  await expect(page.getByText('收货地址不符合要求')).toBeVisible()
+  await expect(page.getByRole('button', { name: '查询上次订单' })).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('pending-checkout:buyer'))).toBeNull()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('radio', { name: '收货人 213800000000', exact: true }).click()
+  await submit.click()
+  await expect(page).toHaveURL(/\/payment\/ORDER-CORRECTED$/)
+  expect(submissions.map(body => body.receiverName)).toEqual(['收货人 1', '收货人 2'])
+  expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)
+})
+
 test('查不到上次订单时只重试原请求 ID 和原订单内容', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'buyer-token', url: baseURL! },

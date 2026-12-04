@@ -3,25 +3,13 @@ import { MOCK_CART_ITEMS } from './mocks/data'
 
 test.describe('PC Cart', () => {
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, baseURL }) => {
     await page.context().addCookies([
-      { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
-      { name: 'username', value: 'testuser', domain: 'localhost', path: '/' }
+      { name: 'token', value: 'mock-token', url: baseURL! },
+      { name: 'username', value: 'testuser', url: baseURL! }
     ])
-    await page.route('**/api/v1/cart', async (route) => {
-      if (route.request().method() === 'GET') {
-        await route.fulfill({
-          status: 200, contentType: 'application/json',
-          body: JSON.stringify({ code: 200, data: MOCK_CART_ITEMS })
-        })
-      } else if (route.request().method() === 'DELETE') {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200 }) })
-      } else {
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200 }) })
-      }
-    })
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: MOCK_CART_ITEMS } }))
     await page.goto('/cart')
-    await page.waitForTimeout(500)
   })
 
   test('P0: cart shows items', async ({ page }) => {
@@ -29,18 +17,29 @@ test.describe('PC Cart', () => {
   })
 
   test('P0: checkout button navigates', async ({ page }) => {
-    const checkoutBtn = page.locator('button:has-text("去结算")')
-    if (await checkoutBtn.isVisible()) {
-      await checkoutBtn.click()
-      await page.waitForURL('**/checkout')
-    }
+    await page.route('**/api/v1/users/addresses', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.getByRole('button', { name: '去结算' }).click()
+    await expect(page).toHaveURL(/\/checkout$/)
+    await expect(page.getByRole('heading', { name: '确认订单' })).toBeVisible()
   })
 
   test('P0: can remove item', async ({ page }) => {
-    const removeBtn = page.locator('button svg path[d*="M19 7l"]').first()
-    if (await removeBtn.isVisible()) {
-      await removeBtn.click()
-    }
+    let removed = false
+    const [firstItem, otherItem] = MOCK_CART_ITEMS
+    await page.route('**/api/v1/cart/items/' + firstItem.skuId, route => {
+      expect(route.request().method()).toBe('DELETE')
+      removed = true
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route('**/api/v1/cart', route => route.fulfill({
+      json: { code: 200, data: removed ? [otherItem] : MOCK_CART_ITEMS }
+    }))
+    await expect(page.getByText(firstItem.name)).toBeVisible()
+    await page.locator('button').filter({ has: page.locator('svg path[d^="M19 7l"]') }).first().click()
+    await expect(page.getByText(firstItem.name)).toHaveCount(0)
+    await expect(page.getByText(otherItem.name)).toBeVisible()
+    expect(removed).toBe(true)
   })
 
   test('rapid quantity clicks apply in order and rejected updates are visible', async ({ page }) => {
@@ -77,7 +76,6 @@ test.describe('PC Cart', () => {
   test('P1: not logged in shows login prompt', async ({ page }) => {
     await page.context().clearCookies()
     await page.goto('/cart')
-    await page.waitForTimeout(500)
     await expect(page.locator('text=请先登录后查看购物车')).toBeVisible({ timeout: 3000 })
   })
 })

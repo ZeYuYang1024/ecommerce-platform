@@ -89,18 +89,22 @@ test('首次查单失败时仅允许查询，查无记录后才能支付', async
   await expect(lookup).toHaveCount(0)
 })
 
-for (const submitBeforeRefund of [false, true]) {
-  test(`${submitBeforeRefund ? '支付接口提示已支付' : '打开待支付订单'}时按查询结果显示退款`, async ({ page, baseURL }) => {
+for (const [scenario, rejectionCode] of [
+  ['打开待支付订单', null],
+  ['支付接口提示已支付', 50010002],
+  ['支付接口提示订单不可支付', 50010003],
+] as const) {
+  test(`${scenario}时按查询结果显示退款`, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
     let submitted = false
     await page.route('**/api/v1/**', route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/payment/pay')) {
         submitted = true
-        return route.fulfill({ json: { code: 50010002 } })
+        return route.fulfill({ json: { code: rejectionCode } })
       }
       if (path.endsWith('/payment/orders/DEMO')) {
-        const json = !submitBeforeRefund || submitted ? { code: 200, data: { status: 3 } } : { code: 50010001 }
+        const json = !rejectionCode || submitted ? { code: 200, data: { status: 3 } } : { code: 50010001 }
         return route.fulfill({ json })
       }
       const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
@@ -109,12 +113,66 @@ for (const submitBeforeRefund of [false, true]) {
 
     await page.goto('/payment/DEMO')
     const pay = page.getByRole('button', { name: '确认支付', exact: true })
-    if (submitBeforeRefund) await pay.click()
+    if (rejectionCode) await pay.click()
     await expect(page.getByText('已退款', { exact: true })).toBeVisible()
     await expect(pay).toHaveCount(0)
     await expect(page.getByText('支付成功！')).toHaveCount(0)
   })
 }
+
+for (const orderStatus of [1, 2, 3]) {
+  test(`订单状态为 ${orderStatus} 时按支付记录显示退款`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/payment/orders/DEMO')) {
+        return route.fulfill({ json: { code: 200, data: { status: 3 } } })
+      }
+      const data = path.endsWith('/orders/no/DEMO') ? { ...pendingOrder(), status: orderStatus } : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/payment/DEMO')
+    await expect(page.getByText('已退款', { exact: true })).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+  })
+}
+
+test('支付提示订单不可支付时，未确认前只能查询，确认取消后显示已取消', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submissions = 0
+  let orderStatus = 0
+  let paymentLookups = 0
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/payment/pay')) {
+      submissions++
+      return route.fulfill({ json: { code: 50010003 } })
+    }
+    if (path.endsWith('/payment/orders/DEMO')) {
+      if (++paymentLookups === 2) return route.fulfill({ status: 503 })
+      return route.fulfill({ json: { code: 50010001 } })
+    }
+    const data = path.endsWith('/orders/no/DEMO') ? { ...pendingOrder(), status: orderStatus } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/payment/DEMO')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  const query = page.getByRole('button', { name: '查询支付结果' })
+  await pay.click()
+  await expect(query).toBeEnabled()
+  await expect(pay).toHaveCount(0)
+  await query.click()
+  await expect(page.getByText('暂未确认支付结果，请继续查询')).toBeVisible()
+  await expect(pay).toHaveCount(0)
+  orderStatus = 4
+  await query.click()
+  await expect(page.getByText('已取消', { exact: true })).toBeVisible()
+  await expect(pay).toHaveCount(0)
+  await expect(query).toHaveCount(0)
+  expect(submissions).toBe(1)
+})
 
 test('支付状态查询返回 401 时清空已显示的订单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])

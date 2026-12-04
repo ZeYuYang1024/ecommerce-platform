@@ -206,3 +206,115 @@ test('没有受理记录时只在用户确认后重试同一秒杀请求', async
   await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
   expect(submissions).toEqual([{ itemId: '42', clientRequestId: 'original-request', receiverName: '原收货人', receiverPhone: '12345678', receiverAddress: '原地址' }])
 })
+
+test('秒杀提交和两次恢复查询超时后仍能用原请求重试', async ({ page, baseURL }) => {
+  test.setTimeout(30000)
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const orderNo = 'SK-TIMEOUT'
+  const submissions: { clientRequestId: string }[] = []
+  const requestIds: string[] = []
+  let orderLookups = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/seckill/order')) {
+      submissions.push(request.postDataJSON())
+      if (submissions.length === 1) return
+      return route.fulfill({ json: { code: 200, data: orderNo } })
+    }
+    if (path.includes('/seckill/order-requests/')) {
+      requestIds.push(path.split('/').at(-1)!)
+      if (requestIds.length === 1) return
+      return route.fulfill({ json: { code: 200, data: { orderNo, reserved: false, canRetry: true } } })
+    }
+    if (path.endsWith(`/orders/no/${orderNo}`)) {
+      if (++orderLookups === 1) return
+      return route.fulfill({ json: submissions.length === 1
+        ? { code: 40010001 }
+        : { code: 200, data: { orderNo, status: 0, totalAmount: 5, items: [] } } })
+    }
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '秒杀商品', remainingCount: 1 }] }
+      : path.endsWith('/users/addresses') ? [{ id: '1', receiverName: '买家', receiverPhone: '12345678', detail: '模拟地址' }]
+      : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '立即秒杀' }).click()
+  const query = page.getByRole('button', { name: '查询提交结果' }).first()
+  await expect(query).toBeEnabled({ timeout: 7000 })
+  await expect(page.getByRole('alert')).toHaveText('秒杀提交超时，请查询原请求')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await query.click()
+    await expect(query).toBeDisabled()
+    await expect(query).toBeEnabled({ timeout: 7000 })
+    await expect(page.getByRole('alert')).toHaveText('查询失败，请重试')
+    await expect(page.getByRole('button', { name: '重试原请求' })).toHaveCount(0)
+  }
+  await query.click()
+  await page.getByRole('button', { name: '重试原请求' }).click()
+  await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
+  expect(submissions).toEqual([submissions[0], submissions[0]])
+  expect(requestIds).toEqual(Array(4).fill(submissions[0].clientRequestId))
+})
+
+test('秒杀切换会话时释放旧请求并保留原幂等键', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-a', url: baseURL! },
+    { name: 'username', value: 'user-a', url: baseURL! },
+  ])
+  let releaseOldRequest!: () => void
+  const oldRequest = new Promise<void>(resolve => { releaseOldRequest = resolve })
+  const submissions: { clientRequestId: string; token: string }[] = []
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    const token = request.headers().authorization
+    if (path.endsWith('/seckill/order')) {
+      submissions.push({ ...request.postDataJSON(), token })
+      if (token === 'Bearer buyer-a') {
+        await oldRequest
+        return route.fulfill({ json: { code: 200, data: 'SK-OLD-SESSION' } })
+      }
+      return route.fulfill({ json: { code: 95010003, message: '新账号查到库存不足' } })
+    }
+    if (path.endsWith('/orders/no/SK-OLD-SESSION')) {
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'SK-OLD-SESSION', status: 0, items: [] } } })
+    }
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '秒杀商品', remainingCount: 1 }] }
+      : path.endsWith('/users/addresses') ? [{ id: '1', receiverName: '买家', receiverPhone: '12345678', detail: '模拟地址' }]
+      : []
+    await route.fulfill({ json: { code: 200, data } })
+  })
+
+  try {
+    await page.goto('/seckill')
+    const buy = page.getByRole('button', { name: '立即秒杀' })
+    await buy.click()
+    await expect.poll(() => submissions.length).toBe(1)
+    await page.evaluate(() => {
+      const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+      auth.username = 'user-b'
+      auth.token = 'buyer-b'
+    })
+    await expect(buy).toBeEnabled({ timeout: 2000 })
+    await buy.click()
+    await expect(page.getByRole('alert')).toHaveText('新账号查到库存不足')
+    expect(submissions.map(body => body.token)).toEqual(['Bearer buyer-a', 'Bearer buyer-b'])
+    expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('seckill-request:name:user-a:42') || 'null')?.id))
+      .toBe(submissions[0].clientRequestId)
+  } finally {
+    releaseOldRequest()
+  }
+  await expect(page).toHaveURL(/\/seckill$/)
+})

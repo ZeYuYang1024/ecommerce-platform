@@ -2,10 +2,11 @@ import { test, expect } from '@playwright/test'
 
 test.describe('PC User Member', () => {
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, baseURL }) => {
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
     await page.context().addCookies([
-      { name: 'token', value: 'mock-token', domain: 'localhost', path: '/' },
-      { name: 'username', value: 'member-user', domain: 'localhost', path: '/' }
+      { name: 'token', value: 'mock-token', url: baseURL! },
+      { name: 'username', value: 'member-user', url: baseURL! }
     ])
   })
 
@@ -50,9 +51,53 @@ test.describe('PC User Member', () => {
 
     await expect(page.locator('h1')).toContainText('个人中心')
     await expect(page.getByText('普通会员')).toBeVisible()
+    await expect(page.getByRole('button', { name: /每日签到/ })).toBeEnabled()
 
     expect(requestedUrls.some((url) => url.includes('/api/v1/api/v1/member/'))).toBeFalsy()
     expect(requestedUrls.some((url) => url.endsWith('/api/v1/member/profile'))).toBeTruthy()
     expect(requestedUrls.some((url) => url.endsWith('/api/v1/member/check-in/status'))).toBeTruthy()
+  })
+
+  test('会员资料与签到查询失败后可分别重试', async ({ page }) => {
+    let memberRequests = 0
+    let statusRequests = 0
+    let checkIns = 0
+    await page.route('**/api/v1/member/profile', route => {
+      if (++memberRequests === 1) return route.fulfill({ json: { code: 200, data: null } })
+      return route.fulfill({ json: { code: 200, data: {
+        level: { name: '黄金会员', levelCode: 'GOLD', sortOrder: 3, pointsMultiplier: 1.5 },
+        growthValue: 20, totalGrowthValue: 20, nextLevelGrowth: 1000, availablePoints: 37 + checkIns,
+      } } })
+    })
+    await page.route('**/api/v1/member/check-in/status', route => {
+      if (++statusRequests === 1) return route.fulfill({ status: 503, json: { code: 503 } })
+      return route.fulfill({ json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } } })
+    })
+    await page.route('**/api/v1/member/check-in', route => {
+      checkIns++
+      return route.fulfill({ json: { code: 200, data: { checkedToday: true, pointsAwardedToday: 1 } } })
+    })
+
+    await page.goto('/user')
+    const checkIn = page.getByRole('button', { name: /每日签到/ })
+    await expect(page.getByRole('alert').filter({ hasText: '会员资料加载失败' })).toBeVisible()
+    await expect(page.getByRole('alert').filter({ hasText: '签到状态查询失败' })).toBeVisible()
+    await expect(page.getByText('可用积分')).toHaveCount(0)
+    await expect(page.getByText('普通会员')).toHaveCount(0)
+    await expect(checkIn).toHaveCount(0)
+
+    await page.getByRole('button', { name: '重试加载会员资料' }).click()
+    await expect(page.getByText('黄金会员')).toBeVisible()
+    await expect(page.getByText('37', { exact: true })).toBeVisible()
+    await expect(checkIn).toHaveCount(0)
+    expect(statusRequests).toBe(1)
+
+    await page.getByRole('button', { name: '重试查询签到状态' }).click()
+    await expect(checkIn).toBeEnabled()
+    expect(memberRequests).toBe(2)
+    await checkIn.click()
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('38', { exact: true })).toBeVisible()
+    expect(checkIns).toBe(1)
   })
 })
