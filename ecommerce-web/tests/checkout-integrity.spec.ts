@@ -67,6 +67,7 @@ test('优惠券查询失败时暂停结算,重试后可使用优惠券下单', a
 })
 
 test('优惠券查询超时后可明确选择无券下单', async ({ page, baseURL }) => {
+  await page.clock.install()
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const couponPath = '/api/v1/coupons/mine/summaries'
   let couponRequestFailed = false
@@ -91,7 +92,8 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
   const submit = page.getByRole('button', { name: '提交订单' })
   await expect(page.getByText('正在加载优惠券…')).toBeVisible()
   await expect(submit).toBeDisabled()
-  await expect(page.getByRole('alert')).toHaveText('优惠券查询超时', { timeout: 8000 })
+  await page.clock.fastForward(5000)
+  await expect(page.getByRole('alert')).toHaveText('优惠券查询超时')
   await expect.poll(() => couponRequestFailed).toBe(true)
   await expect(page.getByText('正在加载优惠券…')).toBeHidden()
   await expect(page.getByRole('button', { name: '重试优惠券查询' })).toBeVisible()
