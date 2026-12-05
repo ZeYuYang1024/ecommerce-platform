@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 
 test('退款响应丢失后重开弹窗仍查询并重试原请求', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
@@ -70,6 +71,9 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
   await page.route('**/api/v1/admin/orders/after-sales?*', async route => {
     const status = new URL(route.request().url()).searchParams.get('status')!
     await lists.get(status)
+    if (status === 'REFUNDED') {
+      return route.fulfill({ status: 503, json: { message: '旧筛选查询暂不可用' } })
+    }
     await route.fulfill({ json: { code: 200, data: {
       records: [{ id: status, orderNo: `ORD-${status}`, status }], total: status === 'FAILED' ? 1 : 25,
     } } })
@@ -108,8 +112,8 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
     await completeList('REFUNDED')
     await expect(loading).toBeVisible()
     await expect(loading).not.toHaveClass(/el-loading-fade-leave-active/)
-    await expect(dialog.getByText('ORD-REFUNDED')).toHaveCount(0)
-    await expect(nextPage).toBeDisabled()
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(nextPage).toBeHidden()
 
     await completeList('FAILED')
     await expect(dialog.getByText('ORD-FAILED')).toBeVisible()
@@ -122,4 +126,113 @@ test('切换售后状态后旧响应不会覆盖记录、总数或加载状态',
   } finally {
     for (const finish of release.values()) finish()
   }
+})
+
+test('商家售后查询失败时移除旧审核操作，重试保留状态与页码', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+    localStorage.setItem('merchantId', '2001')
+  })
+  await page.route('**/api/v1/admin/merchant/orders?*', route => route.fulfill({
+    json: { code: 200, data: { records: [], total: 0 } },
+  }))
+  const queries: Record<string, string>[] = []
+  let releaseFilter!: () => void
+  const filtered = new Promise<void>(resolve => { releaseFilter = resolve })
+  await page.route('**/api/v1/admin/merchant/orders/after-sales?*', async route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    if (params.status === 'PENDING') {
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ id: '1', orderNo: 'ORD-PENDING', status: 'PENDING', amount: 20 }], total: 25,
+      } } })
+    }
+    queries.push(params)
+    if (queries.length === 1) {
+      await filtered
+      return route.fulfill({ status: 503, json: { message: '售后列表暂不可用' } })
+    }
+    if (queries.length === 3) {
+      return route.fulfill({ json: { code: 503, message: '售后第二页暂不可用' } })
+    }
+    return route.fulfill({ json: { code: 200, data: {
+      records: [{ id: '2', orderNo: `ORD-FAILED-${params.page}`, status: 'FAILED' }], total: 11,
+    } } })
+  })
+
+  await page.goto('/merchant/orders')
+  await page.getByRole('button', { name: '售后申请' }).click()
+  const dialog = page.getByRole('dialog', { name: '售后申请' })
+  const approve = dialog.getByRole('button', { name: '同意', exact: true })
+  const reject = dialog.getByRole('button', { name: '拒绝', exact: true })
+  const nextPage = dialog.locator('.btn-next')
+  const error = dialog.getByRole('alert')
+  const retry = dialog.getByRole('button', { name: '重试', exact: true })
+  await expect(dialog.getByText('ORD-PENDING')).toBeVisible()
+  await expect(reject).toBeEnabled()
+  await approve.click()
+  const confirmation = page.getByRole('dialog', { name: '同意退款' })
+  await expect(confirmation).toContainText('ORD-PENDING')
+  await confirmation.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(nextPage).toBeEnabled()
+
+  try {
+    await dialog.locator('.el-select__wrapper').click()
+    await page.getByRole('option', { name: '退款失败' }).click()
+    await expect(dialog.locator('.el-loading-mask')).toBeVisible()
+    await expect(dialog.getByText('ORD-PENDING')).toHaveCount(0)
+    await expect(approve).toHaveCount(0)
+    await expect(reject).toHaveCount(0)
+    await expect(nextPage).toBeHidden()
+
+    releaseFilter()
+    await expect(error).toHaveText('售后列表暂不可用')
+    await expect(approve).toHaveCount(0)
+    await expect(reject).toHaveCount(0)
+    await expect(nextPage).toBeHidden()
+    await expect(dialog.getByText('暂无售后申请')).toHaveCount(0)
+    await retry.click()
+    await expect(dialog.getByText('ORD-FAILED-1')).toBeVisible()
+    await expect(error).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: '重试退款' })).toHaveCount(0)
+
+    await nextPage.click()
+    await expect(error).toHaveText('售后第二页暂不可用')
+    await expect(dialog.getByText('ORD-FAILED-1')).toHaveCount(0)
+    await retry.click()
+    await expect(dialog.getByText('ORD-FAILED-2')).toBeVisible()
+    await expect(error).toHaveCount(0)
+    expect(queries).toEqual(['1', '1', '2', '2'].map(page => ({ status: 'FAILED', page, size: '10' })))
+  } finally {
+    releaseFilter()
+  }
+})
+
+test('售后筛选查询失败后重试从真实网关恢复 @live-admin-after-sales-retry', async ({ page }) => {
+  await signInAdmin(page)
+  const listUrl = (url: URL) => url.pathname === '/api/v1/admin/orders/after-sales'
+  const failedList = (url: URL) => listUrl(url) && url.searchParams.get('status') === 'FAILED'
+  await page.route(failedList, route => route.fulfill({
+    status: 503, json: { message: '售后列表暂不可用' },
+  }), { times: 1 })
+
+  await page.goto('/orders')
+  const pending = page.waitForResponse(response => listUrl(new URL(response.url())))
+  await page.getByRole('button', { name: '售后申请' }).click()
+  await gatewayData(await pending)
+  const dialog = page.getByRole('dialog', { name: '售后申请' })
+  await dialog.locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: '退款失败' }).click()
+  const error = dialog.getByRole('alert')
+  await expect(error).toHaveText('售后列表暂不可用')
+  await expect(dialog.getByRole('button', { name: '同意', exact: true })).toHaveCount(0)
+
+  const response = page.waitForResponse(response => failedList(new URL(response.url())))
+  await dialog.getByRole('button', { name: '重试', exact: true }).click()
+  const listing = await response
+  expect(Object.fromEntries(new URL(listing.url()).searchParams)).toEqual({ page: '1', size: '10', status: 'FAILED' })
+  const data = await gatewayData<{ records: { orderNo: string }[] }>(listing)
+  await expect(error).toHaveCount(0)
+  await expect(dialog.locator('.el-loading-mask')).toBeHidden()
+  await expect(dialog.locator('.el-table__body tr td:first-child')).toHaveText(data.records.map(row => row.orderNo))
 })

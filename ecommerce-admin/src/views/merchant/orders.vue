@@ -17,7 +17,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading" size="small">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" :empty-text="loading ? '加载中…' : '暂无数据'" size="small">
         <el-table-column label="订单号" width="200">
           <template #default="{ row }"><span class="font-mono" style="font-size:12px">{{ row.orderNo }}</span></template>
         </el-table-column>
@@ -37,29 +41,30 @@
 
       </el-table>
 
-      <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchData"
-              />
-            </div>
+      <div v-show="!loading && !loadError" class="pagination-row">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          :disabled="loading || !!loadError"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="handleSizeChange"
+          @current-change="fetchData"
+        />
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatDateTime } from '@/utils/dateTime'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const statusFilter = ref(null)
 const page = ref(1)
@@ -82,16 +87,19 @@ function statusType(s) { const m = {0:'warning',1:'success',2:'',3:'info',4:'dan
 async function fetchData() {
   const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  tableData.value = []
   try {
     const params = { page: page.value, size: size.value }
     if (statusFilter.value !== null && statusFilter.value !== '') params.status = statusFilter.value
     const { data } = await axios.get('/api/v1/admin/merchant/orders', { params })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
     tableData.value = data.data?.records || []
     total.value = Number(data.data?.total) || tableData.value.length
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.message || '订单加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '订单加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }
