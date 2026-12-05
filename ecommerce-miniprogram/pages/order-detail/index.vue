@@ -204,17 +204,23 @@ function pay() {
 }
 
 async function cancel() {
-  if (cancelling.value || !token.value || order.value?.status !== 0) return
+  const orderToCancel = order.value
+  if (cancelling.value || !token.value || orderToCancel?.status !== 0) return
   const session = sessionVersion
   cancelling.value = true
   statusVersion++
   actionError.value = ''
   try {
-    const res = await request({ url: `/api/v1/orders/${order.value.id}/cancel`, method: 'PUT' })
-    if (session !== sessionVersion || !order.value) return
+    const res = await request({ url: `/api/v1/orders/${orderToCancel.id}/cancel`, method: 'PUT' })
+    if (session !== sessionVersion) return
     if (res.code === 200) {
-      order.value.status = 4
-      order.value.statusText = '已取消'
+      orderVersion++
+      afterSaleVersion++
+      statusVersion++
+      order.value = { ...(order.value || orderToCancel), status: 4, statusText: '已取消' }
+      loadError.value = ''
+      loading.value = false
+      afterSaleLoading.value = false
       return
     }
     actionError.value = res.message || '取消订单失败'
