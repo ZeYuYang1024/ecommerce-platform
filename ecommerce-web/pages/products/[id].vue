@@ -67,11 +67,18 @@
           </div>
         </div>
 
-        <p v-if="cartError" class="mt-4 text-sm text-red-600" role="alert">{{ cartError }}</p>
+        <p v-if="addition?.phase === 'failed'" class="mt-4 text-sm text-red-600" role="alert">{{ addition.message }}</p>
+        <p v-else-if="addition?.phase === 'added'" class="mt-4 text-sm text-gray-600" role="status">已加入购物车</p>
+        <p v-else-if="addition?.phase === 'checking'" class="mt-4 text-sm text-gray-600" role="status">正在查询加购结果…</p>
+        <div v-else-if="addition?.phase === 'unconfirmed'" class="mt-4 text-sm text-gray-600">
+          <p role="status">加购结果待确认</p>
+          <button type="button" class="mt-2 text-amber-700" @click="cart.checkAddition(selectedSku.id)">重新查询加购结果</button>
+          <NuxtLink to="/cart" class="ml-4 text-amber-700">查看购物车</NuxtLink>
+        </div>
         <!-- Add to Cart -->
         <div class="mt-8 flex gap-4">
-          <button @click="addToCart" :disabled="addingToCart || !selectedSku || product.spu.status !== 1" class="flex-1 h-14 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
-            {{ product.spu.status !== 1 ? '商品已下架' : addingToCart ? '加入中…' : selectedSku ? '加入购物车' : '请选择规格' }}
+          <button @click="addToCart" :disabled="addBlocked || !selectedSku || product.spu.status !== 1" class="flex-1 h-14 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
+            {{ product.spu.status !== 1 ? '商品已下架' : addition?.phase === 'adding' ? '加入中…' : selectedSku ? '加入购物车' : '请选择规格' }}
           </button>
         </div>
       </div>
@@ -135,8 +142,11 @@ const product = ref<any>(null)
 const selectedSku = ref<any>(null)
 const cart = useCartStore()
 const auth = useAuthStore()
-const cartError = ref('')
-const addingToCart = ref(false)
+const addition = computed(() => selectedSku.value ? cart.additions[String(selectedSku.value.id)] : undefined)
+const addBlocked = computed(() => {
+  const phase = addition.value?.phase
+  return phase === 'adding' || phase === 'checking' || phase === 'unconfirmed'
+})
 const recommendation = useRecommendation()
 const detailHtml = computed(() => import.meta.client ? DOMPurify.sanitize(product.value?.spu?.detail || '') : '')
 const subImages = computed(() => imageSources(product.value?.spu?.images))
@@ -173,7 +183,6 @@ async function loadProduct() {
   selectedSku.value = null
   reviewRequest?.abort()
   reviews.value = []
-  cartError.value = ''
   loadError.value = ''
   unavailable.value = false
   try {
@@ -231,27 +240,19 @@ onUnmounted(() => {
 })
 
 async function addToCart() {
-  if (addingToCart.value || !selectedSku.value || product.value.spu.status !== 1) return
+  if (addBlocked.value || !selectedSku.value || product.value?.spu.status !== 1) return
   if (!auth.isLoggedIn) {
     await navigateTo({ path: '/login', query: { product: String(product.value.spu.id), sku: String(selectedSku.value.id) } })
     return
   }
-  cartError.value = ''
-  addingToCart.value = true
-  try {
-    await cart.addItem({
-      skuId: selectedSku.value.id,
-      spuId: product.value.spu.id,
-      name: `${product.value.spu.name} - ${selectedSku.value.name}`,
-      image: selectedSku.value.image || product.value.spu.mainImage,
-      price: selectedSku.value.price,
-      quantity: 1,
-    })
-  } catch (error) {
-    cartError.value = error instanceof Error ? error.message : '加入购物车失败'
-  } finally {
-    addingToCart.value = false
-  }
+  await cart.addItem({
+    skuId: selectedSku.value.id,
+    spuId: product.value.spu.id,
+    name: `${product.value.spu.name} - ${selectedSku.value.name}`,
+    image: selectedSku.value.image || product.value.spu.mainImage,
+    price: selectedSku.value.price,
+    quantity: 1,
+  })
 }
 </script>
 
