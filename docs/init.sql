@@ -822,10 +822,10 @@ INSERT IGNORE INTO role_permission (id, role_id, permission_id)
 SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 2, id FROM permission
 WHERE id NOT IN (10, 11, 12, 50, 51, 52, 60, 61, 62, 63, 64);
 
--- merchant: 仅商品管理
+-- merchant: 商品与本店订单、库存、店铺资料
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)
 SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 3, id FROM permission
-WHERE id IN (20, 21, 22);
+WHERE code IN ('products', 'products:list', 'products:edit', 'orders', 'inventory', 'merchants');
 
 -- 管理员分配 super_admin 角色
 INSERT IGNORE INTO admin_user_role (id, admin_user_id, role_id)

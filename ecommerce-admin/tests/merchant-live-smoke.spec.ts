@@ -1,60 +1,141 @@
 import { expect, test } from '@playwright/test'
-import { gatewayData } from './liveGateway'
+import type { APIRequestContext, Page, Response } from '@playwright/test'
+import { adminSession, gatewayData } from './liveGateway'
 
-test('merchant live smoke for products inventory and shop', async ({ page }) => {
-  test.setTimeout(60000)
+const loginPath = '/api/v1/auth/admin/login'
+const merchantsPath = '/api/v1/admin/merchants'
+const productsPath = '/api/v1/admin/merchant/products'
+const ordersPath = '/api/v1/admin/merchant/orders'
+const inventoryPath = '/api/v1/admin/merchant/inventory'
+const shopName = 'Playwright 商家工作台测试店铺'
+const productName = 'Playwright 商家工作台测试商品'
+const skuName = 'Playwright 工作台标准规格'
+const stock = 42
 
-  await page.goto('/login')
-  await page.getByPlaceholder('请输入用户名').fill('m_2053170012063142000')
-  await page.getByPlaceholder('请输入密码').fill('admin123')
-  const stats = [
-    { label: '在售商品', endpoint: 'products', status: '1' },
-    { label: '总订单', endpoint: 'orders', status: null },
-    { label: '待付款', endpoint: 'orders', status: '0' },
-  ]
-  const [, statsTotals] = await Promise.all([
-    page.waitForURL('**/merchant/dashboard', { timeout: 15000 }),
-    Promise.all(stats.map(async ({ label, endpoint, status }) => {
-      const response = await page.waitForResponse(response => {
-        const url = new URL(response.url())
-        return url.pathname === `/api/v1/admin/merchant/${endpoint}` && url.searchParams.get('status') === status
-      })
-      const { total } = await gatewayData<{ total: number | string }>(response)
-      return { label, total }
-    })),
-    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/admin/login')
-      .then(gatewayData),
-    page.locator('.submit-btn').click(),
-  ])
-  for (const { label, total } of statsTotals) {
-    const card = page.locator('.stat-card').filter({ hasText: label })
-    await expect(card.locator('.stat-value')).toHaveText(String(total))
+type Merchant = { id: string; name: string; status: number }
+type Product = { id: string; name: string }
+type PageTotal = { total: string | number }
+type ResultPage<T> = PageTotal & { records: T[] }
+
+async function prepareMerchant(request: APIRequestContext) {
+  const admin = await adminSession(request)
+  const headers = { Authorization: `Bearer ${admin.token}` }
+  const size = 100
+  let merchant: Merchant | undefined
+  for (let page = 1; !merchant; page++) {
+    const result = await gatewayData<ResultPage<Merchant>>(
+      await request.get(merchantsPath, { headers, params: { page, size } }),
+    )
+    merchant = result.records.find(record => record.name === shopName)
+    if (page * size >= Number(result.total)) break
   }
 
+  merchant ??= await gatewayData<Merchant>(await request.post('/api/v1/merchants/register', {
+    data: { name: shopName, contactName: 'Playwright', contactPhone: '13800000000', businessLicense: 'playwright-test' },
+  }))
+  expect([0, 1]).toContain(merchant.status)
+
+  const { username } = await gatewayData<{ username: string }>(
+    await request.post('/api/v1/admin/merchant-account', { headers, data: { merchantId: merchant.id } }),
+  )
+  if (merchant.status === 0) {
+    await gatewayData(await request.put(`${merchantsPath}/${merchant.id}/audit`, { headers, data: { action: 1 } }))
+  }
+  return { username, password: `merchant_${merchant.id}`, merchantId: merchant.id }
+}
+
+async function prepareInventory(request: APIRequestContext, token: string) {
+  const headers = { Authorization: `Bearer ${token}` }
+  const { records } = await gatewayData<ResultPage<Product>>(
+    await request.get(productsPath, { headers, params: { keyword: productName } }),
+  )
+  let product = records.find(record => record.name === productName)
+  if (!product) {
+    const categories = await gatewayData<{ id: string; children?: { id: string }[] }[]>(
+      await request.get('/api/v1/categories'),
+    )
+    expect(categories.length, 'A product category is required for the merchant smoke test').toBeGreaterThan(0)
+    const category = categories[0].children?.[0] ?? categories[0]
+    product = await gatewayData<Product>(await request.post(productsPath, {
+      headers,
+      data: { spu: { name: productName, categoryId: category.id }, skus: [{ name: skuName, price: '1.00' }] },
+    }))
+  }
+
+  const { skus } = await gatewayData<{ skus: { id: string; name: string }[] }>(
+    await request.get(`${productsPath}/${product.id}`, { headers }),
+  )
+  const skuId = skus.find(record => record.name === skuName)?.id
+  if (!skuId) throw new Error(`Missing test SKU ${skuName} on product ${product.id}`)
+  await gatewayData(await request.post(`${inventoryPath}/${skuId}`, { headers, data: { totalStock: stock } }))
+  return skuId
+}
+
+function statRequest(path: string, status: string | null) {
+  return (url: URL) => url.pathname === path && url.searchParams.get('status') === status
+    && url.searchParams.get('size') === '1'
+}
+
+function waitForGet(page: Page, matches: (url: URL) => boolean) {
+  return page.waitForResponse(response => response.request().method() === 'GET' && matches(new URL(response.url())))
+}
+
+test('merchant live smoke recovers dashboard statistics and shows products, inventory and shop', async ({ page }) => {
+  test.setTimeout(60000)
+
+  const { username, password, merchantId } = await prepareMerchant(page.request)
+  const listedProducts = statRequest(productsPath, '1')
+  const allOrders = statRequest(ordersPath, null)
+  const pendingOrders = statRequest(ordersPath, '0')
+  let orderRequests = 0
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && (allOrders(url) || pendingOrders(url))) orderRequests++
+  })
+
+  await page.route(listedProducts, route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/login')
+  await page.getByPlaceholder('请输入用户名').fill(username)
+  await page.getByPlaceholder('请输入密码').fill(password)
+  const [session, allOrdersResponse, pendingOrdersResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === loginPath)
+      .then(gatewayData<{ token: string; type: string; merchantId: string }>),
+    waitForGet(page, allOrders),
+    waitForGet(page, pendingOrders),
+    page.waitForURL('**/merchant/dashboard'),
+    page.getByRole('button', { name: '登录', exact: true }).click(),
+  ])
+  expect(session.type).toBe('merchant')
+  expect(session.merchantId).toBe(merchantId)
+
+  const stat = (label: string) => page.locator('.stat-card').filter({ hasText: label }).locator('.stat-value')
+  const total = async (response: Response) => String((await gatewayData<PageTotal>(response)).total)
+  const allOrdersTotal = await total(allOrdersResponse)
+  const pendingOrdersTotal = await total(pendingOrdersResponse)
+  await expect(stat('总订单')).toHaveText(allOrdersTotal)
+  await expect(stat('待付款')).toHaveText(pendingOrdersTotal)
+  await expect(stat('在售商品')).toHaveText('暂不可用')
+
+  const retryButton = page.getByRole('button', { name: '重试在售商品统计' })
+  const [retried] = await Promise.all([waitForGet(page, listedProducts), retryButton.click()])
+  await expect(stat('在售商品')).toHaveText(await total(retried))
+  await expect(retryButton).toHaveCount(0)
+  await expect(stat('总订单')).toHaveText(allOrdersTotal)
+  await expect(stat('待付款')).toHaveText(pendingOrdersTotal)
+  expect(orderRequests).toBe(2)
+
+  const skuId = await prepareInventory(page.request, session.token)
   await page.goto('/merchant/products')
-  await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(1500)
-  await expect(page.locator('body')).toContainText('merchant-live-smoke-')
-  await expect(page.locator('body')).toContainText('merchant-live-seed-')
+  await expect(page.getByRole('cell', { name: productName, exact: true })).toBeVisible()
 
-  await page.goto('/merchant/inventory')
-  await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(1500)
-  await expect(page.locator('body')).toContainText('smoke-standard')
-  await expect(page.locator('body')).toContainText('seed-standard')
-  await expect(page.locator('body')).toContainText('42')
+  await page.goto(`/merchant/inventory?skuId=${skuId}`)
+  const skuRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: skuName, exact: true }) })
+  await expect(skuRow.getByRole('cell').nth(4)).toHaveText(String(stock))
 
-  const merchantDetailPromise = page.waitForResponse(
-    response => response.url().includes('/api/v1/admin/merchants/') && response.request().method() === 'GET',
-    { timeout: 10000 }
-  ).catch(() => null)
-
-  await page.goto('/merchant/shop')
-  await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(1500)
-  const merchantDetailResponse = await merchantDetailPromise
-  expect(merchantDetailResponse).not.toBeNull()
-  const merchantDetailBody = JSON.parse(await merchantDetailResponse.text())
-  expect(merchantDetailBody.code).toBe(200)
-  await expect(page.locator('body')).toContainText('E2E_Shop_1778406423007')
+  const [shopResponse] = await Promise.all([
+    waitForGet(page, url => url.pathname === `${merchantsPath}/${merchantId}`),
+    page.goto('/merchant/shop'),
+  ])
+  await gatewayData(shopResponse)
+  await expect(page.getByRole('heading', { name: shopName, exact: true })).toBeVisible()
 })

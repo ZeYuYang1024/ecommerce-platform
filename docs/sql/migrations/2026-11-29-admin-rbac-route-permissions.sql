@@ -16,6 +16,14 @@ JOIN permission permission_row ON permission_row.code IN (
 WHERE role_row.code = 'super_admin'
 ON DUPLICATE KEY UPDATE deleted = 0;
 
+-- 商家工作台及其商品、库存和店铺页面使用网关的模块级权限。
+INSERT INTO role_permission (id, role_id, permission_id)
+SELECT UUID_SHORT(), role_row.id, permission_row.id
+FROM role role_row
+JOIN permission permission_row ON permission_row.code IN ('products', 'orders', 'inventory', 'merchants')
+WHERE role_row.code = 'merchant' AND role_row.deleted = 0 AND permission_row.deleted = 0
+ON DUPLICATE KEY UPDATE deleted = 0;
+
 INSERT INTO admin_user_role (id, admin_user_id, role_id)
 SELECT UUID_SHORT(), admin_row.id, role_row.id
 FROM admin_user admin_row
