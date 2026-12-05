@@ -152,3 +152,60 @@ test('商品正文和评价可先于慢图展示，失败图片可在站内重�
   await expect(page.getByRole('img', { name: 'iPhone 15 Pro' })).toHaveAttribute('src', 'https://cdn.test/iphone.jpg')
   expect(mainImageRequests).toBe(2)
 })
+
+test('多个商品卡片使用同一个过期链接时合并重新解析', async ({ page }) => {
+  const firstProduct = MOCK_PRODUCT_DETAIL.spu
+  const secondProduct = { ...firstProduct, id: 2, name: '同图商品' }
+  const expiredUrl = 'https://cdn.test/expired.jpg'
+  const freshUrl = 'https://cdn.test/refreshed.jpg'
+  let requests = 0
+  let releaseExpired!: () => void
+  const expired = new Promise<void>(resolve => { releaseExpired = resolve })
+  await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/products?*', route => route.fulfill({
+    json: { code: 200, data: { records: [firstProduct, secondProduct], total: 2 } }
+  }))
+  await page.route('**/api/v1/files/iphone.jpg/url', route => route.fulfill({
+    json: { code: 200, data: ++requests === 1 ? expiredUrl : freshUrl }
+  }))
+  await page.route(expiredUrl, async route => {
+    await expired
+    await route.fulfill({ status: 403 })
+  })
+
+  const first = page.getByRole('img', { name: firstProduct.name })
+  const second = page.getByRole('img', { name: secondProduct.name })
+  try {
+    await page.goto('/products', { waitUntil: 'domcontentloaded' })
+    await expect(first).toHaveAttribute('src', expiredUrl)
+    await expect(second).toHaveAttribute('src', expiredUrl)
+    expect(requests).toBe(1)
+  } finally {
+    releaseExpired()
+  }
+  await expect(first).toHaveAttribute('src', freshUrl)
+  await expect(second).toHaveAttribute('src', freshUrl)
+  await expect.poll(() => second.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(10)
+  expect(requests).toBe(2)
+})
+
+test('详情图重新解析后仍无法加载时显示占位图', async ({ page }) => {
+  let requests = 0
+  const directUrl = 'https://cdn.test/direct.jpg'
+  const spu = { ...MOCK_PRODUCT_DETAIL.spu, images: JSON.stringify([directUrl]) }
+  await page.route('**/api/v1/products/1', route => route.fulfill({
+    json: { code: 200, data: { ...MOCK_PRODUCT_DETAIL, spu } }
+  }))
+  await page.route('**/api/v1/files/iphone.jpg/url', route => route.fulfill({
+    json: { code: 200, data: `https://cdn.test/broken-${++requests}.jpg` }
+  }))
+  await page.route(/https:\/\/cdn\.test\/(?:broken-\d+|direct)\.jpg/, route => route.fulfill({ status: 403 }))
+
+  const failures = ['broken-1.jpg', 'broken-2.jpg', 'direct.jpg'].map(file =>
+    page.waitForResponse(`https://cdn.test/${file}`)
+  )
+  await Promise.all([...failures, page.goto('/products/1')])
+  await expect(page.getByRole('img', { name: spu.name })).toHaveAttribute('src', '/placeholder.svg')
+  await expect(page.getByRole('img', { name: '商品图片' })).toHaveAttribute('src', '/placeholder.svg')
+  expect(requests).toBe(2)
+})

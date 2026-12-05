@@ -33,7 +33,9 @@ export const useCartStore = defineStore('cart', () => {
     loading.value = true
     loadError.value = ''
     try {
-      const res: any = await api.get('/cart', undefined, { cache: 'no-store' })
+      const res: any = await api.get('/cart', undefined, {
+        cache: 'no-store', signal: AbortSignal.timeout(5000)
+      })
       if (sequence !== fetchSequence) return false
       if (res.code !== 200) throw new Error(res.message || '购物车加载失败')
       items.value = Array.isArray(res.data) ? res.data : []

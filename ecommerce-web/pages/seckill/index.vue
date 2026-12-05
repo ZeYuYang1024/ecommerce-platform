@@ -244,6 +244,14 @@ function savePendingOrder(key: string, itemId: string, orderNo: string) {
 
 function requestPrefix(owner: string) { return `seckill-request:${owner}:` }
 
+function readPendingRequest(key: string): PendingRequest | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) || 'null')
+  } catch {
+    return null
+  }
+}
+
 function refreshPendingRequests() {
   const owner = accountKey.value
   const requests: Record<string, PendingRequest> = {}
@@ -254,10 +262,8 @@ function refreshPendingRequests() {
       if (!key?.startsWith(prefix)) continue
       const itemId = key.slice(prefix.length)
       if (!/^\d+$/.test(itemId) || pendingOrders.value[itemId]) continue
-      try {
-        const pending = JSON.parse(sessionStorage.getItem(key) || 'null') as PendingRequest | null
-        if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
-      } catch { /* Ignore malformed local records. */ }
+      const pending = readPendingRequest(key)
+      if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
     }
   }
   pendingRequests.value = requests
@@ -303,8 +309,12 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
   const signal = orderRequestSignal(action)
   const response = await api.post<{ code: number; data?: string; message?: string }>('/seckill/order', {
     ...payload, clientRequestId: pending.id
-  }, { signal }).catch(error => {
+  }, { signal }).catch((error: Error & { status?: number; body?: { code?: number } }) => {
     if (signal.reason?.name === 'TimeoutError') throw new Error('秒杀提交超时，请查询原请求')
+    if (isCurrentOrderAction(action) && error.status === 400 && error.body?.code === 400) {
+      if (readPendingRequest(storageKey)?.id === pending.id) sessionStorage.removeItem(storageKey)
+      refreshPendingRequests()
+    }
     throw error
   })
   if (!isCurrentOrderAction(action)) return
