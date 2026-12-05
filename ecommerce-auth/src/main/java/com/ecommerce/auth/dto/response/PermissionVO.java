@@ -9,6 +9,7 @@ public class PermissionVO {
     private String code;
     private String type;
     private String path;
+    private String icon;
     private Long parentId;
     private Integer sort;
 }

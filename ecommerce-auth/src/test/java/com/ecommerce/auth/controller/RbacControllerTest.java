@@ -1,8 +1,10 @@
 package com.ecommerce.auth.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.auth.common.AuthErrorCode;
 import com.ecommerce.auth.dto.request.AssignRolesRequest;
+import com.ecommerce.auth.dto.response.PermissionVO;
 import com.ecommerce.auth.entity.AdminUserRole;
 import com.ecommerce.auth.entity.Permission;
 import com.ecommerce.auth.entity.Role;
@@ -79,6 +81,24 @@ class RbacControllerTest {
         verify(rolePermissionMapper, times(1)).insert(any(RolePermission.class));
         assertThat(RbacController.class.getMethod("createRole", Role.class)
                 .isAnnotationPresent(Transactional.class)).isTrue();
+    }
+
+    @Test
+    void listPermissionsShouldPreserveIconsInPaginatedResponse() {
+        Permission withIcon = permission(1L, 0L);
+        withIcon.setIcon("Setting");
+        Permission withEmptyIcon = permission(2L, 0L);
+        withEmptyIcon.setIcon("");
+        Permission withoutIcon = permission(3L, 0L);
+        Page<Permission> page = new Page<>(1, 10);
+        page.setRecords(List.of(withIcon, withEmptyIcon, withoutIcon));
+        when(permissionMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class))).thenReturn(page);
+
+        Page<?> result = (Page<?>) controller.listPermissions(1, 10).getData();
+
+        assertThat(result.getRecords())
+                .extracting(record -> ((PermissionVO) record).getIcon())
+                .containsExactly("Setting", "", null);
     }
 
     @Test
