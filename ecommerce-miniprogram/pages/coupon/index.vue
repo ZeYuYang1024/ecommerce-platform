@@ -157,7 +157,7 @@ async function claim(templateId) {
     await refreshLists()
   }
   else {
-    if (res.code === 70010003) void load(0)
+    if (res.code >= 70010001 && res.code <= 70010005) void load(0)
     uni.showToast({ title: res.message || '领取失败', icon: 'none' })
   }
 }

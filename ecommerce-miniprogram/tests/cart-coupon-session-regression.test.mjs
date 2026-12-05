@@ -98,6 +98,60 @@ test('both coupon tabs can retry the first page, and pagination retries only the
   assert.deepEqual(queries, [available, mine, available, mine, secondMine, secondMine])
 })
 
+for (const [code, message] of [
+  [70010001, '优惠券已下架'],
+  [70010002, '优惠券已领完'],
+  [70010003, '已达领取上限'],
+  [70010004, '优惠券已过期'],
+  [70010005, '优惠券尚不可领取']
+]) {
+  test(`claim rejection ${code} refreshes only the available coupons`, async () => {
+    const template = { id: 'template' }
+    const refreshed = code === 70010003 ? [{ ...template, claimLimitReached: true }] : []
+    const claimed = '/api/v1/coupons/claim?templateId=template'
+    const queries = []
+    const page = createCouponPage(async ({ url, method }) => {
+      queries.push(url)
+      if (method === 'POST') return { code, message }
+      if (url === mine) return success([{ userCouponId: 'owned' }])
+      assert.equal(url, available)
+      return success(queries.length === 1 ? [template] : refreshed)
+    })
+
+    await page.show()
+    await page.claim(template.id)
+    await flush()
+
+    assert.deepEqual(queries, [available, mine, claimed, available])
+    assert.deepEqual(page.lists[0].rows, refreshed)
+    assert.equal(page.lists[1].rows[0].userCouponId, 'owned')
+    assert.equal(page.tab.value, 0)
+    assert.deepEqual(page.toasts, [message])
+  })
+}
+
+test('a failed availability refresh after a claim rejection can be retried', async () => {
+  const template = { id: 'template' }
+  let availabilityQueries = 0
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') return { code: 70010002, message: '优惠券已领完' }
+    if (url === mine) return success([])
+    assert.equal(url, available)
+    return [success([template]), { code: 503, message: '优惠券加载失败' }, success([])][availabilityQueries++]
+  })
+
+  await page.show()
+  await page.claim(template.id)
+  await flush()
+  assert.equal(page.lists[0].failure?.page, 1)
+  assert.deepEqual(page.toasts, ['优惠券已领完'])
+
+  await page.retryList()
+  assert.equal(availabilityQueries, 3)
+  assert.equal(page.lists[0].failure, null)
+  assert.equal(page.lists[0].rows.length, 0)
+})
+
 async function checkUnauthorizedRefresh({ http401 }) {
   const oldAvailable = deferred()
   const publicResult = deferred()
@@ -141,14 +195,16 @@ test('an HTTP 401 on refresh clears account coupons and ignores delayed personal
 test('a coupon API response with code 401 also clears account coupons', () =>
   checkUnauthorizedRefresh({ http401: false }))
 
-test('switching accounts prevents the old private response and claim from affecting the new session', async () => {
+async function checkClaimSessionSwitch(previousResponse) {
   const previousMine = deferred()
   const previousClaim = deferred()
   const currentClaim = deferred()
+  const availabilitySessions = []
   const page = createCouponPage(async ({ url, method }, token) => {
     if (method === 'POST') return token === 'first-session' ? previousClaim.promise : currentClaim.promise
     if (url === mine) return token === 'first-session' ? previousMine.promise : success([{ userCouponId: 'current' }])
     assert.equal(url, available)
+    availabilitySessions.push(token)
     return success([{ id: token }])
   })
 
@@ -163,15 +219,21 @@ test('switching accounts prevents the old private response and claim from affect
   const claimingAfterSwitch = page.claim('second-template')
 
   previousMine.resolve(success([{ userCouponId: 'previous' }]))
-  previousClaim.resolve({ code: 200 })
+  previousClaim.resolve(previousResponse)
   await Promise.all([showing, claimingBeforeSwitch])
   assert.equal(page.lists[1].rows[0].userCouponId, 'current')
   assert.equal(page.claiming.value, 'second-template')
   assert.equal(page.tab.value, 0)
   assert.deepEqual(page.toasts, [])
+  assert.deepEqual(availabilitySessions, ['first-session', 'second-session'])
 
   currentClaim.reject(new Error('领取超时'))
   await claimingAfterSwitch
   assert.equal(page.claiming.value, null)
   assert.deepEqual(page.toasts, ['领取超时'])
-})
+}
+
+test('switching accounts ignores an old private response and a successful claim', () =>
+  checkClaimSessionSwitch({ code: 200 }))
+test('switching accounts ignores an old claim rejection without refreshing the new list', () =>
+  checkClaimSessionSwitch({ code: 70010005, message: '优惠券尚不可领取' }))

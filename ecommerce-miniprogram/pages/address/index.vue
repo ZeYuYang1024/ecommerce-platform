@@ -19,9 +19,9 @@
         </view>
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
-          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="settingDefault" @click="setDefault(item)">设为默认</button>
-          <button class="action default-action" :disabled="submitting || deleting" @click="editAddress(item)">编辑</button>
-          <text class="action danger" @click="removeAddress(item)">删除</text>
+          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null" @click="setDefault(item)">设为默认</button>
+          <button class="action default-action" :disabled="addressMutation !== null && addressMutation.type !== 'default'" @click="editAddress(item)">编辑</button>
+          <button class="action default-action danger" :disabled="addressMutation !== null" @click="removeAddress(item)">删除</button>
         </view>
       </view>
     </view>
@@ -46,22 +46,21 @@
         <text>设为默认地址</text>
       </label>
       <button v-if="editingId" :disabled="submitting" @click="resetForm">取消编辑</button>
-      <button class="btn-primary" :disabled="submitting || deleting" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
+      <button class="btn-primary" :disabled="addressMutation !== null" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
     </view>
   </view>
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { onHide, onShow, onUnload, onLoad } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey, token } from '@/utils/session'
 
 const loading = ref(false)
 const loadError = ref('')
-const submitting = ref(false)
-const deleting = ref(false)
-const settingDefault = ref(false)
+const addressMutation = shallowRef(null)
+const submitting = computed(() => addressMutation.value?.type === 'save')
 const addresses = ref([])
 const form = ref({
   receiverName: '',
@@ -99,9 +98,7 @@ watch(token, () => {
   addresses.value = []
   loadError.value = ''
   loading.value = false
-  submitting.value = false
-  deleting.value = false
-  settingDefault.value = false
+  addressMutation.value = null
   resetForm()
   if (visible && token.value) void fetchAddresses()
 }, { flush: 'sync' })
@@ -167,17 +164,17 @@ function syncEditingDefault() {
 }
 
 async function saveAddress() {
-  if (!token.value || submitting.value || deleting.value || !validateForm()) return
+  if (!token.value || addressMutation.value || !validateForm()) return
   const currentVersion = version
-  const currentToken = token.value
   const id = editingId.value
   const data = { ...form.value }
   if (id && !defaultCheckboxChanged) delete data.isDefault
-  submitting.value = true
+  const mutation = { type: 'save' }
+  addressMutation.value = mutation
   try {
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
-    if (currentVersion !== version || currentToken !== token.value) return
+    if (currentVersion !== version || addressMutation.value !== mutation) return
     if (res.code !== 200) {
       uni.showToast({ title: res.message || '保存失败', icon: 'none' })
       return
@@ -189,17 +186,17 @@ async function saveAddress() {
       uni.navigateBack()
     } else void fetchAddresses()
   } finally {
-    if (currentToken === token.value) submitting.value = false
+    if (addressMutation.value === mutation) addressMutation.value = null
   }
 }
 
 async function setDefault(item) {
-  const session = token.value
-  if (!session || item.isDefault === 1 || settingDefault.value) return
-  settingDefault.value = true
+  if (!token.value || addressMutation.value || item.isDefault === 1) return
+  const mutation = { type: 'default' }
+  addressMutation.value = mutation
   try {
     const res = await request({ url: `/api/v1/users/addresses/${item.id}/default`, method: 'PUT' })
-    if (session !== token.value) return
+    if (addressMutation.value !== mutation) return
     if (res.code === 200) {
       addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
       syncEditingDefault()
@@ -209,19 +206,19 @@ async function setDefault(item) {
       uni.showToast({ title: res.message || '设置失败', icon: 'none' })
     }
   } finally {
-    if (session === token.value) settingDefault.value = false
+    if (addressMutation.value === mutation) addressMutation.value = null
   }
 }
 
 async function removeAddress(item) {
-  if (submitting.value || deleting.value || !token.value) return
-  const session = token.value
-  deleting.value = true
+  if (!token.value || addressMutation.value) return
+  const mutation = { type: 'delete' }
+  addressMutation.value = mutation
   try {
     const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
-    if (!confirm || session !== token.value) return
+    if (!confirm || addressMutation.value !== mutation) return
     const res = await request({ url: `/api/v1/users/addresses/${item.id}`, method: 'DELETE' })
-    if (session !== token.value) return
+    if (addressMutation.value !== mutation) return
     if (res.code === 200) {
       if (String(editingId.value) === String(item.id)) resetForm()
       addresses.value = addresses.value.filter(address => String(address.id) !== String(item.id))
@@ -231,7 +228,7 @@ async function removeAddress(item) {
       uni.showToast({ title: res.message || '删除失败', icon: 'none' })
     }
   } finally {
-    if (session === token.value) deleting.value = false
+    if (addressMutation.value === mutation) addressMutation.value = null
   }
 }
 </script>
