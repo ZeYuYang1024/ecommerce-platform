@@ -24,6 +24,40 @@ test.describe('PC Cart', () => {
     await expect(page.getByRole('heading', { name: '确认订单' })).toBeVisible()
   })
 
+  test('返回购物车后，迟到的旧查询不能覆盖新查询失败', async ({ page }) => {
+    await page.route('**/api/v1/users/addresses', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
+    const checkout = page.getByRole('button', { name: '去结算' })
+    await expect(checkout).toBeEnabled()
+    let releaseOld!: () => void
+    const oldCart = new Promise<void>(resolve => { releaseOld = resolve })
+    let queries = 0
+    await page.route('**/api/v1/cart', async route => {
+      if (++queries === 1) await oldCart
+      else if (queries === 2) return route.fulfill({ status: 503 })
+      return route.fulfill({ json: { code: 200, data: MOCK_CART_ITEMS } })
+    })
+
+    const [oldRequest] = await Promise.all([
+      page.waitForRequest('**/api/v1/cart'),
+      checkout.click(),
+    ])
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    try {
+      await page.goBack()
+      await expect(retry).toBeVisible()
+      await expect(checkout).toHaveCount(0)
+    } finally {
+      releaseOld()
+    }
+    await (await oldRequest.response())?.finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(retry).toBeVisible()
+    await expect(checkout).toHaveCount(0)
+    await retry.click()
+    await expect(checkout).toBeEnabled()
+  })
+
   test('P0: can remove item', async ({ page }) => {
     let removed = false
     const [firstItem, otherItem] = MOCK_CART_ITEMS

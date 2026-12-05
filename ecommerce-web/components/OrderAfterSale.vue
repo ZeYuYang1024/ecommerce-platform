@@ -60,43 +60,58 @@ const shownAmount = computed(() => data.value?.application?.amount ?? data.value
 const refundLabel = computed(() => Number(shownAmount.value) < Number(props.amount) ? '申请退回剩余金额' : '申请全额退款')
 
 const endpoint = computed(() => `/orders/no/${encodeURIComponent(props.orderNo)}/after-sale`)
-let active = true
-onMounted(load)
-onUnmounted(() => { active = false })
+let operationId = 0
+onMounted(() => {
+  watch([() => props.orderNo, () => auth.token], () => {
+    operationId++
+    data.value = undefined
+    applying.value = false
+    submitting.value = false
+    reason.value = ''
+    actionError.value = ''
+    loadError.value = ''
+    void load()
+  }, { immediate: true, flush: 'sync' })
+})
+onBeforeUnmount(() => { operationId++ })
 
-async function load() {
-  const token = auth.token
-  if (!token || !active) return
+function load() {
+  if (!auth.token || submitting.value) return
+  return queryStatus(++operationId)
+}
+
+async function queryStatus(operation: number) {
   loadError.value = ''
   try {
     const result = await api.get<ApiResult<BuyerStatus>>(endpoint.value)
-    if (!active || auth.token !== token) return
+    if (operation !== operationId) return
     if (result.code !== 200) throw new Error(result.message)
     data.value = result.data
     if (result.data.application?.status === 'REFUNDED') emit('refunded')
   } catch {
-    if (active && auth.token === token) loadError.value = '暂时无法查询售后进度'
+    if (operation === operationId) loadError.value = '暂时无法查询售后进度'
   }
 }
 
 async function submit() {
-  const token = auth.token
-  if (!active || !token || submitting.value || !reason.value) return
+  if (!auth.token || submitting.value || !reason.value) return
+  const operation = ++operationId
   submitting.value = true
   actionError.value = ''
+  loadError.value = ''
   try {
     const result = await api.post<ApiResult<Application>>(endpoint.value, { reason: reason.value })
-    if (!active || auth.token !== token) return
+    if (operation !== operationId) return
     if (result.code !== 200) throw new Error(result.message)
     data.value = { canApply: false, application: result.data }
     applying.value = false
     reason.value = ''
   } catch (error) {
-    if (!active || auth.token !== token) return
+    if (operation !== operationId) return
     actionError.value = error instanceof Error ? error.message : '提交退款申请失败'
-    await load()
+    await queryStatus(operation)
   } finally {
-    submitting.value = false
+    if (operation === operationId) submitting.value = false
   }
 }
 </script>
