@@ -130,6 +130,10 @@ function handleSizeChange() {
   fetchData()
 }
 
+function hasParent(parentId) {
+  return parentId != null && parentId !== 0 && parentId !== '0'
+}
+
 async function fetchData() {
   loading.value = true
   try {
@@ -139,10 +143,9 @@ async function fetchData() {
     if (data.code === 200) {
       const records = data.data?.records || []
       total.value = Number(data.data?.total) || flatPerms.value.length
-      const parentIds = new Set(records.map(r => r.id))
       flatPerms.value = records.map(r => ({
         ...r,
-        _level: r.parentId && parentIds.has(r.parentId) ? 1 : (r.parentId ? 1 : 0),
+        _level: hasParent(r.parentId) ? 1 : 0,
         children: undefined
       }))
     }
@@ -158,7 +161,7 @@ function openCreate(parent) {
 
 function openEdit(row) {
   isEdit.value = true; editId = row.id
-  parentName.value = row.parentId ? '--' : '根权限'
+  parentName.value = hasParent(row.parentId) ? '--' : '根权限'
   form.value = { name: row.name, code: row.code, type: row.type || 'menu', parentId: row.parentId, path: row.path || '', icon: row.icon || '', sort: row.sort || 0 }
   visible.value = true
 }
