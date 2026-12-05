@@ -5,6 +5,13 @@
       <view :class="['tab', tab === 1 ? 'active' : '']" @click="tab = 1">我的券</view>
     </view>
 
+    <view v-if="pendingClaims.size" class="claim-state">
+      <text role="status">领取结果待确认</text>
+      <button class="state-action" :disabled="claiming !== null || checkingClaims" @click="retryClaimResults">
+        {{ checkingClaims ? '查询中…' : '查询领取结果' }}
+      </button>
+    </view>
+
     <view v-if="tab === 0">
       <view v-for="t in activeList.rows" :key="t.id" class="coupon-card">
         <view class="card-left">
@@ -14,8 +21,8 @@
         <view class="card-right">
           <text class="name">{{ t.name }}</text>
           <text class="valid">有效期至 {{ t.endTime ? t.endTime.substring(0, 10) : '' }}</text>
-          <button class="btn-claim" :disabled="t.claimLimitReached || claiming !== null" @click="claim(t.id)">
-            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
+          <button class="btn-claim" :disabled="t.claimLimitReached || pendingClaims.has(t.id) || claiming !== null || checkingClaims" @click="claim(t.id)">
+            {{ pendingClaims.has(t.id) ? '待确认' : t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
           </button>
         </view>
       </view>
@@ -56,6 +63,8 @@ import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
 const tab = ref(0)
 const claiming = ref(null)
+const pendingClaims = reactive(new Map())
+const checkingClaims = ref(false)
 const lists = reactive([createList(), createList()])
 const activeList = computed(() => lists[tab.value])
 const size = 20
@@ -88,6 +97,7 @@ async function load(kind, page = 1) {
     list.rows = page === 1 ? rows : [...list.rows, ...rows]
     list.page = page
     list.total = Number(res.data?.total || 0)
+    return rows
   } catch (error) {
     if (isCurrent()) list.failure = { page, message: error?.message || '优惠券加载失败' }
   } finally {
@@ -102,6 +112,34 @@ function refreshLists() {
 function retryList() {
   const page = activeList.value.failure?.page
   if (page) return load(tab.value, page)
+}
+
+function retryClaimResults() {
+  if (claiming.value === null && !checkingClaims.value && pendingClaims.size) return checkClaimResults()
+}
+
+async function checkClaimResults() {
+  const session = sessionVersion
+  checkingClaims.value = true
+  try {
+    const [, ownedCoupons] = await refreshLists()
+    if (session !== sessionVersion || !ownedCoupons) return
+    let confirmed = false
+    for (const [templateId, previousIds] of pendingClaims) {
+      // An existing coupon for this template cannot confirm another claim.
+      if (previousIds && ownedCoupons.some(coupon => coupon.id === templateId &&
+        coupon.userCouponId != null && !previousIds.has(coupon.userCouponId))) {
+        pendingClaims.delete(templateId)
+        confirmed = true
+      }
+    }
+    if (confirmed) {
+      tab.value = 1
+      uni.showToast({ title: '已查到新优惠券', icon: 'success' })
+    }
+  } finally {
+    if (session === sessionVersion) checkingClaims.value = false
+  }
 }
 
 onShow(() => {
@@ -125,6 +163,8 @@ watch(() => auth.token, () => {
   lists[0] = createList()
   lists[1] = createList()
   claiming.value = null
+  pendingClaims.clear()
+  checkingClaims.value = false
   if (visible) void refreshLists()
 }, { flush: 'sync' })
 
@@ -138,27 +178,29 @@ function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 async function claim(templateId) {
   if (!auth.isLogin) { goLogin(); return }
-  if (claiming.value !== null || lists[0].rows.find(template => template.id === templateId)?.claimLimitReached) return
+  if (claiming.value !== null || checkingClaims.value || pendingClaims.has(templateId) ||
+    lists[0].rows.find(template => template.id === templateId)?.claimLimitReached) return
   const session = sessionVersion
+  const owned = lists[1]
+  const previousIds = owned.page ? new Set(owned.rows.map(coupon => coupon.userCouponId)) : null
   claiming.value = templateId
-  let res
   try {
-    res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
-  } catch (error) {
-    if (session === sessionVersion) uni.showToast({ title: error?.message || '领取失败，请重试', icon: 'none' })
-    return
+    const res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
+      .catch(() => ({ code: -1 }))
+    if (session !== sessionVersion) return
+    if (res.code === 200) {
+      uni.showToast({ title: '领取成功', icon: 'success' })
+      tab.value = 1
+      await refreshLists()
+    } else if (res.code === -1 || res.code === 408 || (res.code >= 500 && res.code < 600)) {
+      pendingClaims.set(templateId, previousIds)
+      await checkClaimResults()
+    } else {
+      if (res.code >= 70010001 && res.code <= 70010005) void load(0)
+      uni.showToast({ title: res.message || '领取失败', icon: 'none' })
+    }
   } finally {
     if (session === sessionVersion) claiming.value = null
-  }
-  if (session !== sessionVersion) return
-  if (res.code === 200) {
-    uni.showToast({ title: '领取成功', icon: 'success' })
-    tab.value = 1
-    await refreshLists()
-  }
-  else {
-    if (res.code >= 70010001 && res.code <= 70010005) void load(0)
-    uni.showToast({ title: res.message || '领取失败', icon: 'none' })
   }
 }
 </script>
@@ -180,5 +222,6 @@ async function claim(templateId) {
 .status.active { color: #10B981; }
 .btn-claim { margin-top: 12rpx; height: 56rpx; line-height: 56rpx; background: #F59E0B; color: #fff; border-radius: 28rpx; font-size: 24rpx; border: none; padding: 0 24rpx; }
 .list-state { text-align: center; padding: 64rpx 0; color: #6B7280; }
+.claim-state { text-align: center; margin-bottom: 24rpx; color: #6B7280; }
 .state-action { margin: 16rpx auto 0; width: 220rpx; font-size: 26rpx; color: #78350F; background: #FDEBC7; }
 </style>

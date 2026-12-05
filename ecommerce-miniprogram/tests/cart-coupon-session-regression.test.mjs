@@ -11,6 +11,7 @@ const available = '/api/v1/coupons/available/me?page=1&size=20'
 const mine = '/api/v1/coupons/mine?page=1&size=20'
 const secondMine = '/api/v1/coupons/mine?page=2&size=20'
 const publicCoupons = '/api/v1/coupons/available?page=1&size=20'
+const claimTemplate = '/api/v1/coupons/claim?templateId=template'
 const success = (records, total = records.length) => ({ code: 200, data: { records, total } })
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
@@ -33,7 +34,7 @@ function createCouponPage(request) {
     get isLogin() { return Boolean(this.token) },
     logout: () => changeToken('')
   }
-  const page = runInNewContext(`${setup}\n({ tab, lists, retryList, claiming, claim })`, {
+  const page = runInNewContext(`${setup}\n({ tab, lists, retryList, claiming, claim, pendingClaims, checkingClaims, retryClaimResults })`, {
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
     reactive: value => value,
@@ -152,6 +153,120 @@ test('a failed availability refresh after a claim rejection can be retried', asy
   assert.equal(page.lists[0].rows.length, 0)
 })
 
+test('an HTTP 408 claim stays pending when the first lookup fails and retries with reads only', async () => {
+  const template = { id: 'template' }
+  const oldCoupon = { id: template.id, userCouponId: 'previous' }
+  const newCoupon = { id: template.id, userCouponId: 'new' }
+  const firstCheck = deferred()
+  const calls = []
+  let owned = [oldCoupon]
+  let mineQueries = 0
+  const page = createCouponPage(async ({ url, method = 'GET' }) => {
+    calls.push([method, url])
+    if (url === available) return success([template])
+    if (url === claimTemplate) return { code: 408 }
+    assert.equal(url, mine)
+    if (++mineQueries === 2) return firstCheck.promise
+    return success(owned)
+  })
+
+  await page.show()
+  const claiming = page.claim(template.id)
+  await flush()
+  assert.equal(page.claiming.value, template.id)
+  assert.equal(page.checkingClaims.value, true)
+  await page.claim(template.id)
+  await page.retryClaimResults()
+  firstCheck.resolve({ code: 503, message: '查询失败' })
+  await claiming
+  assert.equal(page.claiming.value, null)
+  assert.equal(page.pendingClaims.has(template.id), true)
+  assert.equal(page.lists[1].failure?.message, '查询失败')
+  assert.deepEqual(calls.slice(2), [['POST', claimTemplate], ['GET', available], ['GET', mine]])
+
+  await page.claim(template.id)
+  await page.retryClaimResults()
+  assert.equal(page.pendingClaims.has(template.id), true)
+  assert.equal(page.tab.value, 0)
+  assert.deepEqual(page.toasts, [])
+  assert.deepEqual(calls.slice(5), [['GET', available], ['GET', mine]])
+
+  owned = [newCoupon, oldCoupon]
+  await page.retryClaimResults()
+  assert.equal(page.pendingClaims.has(template.id), false)
+  assert.equal(page.tab.value, 1)
+  assert.equal(page.lists[1].rows[0].userCouponId, 'new')
+  assert.deepEqual(page.toasts, ['已查到新优惠券'])
+  assert.deepEqual(calls.slice(7), [['GET', available], ['GET', mine]])
+})
+
+test('an HTTP 408 claim refreshes both lists and confirms a committed coupon immediately', async () => {
+  const template = { id: 'template' }
+  const calls = []
+  let claimed = false
+  const page = createCouponPage(async ({ url, method = 'GET' }) => {
+    calls.push([method, url])
+    if (url === claimTemplate) {
+      claimed = true
+      return { code: 408 }
+    }
+    if (url === available) return success([{ ...template, claimLimitReached: claimed }])
+    assert.equal(url, mine)
+    return success(claimed ? [{ id: template.id, userCouponId: 'new' }] : [])
+  })
+
+  await page.show()
+  await page.claim(template.id)
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.lists[0].rows[0].claimLimitReached, true)
+  assert.equal(page.lists[1].rows[0].userCouponId, 'new')
+  assert.equal(page.tab.value, 1)
+  assert.deepEqual(page.toasts, ['已查到新优惠券'])
+  assert.deepEqual(calls.slice(2), [['POST', claimTemplate], ['GET', available], ['GET', mine]])
+})
+
+test('an old claim lookup cannot publish results or unlock a new account’s lookup', async () => {
+  const template = { id: 'template' }
+  const oldCheck = deferred()
+  const newCheck = deferred()
+  const reads = new Map()
+  const page = createCouponPage(async ({ url, method }, token) => {
+    if (method === 'POST') return { code: 408 }
+    if (url === available) return success([template])
+    assert.equal(url, mine)
+    const calls = (reads.get(token) || 0) + 1
+    reads.set(token, calls)
+    if (calls === 1) return success([])
+    return token === 'first-session' ? oldCheck.promise : newCheck.promise
+  })
+
+  await page.show()
+  const oldClaim = page.claim(template.id)
+  await flush()
+  assert.equal(page.pendingClaims.has(template.id), true)
+  page.changeToken('second-session')
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.checkingClaims.value, false)
+  await flush()
+  const newClaim = page.claim(template.id)
+  await flush()
+
+  oldCheck.resolve(success([{ id: template.id, userCouponId: 'old' }]))
+  await oldClaim
+  assert.equal(page.lists[1].rows.length, 0)
+  assert.equal(page.claiming.value, template.id)
+  assert.equal(page.checkingClaims.value, true)
+  assert.equal(page.pendingClaims.has(template.id), true)
+  assert.deepEqual(page.toasts, [])
+
+  newCheck.resolve(success([{ id: template.id, userCouponId: 'new' }]))
+  await newClaim
+  assert.equal(page.lists[1].rows[0].userCouponId, 'new')
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.checkingClaims.value, false)
+  assert.deepEqual(page.toasts, ['已查到新优惠券'])
+})
+
 async function checkUnauthorizedRefresh({ http401 }) {
   const oldAvailable = deferred()
   const publicResult = deferred()
@@ -230,7 +345,8 @@ async function checkClaimSessionSwitch(previousResponse) {
   currentClaim.reject(new Error('领取超时'))
   await claimingAfterSwitch
   assert.equal(page.claiming.value, null)
-  assert.deepEqual(page.toasts, ['领取超时'])
+  assert.equal(page.pendingClaims.has('second-template'), true)
+  assert.deepEqual(page.toasts, [])
 }
 
 test('switching accounts ignores an old private response and a successful claim', () =>
