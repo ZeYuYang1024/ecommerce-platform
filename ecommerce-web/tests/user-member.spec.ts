@@ -51,7 +51,7 @@ test.describe('PC User Member', () => {
 
     await expect(page.locator('h1')).toContainText('个人中心')
     await expect(page.getByText('普通会员')).toBeVisible()
-    await expect(page.getByRole('button', { name: /每日签到/ })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '每日签到', exact: true })).toBeEnabled()
 
     expect(requestedUrls.some((url) => url.includes('/api/v1/api/v1/member/'))).toBeFalsy()
     expect(requestedUrls.some((url) => url.endsWith('/api/v1/member/profile'))).toBeTruthy()
@@ -66,20 +66,20 @@ test.describe('PC User Member', () => {
       if (++memberRequests === 1) return route.fulfill({ json: { code: 200, data: null } })
       return route.fulfill({ json: { code: 200, data: {
         level: { name: '黄金会员', levelCode: 'GOLD', sortOrder: 3, pointsMultiplier: 1.5 },
-        growthValue: 20, totalGrowthValue: 20, nextLevelGrowth: 1000, availablePoints: 37 + checkIns,
+        growthValue: 20, totalGrowthValue: 20, nextLevelGrowth: 1000, availablePoints: checkIns ? 43 : 37,
       } } })
     })
     await page.route('**/api/v1/member/check-in/status', route => {
       if (++statusRequests === 1) return route.fulfill({ status: 503, json: { code: 503 } })
-      return route.fulfill({ json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { checkedToday: false, consecutiveDays: 6, pointsAwardedToday: 0 } } })
     })
     await page.route('**/api/v1/member/check-in', route => {
       checkIns++
-      return route.fulfill({ json: { code: 200, data: { checkedToday: true, pointsAwardedToday: 1 } } })
+      return route.fulfill({ json: { code: 200, data: { checkedToday: true, consecutiveDays: 7, pointsAwardedToday: 6 } } })
     })
 
     await page.goto('/user')
-    const checkIn = page.getByRole('button', { name: /每日签到/ })
+    const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
     await expect(page.getByRole('alert').filter({ hasText: '会员资料加载失败' })).toBeVisible()
     await expect(page.getByRole('alert').filter({ hasText: '签到状态查询失败' })).toBeVisible()
     await expect(page.getByText('可用积分')).toHaveCount(0)
@@ -94,10 +94,32 @@ test.describe('PC User Member', () => {
 
     await page.getByRole('button', { name: '重试查询签到状态' }).click()
     await expect(checkIn).toBeEnabled()
+    await expect(page.getByText(/今日签到获得/)).toHaveCount(0)
     expect(memberRequests).toBe(2)
     await checkIn.click()
     await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
-    await expect(page.getByText('38', { exact: true })).toBeVisible()
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await expect(page.getByText('43', { exact: true })).toBeVisible()
     expect(checkIns).toBe(1)
+  })
+
+  test('其他页面已完成签到时重新查询实际奖励', async ({ page }) => {
+    let checkedToday = false
+    await page.route('**/api/v1/member/profile', route => route.fulfill({
+      json: { code: 200, data: { availablePoints: checkedToday ? 43 : 37 } },
+    }))
+    await page.route('**/api/v1/member/check-in/status', route => route.fulfill({
+      json: { code: 200, data: { checkedToday, pointsAwardedToday: checkedToday ? 6 : 0 } },
+    }))
+    await page.route('**/api/v1/member/check-in', route => {
+      checkedToday = true
+      return route.fulfill({ json: { code: 10020003, message: '今日已签到' } })
+    })
+
+    await page.goto('/user')
+    await page.getByRole('button', { name: '每日签到', exact: true }).click()
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await expect(page.getByText('43', { exact: true })).toBeVisible()
   })
 })

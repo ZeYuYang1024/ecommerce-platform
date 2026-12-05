@@ -16,6 +16,33 @@ test.describe('PC Cart', () => {
     await expect(page.locator('text=iPhone')).toBeVisible({ timeout: 5000 })
   })
 
+  test('购物车中使用同一图片的商品共用一次重签请求', async ({ page }) => {
+    const source = 'shared-cart.jpg'
+    await page.route('**/api/v1/cart', route => route.fulfill({
+      json: { code: 200, data: MOCK_CART_ITEMS.map(item => ({ ...item, image: source })) },
+    }))
+    let signatures = 0
+    const renewed = '/signed-cart.svg?signature=renewed'
+    await page.route('**/api/v1/files/shared-cart.jpg/url', route => route.fulfill({
+      json: { code: 200, data: ++signatures === 1 ? '/signed-cart.svg?signature=expired' : renewed },
+    }))
+    await page.route('**/signed-cart.svg?*', route => {
+      if (route.request().url().endsWith('expired')) return route.fulfill({ status: 403 })
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path d="M0 0h1v1H0z"/></svg>',
+      })
+    })
+
+    await page.reload()
+    for (const item of MOCK_CART_ITEMS) {
+      const image = page.getByRole('img', { name: item.name })
+      await expect(image).toHaveAttribute('src', renewed)
+      await expect(image).toHaveJSProperty('naturalWidth', 1)
+    }
+    expect(signatures).toBe(2)
+  })
+
   test('P0: checkout button navigates', async ({ page }) => {
     await page.route('**/api/v1/users/addresses', route => route.fulfill({ json: { code: 200, data: [] } }))
     await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))

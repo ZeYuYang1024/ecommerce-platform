@@ -277,6 +277,41 @@ test('从购物车进入结算时等待最新商品，刷新失败后可重试',
   await expect.poll(() => submittedItems).toEqual([{ skuId: 41, quantity: 3 }])
 })
 
+test('结算商品图片重签期间可以提交订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const item = { ...cartRow(41, '结算商品'), image: 'checkout-item.jpg' }
+  let releaseSigning!: () => void
+  const signing = new Promise<void>(resolve => { releaseSigning = resolve })
+  let signatures = 0
+  await page.route('**/api/v1/**', async route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/files/checkout-item.jpg/url')) {
+      if (++signatures === 1) return route.fulfill({ json: { code: 200, data: '/expired-checkout.svg' } })
+      await signing
+      return route.fulfill({ status: 503 })
+    }
+    if (pathname.endsWith('/orders') && route.request().method() === 'POST') {
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'IMAGE-CHECKOUT', status: 0 } } })
+    }
+    const data = pathname.endsWith('/cart') ? [item] : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.route('**/expired-checkout.svg', route => route.fulfill({ status: 403 }))
+
+  try {
+    await page.goto('/checkout')
+    const image = page.getByRole('img', { name: item.name })
+    await expect.poll(() => signatures).toBe(2)
+    await expect(image).toHaveAttribute('src', '/placeholder.svg')
+    const posted = page.waitForRequest(request =>
+      new URL(request.url()).pathname === '/api/v1/orders' && request.method() === 'POST')
+    await page.getByRole('button', { name: '提交订单', exact: true }).click()
+    expect((await posted).postDataJSON().items).toEqual([{ skuId: 41, quantity: 1 }])
+  } finally {
+    releaseSigning()
+  }
+})
+
 test('收货地址查询超时后可重试，恢复前不能提交订单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let addressQueries = 0

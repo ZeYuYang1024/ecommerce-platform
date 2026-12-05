@@ -1,11 +1,53 @@
 import { expect, test } from '@playwright/test'
 
-function pendingOrder(items: { id: string; name: string }[] = []) {
+function pendingOrder(items: { id: string; name: string; image?: string }[] = []) {
   return {
     id: '90', orderNo: 'DEMO', status: 0, totalAmount: 20, items,
     paymentExpiresAt: new Date(Date.now() + 60000).toISOString(),
   }
 }
+
+test('图片重签期间仍可支付，第二个签名失效时显示占位图', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let releaseSigning!: () => void
+  const signing = new Promise<void>(resolve => { releaseSigning = resolve })
+  let signatures = 0
+  let payments = 0
+  await page.route('**/api/v1/**', async route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/files/payment-item.jpg/url')) {
+      const signature = ++signatures
+      if (signature === 2) await signing
+      return route.fulfill({ json: { code: 200, data: `/signed-payment.svg?signature=${signature}` } })
+    }
+    if (pathname.endsWith('/payment/pay')) {
+      payments++
+      return route.fulfill({ json: { code: 200, data: { status: 1 } } })
+    }
+    if (pathname.endsWith('/payment/orders/DEMO')) {
+      return route.fulfill({ json: payments ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+    }
+    const data = pathname.endsWith('/orders/no/DEMO')
+      ? pendingOrder([{ id: '1', name: '待支付商品', image: 'payment-item.jpg' }]) : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.route('**/signed-payment.svg?*', route => route.fulfill({ status: 403 }))
+  const secondImageFailure = page.waitForResponse('**/signed-payment.svg?signature=2')
+  try {
+    await page.goto('/payment/DEMO')
+    await expect.poll(() => signatures).toBe(2)
+    await page.getByRole('button', { name: '确认支付', exact: true }).click()
+    await expect(page.getByText('支付成功！')).toBeVisible()
+    expect(payments).toBe(1)
+  } finally {
+    releaseSigning()
+  }
+  expect((await secondImageFailure).status()).toBe(403)
+  const image = page.getByRole('img', { name: '待支付商品' })
+  await expect(image).toHaveAttribute('src', '/placeholder.svg')
+  await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0)
+  expect(signatures).toBe(2)
+})
 
 test('支付响应丢失后查询实际支付结果', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])

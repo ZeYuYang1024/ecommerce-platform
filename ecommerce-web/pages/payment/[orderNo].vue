@@ -9,7 +9,7 @@
           <div class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
-              <img :src="item.resolvedImage || '/placeholder.svg'" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
               <div class="text-sm font-medium truncate">{{ item.name }}</div>
@@ -87,7 +87,6 @@ const paymentStatus = computed(() => {
 })
 const errorMsg = ref('')
 const loadError = ref('')
-const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 let paymentClock: ReturnType<typeof setInterval> | undefined
 let paymentContext = 0
@@ -130,13 +129,6 @@ async function loadOrder() {
     if (res.code === 200 && res.data) {
       order.value = res.data
       if ([0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
-      if (context !== paymentContext) return
-      const items = order.value.items || []
-      await primeImageUrls(items.map((item: any) => item.image))
-      await Promise.all(items.map(async (item: any) => {
-        const image = await resolveImageUrl(item.image)
-        if (context === paymentContext) item.resolvedImage = image
-      }))
     } else {
       loadError.value = '订单不存在'
     }
