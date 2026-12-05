@@ -119,7 +119,87 @@ test('refund status takes precedence while the order service catches up', async 
   assert.equal(paymentQueries, 7)
 })
 
-test('already checked response shows informational toast rather than failure toast', async () => {
+async function createMemberPage(request) {
   const source = await readFile(new URL('../pages/user/index.vue', import.meta.url), 'utf8')
-  assert.match(source, /else if \(res\.code === alreadyCheckedInCode\) \{\s*uni\.showToast\(\{ title: res\.message \|\| '今日已签到', icon: 'none' \}\)/)
+  const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
+  const auth = { token: 'session-a', get isLogin() { return Boolean(this.token) } }
+  const toasts = []
+  let show, tokenChanged
+  const page = runInNewContext(
+    `${setup}\n;({ member, memberStatus, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
+    {
+      ref: value => ({ value }), computed: get => ({ get value() { return get() } }),
+      useAuthStore: () => auth, request,
+      watch(_source, callback) { tokenChanged = callback },
+      onShow(callback) { show = callback }, onHide() {},
+      uni: { showToast({ title }) { toasts.push(title) } }
+    }
+  )
+  return { ...page, auth, show, tokenChanged, toasts }
+}
+
+test('member profile and check-in status retry independently after an outage', async () => {
+  const profileUrl = '/api/v1/member/profile'
+  const statusUrl = '/api/v1/member/check-in/status'
+  const queries = []
+  let profile = { code: 503 }
+  let status = { code: 503 }
+  const page = await createMemberPage(async ({ url }) => {
+    queries.push(url)
+    if (url === profileUrl) return profile
+    if (url === statusUrl) return status
+    assert.equal(url, '/api/v1/member/check-in')
+    return { code: 10020003, message: '今日已签到' }
+  })
+
+  page.show()
+  assert.equal(page.memberStatus.value, 'loading')
+  assert.equal(page.checkInStatus.value, 'loading')
+  await page.doCheckIn()
+  assert.deepEqual(queries, [profileUrl, statusUrl])
+  assert.equal(page.memberStatus.value, 'error')
+  assert.equal(page.checkInStatus.value, 'error')
+  assert.equal(page.member.value, null)
+  await page.doCheckIn()
+  assert.deepEqual(queries, [profileUrl, statusUrl])
+
+  profile = { code: 200, data: { level: { name: '银卡会员' }, availablePoints: 42 } }
+  await page.fetchMember()
+  assert.equal(page.memberStatus.value, 'ready')
+  assert.equal(page.member.value.availablePoints, 42)
+  assert.equal(page.checkInStatus.value, 'error')
+  assert.deepEqual(queries, [profileUrl, statusUrl, profileUrl])
+
+  status = { code: 200, data: { checkedToday: false } }
+  await page.fetchCheckInStatus()
+  assert.equal(page.memberStatus.value, 'ready')
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, false)
+  assert.deepEqual(queries, [profileUrl, statusUrl, profileUrl, statusUrl])
+  await page.doCheckIn()
+  await page.doCheckIn()
+  assert.equal(page.checkedIn.value, true)
+  assert.deepEqual(page.toasts, ['今日已签到'])
+  assert.deepEqual(queries.slice(4), ['/api/v1/member/check-in', profileUrl])
+})
+
+test('changing accounts invalidates previous member data and check-in status responses', async () => {
+  const profile = deferred()
+  const status = deferred()
+  const page = await createMemberPage(async ({ url }) => {
+    if (url.endsWith('/profile')) return page.auth.token === 'session-a' ? profile.promise : { code: 503 }
+    assert.equal(url, '/api/v1/member/check-in/status')
+    return page.auth.token === 'session-a' ? status.promise : { code: 200, data: { checkedToday: false } }
+  })
+  page.show()
+  page.auth.token = 'session-b'
+  page.tokenChanged()
+  profile.resolve({ code: 200, data: { availablePoints: 42 } })
+  status.resolve({ code: 200, data: { checkedToday: true } })
+  await new Promise(resolve => setImmediate(resolve))
+
+  assert.equal(page.memberStatus.value, 'error')
+  assert.equal(page.member.value, null)
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, false)
 })

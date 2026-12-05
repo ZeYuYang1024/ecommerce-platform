@@ -6,25 +6,40 @@
       <button v-if="!auth.isLogin" class="btn-login" @click="login">登录</button>
 
       <view v-if="auth.isLogin" class="member-card">
-        <view class="member-row">
-          <view class="member-level">
-            <text class="level-icon">{{ levelIcon }}</text>
-            <text class="level-name">{{ member.level ? member.level.name : '普通会员' }}</text>
-          </view>
-          <view class="member-points">
-            <text class="points-num">{{ member.availablePoints || 0 }}</text>
-            <text class="points-label">积分</text>
-          </view>
+        <text v-if="memberStatus === 'loading'" class="member-status">会员资料加载中…</text>
+        <view v-else-if="memberStatus === 'error'" class="member-status">
+          <text>会员资料加载失败</text>
+          <button class="status-retry" size="mini" @click="fetchMember">重试</button>
         </view>
-        <view v-if="member.nextLevelGrowth" class="growth-bar">
-          <text class="growth-text">成长值 {{ member.growthValue || 0 }}/{{ member.nextLevelGrowth }}</text>
-          <progress :percent="progressPercent" stroke-width="6" activeColor="#F59E0B" backgroundColor="#FDE68A" border-radius="4" />
-        </view>
+        <template v-else>
+          <view class="member-row">
+            <view class="member-level">
+              <text class="level-icon">{{ levelIcon }}</text>
+              <text class="level-name">{{ member.level ? member.level.name : '普通会员' }}</text>
+            </view>
+            <view class="member-points">
+              <text class="points-num">{{ member.availablePoints || 0 }}</text>
+              <text class="points-label">积分</text>
+            </view>
+          </view>
+          <view v-if="member.nextLevelGrowth" class="growth-bar">
+            <text class="growth-text">成长值 {{ member.growthValue || 0 }}/{{ member.nextLevelGrowth }}</text>
+            <progress :percent="progressPercent" stroke-width="6" activeColor="#F59E0B" backgroundColor="#FDE68A" border-radius="4" />
+          </view>
+        </template>
       </view>
     </view>
 
-    <view v-if="auth.isLogin" class="checkin-bar" @click="doCheckIn">
-      <text>{{ checkedIn ? '今日已签到' : checkingIn ? '签到中…' : '每日签到领积分' }}</text>
+    <view v-if="auth.isLogin" class="checkin-bar">
+      <text v-if="checkInStatus === 'loading'">签到状态加载中…</text>
+      <template v-else-if="checkInStatus === 'error'">
+        <text>签到状态加载失败</text>
+        <button class="status-retry" size="mini" @click="fetchCheckInStatus">重试</button>
+      </template>
+      <text v-else-if="checkedIn">今日已签到</text>
+      <button v-else class="checkin-action" :disabled="checkingIn" @click="doCheckIn">
+        {{ checkingIn ? '签到中…' : '每日签到领积分' }}
+      </button>
     </view>
 
     <view class="order-bar">
@@ -60,7 +75,9 @@ import { request } from '@/utils/api'
 
 const auth = useAuthStore()
 
-const member = ref({ level: null, growthValue: 0, nextLevelGrowth: null, availablePoints: 0 })
+const member = ref(null)
+const memberStatus = ref('loading')
+const checkInStatus = ref('loading')
 const checkedIn = ref(false)
 const checkingIn = ref(false)
 const alreadyCheckedInCode = 10020003
@@ -84,11 +101,11 @@ const menus = [
 
 const levelIcon = computed(() => {
   const map = { REGULAR: '🥉', SILVER: '🥈', GOLD: '🥇', DIAMOND: '💎' }
-  return map[(member.value.level && member.value.level.levelCode) || ''] || '🥉'
+  return map[member.value?.level?.levelCode] || '🥉'
 })
 
 const progressPercent = computed(() => {
-  if (!member.value.nextLevelGrowth) return 100
+  if (!member.value?.nextLevelGrowth) return 100
   return Math.min(100, Math.round(((member.value.growthValue || 0) / member.value.nextLevelGrowth) * 100))
 })
 
@@ -101,31 +118,43 @@ function goOrder(status) {
 }
 
 async function fetchMember() {
+  if (!auth.isLogin) return
   const version = ++memberVersion
+  memberStatus.value = 'loading'
   try {
     const res = await request({ url: '/api/v1/member/profile', method: 'GET' })
-    if (version === memberVersion && res.code === 200) {
-      member.value = res.data || member.value
+    if (version !== memberVersion) return
+    if (res.code === 200 && res.data) {
+      member.value = res.data
+      memberStatus.value = 'ready'
+      return
     }
-  } catch (e) {
-    // ignore
+  } catch {
+    // Network failures use the same retry state as failed responses.
   }
+  if (version === memberVersion) memberStatus.value = 'error'
 }
 
 async function fetchCheckInStatus() {
+  if (!auth.isLogin) return
   const version = ++checkInStatusVersion
+  checkInStatus.value = 'loading'
   try {
     const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET' })
-    if (version === checkInStatusVersion && res.code === 200) {
-      checkedIn.value = res.data?.checkedToday || false
+    if (version !== checkInStatusVersion) return
+    if (res.code === 200 && typeof res.data?.checkedToday === 'boolean') {
+      checkedIn.value = res.data.checkedToday
+      checkInStatus.value = 'ready'
+      return
     }
-  } catch (e) {
-    // ignore
+  } catch {
+    // Network failures use the same retry state as failed responses.
   }
+  if (version === checkInStatusVersion) checkInStatus.value = 'error'
 }
 
 async function doCheckIn() {
-  if (!auth.isLogin || checkedIn.value || checkingIn.value) return
+  if (!auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value || checkingIn.value) return
   const sessionToken = auth.token
   checkingIn.value = true
   try {
@@ -134,7 +163,8 @@ async function doCheckIn() {
     if (res.code === 200 || res.code === alreadyCheckedInCode) {
       checkInStatusVersion++
       checkedIn.value = true
-      fetchMember()
+      checkInStatus.value = 'ready'
+      void fetchMember()
     }
     if (res.code === 200) {
       uni.showToast({ title: `签到成功 +${res.data.pointsAwardedToday}积分`, icon: 'none' })
@@ -168,7 +198,9 @@ onHide(() => {
 watch(() => auth.token, () => {
   memberVersion++
   checkInStatusVersion++
-  member.value = { level: null, growthValue: 0, nextLevelGrowth: null, availablePoints: 0 }
+  member.value = null
+  memberStatus.value = 'loading'
+  checkInStatus.value = 'loading'
   checkedIn.value = false
   checkingIn.value = false
   if (visible) refreshMemberPage()
@@ -191,9 +223,12 @@ watch(() => auth.token, () => {
 .points-label { font-size: 20rpx; color: rgba(255,255,255,0.7); }
 .growth-bar { margin-top: 16rpx; }
 .growth-text { font-size: 22rpx; color: rgba(255,255,255,0.8); margin-bottom: 8rpx; display: block; }
+.member-status { font-size: 26rpx; color: #fff; }
+.status-retry { margin-left: 12rpx; }
 
 .checkin-bar { background: #fff; border-radius: 20rpx; margin: -20rpx 24rpx 24rpx; padding: 24rpx; text-align: center; font-size: 28rpx; color: #F59E0B; font-weight: 600; position: relative; z-index: 1; }
-.checkin-bar:active { background: #FEF3C7; }
+.checkin-action { padding: 0; line-height: inherit; font-size: inherit; font-weight: inherit; color: inherit; background: transparent; }
+.checkin-action::after { border: none; }
 
 .order-bar { background: #fff; border-radius: 20rpx; margin: 0 24rpx 24rpx; padding: 24rpx; }
 .bar-title { font-size: 30rpx; font-weight: 600; display: block; margin-bottom: 20rpx; }

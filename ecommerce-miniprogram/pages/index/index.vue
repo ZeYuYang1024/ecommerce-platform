@@ -105,6 +105,7 @@ const banners = [
 const categories = ref([])
 const products = ref([])
 const seckillItems = ref([])
+const sessionPageSize = 10
 const sections = reactive({
   categories: { loading: true, error: false, version: 0 },
   products: { loading: true, error: false, version: 0 },
@@ -215,14 +216,26 @@ function loadSeckill() {
   return loadSection(sections.seckill, async () => {
     if (!token.value) return []
     const version = sections.seckill.version
-    const data = await sectionData('/api/v1/seckill/sessions?activeOnly=true', true)
-    for (const session of data?.records || data || []) {
+    let itemLoadError
+    for (let page = 1; ; page++) {
+      const data = await sectionData(`/api/v1/seckill/sessions?page=${page}&size=${sessionPageSize}&activeOnly=true`, true)
       if (version !== sections.seckill.version) return []
-      const sessionId = String(session.id)
-      const items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`, true)
-      const records = items?.records || items || []
-      if (records.length) return records.slice(0, 5).map(item => ({ ...item, sessionId }))
+      const sessions = data?.records || data || []
+      for (const session of sessions) {
+        const sessionId = String(session.id)
+        let items
+        try {
+          items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`, true)
+        } catch (error) {
+          itemLoadError = error
+        }
+        if (version !== sections.seckill.version) return []
+        const records = items?.records || items || []
+        if (records.length) return records.slice(0, 5).map(item => ({ ...item, sessionId }))
+      }
+      if (!sessions.length || page * sessionPageSize >= Number(data?.total || 0)) break
     }
+    if (itemLoadError) throw itemLoadError
     return []
   }, items => {
     seckillItems.value = items
