@@ -23,6 +23,120 @@ test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索',
   await expect(page.getByText('搜索结果 new')).toBeVisible()
 })
 
+test('商品目录从 URL 恢复分页，翻页保留已提交的筛选条件', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url())
+    let data: unknown = []
+    if (url.pathname === '/api/v1/categories') {
+      data = [{ id: '2', name: '测试分类' }, { id: '3', name: '其他分类' }]
+    } else if (url.pathname === '/api/v1/products') {
+      const params = Object.fromEntries(url.searchParams)
+      queries.push(params)
+      data = {
+        records: [{ id: '31', name: `${params.keyword} 第 ${params.page} 页`, minPrice: 10 }],
+        total: '60',
+      }
+    } else if (url.pathname === '/api/v1/products/31') {
+      data = { spu: { id: '31', name: '商品详情', status: 1 }, skus: [] }
+    }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  const filters = { keyword: '已提交', categoryId: '2' }
+  const secondPage = { ...filters, page: '2', size: '20' }
+  const thirdPage = { ...secondPage, page: '3' }
+  await page.goto('/products?' + new URLSearchParams(secondPage))
+  await expect(page.getByText('已提交 第 2 页')).toBeVisible()
+  const keyword = page.getByPlaceholder('搜索商品...')
+  const category = page.getByRole('combobox', { name: '商品分类' })
+  const pageSize = page.getByRole('combobox').filter({ has: page.getByRole('option', { name: '20 条/页' }) })
+  await expect(pageSize).toHaveValue('20')
+  await expect(category).toHaveValue('2')
+  await keyword.fill('尚未提交')
+  await page.getByRole('button', { name: '3', exact: true }).click()
+  await expect(page.getByText('已提交 第 3 页')).toBeVisible()
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(thirdPage)
+  await expect(keyword).toHaveValue('尚未提交')
+
+  await page.getByText('已提交 第 3 页').click()
+  await expect(page.getByRole('heading', { name: '商品详情' })).toBeVisible()
+  await page.goBack()
+  await expect(page.getByText('已提交 第 3 页')).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('已提交 第 3 页')).toBeVisible()
+
+  await pageSize.selectOption('10')
+  await expect(page.getByText('已提交 第 1 页')).toBeVisible()
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, size: '10' })
+  await page.getByRole('button', { name: '2', exact: true }).click()
+  await expect(page.getByText('已提交 第 2 页')).toBeVisible()
+  await keyword.fill('新关键词')
+  await keyword.press('Enter')
+  await expect(page.getByText('新关键词 第 1 页')).toBeVisible()
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, keyword: '新关键词', size: '10' })
+  await page.getByRole('button', { name: '2', exact: true }).click()
+  await expect(page.getByText('新关键词 第 2 页')).toBeVisible()
+  await category.selectOption('3')
+  await expect(page.getByText('新关键词 第 1 页')).toBeVisible()
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ keyword: '新关键词', categoryId: '3', size: '10' })
+  await keyword.fill('尚未提交')
+  await page.goBack()
+  await expect(page.getByText('新关键词 第 2 页')).toBeVisible()
+  await expect(keyword).toHaveValue('新关键词')
+  await expect(category).toHaveValue('2')
+
+  const firstPage = { ...filters, page: '1', size: '10' }
+  const newKeyword = { ...firstPage, keyword: '新关键词' }
+  const newKeywordSecondPage = { ...newKeyword, page: '2' }
+  expect(queries).toEqual([
+    secondPage, thirdPage, thirdPage, thirdPage, firstPage, { ...firstPage, page: '2' },
+    newKeyword, newKeywordSecondPage, { ...newKeyword, categoryId: '3' }, newKeywordSecondPage,
+  ])
+})
+
+test('商品目录页码越界时返回最后一页，没有匹配商品时显示空结果', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/categories', route => route.fulfill({
+    json: { code: 200, data: [{ id: '2', name: '测试分类' }] },
+  }))
+  await page.route('**/api/v1/products?*', route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    queries.push(params)
+    const total = params.keyword === '没有结果' ? '0' : '21'
+    const records = params.page === '2' ? [{ id: '31', name: '最后一页的商品', minPrice: 10 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total } } })
+  })
+
+  await page.goto('/products?keyword=已提交&categoryId=2&page=3&size=20')
+  const recover = page.getByRole('link', { name: '返回第 2 页' })
+  await expect(recover).toBeVisible()
+  await expect(page.getByText('未找到相关商品')).toHaveCount(0)
+  await page.getByPlaceholder('搜索商品...').fill('尚未提交')
+  await recover.click()
+  await expect(page.getByText('最后一页的商品')).toBeVisible()
+  const filters = { keyword: '已提交', categoryId: '2', size: '20' }
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, page: '2' })
+
+  await page.goto('/products?keyword=没有结果&categoryId=2&page=3&size=20')
+  await expect(page.getByText('未找到相关商品')).toBeVisible()
+  await expect(page.getByRole('link', { name: /返回第/ })).toHaveCount(0)
+  expect(queries).toEqual([{ ...filters, page: '3' }, { ...filters, page: '2' }, { ...filters, keyword: '没有结果', page: '3' }])
+})
+
+for (const query of ['page=0&size=0', 'page=1.5&size=15', 'page=2147483648&size=-20', 'page=2&page=3&size=20&size=50']) {
+  test(`商品目录忽略无效分页参数 ${query}`, async ({ page }) => {
+    await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/products?*', route => route.fulfill({
+      json: { code: 200, data: { records: [], total: 0 } },
+    }))
+    const productsRequest = page.waitForRequest('**/api/v1/products?*')
+    await page.goto(`/products?${query}`)
+    const params = new URL((await productsRequest).url()).searchParams
+    expect(Object.fromEntries(params)).toEqual({ page: '1', size: '12' })
+  })
+}
+
 test('搜索页码越界时可以返回有效页并保留已提交的筛选条件', async ({ page }) => {
   const queries: Record<string, string>[] = []
   await page.route('**/api/v1/categories', route => route.fulfill({

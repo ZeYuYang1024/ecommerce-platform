@@ -21,15 +21,21 @@
       <button type="button" class="mt-2 text-amber-700" @click="fetchData">重试</button>
     </div>
 
+    <div v-else-if="lastPage > 0 && page > lastPage" class="text-center py-16 text-gray-500">
+      当前页已超出商品目录范围
+      <NuxtLink :to="{ query: { ...route.query, page: lastPage === 1 ? undefined : String(lastPage) } }" class="text-amber-700 block mt-2">返回第 {{ lastPage }} 页</NuxtLink>
+    </div>
+
     <div v-else-if="products.length === 0" class="text-center py-16 text-gray-400">
       未找到相关商品
     </div>
 
-    <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-6">
-      <ProductCard v-for="p in products" :key="p.id" :product="p" />
-    </div>
-
-    <Pagination v-model:page="page" v-model:size="size" :total="total" @change="fetchData" />
+    <template v-else>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
+        <ProductCard v-for="p in products" :key="p.id" :product="p" />
+      </div>
+      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
+    </template>
   </div>
 </template>
 
@@ -39,6 +45,7 @@ import { flattenCategories } from '~/utils/flattenCategories'
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
+const defaultSize = 12
 const keyword = ref('')
 const categoryId = ref('')
 const categoryOptions = ref<ReturnType<typeof flattenCategories>>([])
@@ -47,16 +54,36 @@ const categoryError = ref('')
 const products = ref<any[]>([])
 const loading = ref(true)
 const page = ref(1)
-const size = ref(12)
+const size = ref(defaultSize)
 const total = ref(0)
+const lastPage = computed(() => Math.ceil(total.value / size.value))
 const loadError = ref('')
 let requestVersion = 0
 
+function queryText(value: unknown) {
+  return typeof value === 'string' ? value : ''
+}
+
+function queryNumber(value: unknown) {
+  const text = queryText(value).trim()
+  return /^\d+$/.test(text) ? Number(text) : 0
+}
+
 onMounted(() => {
-  watch([() => route.query.keyword, () => route.query.categoryId], ([queryKeyword, queryCategory]) => {
-    keyword.value = typeof queryKeyword === 'string' ? queryKeyword : ''
-    categoryId.value = typeof queryCategory === 'string' ? queryCategory : ''
-    page.value = 1
+  watch([
+    () => route.query.keyword,
+    () => route.query.categoryId,
+    () => route.query.page,
+    () => route.query.size,
+  ], ([queryKeyword, queryCategory, queryPage, querySize], [previousKeyword, previousCategory]) => {
+    if (queryKeyword !== previousKeyword || queryCategory !== previousCategory) {
+      keyword.value = queryText(queryKeyword)
+      categoryId.value = queryText(queryCategory)
+    }
+    const requestedPage = queryNumber(queryPage)
+    const requestedSize = queryNumber(querySize)
+    page.value = requestedPage > 0 && requestedPage <= 2147483647 ? requestedPage : 1
+    size.value = [10, defaultSize, 20, 50, 100].includes(requestedSize) ? requestedSize : defaultSize
     void fetchData()
   }, { immediate: true })
   void loadCategories()
@@ -85,13 +112,15 @@ async function fetchData() {
   loadError.value = ''
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
-    if (typeof route.query.keyword === 'string' && route.query.keyword) params.set('keyword', route.query.keyword)
-    if (typeof route.query.categoryId === 'string' && route.query.categoryId) params.set('categoryId', route.query.categoryId)
+    const submittedKeyword = queryText(route.query.keyword)
+    const submittedCategory = queryText(route.query.categoryId)
+    if (submittedKeyword) params.set('keyword', submittedKeyword)
+    if (submittedCategory) params.set('categoryId', submittedCategory)
     const res: any = await api.get(`/products?${params}`)
     if (version !== requestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '商品加载失败')
     products.value = res.data?.records || []
-    total.value = res.data?.total || 0
+    total.value = Number(res.data?.total) || 0
   } catch (error) {
     if (version === requestVersion) loadError.value = error instanceof Error ? error.message : '商品加载失败'
   } finally {
@@ -100,12 +129,21 @@ async function fetchData() {
 }
 
 function search() {
-  const query = { keyword: keyword.value.trim() || undefined, categoryId: categoryId.value || undefined }
-  if ((route.query.keyword || undefined) === query.keyword && (route.query.categoryId || undefined) === query.categoryId) {
-    page.value = 1
-    void fetchData()
-  } else {
-    void router.push({ path: '/products', query })
+  return updateCatalogUrl(1, keyword.value.trim(), categoryId.value)
+}
+
+function changePage() {
+  return updateCatalogUrl(page.value, queryText(route.query.keyword), queryText(route.query.categoryId))
+}
+
+function updateCatalogUrl(nextPage: number, queryKeyword: string, queryCategory: string) {
+  const query = {
+    keyword: queryKeyword || undefined,
+    categoryId: queryCategory || undefined,
+    page: nextPage === 1 ? undefined : String(nextPage),
+    size: size.value === defaultSize ? undefined : String(size.value),
   }
+  if (Object.entries(query).every(([key, value]) => (route.query[key] ?? undefined) === value)) return fetchData()
+  return router.push({ query: { ...route.query, ...query } })
 }
 </script>
