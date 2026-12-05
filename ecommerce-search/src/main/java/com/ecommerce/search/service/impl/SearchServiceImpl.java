@@ -26,6 +26,7 @@ import java.util.List;
 public class SearchServiceImpl implements SearchService {
 
     private static final String INDEX = "products";
+    private static final int MAX_RESULT_WINDOW = 10_000;
 
     private final ElasticsearchClient es;
 
@@ -78,11 +79,23 @@ public class SearchServiceImpl implements SearchService {
 
     @Override
     public SearchResponse search(SearchRequest req) {
+        Integer page = req.getPage();
+        Integer size = req.getSize();
+        if (page == null || page < 1 || size == null || size < 1 || size > MAX_RESULT_WINDOW) {
+            throw new BusinessException(SearchErrorCode.INVALID_PAGINATION);
+        }
+
+        long offset = (page - 1L) * size;
+        if (offset >= MAX_RESULT_WINDOW) {
+            throw new BusinessException(SearchErrorCode.INVALID_PAGINATION);
+        }
+        int from = (int) offset;
+        int fetchSize = Math.min(size, MAX_RESULT_WINDOW - from);
+
         try {
-            int from = (req.getPage() - 1) * req.getSize();
             SearchResponse rsp = new SearchResponse();
-            rsp.setPage(req.getPage());
-            rsp.setSize(req.getSize());
+            rsp.setPage(page);
+            rsp.setSize(size);
 
             boolean hasKeyword = req.getKeyword() != null && !req.getKeyword().isBlank();
             boolean hasCategory = req.getCategoryId() != null && req.getCategoryId() > 0;
@@ -95,7 +108,7 @@ public class SearchServiceImpl implements SearchService {
             var sr = es.search(s -> {
                 s.index(INDEX)
                  .from(from)
-                 .size(req.getSize())
+                 .size(fetchSize)
                  .query(q -> q.bool(b -> {
                      b.filter(f -> f.term(t -> t.field("status").value(1)));
                      if (hasKeyword) {
@@ -122,7 +135,7 @@ public class SearchServiceImpl implements SearchService {
                 return s;
             }, ProductDocument.class);
 
-            rsp.setTotal(sr.hits().total() != null ? sr.hits().total().value() : 0);
+            rsp.setTotal(sr.hits().total() != null ? Math.min(sr.hits().total().value(), MAX_RESULT_WINDOW) : 0);
             rsp.setRecords(sr.hits().hits().stream()
                 .map(h -> h.source())
                 .toList());
