@@ -5,9 +5,9 @@
       <text class="search-btn" @click="doSearch">搜索</text>
     </view>
     <view v-if="loading" class="empty">搜索中…</view>
-    <view v-else-if="error && !products.length" class="empty">
+    <view v-else-if="error && page === 0" class="empty">
       <text>{{ error }}</text>
-      <button class="retry" @click="doSearch">重试</button>
+      <button class="retry" @click="loadFirstPage">重试</button>
     </view>
     <scroll-view v-else-if="submittedKeyword" scroll-y class="result-list" @scrolltolower="loadMore">
       <view v-if="total > 0" class="total-info">共 {{ total }} 件商品</view>
@@ -48,14 +48,18 @@ const error = ref('')
 const noMore = computed(() => products.value.length >= total.value)
 let requestVersion = 0
 
-async function doSearch() {
+function doSearch() {
   const query = keyword.value.trim()
   if (!query) {
     uni.showToast({ title: '请输入搜索关键词', icon: 'none' })
     return
   }
-  const version = ++requestVersion
   submittedKeyword.value = query
+  return loadFirstPage()
+}
+
+async function loadFirstPage() {
+  const version = ++requestVersion
   page.value = 0
   products.value = []
   total.value = 0
