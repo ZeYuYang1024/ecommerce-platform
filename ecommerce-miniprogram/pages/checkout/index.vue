@@ -548,7 +548,7 @@ async function resolveOrder(order, action) {
         if (!stillPending()) return
       } else {
         posted = res.code === 200 && Boolean(res.data?.orderNo)
-        if (!posted && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
+        if (!posted && res.code !== 408 && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
           submitError.value = res.message || '下单失败，请重试'
           if (action === 'submit') {
             uni.removeStorageSync(key)
