@@ -16,7 +16,11 @@
     </div>
 
     <el-card class="table-card" shadow="never">
-      <el-table :data="tableData" v-loading="loading">
+      <div v-if="loadFailed" class="list-error">
+        <span role="alert">商品列表加载失败</span>
+        <el-button type="primary" link @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column prop="id" label="ID" width="180">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.id }}</span>
@@ -44,7 +48,9 @@
               <el-button size="small" @click="$router.push(`/products/${row.id}`)">查看</el-button>
               <el-button size="small" @click="$router.push(`/products/${row.id}/edit`)">编辑</el-button>
               <el-popconfirm title="确认删除？" @confirm="handleDelete(row.id)">
-                <template #reference><el-button size="small" class="btn-danger">删除</el-button></template>
+                <template #reference>
+                  <el-button size="small" class="btn-danger" :loading="deleting.has(row.id)">删除</el-button>
+                </template>
               </el-popconfirm>
             </div>
           </template>
@@ -52,17 +58,17 @@
 
       </el-table>
 
-      <div class="pagination-row">
-          <el-pagination
-            v-model:current-page="page"
-            v-model:page-size="size"
-            :page-sizes="[10, 20, 50, 100]"
-            :total="total"
-            layout="total, sizes, prev, pager, next, jumper"
-            @size-change="handleSizeChange"
-            @current-change="fetchData"
-          />
-        </div>
+      <div v-if="!loadFailed" class="pagination-row">
+        <el-pagination
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @update:page-size="handleSizeChange"
+          @update:current-page="changePage"
+        />
+      </div>
     </el-card>
   </div>
 </template>
@@ -75,6 +81,7 @@ import axios from 'axios'
 import { resolveImageUrls } from '@/utils/image'
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const tableData = ref([])
 const keyword = ref('')
 const status = ref(null)
@@ -83,14 +90,24 @@ const size = ref(10)
 const total = ref(0)
 const imageMap = ref({})
 const updating = reactive(new Set())
+const deleting = reactive(new Set())
+let submittedFilters = {}
 let latestRequestId = 0
 
-function handleSizeChange() {
+function handleSizeChange(nextSize) {
+  size.value = nextSize
   page.value = 1
   fetchData()
 }
 
+function changePage(nextPage) {
+  if (page.value === nextPage) return
+  page.value = nextPage
+  fetchData()
+}
+
 function search() {
+  submittedFilters = { keyword: keyword.value || undefined, status: status.value }
   page.value = 1
   fetchData()
 }
@@ -103,18 +120,32 @@ function thumbUrl(src) {
 async function fetchData() {
   const requestId = ++latestRequestId
   const requestedPage = page.value
+  const requestedSize = size.value
   loading.value = true
+  loadFailed.value = false
   try {
     const { data } = await axios.get('/api/v1/admin/products', {
-      params: { page: requestedPage, size: size.value, keyword: keyword.value || undefined, status: status.value }
+      params: { page: requestedPage, size: requestedSize, ...submittedFilters }
     })
-    if (requestId !== latestRequestId || data.code !== 200) return
+    if (requestId !== latestRequestId) return
+    if (data?.code !== 200) {
+      loadFailed.value = true
+      return
+    }
     const records = data.data.records
+    const recordTotal = Number(data.data.total ?? records.length)
+    const lastPage = Math.max(1, Math.ceil(recordTotal / requestedSize))
+    if (requestedPage > lastPage) {
+      page.value = lastPage
+      return fetchData()
+    }
     const images = await resolveImageUrls(records.map(row => row.mainImage))
     if (requestId !== latestRequestId) return
     tableData.value = records
     imageMap.value = images
-    total.value = Number(data.data.total ?? records.length)
+    total.value = recordTotal
+  } catch {
+    if (requestId === latestRequestId) loadFailed.value = true
   } finally {
     if (requestId === latestRequestId) loading.value = false
   }
@@ -136,10 +167,17 @@ async function toggleStatus(row) {
 }
 
 async function handleDelete(id) {
-  await axios.delete(`/api/v1/admin/products/${id}`)
-  const lastPage = Math.max(1, Math.ceil((Number(total.value) - 1) / size.value))
-  if (page.value > lastPage) page.value = lastPage
-  await fetchData()
+  if (deleting.has(id)) return
+  deleting.add(id)
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/products/${id}`)
+    if (data?.code !== 200) throw new Error(data?.message)
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '商品删除失败')
+  } finally {
+    deleting.delete(id)
+  }
 }
 
 onMounted(fetchData)
@@ -156,6 +194,14 @@ onMounted(fetchData)
 
 .table-card {
   border-radius: var(--radius-lg);
+}
+
+.list-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
 }
 
 .product-cell {

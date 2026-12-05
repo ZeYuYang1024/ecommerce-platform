@@ -1,7 +1,31 @@
 import { test, expect } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { MOCK_PRODUCTS } from './mocks/data'
 
-async function gotoProductList(page) {
+const productListPath = /\/api\/v1\/admin\/products(?:\?.*)?$/
+const pagedProducts = Array.from({ length: 11 }, (_, index) => ({
+  ...MOCK_PRODUCTS[1],
+  id: index + 100,
+  name: `分页测试商品 ${index + 1}`,
+}))
+
+async function mockProductPages(page: Page, products = MOCK_PRODUCTS) {
+  await page.route(productListPath, route => {
+    const params = new URL(route.request().url()).searchParams
+    const current = Number(params.get('page'))
+    const size = Number(params.get('size'))
+    const keyword = params.get('keyword')
+    const status = params.get('status')
+    const filtered = products.filter(product => (
+      (!keyword || product.name.includes(keyword)) && (!status || product.status === Number(status))
+    ))
+    return route.fulfill({
+      json: { code: 200, data: { current, size, total: filtered.length, records: filtered.slice((current - 1) * size, current * size) } },
+    })
+  })
+}
+
+async function gotoProductList(page: Page) {
   const listResponse = page.waitForResponse((response) => (
     response.request().method() === 'GET'
     && response.url().includes('/api/v1/admin/products')
@@ -18,35 +42,7 @@ test.describe('Product List', () => {
       localStorage.setItem('username', 'admin')
     })
 
-    await page.route('**/api/v1/admin/products*', async (route, req) => {
-      const url = new URL(req.url())
-      const keyword = url.searchParams.get('keyword')
-      const status = url.searchParams.get('status')
-      let filtered = [...MOCK_PRODUCTS]
-
-      if (keyword) {
-        filtered = filtered.filter((product) => product.name.includes(keyword))
-      }
-      if (status !== null && status !== undefined && status !== '') {
-        filtered = filtered.filter((product) => product.status === Number(status))
-      }
-
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          code: 200,
-          message: 'success',
-          data: {
-            current: 1,
-            size: 10,
-            total: filtered.length,
-            pages: 1,
-            records: filtered,
-          },
-        }),
-      })
-    })
+    await mockProductPages(page)
 
     await page.route('**/api/v1/files/*/url', async (route) => {
       await route.fulfill({
@@ -85,6 +81,63 @@ test.describe('Product List', () => {
 
   test('P0: pagination component is visible', async ({ page }) => {
     await expect(page.locator('.el-pagination')).toBeVisible()
+  })
+
+  for (const { label, failure } of [
+    { label: 'HTTP failure', failure: { status: 503, json: { message: '服务不可用' } } },
+    { label: 'business failure', failure: { json: { code: 500, message: '查询失败' } } },
+  ]) {
+    test(`retries the submitted filters and page after a ${label}`, async ({ page }) => {
+      await mockProductPages(page, pagedProducts)
+      const search = page.getByPlaceholder('搜索商品...')
+      await search.fill('分页测试商品')
+      await page.locator('.toolbar-left .el-select').click()
+      await page.getByRole('option', { name: '下架' }).click()
+      await expect(page.locator('.product-name')).toHaveCount(10)
+
+      const expectedQuery = { keyword: '分页测试商品', status: '0', page: '2', size: '10' }
+      await page.route(productListPath, route => {
+        expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual(expectedQuery)
+        return route.fulfill(failure)
+      }, { times: 1 })
+      await page.getByRole('button', { name: '下一页' }).click()
+      await expect(page.getByRole('alert')).toHaveText('商品列表加载失败')
+
+      await search.fill('尚未提交的关键词')
+      const retry = page.waitForRequest(productListPath)
+      await page.getByRole('button', { name: '重试' }).click()
+      expect(Object.fromEntries(new URL((await retry).url()).searchParams)).toEqual(expectedQuery)
+      await expect(page.locator('.product-name')).toHaveText([pagedProducts[10].name])
+      await expect(page.locator('.el-pagination__jump input')).toHaveValue('2')
+      await expect(page.getByRole('alert')).toHaveCount(0)
+    })
+  }
+
+  test('keeps the newer results when a superseded request fails', async ({ page }) => {
+    const olderQuery = (url: URL) => productListPath.test(url.href) && url.searchParams.get('keyword') === 'iPhone'
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route(olderQuery, async route => {
+      await pending
+      await route.fulfill({ status: 503, json: { message: '服务不可用' } })
+    })
+
+    const search = page.getByPlaceholder('搜索商品...')
+    const olderRequest = page.waitForRequest(request => olderQuery(new URL(request.url())))
+    const olderResponse = page.waitForResponse(response => olderQuery(new URL(response.url())))
+    try {
+      await search.fill('iPhone')
+      await search.press('Enter')
+      await olderRequest
+      await search.fill('AirPods')
+      await search.press('Enter')
+      await expect(page.locator('.product-name')).toHaveText(['AirPods Pro'])
+    } finally {
+      release()
+    }
+    await (await olderResponse).finished()
+    await expect(page.locator('.product-name')).toHaveText(['AirPods Pro'])
+    await expect(page.getByRole('alert')).toHaveCount(0)
   })
 
   test('P0: redirects to /login when no token', async ({ page }) => {
@@ -225,11 +278,53 @@ test.describe('Product List', () => {
     expect(rowCountAfter).toBe(rowCountBefore)
   })
 
-  test('P1: confirm delete refreshes the table', async ({ page }) => {
-    const firstRowActions = page.locator('.actions').first()
-    await firstRowActions.locator('.el-button').nth(2).click()
-    await page.locator('.el-popconfirm__action .el-button--primary').first().click()
-    await page.waitForTimeout(300)
+  test('rejected deletion stays on the same page and confirmed deletion returns to the last page', async ({ page }) => {
+    const products = [...pagedProducts]
+    await mockProductPages(page, products)
+    await gotoProductList(page)
+    await page.getByRole('button', { name: '下一页' }).click()
+    await expect(page.locator('.product-name')).toHaveText([products[10].name])
+
+    const listRequests: string[] = []
+    page.on('request', request => {
+      if (productListPath.test(request.url())) listRequests.push(new URL(request.url()).searchParams.get('page')!)
+    })
+
+    const deletedProductPath = `**/api/v1/admin/products/${products[10].id}`
+    await page.route(deletedProductPath, route => route.fulfill({
+      json: { code: 500, message: '商品仍有关联记录' },
+    }), { times: 1 })
+
+    const deleteButton = page.getByRole('button', { name: '删除', exact: true })
+    const confirmButton = page.locator('.el-popconfirm__action .el-button--primary')
+    await deleteButton.click()
+    await confirmButton.click()
+    await expect(page.getByText('商品仍有关联记录')).toBeVisible()
+    await expect(page.locator('.el-pagination__jump input')).toHaveValue('2')
+    await expect(page.locator('.product-name')).toHaveText([products[10].name])
+    expect(listRequests).toEqual([])
+
+    let finishDelete!: () => void
+    const pending = new Promise<void>(resolve => { finishDelete = resolve })
+    await page.route(deletedProductPath, async route => {
+      await pending
+      products.pop()
+      await route.fulfill({ json: { code: 200 } })
+    })
+
+    const deleteRequest = page.waitForRequest(deletedProductPath)
+    await deleteButton.click()
+    await confirmButton.click()
+    try {
+      expect((await deleteRequest).method()).toBe('DELETE')
+      await expect(deleteButton).toBeDisabled()
+      expect(listRequests).toEqual([])
+    } finally {
+      finishDelete()
+    }
+
+    await expect(page.locator('.product-name')).toHaveText(pagedProducts.slice(0, -1).map(product => product.name))
+    await expect(page.locator('.el-pagination__jump input')).toHaveValue('1')
   })
 
   test('P1: create button navigates to product create', async ({ page }) => {

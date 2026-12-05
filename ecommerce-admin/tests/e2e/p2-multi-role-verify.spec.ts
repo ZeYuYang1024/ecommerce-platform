@@ -95,6 +95,33 @@ test.describe('P2 Multi-Role UI Verification', () => {
     await expect(page.locator('.merchant-name')).toHaveText(result.records.map(record => record.name))
   })
 
+  test('super_admin: retries a filtered product list through the gateway', { tag: '@live-admin-product-list-retry' }, async ({ page }) => {
+    await signInAdmin(page)
+    const filteredProducts = (url: URL) => url.pathname === '/api/v1/admin/products' && url.searchParams.get('status') === '0'
+    const expectedQuery = { status: '0', page: '1', size: '10' }
+    await page.route(filteredProducts, route => route.fulfill({ status: 503, json: { message: '商品服务暂不可用' } }), { times: 1 })
+
+    await page.goto('/products')
+    const filter = page.locator('.toolbar-left .el-select')
+    await filter.click()
+    await page.getByRole('option', { name: '下架' }).click()
+    await expect(page.getByRole('alert')).toHaveText('商品列表加载失败')
+
+    const retry = page.waitForResponse(response => filteredProducts(new URL(response.url())) && response.request().method() === 'GET')
+    await page.getByRole('button', { name: '重试' }).click()
+    const response = await retry
+    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual(expectedQuery)
+    type ProductPage = { current: string | number; size: string | number; total: string | number; records: { name: string; status: number }[] }
+    const result = await gatewayData<ProductPage>(response)
+    expect(Number(result.current)).toBe(1)
+    expect(Number(result.size)).toBe(10)
+    expect(result.records.every(record => record.status === 0)).toBe(true)
+    await expect(filter).toContainText('下架')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.locator('.el-pagination__total')).toHaveText(`共 ${result.total} 条`)
+    await expect(page.locator('.product-name')).toHaveText(result.records.map(record => record.name))
+  })
+
   // ==========================================
   // 2. MERCHANT 注册 + 审核（UI 交互 + API） / MERCHANT register + audit (UI interaction + API)
   // ==========================================
