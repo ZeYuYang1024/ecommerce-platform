@@ -106,6 +106,8 @@ const categories = ref([])
 const products = ref([])
 const seckillItems = ref([])
 const sessionPageSize = 10
+const itemPageSize = 10
+const featuredItemLimit = 5
 const sections = reactive({
   categories: { loading: true, error: false, version: 0 },
   products: { loading: true, error: false, version: 0 },
@@ -217,23 +219,33 @@ function loadSeckill() {
     if (!token.value) return []
     const version = sections.seckill.version
     let itemLoadError
-    for (let page = 1; ; page++) {
-      const data = await sectionData(`/api/v1/seckill/sessions?page=${page}&size=${sessionPageSize}&activeOnly=true`, true)
+    for (let sessionPage = 1; ; sessionPage++) {
+      const data = await sectionData(`/api/v1/seckill/sessions?page=${sessionPage}&size=${sessionPageSize}&activeOnly=true`, true)
       if (version !== sections.seckill.version) return []
       const sessions = data?.records || data || []
       for (const session of sessions) {
         const sessionId = String(session.id)
-        let items
+        const itemsUrl = `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`
+        const featured = []
         try {
-          items = await sectionData(`/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`, true)
+          for (let itemPage = 1; ; itemPage++) {
+            const items = await sectionData(`${itemsUrl}&page=${itemPage}&size=${itemPageSize}`, true)
+            if (version !== sections.seckill.version) return []
+            const records = items?.records || items || []
+            const available = records.filter(item => Number(item.remainingCount) > 0)
+            const featuredPage = available.slice(0, featuredItemLimit - featured.length)
+            featured.push(...featuredPage.map(item => ({ ...item, sessionId })))
+            if (featured.length === featuredItemLimit) return featured
+            if (!records.length || itemPage * itemPageSize >= Number(items?.total || 0)) break
+          }
         } catch (error) {
+          if (version !== sections.seckill.version) return []
+          if (featured.length) throw error
           itemLoadError = error
         }
-        if (version !== sections.seckill.version) return []
-        const records = items?.records || items || []
-        if (records.length) return records.slice(0, 5).map(item => ({ ...item, sessionId }))
+        if (featured.length) return featured
       }
-      if (!sessions.length || page * sessionPageSize >= Number(data?.total || 0)) break
+      if (!sessions.length || sessionPage * sessionPageSize >= Number(data?.total || 0)) break
     }
     if (itemLoadError) throw itemLoadError
     return []

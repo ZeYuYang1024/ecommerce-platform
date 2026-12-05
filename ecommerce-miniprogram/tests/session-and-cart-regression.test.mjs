@@ -640,7 +640,7 @@ async function createHomePage(token, request) {
 
 test('home keeps the seckill entry visible and refreshes featured items when shown again', async () => {
   const token = ref('')
-  let firstSessionHasItems = false
+  let firstSessionHasStock = false
   let deferSessions = false
   let finishSessions
   const queries = []
@@ -652,10 +652,10 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
       return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }], total: 3 } }
     }
     if (path.searchParams.get('sessionId') === '10') {
-      return { code: 200, data: { records: firstSessionHasItems ? [{ id: '2' }] : [] } }
+      return { code: 200, data: { records: [{ id: '2', remainingCount: firstSessionHasStock ? 1 : 0 }] } }
     }
     assert.equal(path.searchParams.get('sessionId'), '20')
-    return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1) })) }
+    return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1), remainingCount: 1 })) }
   })
   const { source, navigation, show, hide, tokenChanged } = page
   assert.match(source, /<view class="section">\s+<view class="section-header" @click="goSeckill">/)
@@ -678,7 +678,7 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
   assert.equal(navigation.at(-1), '/pages/seckill/index?sessionId=20&itemId=1')
   assert.equal(queries.length, 3)
   hide()
-  firstSessionHasItems = true
+  firstSessionHasStock = true
   show()
   await flush()
   assert.equal(page.seckillItems.value[0].id, '2')
@@ -709,15 +709,15 @@ test('home looks past unavailable and empty seckill sessions to find items on th
     }
     const sessionId = path.searchParams.get('sessionId')
     if (sessionId === '1') return { code: 503 }
-    return { code: 200, data: { records: sessionId === '11' && hasFeaturedItem ? [{ id: '20' }] : [] } }
+    return { code: 200, data: { records: sessionId === '11' && hasFeaturedItem ? [{ id: '20', remainingCount: 1 }] : [] } }
   })
   page.show()
   await flush()
   assert.deepEqual(queries, [
     '/api/v1/seckill/sessions?page=1&size=10&activeOnly=true',
-    ...Array.from({ length: 10 }, (_, index) => `/api/v1/seckill/items?sessionId=${index + 1}`),
+    ...Array.from({ length: 10 }, (_, index) => `/api/v1/seckill/items?sessionId=${index + 1}&page=1&size=10`),
     '/api/v1/seckill/sessions?page=2&size=10&activeOnly=true',
-    '/api/v1/seckill/items?sessionId=11'
+    '/api/v1/seckill/items?sessionId=11&page=1&size=10'
   ])
   assert.equal(page.sections.seckill.error, false)
   assert.equal(page.seckillItems.value[0].id, '20')
@@ -726,6 +726,63 @@ test('home looks past unavailable and empty seckill sessions to find items on th
   hasFeaturedItem = false
   await page.loadSeckill()
   assert.equal(page.sections.seckill.error, true)
+  assert.equal(page.sections.seckill.loading, false)
+})
+
+test('home checks item pages in session order and features only the first five items in stock', async () => {
+  const queries = []
+  const soldOut = Array.from({ length: 28 }, (_, index) => ({ id: `sold-${index}`, remainingCount: 0 }))
+  const available = Array.from({ length: 7 }, (_, index) => ({ id: `available-${index}`, remainingCount: '1' }))
+  const featuredSessionItems = [
+    ...soldOut.slice(0, 10),
+    ...available.slice(0, 2), ...soldOut.slice(10, 18),
+    ...available.slice(2), ...soldOut.slice(18)
+  ]
+  const page = await createHomePage(ref('session-a'), async ({ url }) => {
+    const path = new URL(url, 'https://ecommerce.test')
+    if (path.pathname.endsWith('/sessions')) {
+      return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }], total: 3 } }
+    }
+    const sessionId = path.searchParams.get('sessionId')
+    const itemPage = path.searchParams.get('page')
+    queries.push([sessionId, itemPage])
+    const items = sessionId === '10' ? soldOut.slice(0, 11) : featuredSessionItems
+    const offset = (Number(itemPage) - 1) * 10
+    return { code: 200, data: { records: items.slice(offset, offset + 10), total: items.length } }
+  })
+
+  await page.loadSeckill()
+
+  assert.deepEqual(queries, [['10', '1'], ['10', '2'], ['20', '1'], ['20', '2'], ['20', '3']])
+  assert.deepEqual(Array.from(page.seckillItems.value, item => item.id), available.slice(0, 5).map(item => item.id))
+  assert.ok(page.seckillItems.value.every(item => item.sessionId === '20'))
+})
+
+test('home retries a failed later item page of the first session with stock', async () => {
+  const queries = []
+  let secondPageAttempts = 0
+  const soldOut = Array.from({ length: 9 }, (_, index) => ({ id: `sold-${index}`, remainingCount: 0 }))
+  const page = await createHomePage(ref('session-a'), async ({ url }) => {
+    const path = new URL(url, 'https://ecommerce.test')
+    if (path.pathname.endsWith('/sessions')) {
+      return { code: 200, data: { records: [{ id: '10' }, { id: '20' }], total: 2 } }
+    }
+    const sessionId = path.searchParams.get('sessionId')
+    const itemPage = path.searchParams.get('page')
+    queries.push([sessionId, itemPage])
+    if (itemPage === '2' && ++secondPageAttempts === 1) throw new Error('Network unavailable')
+    const records = [{ id: itemPage, remainingCount: 1 }, ...soldOut]
+    return { code: 200, data: { records, total: 20 } }
+  })
+
+  await page.loadSeckill()
+  assert.equal(page.sections.seckill.error, true)
+  assert.equal(page.sections.seckill.loading, false)
+
+  await page.loadSeckill()
+  assert.deepEqual(queries, [['10', '1'], ['10', '2'], ['10', '1'], ['10', '2']])
+  assert.deepEqual(Array.from(page.seckillItems.value, item => item.id), ['1', '2'])
+  assert.equal(page.sections.seckill.error, false)
   assert.equal(page.sections.seckill.loading, false)
 })
 
@@ -741,18 +798,23 @@ test('home drops in-flight seckill items after changing sessions without request
         : { records: [{ id: '20' }], total: 1 }
       return { code: 200, data }
     }
-    if (token.value === 'session-a') return new Promise(resolve => { finishOldItems = resolve })
-    return { code: 200, data: { records: [{ id: '22' }] } }
+    if (token.value === 'session-a') {
+      if (url.includes('page=2')) return new Promise(resolve => { finishOldItems = resolve })
+      const records = Array.from({ length: 10 }, (_, index) => ({ id: `sold-${index}`, remainingCount: 0 }))
+      return { code: 200, data: { records, total: 21 } }
+    }
+    return { code: 200, data: { records: [{ id: '22', remainingCount: 1 }], total: 1 } }
   })
   page.show()
   await flush()
   token.value = 'session-b'
   page.tokenChanged()
   await flush()
-  finishOldItems({ code: 503 })
+  const records = Array.from({ length: 10 }, (_, index) => ({ id: `old-${index}`, remainingCount: index === 0 ? 1 : 0 }))
+  finishOldItems({ code: 200, data: { records, total: 21 } })
   await flush()
 
-  assert.equal(queries.length, 4)
+  assert.equal(queries.length, 5)
   assert.equal(page.seckillItems.value[0].id, '22')
   assert.equal(page.sections.seckill.error, false)
 })
