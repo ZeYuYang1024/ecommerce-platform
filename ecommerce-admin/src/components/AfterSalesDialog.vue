@@ -9,7 +9,11 @@
       <el-option label="已拒绝" value="REJECTED" />
       <el-option label="退款失败" value="FAILED" />
     </el-select>
-    <el-table :data="rows" v-loading="loading" empty-text="暂无售后申请">
+    <div v-if="loadError">
+      <span role="alert">{{ loadError }}</span>
+      <el-button link type="primary" @click="load">重试</el-button>
+    </div>
+    <el-table v-else :data="rows" v-loading="loading" :empty-text="loading ? '加载中…' : '暂无售后申请'">
       <el-table-column prop="orderNo" label="订单号" width="174" />
       <el-table-column prop="amount" label="退款金额" width="100" />
       <el-table-column label="进度" width="118">
@@ -30,8 +34,8 @@
         </template>
       </el-table-column>
     </el-table>
-    <el-pagination v-model:current-page="page" :page-size="10" :total="total" layout="prev, pager, next"
-      @current-change="load" />
+    <el-pagination v-show="!loading && !loadError" v-model:current-page="page" :page-size="10" :total="total"
+      :disabled="loading || !!loadError" layout="prev, pager, next" @current-change="load" />
   </el-dialog>
 </template>
 
@@ -44,6 +48,7 @@ const props = defineProps({ merchant: Boolean })
 const emit = defineEmits(['reviewed'])
 const open = ref(false)
 const loading = ref(false)
+const loadError = ref('')
 const submitting = ref(false)
 const rows = ref([])
 const filter = ref('PENDING')
@@ -72,28 +77,37 @@ async function load() {
   const requestId = ++latestRequestId
   const requestedPage = page.value
   loading.value = true
+  loadError.value = ''
+  rows.value = []
   try {
     const { data } = await axios.get(endpoint(), {
       params: { page: requestedPage, size: 10, ...(filter.value ? { status: filter.value } : {}) }
     })
     if (requestId !== latestRequestId) return
-    if (data.code !== 200) throw new Error(data.message)
-    rows.value = data.data.records
+    if (data?.code !== 200) throw new Error(data?.message)
+    const records = data.data.records
     total.value = Number(data.data.total)
     const lastPage = Math.ceil(total.value / 10)
-    if (lastPage > 0 && requestedPage > lastPage && !rows.value.length) {
+    if (lastPage > 0 && requestedPage > lastPage && !records.length) {
       page.value = lastPage
       await load()
+    } else {
+      rows.value = records
     }
   } catch (error) {
-    if (requestId === latestRequestId) ElMessage.error(error.message || '加载售后申请失败')
+    if (requestId !== latestRequestId) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '加载售后申请失败'
   } finally {
     if (requestId === latestRequestId) loading.value = false
   }
 }
 
+function canActOn(row) {
+  return open.value && !submitting.value && rows.value.includes(row)
+}
+
 async function review(row, approved) {
-  if (submitting.value) return
+  if (!canActOn(row)) return
   let note
   try {
     if (approved) {
@@ -106,6 +120,7 @@ async function review(row, approved) {
     }
   } catch { return }
 
+  if (!canActOn(row)) return
   submitting.value = true
   try {
     const { data } = await axios.put(`${endpoint()}/${encodeURIComponent(row.id)}/review`, { approved, note })
@@ -121,11 +136,12 @@ async function review(row, approved) {
 }
 
 async function retry(row) {
-  if (submitting.value) return
+  if (!canActOn(row)) return
   try {
     await ElMessageBox.confirm(`重新处理订单 ${row.orderNo} 的退款？`, '重试退款')
   } catch { return }
 
+  if (!canActOn(row)) return
   submitting.value = true
   try {
     const { data } = await axios.post(`${endpoint()}/${encodeURIComponent(row.id)}/retry`)

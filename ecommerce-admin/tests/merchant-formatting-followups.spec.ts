@@ -123,6 +123,72 @@ test.describe('Merchant formatting follow-ups', () => {
     }
   })
 
+  test('商家订单查询失败时隐藏旧结果，重试恢复原筛选和页码', async ({ page }) => {
+    await seedMerchantSession(page)
+    const queries: Record<string, string>[] = []
+    let releaseFilter!: () => void
+    const filtered = new Promise<void>(resolve => { releaseFilter = resolve })
+    await page.route('**/api/v1/admin/merchant/orders?*', async route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      if (!params.status) {
+        return route.fulfill({ json: { code: 200, data: {
+          records: [{ orderNo: 'ORD-OLD', status: 0 }], total: 41,
+        } } })
+      }
+      queries.push(params)
+      if (queries.length === 1) {
+        await filtered
+        return route.fulfill({ status: 503, json: { message: '商家订单暂不可用' } })
+      }
+      if (queries.length === 3) {
+        return route.fulfill({ json: { code: 503, message: '商家订单第二页暂不可用' } })
+      }
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ orderNo: `ORD-PAID-${params.page}`, status: 1 }], total: 19,
+      } } })
+    })
+
+    await page.goto('/merchant/orders')
+    const card = page.locator('.table-card')
+    const oldOrder = card.getByText('ORD-OLD', { exact: true })
+    const total = card.locator('.el-pagination__total')
+    const error = card.getByRole('alert')
+    const retry = card.getByRole('button', { name: '重试', exact: true })
+    await expect(oldOrder).toBeVisible()
+    await expect(total).toContainText('41')
+
+    try {
+      await page.locator('.toolbar-right .el-select').click()
+      await page.getByRole('option', { name: '已支付', exact: true }).click()
+      await expect(card.locator('.el-loading-mask')).toBeVisible()
+      await expect(oldOrder).toHaveCount(0)
+      await expect(total).toBeHidden()
+
+      releaseFilter()
+      await expect(error).toHaveText('商家订单暂不可用')
+      await expect(oldOrder).toHaveCount(0)
+      await expect(total).toBeHidden()
+      await expect(card.getByText('暂无数据', { exact: true })).toHaveCount(0)
+      await retry.click()
+      const paidOrder = card.getByText('ORD-PAID-1', { exact: true })
+      await expect(paidOrder).toBeVisible()
+      await expect(error).toHaveCount(0)
+      await expect(total).toBeVisible()
+      await expect(total).toContainText('19')
+
+      await card.locator('.btn-next').click()
+      await expect(error).toHaveText('商家订单第二页暂不可用')
+      await expect(paidOrder).toHaveCount(0)
+      await expect(total).toBeHidden()
+      await retry.click()
+      await expect(card.getByText('ORD-PAID-2', { exact: true })).toBeVisible()
+      await expect(error).toHaveCount(0)
+      expect(queries).toEqual(['1', '1', '2', '2'].map(page => ({ status: '1', page, size: '10' })))
+    } finally {
+      releaseFilter()
+    }
+  })
+
   test('merchant shop should format createdAt without ISO T separator', async ({ page }) => {
     await seedMerchantSession(page)
 
