@@ -183,6 +183,16 @@
             <span v-if="$route.path === '/payments'" class="active-dot"></span>
           </router-link>
 
+          <template v-for="section in fulfillmentSections" :key="section.title">
+            <div class="nav-section">{{ section.title }}</div>
+            <router-link v-for="entry in section.routes" :key="entry.name" :to="entry.path" class="nav-item"
+              :class="{ active: isActiveRoute($route.path, entry.path) }">
+              <el-icon><component :is="fulfillmentIcons[entry.meta.icon]" /></el-icon>
+              <span>{{ entry.meta.title }}</span>
+              <span v-if="isActiveRoute($route.path, entry.path)" class="active-dot"></span>
+            </router-link>
+          </template>
+
           <div class="nav-section">财务管理</div>
 
           <router-link to="/reconciliation" class="nav-item" :class="{ active: $route.path.startsWith('/reconciliation') }">
@@ -264,6 +274,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { Box, Check, Download, List, Money, OfficeBuilding, Upload, Van } from '@element-plus/icons-vue'
 import { clearAuthContext } from '@/utils/auth'
 
 const router = useRouter()
@@ -273,6 +284,17 @@ const isSuperAdmin = computed(() => userType.value === 'super_admin')
 const isOps = computed(() => userType.value === 'ops')
 const isMerchant = computed(() => userType.value === 'merchant')
 const time = ref('')
+
+const fulfillmentIcons = { Box, Check, Download, List, Money, OfficeBuilding, Upload, Van }
+const routes = router.getRoutes()
+const fulfillmentSections = [
+  { title: '物流管理', routes: routes.filter(({ path, meta }) => path.startsWith('/logistics/') && meta.icon) },
+  { title: '仓储管理', routes: routes.filter(({ path, meta }) => path.startsWith('/warehouse/') && meta.icon) },
+]
+
+function isActiveRoute(currentPath, menuPath) {
+  return currentPath === menuPath || currentPath.startsWith(`${menuPath}/`)
+}
 
 const avatarUrl = computed(() => {
   const name = username.value || 'A'

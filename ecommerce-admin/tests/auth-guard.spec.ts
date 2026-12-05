@@ -1,5 +1,17 @@
 import { test, expect } from '@playwright/test'
 
+const fulfillmentLinks = [
+  ['物流公司', '/logistics/providers'],
+  ['运费模板', '/logistics/template'],
+  ['发货单管理', '/logistics/shipping'],
+  ['批量发货', '/logistics/batch'],
+  ['仓库管理', '/warehouse/list'],
+  ['入库单', '/warehouse/inbound'],
+  ['出库单', '/warehouse/outbound'],
+  ['库存查询', '/warehouse/stock'],
+  ['盘点管理', '/warehouse/check'],
+]
+
 test.describe('Auth Guard & Layout', () => {
 
   // ---- P0: Critical path ----
@@ -165,5 +177,36 @@ test.describe('Auth Guard & Layout', () => {
     })
     await page.goto('/categories')
     await page.waitForURL('**/merchant/dashboard')
+  })
+
+  test('平台工作台提供物流与仓储侧栏入口', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('type', 'super_admin')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: {} } }))
+
+    await page.goto('/dashboard')
+    const sidebar = page.getByRole('navigation')
+    for (const [label, path] of fulfillmentLinks) {
+      await expect(sidebar.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', path)
+    }
+  })
+
+  test('商家侧栏隐藏物流与仓储入口，直接访问平台仓配路由时回到商家工作台', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('type', 'merchant')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: {} } }))
+
+    await page.goto('/logistics/shipping/21')
+    await expect(page).toHaveURL(/\/merchant\/dashboard$/)
+    const sidebar = page.getByRole('navigation')
+    await expect(sidebar.getByRole('link', { name: '工作台' })).toBeVisible()
+    await expect(sidebar.locator('a[href^="/logistics/"], a[href^="/warehouse/"]')).toHaveCount(0)
+
+    await page.goto('/warehouse/list')
+    await expect(page).toHaveURL(/\/merchant\/dashboard$/)
   })
 })
