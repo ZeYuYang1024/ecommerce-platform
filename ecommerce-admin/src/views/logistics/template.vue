@@ -28,8 +28,8 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-        :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
+      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+        :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
     <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑模板' : '新增模板'" width="600px"
@@ -88,6 +88,7 @@ const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
+let latestListRequest = 0
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const saving = ref(false)
@@ -101,17 +102,34 @@ const calcTypeTip = computed(() => {
   return map[form.calcType] || '(件)'
 })
 
+function changePage(page) {
+  currentPage.value = page
+  return fetchData()
+}
+
 const fetchData = async () => {
+  const requestId = ++latestListRequest
+  const requestedPage = currentPage.value
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/templates', {
-      params: { page: currentPage.value, size: pageSize.value }
+      params: { page: requestedPage, size: pageSize.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = Number(data.data.total) || 0
+    if (requestId !== latestListRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    total.value = Number(data.data.total) || 0
+    const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (requestedPage > lastPage) {
+      tableData.value = []
+      await changePage(lastPage)
+      return
     }
-  } finally { loading.value = false }
+    tableData.value = data.data.records || []
+  } catch (error) {
+    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '运费模板加载失败')
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 const showAddDialog = () => {

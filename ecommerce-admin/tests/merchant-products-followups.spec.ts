@@ -130,4 +130,63 @@ test.describe('Merchant product follow-ups', () => {
     await expect(page.getByText('商家当前不可销售商品')).toBeVisible()
     await expect(page.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   })
+
+  for (const delayedPage of [2, 3]) {
+    test(`快速翻页时第 ${delayedPage} 页延迟仍只展示第三页商品`, async ({ page }) => {
+      let releaseSecond!: () => void
+      let releaseThird!: () => void
+      const second = new Promise<void>(resolve => { releaseSecond = resolve })
+      const third = new Promise<void>(resolve => { releaseThird = resolve })
+      await page.route('**/api/v1/admin/merchant/products?*', async route => {
+        const current = Number(new URL(route.request().url()).searchParams.get('page'))
+        if (current === 2) await second
+        if (current === 3) await third
+        return route.fulfill({ json: { code: 200, data: {
+          records: [{ id: String(current), name: `商家商品-${current}`, status: 0 }], total: 30,
+        } } })
+      })
+      const isProductPage = (url: string, pageNumber: number) => {
+        const { pathname, searchParams } = new URL(url)
+        return pathname === '/api/v1/admin/merchant/products' && searchParams.get('page') === String(pageNumber)
+      }
+
+      try {
+        await page.goto('/merchant/products')
+        await expect(page.getByRole('cell', { name: '商家商品-1', exact: true })).toBeVisible()
+        const pager = page.locator('.el-pager')
+        const secondRequest = page.waitForRequest(request => isProductPage(request.url(), 2))
+        const quickResponse = page.waitForResponse(response => isProductPage(response.url(), delayedPage === 2 ? 3 : 2))
+        await pager.getByText('2', { exact: true }).click()
+        await secondRequest
+        const thirdRequest = page.waitForRequest(request => isProductPage(request.url(), 3))
+        await pager.getByText('3', { exact: true }).click()
+        await thirdRequest
+        if (delayedPage === 2) releaseThird()
+        else releaseSecond()
+        await (await quickResponse).finished()
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+
+        const mask = page.locator('.el-table .el-loading-mask')
+        if (delayedPage === 2) {
+          await expect(page.getByRole('cell', { name: '商家商品-3', exact: true })).toBeVisible()
+          await expect(mask).toBeHidden()
+        } else {
+          await expect(mask).toBeVisible()
+          await expect(page.getByRole('cell', { name: '商家商品-2', exact: true })).toHaveCount(0)
+        }
+
+        const delayedResponse = page.waitForResponse(response => isProductPage(response.url(), delayedPage))
+        if (delayedPage === 2) releaseSecond()
+        else releaseThird()
+        await (await delayedResponse).finished()
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await expect(page.getByRole('cell', { name: '商家商品-3', exact: true })).toBeVisible()
+        await expect(page.getByRole('cell', { name: '商家商品-2', exact: true })).toHaveCount(0)
+        await expect(mask).toBeHidden()
+      } finally {
+        releaseSecond()
+        releaseThird()
+      }
+    })
+  }
 })
