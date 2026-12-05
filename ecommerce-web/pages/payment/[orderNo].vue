@@ -43,14 +43,15 @@
     </div>
 
     <div v-else-if="loadError" class="mt-8 text-center py-16">
-      <p class="text-gray-400 text-lg">{{ loadError }}</p>
+      <p role="alert" class="text-gray-400 text-lg">{{ loadError }}</p>
       <NuxtLink v-if="!auth.isLoggedIn" :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">去登录</NuxtLink>
-      <NuxtLink v-else to="/user/orders" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">查看我的订单 →</NuxtLink>
+      <template v-else>
+        <button v-if="canRetryLoad" type="button" class="mt-4 mr-4 text-amber-700 font-medium" @click="loadOrder">重试加载订单</button>
+        <NuxtLink to="/user/orders" class="mt-4 inline-block text-amber-600 hover:text-amber-700 font-medium">查看我的订单 →</NuxtLink>
+      </template>
     </div>
 
-    <div v-else class="mt-8 text-center py-16 text-gray-400">
-      加载中...
-    </div>
+    <p v-else role="status" class="mt-8 text-center py-16 text-gray-400">正在加载订单…</p>
   </div>
 </template>
 
@@ -66,6 +67,7 @@ const paid = ref(false)
 const checkingPayment = ref(false)
 const paymentUnknown = ref(false)
 const refunding = ref(false)
+const orderNotFoundCode = 40010001
 const paymentNotFoundCode = 50010001
 const alreadyPaidCode = 50010002
 const orderNotPayableCode = 50010003
@@ -87,6 +89,7 @@ const paymentStatus = computed(() => {
 })
 const errorMsg = ref('')
 const loadError = ref('')
+const canRetryLoad = ref(false)
 
 let paymentClock: ReturnType<typeof setInterval> | undefined
 let paymentContext = 0
@@ -114,6 +117,7 @@ async function loadOrder() {
   expiredByServer.value = false
   errorMsg.value = ''
   loadError.value = ''
+  canRetryLoad.value = false
   if (!auth.isLoggedIn) {
     loadError.value = '请先登录后查看订单'
     return
@@ -123,17 +127,18 @@ async function loadOrder() {
     loadError.value = '缺少订单号'
     return
   }
-  try {
-    const res: any = await api.get(`/orders/no/${encodeURIComponent(orderNo)}`)
-    if (context !== paymentContext) return
-    if (res.code === 200 && res.data) {
-      order.value = res.data
-      if ([0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
-    } else {
-      loadError.value = '订单不存在'
-    }
-  } catch {
-    if (context === paymentContext) loadError.value = '加载失败，请稍后重试'
+  const res: any = await api.get(`/orders/no/${encodeURIComponent(orderNo)}`, undefined, {
+    cache: 'no-store', signal: AbortSignal.timeout(5000),
+  }).catch((error: { body?: { code?: number; message?: string } }) => ({
+    code: error?.body?.code, message: error?.body?.message,
+  }))
+  if (context !== paymentContext) return
+  if (res?.code === 200 && res.data) {
+    order.value = res.data
+    if ([0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
+  } else {
+    canRetryLoad.value = res?.code !== orderNotFoundCode
+    loadError.value = canRetryLoad.value ? res?.message || '订单加载失败，请重试' : '订单不存在'
   }
 }
 

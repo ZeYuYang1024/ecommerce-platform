@@ -5,7 +5,7 @@
 
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16">
       <p class="text-gray-400 text-lg">请先登录后查看购物车</p>
-      <NuxtLink to="/login" class="mt-4 inline-block px-8 py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去登录</NuxtLink>
+      <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="mt-4 inline-block px-8 py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去登录</NuxtLink>
     </div>
 
     <div v-else-if="!cart.ready" class="mt-8 text-center text-gray-500" role="status">
@@ -54,6 +54,7 @@
 <script setup lang="ts">
 const auth = useAuthStore()
 const cart = useCartStore()
+const route = useRoute()
 
 onMounted(() => { if (auth.isLoggedIn) void cart.fetchCart() })
 const canCheckout = computed(() => cart.ready && !cart.pendingMutations
