@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test'
+import type { App } from 'vue'
 import { MOCK_PRODUCT_DETAIL, MOCK_CATEGORIES_TREE } from './mocks/data'
+
+function testImage(name: string) {
+  return { name, mimeType: 'image/png', buffer: Buffer.from('test image') }
+}
 
 async function waitForCategories(page) {
   return page.waitForResponse((response) => (
@@ -56,7 +61,7 @@ test.describe('Product Form', () => {
       })
     })
 
-    await page.route('**/api/v1/admin/products', async (route) => {
+    await page.route(url => url.pathname === '/api/v1/admin/products', async (route) => {
       if (route.request().method() === 'POST') {
         await route.fulfill({
           status: 200,
@@ -71,7 +76,7 @@ test.describe('Product Form', () => {
           }),
         })
       } else {
-        await route.continue()
+        await route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
       }
     })
   })
@@ -285,6 +290,124 @@ test.describe('Product Form', () => {
     await page.getByRole('button', { name: '保存修改' }).click()
     expect((await update).postDataJSON().skus[0]).toMatchObject({ id: 101, originalPrice: null })
     await page.waitForURL('**/products')
+  })
+
+  test('主图和 SKU 图上传期间禁止保存，完成后保存文件对象名', async ({ page }) => {
+    let releaseMain!: () => void
+    let releaseSku!: () => void
+    const mainUpload = new Promise<void>(resolve => { releaseMain = resolve })
+    const skuUpload = new Promise<void>(resolve => { releaseSku = resolve })
+    const uploadUrl = '**/api/v1/files/upload'
+    const pageErrors: Error[] = []
+    page.on('pageerror', error => pageErrors.push(error))
+    await page.route(uploadUrl, async route => {
+      const isSku = route.request().postData()?.includes('sku.png')
+      await (isSku ? skuUpload : mainUpload)
+      return route.fulfill({ json: { code: 200, data: isSku ? 'sku-object.png' : 'main-object.png' } })
+    })
+
+    try {
+      await gotoCreateForm(page)
+      await page.getByRole('button', { name: '添加 SKU' }).click()
+      const secondSku = page.locator('.sku-block').last()
+      await secondSku.getByPlaceholder('SKU 名称，例如 128GB 黑色').fill('保留的 SKU')
+      const save = page.getByRole('button', { name: '创建商品' })
+      const mainRequested = page.waitForRequest(uploadUrl)
+      await page.locator('.upload-box input[type=file]').setInputFiles(testImage('main.png'))
+      await mainRequested
+      await expect(save).toBeDisabled()
+
+      const skuRequested = page.waitForRequest(uploadUrl)
+      await secondSku.locator('input[type=file]').setInputFiles(testImage('sku.png'))
+      await skuRequested
+      await page.locator('.sku-block').first().getByRole('button', { name: '移除' }).click()
+      releaseMain()
+      await expect(page.locator('.upload-preview img')).toHaveAttribute('src', /picsum\.photos\/200/)
+      await expect(save).toBeDisabled()
+
+      releaseSku()
+      await expect(page.locator('.sku-img-preview img')).toHaveAttribute('src', /picsum\.photos\/200/)
+      await expect(save).toBeEnabled()
+      const create = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/admin/products'))
+      await save.click()
+      expect((await create).postDataJSON()).toMatchObject({
+        spu: { mainImage: 'main-object.png' },
+        skus: [{ name: '保留的 SKU', image: 'sku-object.png' }]
+      })
+      await page.waitForURL('**/products')
+      expect(pageErrors).toEqual([])
+    } finally {
+      releaseMain()
+      releaseSku()
+    }
+  })
+
+  test('主图网络中断和 SKU 图接口失败均提示错误并允许重试', async ({ page }) => {
+    const uploadUrl = '**/api/v1/files/upload'
+    await page.route(uploadUrl, route => {
+      const file = route.request().postData()
+      if (file?.includes('offline.png')) return route.abort('failed')
+      if (file?.includes('rejected.png')) return route.fulfill({ json: { code: 500, message: '文件服务拒绝上传' } })
+      return route.fallback()
+    })
+    await gotoCreateForm(page)
+    const mainInput = page.locator('.upload-box input[type=file]')
+    const skuInput = page.locator('.sku-upload-box input[type=file]')
+    await mainInput.setInputFiles(testImage('offline.png'))
+    await expect(page.getByText('图片上传失败', { exact: true })).toBeVisible()
+    await expect(mainInput).toBeEnabled()
+
+    await skuInput.setInputFiles(testImage('rejected.png'))
+    await expect(page.getByText('文件服务拒绝上传')).toBeVisible()
+    await expect(skuInput).toBeEnabled()
+    await expect(page.getByRole('button', { name: '创建商品' })).toBeEnabled()
+
+    await skuInput.setInputFiles(testImage('retry.png'))
+    await expect(page.locator('.sku-img-preview img')).toHaveAttribute('src', /picsum\.photos\/200/)
+  })
+
+  test('切换商品后旧主图请求不会阻塞保存或写入新商品', async ({ page }) => {
+    let release!: () => void
+    const pendingUpload = new Promise<void>(resolve => { release = resolve })
+    const uploadUrl = '**/api/v1/files/upload'
+    await page.route(uploadUrl, async route => {
+      await pendingUpload
+      return route.fulfill({ json: { code: 200, data: 'old-object.png' } })
+    })
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({
+      json: { code: 200, data: { ...MOCK_PRODUCT_DETAIL, spu: { ...MOCK_PRODUCT_DETAIL.spu, mainImage: '' } } }
+    }))
+    await page.route('**/api/v1/admin/products/2', route => route.fulfill({
+      json: route.request().method() === 'PUT'
+        ? { code: 200 }
+        : { code: 200, data: { ...MOCK_PRODUCT_DETAIL, spu: { ...MOCK_PRODUCT_DETAIL.spu, name: '另一个商品', mainImage: 'current-object.png' } } }
+    }))
+
+    try {
+      await gotoEditForm(page)
+      const requested = page.waitForRequest(uploadUrl)
+      await page.locator('.upload-box input[type=file]').setInputFiles(testImage('old.png'))
+      await requested
+      await page.evaluate(async () => {
+        const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+        await root.__vue_app__.config.globalProperties.$router.push('/products/2/edit')
+      })
+      await expect(page).toHaveURL(/\/products\/2\/edit$/)
+      await expect(page.getByPlaceholder('请输入商品名称')).toHaveValue('另一个商品')
+      const save = page.getByRole('button', { name: '保存修改' })
+      await expect(save).toBeEnabled()
+
+      const completed = page.waitForResponse(uploadUrl)
+      release()
+      await (await completed).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/products/2'))
+      await save.click()
+      expect((await update).postDataJSON()).toMatchObject({ name: '另一个商品', mainImage: 'current-object.png' })
+      await page.waitForURL('**/products')
+    } finally {
+      release()
+    }
   })
 
   test('原商品资料等待或加载失败时禁止编辑，重试后恢复原 SKU', async ({ page }) => {

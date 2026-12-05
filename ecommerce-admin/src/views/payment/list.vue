@@ -117,7 +117,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -130,6 +130,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const statusFilter = ref(null)
+let latestListRequest = 0
 const refundVisible = ref(false)
 const refundForm = ref({})
 const refundReason = ref('')
@@ -157,17 +158,20 @@ function statusType(status) {
 }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
   try {
     const { data } = await axios.get(listUrl.value, {
       params: { status: statusFilter.value ?? undefined, page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
-    }
+    if (requestId !== latestListRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+  } catch (error) {
+    if (requestId === latestListRequest) ElMessage.error(error.message || '支付记录加载失败')
   } finally {
-    loading.value = false
+    if (requestId === latestListRequest) loading.value = false
   }
 }
 
@@ -292,6 +296,7 @@ async function doRefund() {
 }
 
 onMounted(fetchData)
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>

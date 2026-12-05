@@ -53,7 +53,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatDateTime } from '@/utils/dateTime'
@@ -64,6 +65,7 @@ const statusFilter = ref(null)
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
+let latestListRequest = 0
 
 function handleSizeChange() {
   page.value = 1
@@ -78,16 +80,25 @@ function handleFilterChange() {
 function statusType(s) { const m = {0:'warning',1:'success',2:'',3:'info',4:'danger'}; return m[s]||'info' }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
   try {
     const params = { page: page.value, size: size.value }
     if (statusFilter.value !== null && statusFilter.value !== '') params.status = statusFilter.value
     const { data } = await axios.get('/api/v1/admin/merchant/orders', { params })
-    if (data.code === 200) { tableData.value = data.data.records || []; total.value = Number(data.data.total) || tableData.value.length }
-  } finally { loading.value = false }
+    if (requestId !== latestListRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+  } catch (error) {
+    if (requestId === latestListRequest) ElMessage.error(error.message || '订单加载失败')
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 onMounted(fetchData)
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>

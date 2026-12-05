@@ -53,10 +53,10 @@
               <el-upload
                 v-else
                 class="upload-box"
-                :http-request="customUpload"
+                :http-request="({ file }) => uploadImage(file, form.spu, 'mainImage')"
                 :show-file-list="false"
-                :on-success="onMainImageUploaded"
                 :before-upload="beforeUpload"
+                :disabled="saving || uploadingTargets.has(form.spu)"
                 accept="image/*"
                 drag
               >
@@ -92,7 +92,7 @@
         </template>
 
         <div class="sku-list">
-          <div v-for="(sku, idx) in form.skus" :key="idx" class="sku-block">
+          <div v-for="(sku, idx) in form.skus" :key="sku.formKey" class="sku-block">
             <div class="sku-block-header">
               <span class="sku-num">SKU #{{ idx + 1 }}</span>
               <el-button
@@ -118,10 +118,10 @@
                 <el-upload
                   v-else
                   class="sku-upload-box"
-                  :http-request="customUpload"
+                  :http-request="({ file }) => uploadImage(file, sku, 'image')"
                   :show-file-list="false"
-                  :on-success="(res) => onSkuImageUploaded(sku, res)"
                   :before-upload="beforeUpload"
+                  :disabled="saving || uploadingTargets.has(sku)"
                   accept="image/*"
                 >
                   <el-icon :size="20"><Plus /></el-icon>
@@ -179,10 +179,11 @@
       </el-card>
 
       <div class="submit-bar">
-        <el-button type="primary" size="large" @click="submit" :loading="saving">
+        <el-button type="primary" size="large" @click="submit" :loading="saving" :disabled="uploadingImages">
           {{ isEdit ? '保存修改' : '创建商品' }}
         </el-button>
         <el-button size="large" @click="$router.back()">取消</el-button>
+        <span v-if="uploadingImages" role="status">图片上传中…</span>
       </div>
     </div>
   </div>
@@ -231,9 +232,12 @@ const form = reactive({
   spu: emptyProduct(),
   skus: []
 })
+const uploadingTargets = reactive(new Set())
+const uploadingImages = computed(() => uploadingTargets.has(form.spu) || form.skus.some(sku => uploadingTargets.has(sku)))
+let nextSkuKey = 0
 
 function emptySku() {
-  return { name: '', spec: '{}', specPairs: [{ key: '', value: '' }], price: '', originalPrice: '', image: '' }
+  return { formKey: ++nextSkuKey, name: '', spec: '{}', specPairs: [{ key: '', value: '' }], price: '', originalPrice: '', image: '' }
 }
 
 function addSku() {
@@ -260,21 +264,39 @@ function removeSpecPair(idx, pi) {
   syncSpec(idx)
 }
 
-async function customUpload(options) {
-  const formData = new FormData()
-  formData.append('file', options.file)
+async function uploadImage(file, target, field) {
+  const version = productVersion
+  const isCurrentTarget = () => version === productVersion && (target === form.spu || form.skus.includes(target))
+  if (saving.value || uploadingTargets.has(target) || !isCurrentTarget()) return
+
+  uploadingTargets.add(target)
   try {
+    const formData = new FormData()
+    formData.append('file', file)
     const { data: uploadRes } = await axios.post('/api/v1/files/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     })
-    if (uploadRes.code === 200) {
-      // 表单里只保存对象名，预览时再通过文件服务解析成可访问地址。
-      options.onSuccess({ code: 200, data: uploadRes.data })
-    } else {
-      options.onSuccess(uploadRes)
+    if (uploadRes?.code !== 200) {
+      throw new Error(uploadRes?.message || '图片上传失败')
     }
-  } catch (e) {
-    options.onError(e)
+    const objectName = uploadRes.data
+    if (typeof objectName !== 'string' || !objectName.trim()) throw new Error('图片上传失败')
+    if (isCurrentTarget()) {
+      // 表单保存对象名，预览使用文件服务解析后的地址。
+      target[field] = objectName
+      void resolveImageUrl(objectName).then(url => {
+        if (isCurrentTarget()) imageMap.value = { ...imageMap.value, [objectName]: url }
+      })
+    }
+    return objectName
+  } catch (error) {
+    if (isCurrentTarget()) {
+      const message = axios.isAxiosError(error) ? error.response?.data?.message : error.message
+      ElMessage.error(message || '图片上传失败')
+    }
+    throw error
+  } finally {
+    uploadingTargets.delete(target)
   }
 }
 
@@ -293,28 +315,6 @@ function beforeUpload(file) {
     return false
   }
   return true
-}
-
-function syncResolvedImage(objectName, url) {
-  imageMap.value = { ...imageMap.value, [objectName]: url }
-}
-
-function onMainImageUploaded(res) {
-  if (res.code === 200) {
-    form.spu.mainImage = res.data
-    resolveImageUrl(res.data).then((url) => syncResolvedImage(res.data, url))
-  } else {
-    ElMessage.error(res.message || '上传失败')
-  }
-}
-
-function onSkuImageUploaded(sku, res) {
-  if (res.code === 200) {
-    sku.image = res.data
-    resolveImageUrl(res.data).then((url) => syncResolvedImage(res.data, url))
-  } else {
-    ElMessage.error(res.message || '上传失败')
-  }
 }
 
 function imageUrl(objectName) {
@@ -361,6 +361,7 @@ async function loadProduct() {
         pairs = Object.entries(spec).map(([key, value]) => ({ key, value }))
       } catch { /* 旧规格可能包含无效 JSON */ }
       return {
+        formKey: ++nextSkuKey,
         id: sku.id,
         name: sku.name || '',
         spec: typeof sku.spec === 'string' ? sku.spec : JSON.stringify(sku.spec || {}),
@@ -384,7 +385,7 @@ watch(detailUrl, loadProduct, { immediate: true, flush: 'sync' })
 onUnmounted(() => { productVersion++ })
 
 async function submit() {
-  if (saving.value || loadingProduct.value || productLoadError.value) return
+  if (saving.value || uploadingImages.value || loadingProduct.value || productLoadError.value) return
   const version = productVersion
   saving.value = true
   try {
@@ -592,6 +593,7 @@ async function submit() {
 
 .submit-bar {
   display: flex;
+  align-items: center;
   gap: 10px;
   margin-top: 8px;
 }

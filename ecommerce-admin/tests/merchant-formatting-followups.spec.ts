@@ -76,6 +76,53 @@ test.describe('Merchant formatting follow-ups', () => {
     await expect(page.getByText('2026-05-16T21:30:45')).toHaveCount(0)
   })
 
+  test('商家订单等待最新筛选响应时保持加载状态', async ({ page }) => {
+    await seedMerchantSession(page)
+    let releaseInitial!: () => void
+    let releaseFilter!: () => void
+    const initial = new Promise<void>(resolve => { releaseInitial = resolve })
+    const filtered = new Promise<void>(resolve => { releaseFilter = resolve })
+    const listUrl = '**/api/v1/admin/merchant/orders?*'
+    const matchesStatus = (url: string, status: string | null) => {
+      const { pathname, searchParams } = new URL(url)
+      return pathname === '/api/v1/admin/merchant/orders' && searchParams.get('status') === status
+    }
+    await page.route(listUrl, async route => {
+      const paid = matchesStatus(route.request().url(), '1')
+      await (paid ? filtered : initial)
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ orderNo: paid ? 'ORD-PAID' : 'ORD-OLD', status: paid ? 1 : 0 }],
+        total: paid ? 19 : 41
+      } } })
+    })
+
+    try {
+      const initialRequest = page.waitForRequest(request => matchesStatus(request.url(), null))
+      await page.goto('/merchant/orders')
+      await initialRequest
+      const filteredRequest = page.waitForRequest(request => matchesStatus(request.url(), '1'))
+      await page.locator('.toolbar-right .el-select').click()
+      await page.getByRole('option', { name: '已支付', exact: true }).click()
+      await filteredRequest
+
+      const completed = page.waitForResponse(response => matchesStatus(response.url(), null))
+      releaseInitial()
+      await (await completed).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(page.locator('.el-loading-mask')).toBeVisible()
+      await expect(page.getByText('ORD-OLD', { exact: true })).toBeHidden()
+      await expect(page.locator('.el-pagination__total')).not.toContainText('41')
+
+      releaseFilter()
+      await expect(page.getByText('ORD-PAID', { exact: true })).toBeVisible()
+      await expect(page.locator('.el-pagination__total')).toContainText('19')
+      await expect(page.locator('.el-loading-mask')).toBeHidden()
+    } finally {
+      releaseInitial()
+      releaseFilter()
+    }
+  })
+
   test('merchant shop should format createdAt without ISO T separator', async ({ page }) => {
     await seedMerchantSession(page)
 
