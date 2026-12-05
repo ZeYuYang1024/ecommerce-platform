@@ -70,7 +70,96 @@ export const useApi = () => {
     },
     post: <T>(path: string, body?: any, options?: RequestInit) =>
       request<T>(path, { ...options, method: 'POST', body: JSON.stringify(body) }),
-    put: <T>(path: string, body?: any) => request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
+    put: <T>(path: string, body?: any, options?: RequestInit) =>
+      request<T>(path, { ...options, method: 'PUT', body: JSON.stringify(body) }),
     delete: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
   }
+}
+
+type OrderStatus = { status: number; statusText: string }
+type Cancellation =
+  | { phase: 'submitting' | 'checking' | 'unconfirmed' }
+  | { phase: 'rejected'; message: string }
+  | { phase: 'confirmed'; status: OrderStatus }
+type CancellationResult = { code: number; message?: string }
+type Cancellations = Record<string, Cancellation | undefined>
+
+function isCancellationRejection(code: number | undefined) {
+  return code !== undefined && (
+    (code >= 400 && code < 500 && code !== 408 && code !== 499) || [40010001, 40010002, 40010003, 40010007].includes(code)
+  )
+}
+
+export function useOrderCancellation() {
+  const api = useApi()
+  const auth = useAuthStore()
+  const session = useState<{ token: string | null; orders: Cancellations }>('order-cancellations', () => ({
+    token: null, orders: {},
+  }))
+  if (import.meta.client) {
+    watch(() => auth.token || null, token => {
+      if (token !== session.value.token) session.value = { token, orders: {} }
+    }, { immediate: true, flush: 'sync' })
+  }
+  const cancellations = computed(() => session.value.orders)
+  const isCurrent = (orders: Cancellations) => !!auth.token && auth.token === session.value.token && orders === cancellations.value
+
+  async function checkCancellation(orderNo: string, automatic = false) {
+    const orders = cancellations.value
+    if (!isCurrent(orders) || orders[orderNo]?.phase !== (automatic ? 'submitting' : 'unconfirmed')) return
+    orders[orderNo] = { phase: 'checking' }
+    const result = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
+      `/orders/no/${encodeURIComponent(orderNo)}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) },
+    ).catch(() => null)
+    if (!isCurrent(orders)) return
+
+    const latest = result?.code === 200 ? result.data : undefined
+    // A timed-out cancellation can commit after the first lookup sees a pending order.
+    if (latest?.orderNo !== orderNo || ![0, 1, 2, 3, 4, 5].includes(latest.status) || (automatic && latest.status === 0)) {
+      orders[orderNo] = { phase: 'unconfirmed' }
+    } else if (latest.status === 0) {
+      delete orders[orderNo]
+    } else {
+      orders[orderNo] = { phase: 'confirmed', status: { status: latest.status, statusText: latest.statusText } }
+    }
+  }
+
+  async function cancelOrder(order: { id: number | string; orderNo: string; status: number }) {
+    const { id, orderNo } = order
+    const orders = cancellations.value
+    const phase = orders[orderNo]?.phase
+    if (!isCurrent(orders) || order.status !== 0 || (phase && phase !== 'rejected')) return false
+    orders[orderNo] = { phase: 'submitting' }
+    const response = await api.put<CancellationResult>(`/orders/${encodeURIComponent(id)}/cancel`, undefined, {
+      signal: AbortSignal.timeout(5000),
+    }).catch((error: { status?: number; message?: string }) => ({ code: error?.status, message: error?.message }))
+    if (!isCurrent(orders)) return false
+
+    if (response?.code === 200) {
+      orders[orderNo] = { phase: 'confirmed', status: { status: 4, statusText: '已取消' } }
+      return true
+    }
+    if (isCancellationRejection(response?.code)) {
+      orders[orderNo] = { phase: 'rejected', message: response?.message || '取消订单失败，请重试' }
+    } else {
+      await checkCancellation(orderNo, true)
+    }
+    return false
+  }
+
+  function applyCancellation<T extends { orderNo: string; status: number }>(order: T): T {
+    const cancellation = cancellations.value[order.orderNo]
+    return order.status === 0 && cancellation?.phase === 'confirmed' ? { ...order, ...cancellation.status } : order
+  }
+
+  function cancellationStatus(order: { orderNo: string; status: number }) {
+    if (order.status !== 0) return ''
+    const phase = cancellations.value[order.orderNo]?.phase
+    if (phase === 'submitting') return '正在取消订单…'
+    if (phase === 'checking') return '正在确认取消结果…'
+    if (phase === 'unconfirmed') return '取消结果待确认'
+    return ''
+  }
+
+  return { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus }
 }

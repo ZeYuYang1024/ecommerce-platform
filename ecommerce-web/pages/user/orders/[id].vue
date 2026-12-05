@@ -15,7 +15,8 @@
       <div class="bg-white rounded-2xl border border-gray-100 p-6">
         <div class="flex justify-between items-center mb-4">
           <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
-          <span :class="statusClass(order.status)" class="text-sm font-medium">{{ order.statusText }}</span>
+          <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
+          <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ order.statusText }}</span>
         </div>
         <div class="text-sm text-gray-500 space-y-1">
           <div>收货人: {{ order.receiverName }} {{ order.receiverPhone }}</div>
@@ -40,11 +41,12 @@
           <span class="font-medium">合计</span>
           <span class="text-xl font-bold text-amber-600">¥{{ order.totalAmount }}</span>
         </div>
-        <p v-if="cancelError" role="alert" class="mt-4 text-sm text-red-600">{{ cancelError }}</p>
-        <div v-if="order.status === 0" class="mt-4 flex gap-3">
+        <p v-if="cancellation?.phase === 'rejected'" role="alert" class="mt-4 text-sm text-red-600">{{ cancellation.message }}</p>
+        <div v-if="order.status === 0 && !pendingStatus" class="mt-4 flex gap-3">
           <NuxtLink :to="`/payment/${order.orderNo}`" class="flex-1 text-center py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去支付</NuxtLink>
-          <button type="button" :disabled="cancelling" @click="cancel" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium disabled:opacity-50">取消订单</button>
+          <button type="button" @click="cancelOrder(order)" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium">取消订单</button>
         </div>
+        <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="mt-4 text-sm text-amber-700">重新查询订单</button>
       </div>
       <OrderTracking v-if="[2, 3].includes(Number(order.status))" :key="order.orderNo" :order-no="order.orderNo" />
       <OrderAfterSale :key="order.orderNo" :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
@@ -53,15 +55,19 @@
 </template>
 
 <script setup lang="ts">
+import { useOrderCancellation } from '~/composables/useApi'
+
 const route = useRoute()
 const api = useApi()
 const auth = useAuthStore()
-const order = ref<any>(null)
+const loadedOrder = ref<any>(null)
 const loading = ref(true)
 const errorMsg = ref('')
 const canRetryLoad = ref(false)
-const cancelling = ref(false)
-const cancelError = ref('')
+const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus } = useOrderCancellation()
+const order = computed(() => loadedOrder.value && applyCancellation(loadedOrder.value))
+const cancellation = computed(() => cancellations.value[order.value?.orderNo])
+const pendingStatus = computed(() => order.value ? cancellationStatus(order.value) : '')
 const orderNotFoundCode = 40010001
 
 let requestId = 0
@@ -71,9 +77,7 @@ async function fetchOrder() {
   const id = route.params.id
   errorMsg.value = ''
   canRetryLoad.value = false
-  order.value = null
-  cancelError.value = ''
-  cancelling.value = false
+  loadedOrder.value = null
   if (!auth.isLoggedIn || typeof id !== 'string' || !id) {
     loading.value = false
     return
@@ -87,7 +91,7 @@ async function fetchOrder() {
     }))
     if (currentRequest !== requestId) return
     if (res?.code === 200 && res.data) {
-      order.value = res.data
+      loadedOrder.value = res.data
     } else {
       canRetryLoad.value = res?.code !== orderNotFoundCode
       errorMsg.value = canRetryLoad.value ? res?.message || '订单加载失败，请重试' : '订单不存在'
@@ -107,32 +111,13 @@ function statusClass(status: number) {
   return map[status] || 'text-gray-400'
 }
 
-async function cancel() {
-  if (cancelling.value || order.value?.status !== 0) return
-  const current = order.value
-  const version = requestId
-  cancelling.value = true
-  cancelError.value = ''
-  try {
-    const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(current.id)}/cancel`)
-    if (version !== requestId) return
-    if (result?.code !== 200) throw new Error(result?.message || '取消订单失败，请重试')
-    current.status = 4
-    current.statusText = '已取消'
-  } catch (error) {
-    if (version === requestId) cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
-  } finally {
-    if (version === requestId) cancelling.value = false
-  }
-}
-
 async function showRefunded() {
-  const current = order.value
+  const current = loadedOrder.value
   if (!current || !auth.isLoggedIn) return
   try {
     const result = await api.get<{ code: number; data?: { status: number; statusText?: string } }>(
       `/orders/no/${encodeURIComponent(current.orderNo)}`)
-    if (order.value === current && result.code === 200 && result.data) {
+    if (loadedOrder.value === current && result.code === 200 && result.data) {
       current.status = result.data.status
       current.statusText = result.data.statusText
     }

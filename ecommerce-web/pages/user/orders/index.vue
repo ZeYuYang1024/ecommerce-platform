@@ -2,8 +2,6 @@
   <div class="max-w-3xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">我的订单</h1>
 
-    <p v-if="cancelError" role="alert" class="mt-4 text-sm text-red-600">{{ cancelError }}</p>
-
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-400">
       登录后查看订单
       <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="text-amber-700">去登录</NuxtLink>
@@ -22,11 +20,12 @@
     </div>
 
     <div v-else class="mt-8 space-y-4">
-      <article v-for="order in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
+      <article v-for="{ order, cancellation, pendingStatus } in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
         <NuxtLink :to="`/user/orders/${order.orderNo}`" class="block">
           <div class="flex justify-between items-center mb-4">
             <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
-            <span :class="statusClass(order.status)" class="text-sm font-medium">{{ order.status === 5 ? '已退款' : order.statusText }}</span>
+            <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
+            <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ order.status === 5 ? '已退款' : order.statusText }}</span>
           </div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
             <div class="w-14 h-14 bg-gray-50 rounded-lg overflow-hidden">
@@ -39,12 +38,16 @@
             <div class="text-sm font-medium">¥{{ item.totalPrice }}</div>
           </div>
         </NuxtLink>
+        <p v-if="cancellation?.phase === 'rejected'" role="alert" class="mt-4 text-sm text-red-600">{{ cancellation.message }}</p>
         <div class="mt-4 flex justify-between items-center">
           <span class="text-sm text-gray-500">共 {{ orderQuantity(order) }} 件</span>
           <div>
             <span class="text-lg font-bold text-amber-600">¥{{ order.totalAmount }}</span>
-            <NuxtLink v-if="order.status === 0" :to="`/payment/${order.orderNo}`" class="ml-4 text-sm px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors">去支付</NuxtLink>
-            <button v-if="order.status === 0" type="button" :disabled="cancelling" @click="cancelOrder(order.id)" class="ml-2 text-sm text-red-400 hover:text-red-500 disabled:opacity-50">取消订单</button>
+            <template v-if="order.status === 0 && !pendingStatus">
+              <NuxtLink :to="`/payment/${order.orderNo}`" class="ml-4 text-sm px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors">去支付</NuxtLink>
+              <button type="button" @click="cancelAndRefresh(order)" class="ml-2 text-sm text-red-400 hover:text-red-500">取消订单</button>
+            </template>
+            <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="ml-2 text-sm text-amber-700">重新查询订单</button>
           </div>
         </div>
       </article>
@@ -55,29 +58,34 @@
 </template>
 
 <script setup lang="ts">
-const orders = ref<any[]>([])
+import { useOrderCancellation } from '~/composables/useApi'
+
+const loadedOrders = ref<any[]>([])
 const loading = ref(true)
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
-const cancelling = ref(false)
-const cancelError = ref('')
 const loadError = ref('')
 const api = useApi()
 const auth = useAuthStore()
 const route = useRoute()
+const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus } = useOrderCancellation()
+const orders = computed(() => loadedOrders.value.map(order => ({
+  order: applyCancellation(order),
+  cancellation: cancellations.value[order.orderNo],
+  pendingStatus: cancellationStatus(order),
+})))
 let latestOrderRequest = 0
 let observedAccountToken = auth.token
+let active = true
 
 watch(() => auth.token, token => {
   observedAccountToken = token
   latestOrderRequest += 1
-  orders.value = []
+  loadedOrders.value = []
   total.value = 0
   page.value = 1
   loadError.value = ''
-  cancelError.value = ''
-  cancelling.value = false
   loading.value = !!token
   if (import.meta.client && token) void fetchOrders()
 }, { flush: 'sync' })
@@ -102,7 +110,7 @@ async function fetchOrders() {
     const res: any = await api.get('/orders', { page: page.value, size: size.value })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
-    orders.value = res.data?.records || []
+    loadedOrders.value = res.data?.records || []
     total.value = res.data?.total || 0
   } catch (error) {
     if (isCurrent()) {
@@ -113,27 +121,16 @@ async function fetchOrders() {
   }
 }
 
-async function cancelOrder(id: number | string) {
-  const token = auth.token
-  if (!token || cancelling.value) return
-  cancelling.value = true
-  cancelError.value = ''
-  try {
-    const result = await api.put<{ code: number; message?: string }>(`/orders/${encodeURIComponent(id)}/cancel`)
-    if (token !== auth.token) return
-    if (result?.code !== 200) throw new Error(result?.message || '取消订单失败，请重试')
-    const order = orders.value.find(order => order.id === id)
-    if (order) {
-      order.status = 4
-      order.statusText = '已取消'
-    }
+async function cancelAndRefresh(order: { id: string | number; orderNo: string; status: number }) {
+  const session = cancellations.value
+  if (await cancelOrder(order) && active && session === cancellations.value) {
     await fetchOrders()
-  } catch (error) {
-    if (token === auth.token) cancelError.value = error instanceof Error ? error.message : '取消订单失败，请重试'
-  } finally {
-    if (token === auth.token) cancelling.value = false
   }
 }
 
 onMounted(() => fetchOrders())
+onBeforeUnmount(() => {
+  active = false
+  latestOrderRequest++
+})
 </script>

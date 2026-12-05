@@ -11,6 +11,152 @@ function pendingOrder(items: { id: string; name: string; image?: string }[] = []
   }
 }
 
+test('详情的取消响应丢失后，返回列表仍可确认同一笔订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const order = { ...pendingOrder(), statusText: '待支付' }
+  const other = { ...order, id: '91', orderNo: 'OTHER' }
+  let submissions = 0
+  let lookups = 0
+  let releaseLookup!: () => void
+  const pendingLookup = new Promise<void>(resolve => { releaseLookup = resolve })
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders/90/cancel')) {
+      submissions++
+      return route.abort()
+    }
+    if (path.endsWith('/orders/no/DEMO')) {
+      if (++lookups === 2) {
+        await pendingLookup
+        return route.fulfill({ status: 502 })
+      }
+      const data = lookups === 1 ? order : { ...order, status: 4, statusText: '已取消' }
+      return route.fulfill({ json: { code: 200, data } })
+    }
+    const data = path.endsWith('/orders') ? { records: [order, other], total: 2 }
+      : path.endsWith('/orders/no/OTHER') ? other : { canApply: false }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/user/orders/DEMO')
+  const detail = page.getByRole('main')
+  try {
+    await detail.getByRole('button', { name: '取消订单' }).click()
+    await expect(detail.getByRole('status')).toHaveText('正在确认取消结果…')
+    await expect(detail.getByRole('link', { name: '去支付' })).toHaveCount(0)
+    await expect(detail.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+    await page.getByRole('link', { name: '返回订单列表' }).click()
+    await page.getByRole('link', { name: /订单号: OTHER/ }).click()
+    await expect(page.getByText('订单号: OTHER', { exact: true })).toBeVisible()
+    await expect(detail.getByRole('link', { name: '去支付' })).toHaveAttribute('href', '/payment/OTHER')
+  } finally {
+    releaseLookup()
+  }
+  await expect(detail.getByRole('button', { name: '重新查询订单' })).toHaveCount(0)
+  await page.getByRole('link', { name: '返回订单列表' }).click()
+  const target = page.getByRole('article').filter({ hasText: 'DEMO' })
+  await expect(target.getByRole('status')).toHaveText('取消结果待确认')
+  await expect(target.getByRole('link', { name: '去支付' })).toHaveCount(0)
+  await target.getByRole('button', { name: '重新查询订单' }).click()
+  await expect(target.getByText('已取消', { exact: true })).toBeVisible()
+  await expect(target.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+  await expect(target.getByRole('link', { name: '去支付' })).toHaveCount(0)
+  expect({ submissions, lookups }).toEqual({ submissions: 1, lookups: 3 })
+})
+
+test('取消请求超时后，首次查到待支付仍需重查', async ({ page, baseURL }) => {
+  test.setTimeout(20000)
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submissions = 0
+  let lookups = 0
+  let releaseSubmit!: () => void
+  const pendingSubmit = new Promise<void>(resolve => { releaseSubmit = resolve })
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders/90/cancel')) {
+      submissions++
+      await pendingSubmit
+      return route.abort()
+    }
+    if (path.endsWith('/orders/no/DEMO')) {
+      lookups++
+      return route.fulfill({ json: { code: 200, data: { ...pendingOrder(), statusText: '待支付' } } })
+    }
+    return route.fulfill({ json: { code: 200, data: [] } })
+  })
+
+  const cancel = page.getByRole('button', { name: '取消订单' })
+  const pay = page.getByRole('link', { name: '去支付' })
+  try {
+    await page.goto('/user/orders/DEMO')
+    await cancel.click()
+    const retry = page.getByRole('button', { name: '重新查询订单' })
+    await expect(retry).toBeEnabled({ timeout: 9000 })
+    await expect(cancel).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    await retry.click()
+    await expect(cancel).toBeEnabled()
+    await expect(pay).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect({ submissions, lookups }).toEqual({ submissions: 1, lookups: 3 })
+  } finally {
+    releaseSubmit()
+  }
+})
+
+test('旧会话的取消查询结果不会覆盖重新登录后显示的订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'old-token', url: baseURL! }])
+  const orderPath = '**/api/v1/orders/no/DEMO'
+  const order = { ...pendingOrder(), statusText: '待支付' }
+  let oldLookups = 0
+  let expireSession!: () => void
+  let releaseLookup!: () => void
+  const sessionExpiry = new Promise<void>(resolve => { expireSession = resolve })
+  const pendingLookup = new Promise<void>(resolve => { releaseLookup = resolve })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/orders/90/cancel', route => route.abort())
+  await page.route('**/api/v1/auth/login', route => route.fulfill({
+    json: { code: 200, data: { token: 'new-token', username: 'new-buyer' } },
+  }))
+  await page.route(`${orderPath}/after-sale`, async route => {
+    if (route.request().headers().authorization === 'Bearer old-token') {
+      await sessionExpiry
+      return route.fulfill({ status: 401 })
+    }
+    return route.fulfill({ json: { code: 200, data: { canApply: false } } })
+  })
+  await page.route(orderPath, async route => {
+    if (route.request().headers().authorization !== 'Bearer old-token') {
+      return route.fulfill({ json: { code: 200, data: { ...order, receiverName: '新会话收货人' } } })
+    }
+    if (++oldLookups === 1) return route.fulfill({ json: { code: 200, data: order } })
+    await pendingLookup
+    return route.fulfill({ json: { code: 200, data: { ...order, status: 4, statusText: '已取消' } } })
+  })
+
+  await page.goto('/user/orders/DEMO')
+  const oldResponse = page.waitForResponse(response => response.url().endsWith('/orders/no/DEMO')
+    && (response.request().headers().authorization === 'Bearer old-token') && oldLookups === 2)
+  try {
+    await page.getByRole('button', { name: '取消订单' }).click()
+    await expect.poll(() => oldLookups).toBe(2)
+    expireSession()
+    await page.getByRole('link', { name: '去登录' }).click()
+    await page.getByPlaceholder('用户名').fill('new-buyer')
+    await page.getByPlaceholder('密码').fill('test-password')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByText(/新会话收货人/)).toBeVisible()
+  } finally {
+    expireSession()
+    releaseLookup()
+  }
+  await (await oldResponse).finished()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.getByRole('link', { name: '去支付' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '取消订单' })).toBeEnabled()
+  await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
+})
+
 test('支付页重试订单加载成功后才查询支付状态', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const requests: string[] = []

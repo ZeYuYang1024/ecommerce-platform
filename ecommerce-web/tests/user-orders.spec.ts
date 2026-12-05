@@ -171,19 +171,76 @@ test.describe('PC User Orders', () => {
     await expect(page).toHaveURL(/\/user\/orders$/)
   })
 
-  test('P1: order detail keeps its status when cancellation is rejected', async ({ page }) => {
+  test('取消返回 503 后只冻结该笔订单，查单失败时可以重查', async ({ page }) => {
     const order = MOCK_ORDERS[0]
-    await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
-    await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
-    await page.route(`**/api/v1/orders/${order.id}/cancel`, route => route.fulfill({
-      json: { code: 40010002, message: '当前订单状态不允许取消' }
+    const other = { ...order, id: 91, orderNo: 'OTHER-PENDING' }
+    let submissions = 0
+    let lookups = 0
+    let releaseLookup!: () => void
+    const pendingLookup = new Promise<void>(resolve => { releaseLookup = resolve })
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({
+      json: { code: 200, data: { records: [order, other], total: 2 } },
     }))
-    await page.goto(`/user/orders/${order.orderNo}`)
-    await page.getByRole('button', { name: '取消订单' }).click()
-    await expect(page.getByRole('alert')).toHaveText('当前订单状态不允许取消')
-    await expect(page.getByText('待支付', { exact: true })).toBeVisible()
-    await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
+    await page.route(`**/api/v1/orders/${order.id}/cancel`, route => {
+      expect(route.request().method()).toBe('PUT')
+      submissions++
+      return route.fulfill({ status: 503, json: { code: 40010002, message: '订单服务暂不可用' } })
+    })
+    await page.route(`**/api/v1/orders/no/${order.orderNo}`, async route => {
+      if (++lookups === 1) {
+        await pendingLookup
+        return route.fulfill({ status: 503 })
+      }
+      return route.fulfill({ json: { code: 200, data: { ...order, status: 1, statusText: '已支付' } } })
+    })
+
+    await page.goto('/user/orders')
+    const target = page.getByRole('article').filter({ hasText: order.orderNo })
+    const otherOrder = page.getByRole('article').filter({ hasText: other.orderNo })
+    const cancel = target.getByRole('button', { name: '取消订单' })
+    const pay = target.getByRole('link', { name: '去支付' })
+    try {
+      await cancel.click()
+      await expect(target.getByRole('status')).toHaveText('正在确认取消结果…')
+      await expect(cancel).toHaveCount(0)
+      await expect(pay).toHaveCount(0)
+      await expect(otherOrder.getByRole('button', { name: '取消订单' })).toBeEnabled()
+      await expect(otherOrder.getByRole('link', { name: '去支付' })).toBeVisible()
+    } finally {
+      releaseLookup()
+    }
+    const retry = target.getByRole('button', { name: '重新查询订单' })
+    await expect(target.getByText('取消结果待确认')).toBeVisible()
+    await expect(cancel).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    await retry.click()
+    await expect(target.getByText('已支付', { exact: true })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    expect({ submissions, lookups }).toEqual({ submissions: 1, lookups: 2 })
   })
+
+  for (const httpStatus of [200, 409]) {
+    test(`P1: order detail keeps its status when cancellation is rejected (HTTP ${httpStatus})`, async ({ page }) => {
+      const order = MOCK_ORDERS[0]
+      let lookups = 0
+      await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => {
+        lookups++
+        return route.fulfill({ json: { code: 200, data: order } })
+      })
+      await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+      await page.route(`**/api/v1/orders/${order.id}/cancel`, route => route.fulfill({
+        status: httpStatus, json: { code: 40010002, message: '当前订单状态不允许取消' }
+      }))
+      await page.goto(`/user/orders/${order.orderNo}`)
+      await page.getByRole('button', { name: '取消订单' }).click()
+      await expect(page.getByRole('alert')).toHaveText('当前订单状态不允许取消')
+      await expect(page.getByText('待支付', { exact: true })).toBeVisible()
+      await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '去支付' })).toBeVisible()
+      expect(lookups).toBe(1)
+    })
+  }
 
   test('首次加载订单详情超时后可以在原页重试', async ({ page }) => {
     const order = MOCK_ORDERS[0]
