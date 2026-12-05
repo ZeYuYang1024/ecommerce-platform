@@ -74,6 +74,27 @@ test('recovers an out-of-range search page with the real catalog', async ({ page
   })
 })
 
+test('recovers an out-of-range storefront catalog page through the gateway', { tag: '@live-storefront-catalog-page' }, async ({ page }) => {
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
+  const filters = { keyword: 'BCD-500', categoryId: '11', size: '20' }
+  const catalogPath = /\/api\/v1\/products\?/
+  const outsidePage = page.waitForResponse(catalogPath)
+  await page.goto('/products?' + new URLSearchParams({ ...filters, page: '2' }))
+  const outsideResponse = await outsidePage
+  expect(Object.fromEntries(new URL(outsideResponse.url()).searchParams)).toEqual({ ...filters, page: '2' })
+  const outside = await gatewayData<{ records: unknown[]; total: string | number }>(outsideResponse)
+  expect(outside.records).toEqual([])
+  expect(Number(outside.total)).toBeGreaterThan(0)
+
+  const firstPage = page.waitForResponse(catalogPath)
+  await page.getByRole('link', { name: '返回第 1 页' }).click()
+  const recoveredResponse = await firstPage
+  expect(Object.fromEntries(new URL(recoveredResponse.url()).searchParams)).toEqual({ ...filters, page: '1' })
+  await gatewayData(recoveredResponse)
+  await expect(page.getByRole('link', { name: /海尔双开门冰箱 BCD-500/ })).toBeVisible()
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(filters)
+})
+
 test('retries the order list through the gateway after a temporary failure', { tag: '@live-order-list-retry' }, async ({ page, baseURL }) => {
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
   const { headers } = await registerBuyer(page, baseURL!)
