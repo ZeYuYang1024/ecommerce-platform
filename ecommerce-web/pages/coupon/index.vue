@@ -1,6 +1,9 @@
 <template>
   <div class="max-w-3xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900 mb-8">优惠券中心</h1>
+    <p v-if="claimOutcomeUnknown" role="status" class="mb-4 text-sm text-amber-700">
+      {{ claiming !== null ? '领取结果暂未确认，正在刷新优惠券。' : '领取结果暂未确认，请查看「我的优惠券」。' }}
+    </p>
 
     <section class="mb-12">
       <h2 class="text-lg font-semibold text-gray-800 mb-4">可领取优惠券</h2>
@@ -19,7 +22,7 @@
           </div>
           <button :disabled="t.claimLimitReached || claiming !== null" @click="claim(t.id)"
             class="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white text-sm font-medium rounded-lg">
-            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
+            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? (claimOutcomeUnknown ? '核对中…' : '领取中…') : '立即领取' }}
           </button>
         </div>
       </div>
@@ -63,7 +66,10 @@ const availableLoading = ref(true)
 const availableError = ref('')
 let availableRequest = 0
 const claiming = ref<string | number | null>(null)
+const claimOutcomeUnknown = ref(false)
+let claimRequest = 0
 const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
+type ClaimResult = { code?: number; message?: string }
 
 const myPage = ref(1)
 const mySize = ref(10)
@@ -86,7 +92,9 @@ watch(() => auth.token, () => {
   myPage.value = 1
   if (import.meta.client) {
     available.value = []
+    claimRequest++
     claiming.value = null
+    claimOutcomeUnknown.value = false
     void fetchAvailable()
     void fetchMy()
   }
@@ -128,7 +136,7 @@ async function fetchMy() {
   myLoading.value = true
   myError.value = ''
   try {
-    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value })
+    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store' })
     if (request !== myRequest || token !== auth.token) return
     if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
     myCoupons.value = res.data?.records || []
@@ -144,25 +152,32 @@ async function claim(templateId: string | number) {
   if (!auth.isLoggedIn) { await navigateTo({ path: '/login', query: { returnTo: route.fullPath } }); return }
   if (claiming.value !== null || available.value.find(t => t.id === templateId)?.claimLimitReached) return
   const token = auth.token
+  const request = ++claimRequest
+  const isCurrent = () => request === claimRequest && token === auth.token
   claiming.value = templateId
+  claimOutcomeUnknown.value = false
   try {
-    const res = await api.post<{ code: number; message?: string }>(`/coupons/claim?templateId=${templateId}`)
-      .catch((error: { body?: { code?: number; message?: string } }) => ({
-        code: error?.body?.code === 200 ? undefined : error?.body?.code,
-        message: error?.body?.message,
-      }))
-    if (token !== auth.token) return
-    if (res?.code !== 200) {
-      if (res?.code !== undefined && staleClaimCodes.has(res.code)) await fetchAvailable()
-      if (token === auth.token) alert(res?.message || '领取失败')
+    const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${templateId}`)
+      .catch((error: { status?: number; body?: ClaimResult } | null) => {
+        const status = error?.status
+        if (status === undefined || status < 400 || status >= 500 || status === 408) return
+        const code = error?.body?.code
+        return { code: typeof code === 'number' && code !== 200 ? code : status, message: error?.body?.message }
+      })
+    if (!isCurrent()) return
+    const code = res?.code
+    if (code === 200) {
+      alert('领取成功')
+    } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || (code >= 500 && code < 600)) {
+      claimOutcomeUnknown.value = true
+    } else {
+      if (staleClaimCodes.has(code)) await fetchAvailable()
+      if (isCurrent()) alert(res?.message || '领取失败')
       return
     }
-    alert('领取成功')
     await Promise.all([fetchAvailable(), fetchMy()])
-  } catch {
-    if (token === auth.token) alert('领取失败')
   } finally {
-    if (token === auth.token) claiming.value = null
+    if (isCurrent()) claiming.value = null
   }
 }
 </script>

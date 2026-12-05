@@ -44,6 +44,52 @@ test.describe('PC Login', () => {
     await expect(page).toHaveURL(new URL('/', page.url()).href)
   })
 
+  test('登录拒绝空白凭据且保持有效凭据的原始内容', async ({ page }) => {
+    const submissions: unknown[] = []
+    await page.route('**/api/v1/auth/login', route => {
+      submissions.push(route.request().postDataJSON())
+      return route.fulfill({ json: { code: 200, data: { token: 'mock-token', username: 'testuser' } } })
+    })
+    const username = page.getByPlaceholder('用户名', { exact: true })
+    const password = page.getByPlaceholder('密码', { exact: true })
+    const login = page.getByRole('button', { name: '登录', exact: true })
+
+    await username.fill('   ')
+    await password.fill('123456')
+    await login.click()
+    await expect(page.getByRole('alert')).toHaveText('请输入用户名和密码')
+
+    await username.fill(' testuser ')
+    await password.fill('   ')
+    await login.click()
+    await expect(page.getByRole('alert')).toHaveText('请输入用户名和密码')
+    expect(submissions).toEqual([])
+
+    await password.fill(' 123456 ')
+    await login.click()
+    await expect(page).toHaveURL(new URL('/', page.url()).href)
+    expect(submissions).toEqual([{ username: ' testuser ', password: ' 123456 ' }])
+  })
+
+  for (const { status, message, expected } of [
+    { status: 400, message: 'username: 用户名不能为空', expected: 'username: 用户名不能为空' },
+    { status: 503, message: 'Service Unavailable', expected: '登录服务暂不可用，请稍后重试' },
+    { status: null, message: '', expected: '网络错误，请稍后重试' },
+  ]) {
+    test(`登录显示对应的 ${status ?? '网络中断'} 错误提示`, async ({ page }) => {
+      await page.route('**/api/v1/auth/login', route => status === null
+        ? route.abort()
+        : route.fulfill({ status, json: { code: status, message } }))
+      await page.getByPlaceholder('用户名', { exact: true }).fill('testuser')
+      await page.getByPlaceholder('密码', { exact: true }).fill('123456')
+      const login = page.getByRole('button', { name: '登录', exact: true })
+      await login.click()
+      await expect(page.getByRole('alert')).toHaveText(expected)
+      await expect(login).toBeEnabled()
+      await expect(page).toHaveURL(/\/login$/)
+    })
+  }
+
   test('P1: login shows register link', async ({ page }) => {
     await expect(page.locator('a:has-text("立即注册")')).toBeVisible()
   })

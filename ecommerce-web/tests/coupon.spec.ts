@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Route } from '@playwright/test'
 
 test('游客领券会跳转登录并保留返回地址', async ({ page }) => {
   await page.route('**/api/v1/coupons/available?*', route => route.fulfill({
@@ -40,6 +40,123 @@ test('signed-in shoppers can claim a public coupon and see it in their personal 
   await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
   await expect(available.getByText(coupon.name, { exact: true })).toBeVisible()
   await expect(available.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
+})
+
+const uncertainClaimResponses: [string, (route: Route) => Promise<void>][] = [
+  ['网络中断', route => route.abort()],
+  ['网关超时', route => route.fulfill({ status: 504, json: { code: 504, message: 'Gateway Timeout' } })],
+  ['响应缺少业务状态', route => route.fulfill({ json: {} })],
+]
+
+for (const [description, loseResponse] of uncertainClaimResponses) {
+  test(`领取后遇到${description}时刷新两个列表并等待核对结束`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+    const coupon = { id: '14', name: '待核对优惠券', type: 'FLAT', discountAmount: 5 }
+    let claims = 0
+    let availableReads = 0
+    let myReads = 0
+    let releaseMyRefresh!: () => void
+    const myRefresh = new Promise<void>(resolve => { releaseMyRefresh = resolve })
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/coupons/available/me?*', route => {
+      availableReads++
+      const records = [{ ...coupon, name: claims ? '已刷新可领券' : coupon.name }]
+      return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+    })
+    await page.route('**/api/v1/coupons/mine?*', async route => {
+      myReads++
+      const claimed = claims > 0
+      if (claimed) await myRefresh
+      const records = claimed ? [{ ...coupon, userCouponId: '29', status: 0 }] : []
+      await route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+    })
+    await page.route('**/api/v1/coupons/claim?templateId=14', route => {
+      claims++
+      return loseResponse(route)
+    })
+    const dialogs: string[] = []
+    page.on('dialog', async dialog => {
+      dialogs.push(dialog.message())
+      await dialog.accept()
+    })
+
+    await page.goto('/coupon')
+    await expect(page.getByText('暂无优惠券')).toBeVisible()
+    await page.getByRole('button', { name: '立即领取' }).click()
+    try {
+      await expect(page.getByRole('status')).toContainText('正在刷新优惠券')
+      await expect(page.getByText('已刷新可领券')).toBeVisible()
+      await expect(page.getByRole('button', { name: '核对中…' })).toBeDisabled()
+    } finally {
+      releaseMyRefresh()
+    }
+    const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
+    await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
+    await expect(page.getByRole('status')).toHaveText('领取结果暂未确认，请查看「我的优惠券」。')
+    await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
+    expect([claims, availableReads, myReads]).toEqual([1, 2, 2])
+    expect(dialogs).toEqual([])
+  })
+}
+
+test('切换账号再切回后忽略之前的领券结果', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let releaseOldClaim!: () => void
+  const oldClaim = new Promise<void>(resolve => { releaseOldClaim = resolve })
+  const reads: string[] = []
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available/me?*', route => {
+    const isOldAccount = route.request().headers().authorization === 'Bearer buyer-a'
+    const records = [{ id: '14', name: isOldAccount ? '旧账号可领券' : '当前账号可领券', type: 'FLAT', discountAmount: 5 }]
+    reads.push(isOldAccount ? 'available-a' : 'available-b')
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+  await page.route('**/api/v1/coupons/mine?*', route => {
+    const isOldAccount = route.request().headers().authorization === 'Bearer buyer-a'
+    const records = [{ userCouponId: '29', name: isOldAccount ? '旧账号的券' : '当前账号的券', status: 0 }]
+    reads.push(isOldAccount ? 'mine-a' : 'mine-b')
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+  const claimPath = '**/api/v1/coupons/claim?templateId=14'
+  await page.route(claimPath, async route => {
+    await oldClaim
+    await route.fulfill({ status: 504 })
+  })
+  async function switchAccount(token: string) {
+    await page.evaluate(token => {
+      const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+      auth.token = token
+    }, token)
+  }
+  const dialogs: string[] = []
+  page.on('dialog', async dialog => {
+    dialogs.push(dialog.message())
+    await dialog.accept()
+  })
+
+  await page.goto('/coupon')
+  await expect(page.getByText('旧账号的券')).toBeVisible()
+  const request = page.waitForRequest(claimPath)
+  const response = page.waitForResponse(claimPath)
+  try {
+    await page.getByRole('button', { name: '立即领取' }).click()
+    await request
+    await switchAccount('buyer-b')
+    await expect(page.getByText('当前账号的券')).toBeVisible()
+    await expect(page.getByText('当前账号可领券')).toBeVisible()
+    await expect(page.getByText('旧账号的券')).toHaveCount(0)
+    await switchAccount('buyer-a')
+    await expect(page.getByText('旧账号的券')).toBeVisible()
+    await expect(page.getByText('旧账号可领券')).toBeVisible()
+  } finally {
+    releaseOldClaim()
+  }
+  await (await response).finished()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(page.getByRole('status')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
+  expect(reads.sort()).toEqual(['available-a', 'available-a', 'available-b', 'mine-a', 'mine-a', 'mine-b'])
+  expect(dialogs).toEqual([])
 })
 
 test('优惠券分页只显示最新请求，两组列表独立设置每页条数', async ({ page, baseURL }) => {
@@ -98,7 +215,11 @@ for (const [code, message] of [
       status: code === 70010002 ? 409 : 200,
       json: { code, message },
     }))
-    page.on('dialog', dialog => dialog.accept())
+    const dialogs: string[] = []
+    page.on('dialog', async dialog => {
+      dialogs.push(dialog.message())
+      await dialog.accept()
+    })
 
     await page.goto('/coupon')
     const claim = page.getByRole('button', { name: '立即领取' })
@@ -110,6 +231,7 @@ for (const [code, message] of [
     }
     await expect(claim).toHaveCount(0)
     expect(reads).toBe(2)
+    await expect.poll(() => dialogs).toEqual([message])
   })
 }
 
