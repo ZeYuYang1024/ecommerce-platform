@@ -30,7 +30,7 @@
           </div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
             <div class="w-14 h-14 bg-gray-50 rounded-lg overflow-hidden">
-              <img :src="item.resolvedImage || '/placeholder.svg'" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
               <div class="text-sm font-medium truncate">{{ item.name }}</div>
@@ -66,7 +66,6 @@ const loadError = ref('')
 const api = useApi()
 const auth = useAuthStore()
 const route = useRoute()
-const { primeImageUrls, resolveImageUrl } = useImageUrl()
 let latestOrderRequest = 0
 let observedAccountToken = auth.token
 
@@ -103,17 +102,8 @@ async function fetchOrders() {
     const res: any = await api.get('/orders', { page: page.value, size: size.value })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
-    const records = res.data?.records || []
-    orders.value = records
+    orders.value = res.data?.records || []
     total.value = res.data?.total || 0
-    loading.value = false
-    const items = orders.value.flatMap((order: any) => order.items || [])
-    await primeImageUrls(items.map((item: any) => item.image))
-    if (!isCurrent()) return
-    await Promise.all(items.map(async (item: any) => {
-      item.resolvedImage = await resolveImageUrl(item.image)
-    }))
-    if (!isCurrent()) return
   } catch (error) {
     if (isCurrent()) {
       loadError.value = error instanceof Error ? error.message : '订单加载失败，请重试'

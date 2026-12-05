@@ -98,7 +98,7 @@
           </label>
           <div v-for="item in checkedItems" :key="item.skuId" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
-              <img :src="item.resolvedImage || '/placeholder.svg'" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
               <div class="text-sm font-medium truncate">{{ item.name }}</div>
@@ -161,7 +161,6 @@ const auth = useAuthStore()
 const cart = useCartStore()
 const router = useRouter()
 const api = useApi()
-const { primeImageUrls, resolveImageUrl } = useImageUrl()
 
 const submitting = ref(false)
 const orderError = ref('')
@@ -314,12 +313,6 @@ onMounted(() => {
   }, { immediate: true })
 })
 onBeforeUnmount(() => { active = false })
-watch(() => checkedItems.value, async items => {
-  await primeImageUrls(items.map(item => item.image))
-  await Promise.all(items.map(async item => {
-    item.resolvedImage = await resolveImageUrl(item.image)
-  }))
-}, { immediate: true })
 
 async function loadAddresses(preferredId = selectedAddrId.value) {
   const token = auth.token

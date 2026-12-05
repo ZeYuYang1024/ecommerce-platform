@@ -22,7 +22,12 @@
       </div>
     </div>
 
-    <div v-if="loading" class="text-center py-8 text-gray-400">加载中...</div>
+    <div v-if="!auth.isLoggedIn" class="text-center py-16">
+      <p class="text-gray-500">请先登录后查看秒杀活动</p>
+      <NuxtLink :to="loginDestination" class="mt-2 inline-block text-amber-700">去登录</NuxtLink>
+    </div>
+
+    <div v-else-if="loading" class="text-center py-8 text-gray-400">加载中...</div>
 
     <div v-else-if="sessionError" class="text-center py-8">
       <p role="alert" class="text-red-600">{{ sessionError }}</p>
@@ -71,7 +76,7 @@
     <NuxtLink v-if="needsAddress" to="/checkout" class="mb-4 block text-center text-sm text-amber-700">
       前往结算页添加收货地址
     </NuxtLink>
-    <Pagination v-model:page="page" v-model:size="size" :total="total" @change="fetchData" />
+    <Pagination v-if="auth.isLoggedIn" v-model:page="page" v-model:size="size" :total="total" @change="fetchData" />
   </div>
 </template>
 
@@ -90,6 +95,7 @@ const auth = useAuthStore()
 const api = useApi()
 const router = useRouter()
 const route = useRoute()
+const loginDestination = computed(() => ({ path: '/login', query: { returnTo: route.fullPath } }))
 const sessions = ref<Session[]>([])
 const itemsBySession = ref<Record<string, ItemPage>>({})
 const loading = ref(true)
@@ -117,7 +123,6 @@ const accountKey = computed(() => {
 })
 const pendingStorageKey = computed(() => accountKey.value && `seckill-orders:${accountKey.value}`)
 let orderAction: AbortController | undefined
-let active = true
 let countdownTimer: ReturnType<typeof setInterval> | undefined
 let sessionRequestVersion = 0
 const itemPageSize = 20
@@ -134,26 +139,36 @@ onMounted(() => {
     refreshPendingRequests()
     retryableRequests.value = {}
   }, { immediate: true, flush: 'sync' })
+  watch(() => auth.token, token => {
+    sessionRequestVersion++
+    sessions.value = []
+    itemsBySession.value = {}
+    sessionError.value = ''
+    page.value = 1
+    total.value = 0
+    loading.value = !!token
+    if (token) void fetchData()
+  }, { immediate: true, flush: 'sync' })
   countdownTimer = setInterval(() => { now.value = Date.now() }, 1000)
-  fetchData()
 })
 
 onBeforeUnmount(() => {
-  active = false
+  sessionRequestVersion++
   orderAction?.abort()
   if (countdownTimer) clearInterval(countdownTimer)
 })
 
 async function fetchData() {
+  if (!auth.isLoggedIn) return
   const version = ++sessionRequestVersion
   loading.value = true
   sessionError.value = ''
   itemsBySession.value = {}
   try {
     const result = await api.get<{ code: number; message?: string; data?: { records: Session[]; total: number } }>(
-      '/seckill/sessions', { page: page.value, size: size.value })
-    if (version !== sessionRequestVersion || !active) return
-    if (result.code !== 200) throw new Error(result.message || '秒杀场次加载失败')
+      '/seckill/sessions', { page: page.value, size: size.value }, { cache: 'no-store' })
+    if (version !== sessionRequestVersion) return
+    if (result?.code !== 200) throw new Error(result?.message || '秒杀场次加载失败')
     sessions.value = result.data?.records || []
     total.value = result.data?.total || 0
     for (const session of sessions.value) void loadItems(session.id)
@@ -167,6 +182,7 @@ async function fetchData() {
 }
 
 async function loadItems(sessionId: Session['id']) {
+  if (!auth.isLoggedIn) return
   const version = sessionRequestVersion
   itemsBySession.value[sessionId] ??= { records: [], page: 0, hasMore: true, loading: false, error: '' }
   const state = itemsBySession.value[sessionId]
@@ -176,16 +192,18 @@ async function loadItems(sessionId: Session['id']) {
   state.error = ''
   try {
     const result = await api.get<{ code: number; message?: string; data?: { records: SeckillItem[]; total: number } }>(
-      '/seckill/items', { sessionId, page: nextPage, size: itemPageSize })
-    if (version !== sessionRequestVersion || !active) return
-    if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
+      '/seckill/items', { sessionId, page: nextPage, size: itemPageSize }, { cache: 'no-store' })
+    if (version !== sessionRequestVersion) return
+    if (result?.code !== 200) throw new Error(result?.message || '秒杀商品加载失败')
     state.records.push(...(result.data?.records || []))
     state.page = nextPage
     state.hasMore = nextPage * itemPageSize < Number(result.data?.total || 0)
   } catch (error) {
-    state.error = error instanceof Error ? error.message : '秒杀商品加载失败'
+    if (version === sessionRequestVersion) {
+      state.error = error instanceof Error ? error.message : '秒杀商品加载失败'
+    }
   } finally {
-    state.loading = false
+    if (version === sessionRequestVersion) state.loading = false
   }
 }
 
@@ -383,7 +401,7 @@ async function placeOrder(item: SeckillItem, session: Session) {
   now.value = Date.now()
   if (!canPurchase(session, item, now.value)) return
   if (!auth.isLoggedIn) {
-    await router.push({ path: '/login', query: { returnTo: route.fullPath } })
+    await router.push(loginDestination.value)
     return
   }
 

@@ -123,7 +123,119 @@ test('父分类搜索可以重试分类加载，并支持选择子分类', async
   await expect(page.getByText('子分类商品')).toBeVisible()
 })
 
-test('秒杀场次可以加载第 21 件商品', async ({ page }) => {
+test('首页访客登录后返回秒杀活动并加载场次和商品', async ({ page }) => {
+  const requests: { path: string; token?: string }[] = []
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/auth/login')) {
+      return route.fulfill({ json: { code: 200, data: { token: 'buyer-token', username: 'buyer' } } })
+    }
+    if (!pathname.includes('/seckill/')) return route.fulfill({ json: { code: 200, data: [] } })
+    const token = request.headers().authorization
+    requests.push({ path: pathname.split('/').at(-1)!, token })
+    if (!token) return route.fulfill({ status: 401 })
+    const records = pathname.endsWith('/sessions')
+      ? [{ id: '1', name: '登录后场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+        endTime: new Date(Date.now() + 60000).toISOString() }]
+      : [{ id: '2', name: '登录后商品', seckillPrice: 5, originalPrice: 10, remainingCount: 1 }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '商城活动' }).getByRole('link', { name: '限时秒杀' }).click()
+  await expect(page.getByText('请先登录后查看秒杀活动')).toBeVisible()
+  const login = page.getByRole('link', { name: '去登录' })
+  await expect(login).toHaveAttribute('href', '/login?returnTo=/seckill')
+  await login.click()
+  await page.getByPlaceholder('用户名').fill('buyer')
+  await page.getByPlaceholder('密码').fill('mock-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(/\/seckill$/)
+  await expect(page.getByRole('heading', { name: '登录后场次' })).toBeVisible()
+  await expect(page.getByText('登录后商品')).toBeVisible()
+  expect(requests).toEqual([
+    { path: 'sessions', token: 'Bearer buyer-token' },
+    { path: 'items', token: 'Bearer buyer-token' },
+  ])
+})
+
+test('秒杀商品请求遇到 401 时清空场次并保留登录返回地址', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'expired', url: baseURL! }])
+  const sessions = [{ id: '1', name: '已失效场次' }, { id: '2', name: '第二场次' }]
+  let releaseOldItems!: () => void
+  const oldItems = new Promise<void>(resolve => { releaseOldItems = resolve })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/seckill/sessions?*', route => route.fulfill({
+    json: { code: 200, data: { records: sessions, total: 22 } },
+  }))
+  await page.route('**/api/v1/seckill/items?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('sessionId') === '2') {
+      return route.fulfill({ status: 401, json: { message: '会话已失效' } })
+    }
+    await oldItems
+    return route.fulfill({ json: { code: 200, data: { records: [{ id: '3', name: '迟到的商品' }], total: 1 } } })
+  })
+
+  const lateResponse = page.waitForResponse(response =>
+    new URL(response.url()).searchParams.get('sessionId') === '1')
+  try {
+    await page.goto('/seckill?from=home')
+    await expect(page.getByText('请先登录后查看秒杀活动')).toBeVisible()
+    const href = await page.getByRole('link', { name: '去登录' }).getAttribute('href')
+    expect(new URL(href!, baseURL).searchParams.get('returnTo')).toBe('/seckill?from=home')
+  } finally {
+    releaseOldItems()
+  }
+  await (await lateResponse).finished()
+  await expect(page.getByRole('heading', { name: '已失效场次' })).toHaveCount(0)
+  await expect(page.getByText('迟到的商品')).toHaveCount(0)
+  await expect(page.getByText('共 22 条')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+})
+
+test('秒杀切换账号后重新加载场次并丢弃迟到的旧场次响应', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let releaseOldSessions!: () => void
+  const oldSessions = new Promise<void>(resolve => { releaseOldSessions = resolve })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/seckill/sessions?*', async route => {
+    const oldAccount = route.request().headers().authorization === 'Bearer buyer-a'
+    if (oldAccount) await oldSessions
+    const records = [{ id: oldAccount ? '1' : '2', name: oldAccount ? '旧账号场次' : '当前账号场次' }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+  const itemSessions: string[] = []
+  await page.route('**/api/v1/seckill/items?*', route => {
+    const sessionId = new URL(route.request().url()).searchParams.get('sessionId')!
+    itemSessions.push(sessionId)
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+
+  const oldRequest = page.waitForRequest('**/api/v1/seckill/sessions?*')
+  try {
+    await page.goto('/seckill')
+    await oldRequest
+    await page.evaluate(() => {
+      const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+      auth.token = 'buyer-b'
+    })
+    await expect(page.getByRole('heading', { name: '当前账号场次' })).toBeVisible()
+    await expect(page.getByText('暂无秒杀商品')).toBeVisible()
+  } finally {
+    releaseOldSessions()
+  }
+  await (await (await oldRequest).response())?.finished()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.getByRole('heading', { name: '当前账号场次' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '旧账号场次' })).toHaveCount(0)
+  expect(itemSessions).toEqual(['2'])
+})
+
+test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/seckill/sessions?*', route => route.fulfill({
     json: { code: 200, data: { records: [{
       id: '1', name: '秒杀场次', startTime: new Date(Date.now() - 3600000).toISOString(),
@@ -133,9 +245,13 @@ test('秒杀场次可以加载第 21 件商品', async ({ page }) => {
   const items = Array.from({ length: 21 }, (_, index) => ({
     id: String(index + 1), name: `商品 ${index + 1}`, seckillPrice: 5, originalPrice: 10, remainingCount: 1,
   }))
+  const itemPages: number[] = []
   await page.route('**/api/v1/seckill/items?*', route => {
     const params = new URL(route.request().url()).searchParams
-    const start = (Number(params.get('page')) - 1) * 20
+    const page = Number(params.get('page'))
+    itemPages.push(page)
+    if (itemPages.length === 2) return route.fulfill({ status: 503 })
+    const start = (page - 1) * 20
     return route.fulfill({ json: { code: 200, data: { records: items.slice(start, start + 20), total: 21 } } })
   })
 
@@ -143,8 +259,12 @@ test('秒杀场次可以加载第 21 件商品', async ({ page }) => {
   await expect(page.getByText('商品 21', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '加载更多商品' }).click()
   await expect(page.getByText('商品 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('商品 21', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '重试加载商品' }).click()
+  await expect(page.getByText('商品 1', { exact: true })).toHaveCount(1)
   await expect(page.getByText('商品 21', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '加载更多商品' })).toHaveCount(0)
+  expect(itemPages).toEqual([1, 2, 2])
 })
 
 test('商品分类子类直接打开自己的商品目录', async ({ page }) => {

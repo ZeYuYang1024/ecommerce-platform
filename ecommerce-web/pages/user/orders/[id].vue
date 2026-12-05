@@ -25,7 +25,7 @@
         <h3 class="font-medium text-gray-900 mb-4">商品明细</h3>
         <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
           <div class="w-14 h-14 bg-gray-50 rounded-lg overflow-hidden">
-            <img :src="item.resolvedImage || '/placeholder.svg'" class="w-full h-full object-cover" />
+            <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
           </div>
           <div class="flex-1 min-w-0">
             <div class="text-sm font-medium truncate">{{ item.name }}</div>
@@ -58,7 +58,6 @@ const loading = ref(true)
 const errorMsg = ref('')
 const cancelling = ref(false)
 const cancelError = ref('')
-const { resolveImageUrl } = useImageUrl()
 
 let requestId = 0
 
@@ -74,13 +73,7 @@ async function fetchOrder(id?: string | string[]) {
     const res: any = await api.get(`/orders/no/${encodeURIComponent(String(id))}`)
     if (currentRequest !== requestId) return
     if (res.code === 200) {
-      const loadedOrder = res.data
-      order.value = loadedOrder
-      for (const item of order.value?.items || []) {
-        void resolveImageUrl(item.image).then(url => {
-          if (currentRequest === requestId) item.resolvedImage = url
-        })
-      }
+      order.value = res.data
     } else {
       errorMsg.value = res.message || '订单不存在'
     }

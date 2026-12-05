@@ -30,14 +30,36 @@ test.describe('PC User Orders', () => {
       return route.fulfill({ json: { code: 200, data: '/placeholder.svg' } })
     })
 
+    const imageRequested = page.waitForRequest(imagePath)
     try {
       await page.goto('/user/orders')
       await expect(page.locator('h1')).toContainText('我的订单')
       await expect(page.getByText('iPhone')).toBeVisible({ timeout: 3000 })
+      await imageRequested
     } finally {
       releaseImage()
     }
   })
+
+  for (const [view, path] of [['订单列表', '/user/orders'], ['订单详情', `/user/orders/${MOCK_ORDERS[1].orderNo}`]]) {
+    test(`${view}显示重新签名后的商品图片`, async ({ page }) => {
+      const order = MOCK_ORDERS[1]
+      await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
+      await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: [] } }))
+      let signatures = 0
+      const renewed = '/placeholder.svg?signature=renewed'
+      await page.route('**/api/v1/files/macbook.jpg/url', route => route.fulfill({
+        json: { code: 200, data: ++signatures === 1 ? '/expired-order.svg' : renewed },
+      }))
+      await page.route('**/expired-order.svg', route => route.fulfill({ status: 403 }))
+
+      await page.goto(path)
+      const image = page.getByRole('img', { name: order.items[0].name })
+      await expect(image).toHaveAttribute('src', renewed)
+      await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0)
+      expect(signatures).toBe(2)
+    })
+  }
 
   test('首次加载订单遇到 503 后可以重试，成功后才显示空列表', async ({ page }) => {
     let releaseRetry!: () => void
