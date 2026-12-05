@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from '../liveGateway'
 
 test.describe('P2 Multi-Role UI Verification', () => {
 
@@ -51,6 +52,26 @@ test.describe('P2 Multi-Role UI Verification', () => {
       const val = await statValues.nth(i).textContent()
       expect(val?.trim()).not.toBe('--')
     }
+  })
+
+  test('super_admin: pending merchant deep link uses gateway pagination', async ({ page }) => {
+    await signInAdmin(page)
+    const deepLink = '/merchants?status=0&page=2&size=20'
+    const listResponse = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/v1/admin/merchants' && response.request().method() === 'GET'
+    )
+    await page.goto(deepLink)
+    const response = await listResponse
+    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({ status: '0', page: '2', size: '20' })
+    const result = await gatewayData<{ current: number; size: number; records: { name: string; status: number }[] }>(response)
+    expect(Number(result.current)).toBe(2)
+    expect(Number(result.size)).toBe(20)
+    expect(result.records.every(record => record.status === 0)).toBe(true)
+    await expect(page).toHaveURL(deepLink)
+    await expect(page.locator('.toolbar .el-select')).toContainText('待审核')
+    await expect(page.locator('.el-pagination__sizes')).toContainText('20')
+    await expect(page.locator('.el-pagination__jump input')).toHaveValue('2')
+    await expect(page.locator('.merchant-name')).toHaveText(result.records.map(record => record.name))
   })
 
   // ==========================================

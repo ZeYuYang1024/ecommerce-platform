@@ -2,7 +2,8 @@
   <div>
     <div class="toolbar">
       <div class="toolbar-left">
-        <el-select v-model="statusFilter" placeholder="审核状态" style="width:160px" clearable @change="statusFilterChange">
+        <el-select :model-value="statusFilter" aria-label="审核状态" placeholder="审核状态"
+          style="width:160px" clearable @change="updateQuery($event, 1, size)">
           <el-option label="待审核" :value="0" />
           <el-option label="已通过" :value="1" />
           <el-option label="已驳回" :value="2" />
@@ -12,7 +13,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading">
+      <div v-if="loadFailed" class="list-error">
+        <span role="alert">商家列表加载失败</span>
+        <el-button type="primary" link @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column prop="id" label="商家 ID" width="180">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.id }}</span>
@@ -54,17 +59,17 @@
 
       </el-table>
 
-      <div class="pagination-row">
-          <el-pagination
-            v-model:current-page="page"
-            v-model:page-size="size"
-            :page-sizes="[10, 20, 50, 100]"
-            :total="total"
-            layout="total, sizes, prev, pager, next, jumper"
-            @size-change="handleSizeChange"
-            @current-change="fetchData"
-          />
-        </div>
+      <div v-if="!loading && !loadFailed" class="pagination-row">
+        <el-pagination
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="pageSizes"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @update:page-size="changePageSize"
+          @update:current-page="changePage"
+        />
+      </div>
     </el-card>
 
     <!-- 审核弹窗 -->
@@ -103,17 +108,34 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const tableData = ref([])
-const page = ref(1)
-const size = ref(10)
 const total = ref(0)
-const statusFilter = ref(null)
+
+const route = useRoute()
+const router = useRouter()
+const pageSizes = [10, 20, 50, 100]
+const statusFilter = computed(() => {
+  const status = route.query.status
+  return ['0', '1', '2', '3'].includes(status) ? Number(status) : undefined
+})
+const page = computed(() => {
+  const value = positiveQueryInt(route.query.page)
+  return value ?? 1
+})
+const size = computed(() => {
+  const value = positiveQueryInt(route.query.size)
+  return pageSizes.includes(value) ? value : pageSizes[0]
+})
+
+let latestRequest = 0
+let updatingPageSize = false
 
 const auditVisible = ref(false)
 const auditing = ref(false)
@@ -124,9 +146,35 @@ const banVisible = ref(false)
 const banTarget = ref(null)
 const banReason = ref('')
 
-function handleSizeChange() {
-  page.value = 1
-  fetchData()
+function positiveQueryInt(value) {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return
+  const number = Number(value)
+  if (number > 0 && number <= 2_147_483_647) return number
+}
+
+function updateQuery(status, nextPage, nextSize) {
+  return router.replace({
+    query: {
+      ...route.query,
+      status: Number.isInteger(status) ? status : undefined,
+      page: nextPage === 1 ? undefined : nextPage,
+      size: nextSize === pageSizes[0] ? undefined : nextSize
+    }
+  })
+}
+
+async function changePageSize(nextSize) {
+  updatingPageSize = true
+  try {
+    await updateQuery(statusFilter.value, 1, nextSize)
+  } finally {
+    updatingPageSize = false
+  }
+}
+
+function changePage(nextPage) {
+  // Element Plus can also emit a page change when the size changes.
+  if (!updatingPageSize) return updateQuery(statusFilter.value, nextPage, size.value)
 }
 
 function statusType(status) {
@@ -135,16 +183,27 @@ function statusType(status) {
 }
 
 async function fetchData() {
+  const request = ++latestRequest
   loading.value = true
+  loadFailed.value = false
+  tableData.value = []
+  total.value = 0
   try {
     const { data } = await axios.get('/api/v1/admin/merchants', {
-      params: { status: statusFilter.value ?? undefined, page: page.value, size: size.value }
+      params: { status: statusFilter.value, page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
+    if (request !== latestRequest) return
+    if (data?.code !== 200) {
+      loadFailed.value = true
+      return
     }
-  } finally { loading.value = false }
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+  } catch {
+    if (request === latestRequest) loadFailed.value = true
+  } finally {
+    if (request === latestRequest) loading.value = false
+  }
 }
 
 function openAudit(row) {
@@ -199,30 +258,9 @@ async function doBan() {
   }
 }
 
-function statusFilterChange() {
-  page.value = 1
-  updateQuery()
-  fetchData()
-}
-
-const route = useRoute()
-const router = useRouter()
-
-function updateQuery() {
-  const query = {}
-  if (page.value !== 1) query.page = page.value
-  if (size.value !== 10) query.size = size.value
-  if (statusFilter.value !== null) query.status = statusFilter.value
-  router.replace({ query })
-}
-
-onMounted(() => {
-  const statusFromQuery = route.query.status
-  if (statusFromQuery !== undefined && statusFromQuery !== '') {
-    statusFilter.value = Number(statusFromQuery)
-  }
-  fetchData()
-})
+watch([statusFilter, page, size], () => {
+  if (route.name === 'Merchants') void fetchData()
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -235,6 +273,13 @@ onMounted(() => {
 .toolbar-left { display: flex; gap: 12px; }
 
 .table-card { border-radius: var(--radius-lg); }
+.list-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+}
 
 .merchant-cell {
   display: flex;
