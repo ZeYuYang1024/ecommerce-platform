@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_ORDERS } from './mocks/data'
 
 test.describe('PC User Orders', () => {
@@ -335,6 +336,78 @@ test.describe('PC User Orders', () => {
     await expect(refresh).toHaveCount(0)
   })
 
+  test('退款提交与自动查询超时后保留原因，手动查询到申请后清除提交错误', async ({ page }) => {
+    test.setTimeout(25_000)
+    const order = MOCK_ORDERS[1]
+    const orderPath = `**/api/v1/orders/no/${order.orderNo}`
+    const reason = '规格买错'
+    let submissions = 0
+    let queries = 0
+    await page.route(orderPath, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`${orderPath}/after-sale`, route => {
+      if (route.request().method() === 'POST') {
+        submissions++
+        expect(route.request().postDataJSON()).toEqual({ reason })
+        return // Leave the response pending so the client must time out.
+      }
+      if (++queries === 2) return
+      const data = queries === 1 ? { canApply: true }
+        : { canApply: false, application: { status: 'PENDING', reason } }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto(`/user/orders/${order.orderNo}`)
+    await page.getByRole('button', { name: '申请全额退款' }).click()
+    const draft = page.getByLabel('退款原因')
+    await draft.fill(reason)
+    const submit = page.getByRole('button', { name: '提交退款申请' })
+    await submit.click()
+    await expect(submit).toBeDisabled()
+    const retry = page.getByRole('button', { name: '重试售后查询' })
+    await expect(retry).toBeEnabled({ timeout: 13_000 })
+    await expect(page.getByRole('status')).toHaveText('退款申请结果待确认')
+    await expect(draft).toHaveValue(reason)
+    await expect(draft).not.toBeEditable()
+    await expect(submit).toBeDisabled()
+    await retry.click()
+    await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+    await expect(page.getByText(`申请原因 ${reason}`)).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(submit).toHaveCount(0)
+    expect({ submissions, queries }).toEqual({ submissions: 1, queries: 3 })
+  })
+
+  test('退款自动查询失败后由最新可申请状态恢复提交', async ({ page }) => {
+    const order = MOCK_ORDERS[1]
+    const orderPath = `**/api/v1/orders/no/${order.orderNo}`
+    const reason = '重复购买'
+    let attempts = 0
+    let queries = 0
+    await page.route(orderPath, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`${orderPath}/after-sale`, route => {
+      if (route.request().method() === 'POST') {
+        if (++attempts === 1) return route.abort()
+        expect(route.request().postDataJSON()).toEqual({ reason })
+        return route.fulfill({ json: { code: 200, data: { status: 'PENDING', reason } } })
+      }
+      if (++queries === 2) return route.fulfill({ status: 503 })
+      return route.fulfill({ json: { code: 200, data: { canApply: true } } })
+    })
+    await page.goto(`/user/orders/${order.orderNo}`)
+    await page.getByRole('button', { name: '申请全额退款' }).click()
+    await page.getByLabel('退款原因').fill(reason)
+    const submit = page.getByRole('button', { name: '提交退款申请' })
+    await submit.click()
+    await expect(page.getByText('退款申请结果待确认')).toBeVisible()
+    await expect(submit).toBeDisabled()
+    await page.getByRole('button', { name: '重试售后查询' }).click()
+    await expect(submit).toBeEnabled()
+    await expect(page.getByLabel('退款原因')).toHaveValue(reason)
+    await submit.click()
+    await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(attempts).toBe(2)
+  })
+
   test('P2: order status text shown correctly', async ({ page }) => {
     await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })
@@ -357,4 +430,55 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText(/测试快递.*TRACK-41/)).toBeVisible()
     await expect(page.getByText(/快件已揽收/)).toBeVisible()
   })
+})
+
+test('退款申请真实写入且响应丢失后可以查询原申请', { tag: '@live' }, async ({ page, baseURL }) => {
+  test.setTimeout(45_000)
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  const { headers } = await registerBuyer(page, baseURL!)
+  const order = await gatewayData<{ id: string; orderNo: string; totalAmount: number }>(
+    await page.request.post('/api/v1/orders', {
+      headers,
+      data: {
+        items: [{ skuId: '1', quantity: 1 }],
+        receiverName: '退款查询测试买家',
+        receiverPhone: '13800000001',
+        receiverAddress: '退款查询测试地址',
+      },
+    }),
+  )
+  await gatewayData(await page.request.post('/api/v1/payment/pay', {
+    headers, data: { orderNo: order.orderNo, orderId: order.id, amount: order.totalAmount, payMethod: 'wx_jsapi' },
+  }))
+  const afterSalePath = `/api/v1/orders/no/${order.orderNo}/after-sale`
+  await expect.poll(async () => {
+    const status = await gatewayData<{ canApply: boolean }>(await page.request.get(afterSalePath, { headers }))
+    return status.canApply
+  }, { timeout: 15_000 }).toBe(true)
+
+  const reason = '退款查询集成测试'
+  let submissions = 0
+  let queries = 0
+  await page.route(`**${afterSalePath}`, async route => {
+    if (route.request().method() === 'POST') {
+      submissions++
+      const response = await route.fetch({ maxRetries: 0 })
+      await gatewayData(response)
+      return route.abort()
+    }
+    if (++queries === 2) return route.fulfill({ status: 503 })
+    return route.continue()
+  })
+  await page.goto(`/user/orders/${order.orderNo}`)
+  await page.getByRole('button', { name: '申请全额退款' }).click()
+  await page.getByLabel('退款原因').fill(reason)
+  const submit = page.getByRole('button', { name: '提交退款申请' })
+  await submit.click()
+  await expect(page.getByText('退款申请结果待确认')).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '重试售后查询' }).click()
+  await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+  await expect(page.getByText(`申请原因 ${reason}`)).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect({ submissions, queries }).toEqual({ submissions: 1, queries: 3 })
 })
