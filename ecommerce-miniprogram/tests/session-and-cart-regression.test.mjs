@@ -197,6 +197,31 @@ test('cart adjustment follows the server quantity when another device has alread
   assert.equal(cart.items[0].quantity, 3)
 })
 
+test('cart quantity adjustment reconciles an HTTP 408 and preserves a definite rejection', async () => {
+  let quantity = 1
+  let rejected = false
+  const calls = []
+  const { cart } = await createCartStore(async ({ method = 'GET', data }) => {
+    calls.push(method)
+    if (method === 'GET') return { code: 200, data: [{ skuId: '41', quantity }] }
+    if (rejected) return { code: 409, message: '库存不足' }
+    quantity += data.delta
+    return { code: 408 }
+  })
+
+  await cart.fetchCart()
+  const adjusted = await cart.adjustQuantity('41', 1)
+  assert.equal(adjusted.message, '调整结果待确认，购物车数量已重新查询')
+  assert.equal(cart.items[0].quantity, 2)
+  assert.deepEqual(calls, ['GET', 'POST', 'GET'])
+
+  rejected = true
+  const rejectedAdjustment = await cart.adjustQuantity('41', 1)
+  assert.equal(rejectedAdjustment.message, '库存不足')
+  assert.equal(cart.items[0].quantity, 2)
+  assert.deepEqual(calls, ['GET', 'POST', 'GET', 'POST'])
+})
+
 test('cart quantity reconciliation reports a newer failed refresh instead of a discarded success', async () => {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   const refreshes = []
@@ -216,11 +241,11 @@ test('cart quantity reconciliation reports a newer failed refresh instead of a d
   assert.equal((await adjustment).needsRefresh, true)
 })
 
-test('cart deletion reconciles a timeout and requires refresh if the result remains unknown', async () => {
+test('cart deletion reconciles an HTTP 408 and requires refresh if the result remains unknown', async () => {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   let removed = false
   let refreshFails = true
-  let deleteCode = -1
+  let deleteCode = 408
   const cart = runInNewContext(`${setup}\nuseCartStore()`, {
     ref, computed, token: ref('test-token'), watch() {},
     async request({ method }) {
@@ -477,6 +502,32 @@ test('a cart read confirms a timed-out addition after the quantity increases', a
   assert.equal(reads, 2)
 })
 
+test('a second click after an unverified HTTP 408 addition only reads the cart', async () => {
+  let quantity = 2
+  let reads = 0
+  const calls = []
+  const { cart } = await createCartStore(async ({ method = 'GET', data }) => {
+    calls.push(method)
+    if (method === 'POST') {
+      quantity += data.quantity
+      return { code: 408 }
+    }
+    if (++reads === 2) return { code: 503 }
+    return { code: 200, data: [{ skuId: '41', quantity }] }
+  })
+  const page = await createProductPage(cart)
+  await page.addCart()
+  assert.equal(page.pendingAddition.value, true)
+  assert.equal(page.toasts.at(-1).title, '加购结果待确认，请核对购物车')
+  assert.equal(cart.items[0].quantity, 2)
+
+  await page.addCart()
+  assert.equal(page.pendingAddition.value, false)
+  assert.equal(page.toasts.at(-1).title, '已加入购物车')
+  assert.equal(cart.items[0].quantity, 3)
+  assert.deepEqual(calls, ['GET', 'POST', 'GET', 'GET'])
+})
+
 test('checking an ambiguous addition never repeats the POST when cart quantity stays unchanged', async () => {
   let postCalls = 0
   const { cart } = await createCartStore(async ({ method }) => {
@@ -519,7 +570,7 @@ test('a replacement session discards a pending add and its delayed cart read', a
   let reads = 0
   const pendingRead = deferredResponse()
   const { cart, replaceSession } = await createCartStore(async ({ method }) => {
-    if (method === 'POST') return { code: -1 }
+    if (method === 'POST') return { code: 408 }
     if (++reads === 2) return pendingRead.promise
     return { code: 200, data: [] }
   })
@@ -533,7 +584,7 @@ test('a replacement session discards a pending add and its delayed cart read', a
   assert.equal(cart.items.length, 0)
 })
 
-test('a timed-out addition and its cart recheck use the local gateway without a duplicate POST', {
+test('an HTTP 408 after a live cart addition can be rechecked without a duplicate POST', {
   skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway',
   timeout: 30000
 }, async t => {
@@ -565,7 +616,7 @@ test('a timed-out addition and its cart recheck use the local gateway without a 
       writes++
       const result = await gatewayRequest(options)
       assert.equal(result.code, 200, result.message)
-      return { code: -1 }
+      return { code: 408 }
     }
     if (++reads === 2) return { code: 503 }
     return gatewayRequest(options)
@@ -1396,6 +1447,57 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
   await page.load()
   assert.equal(page.refunded.value, true)
   assert.equal(page.payable.value, false)
+})
+
+test('an HTTP 408 payment stays pending after the first lookup fails and can be confirmed with reads', async () => {
+  const setup = await readPageScript('../pages/payment/index.vue')
+  const requests = []
+  let submitCode = 422
+  let lookup = { code: 50010001 }
+  const orderUrl = '/api/v1/orders/no/ORDER-1'
+  const statusUrl = '/api/v1/payment/orders/ORDER-1'
+  const payUrl = '/api/v1/payment/pay'
+  const page = runInNewContext(`${setup}\n({ load, pay, paid, payable, paymentUnknown, error })`, {
+    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
+    watch() {},
+    onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
+    onShow() {}, onHide() {}, onUnload() {},
+    async request({ url, method = 'GET' }) {
+      requests.push([method, url])
+      if (url === payUrl) {
+        if (submitCode === 408) lookup = { code: 503 }
+        return { code: submitCode, message: submitCode === 422 ? '支付方式不可用' : '请求超时' }
+      }
+      if (url === statusUrl) return lookup
+      assert.equal(url, orderUrl)
+      return { code: 200, data: {
+        id: '1', orderNo: 'ORDER-1', status: 0, totalAmount: 10,
+        paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
+      } }
+    }
+  })
+
+  await page.load()
+  await page.pay()
+  assert.equal(page.error.value, '支付方式不可用')
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, true)
+  assert.deepEqual(requests, [['GET', orderUrl], ['GET', statusUrl], ['POST', payUrl]])
+
+  submitCode = 408
+  await page.pay()
+  assert.equal(page.paymentUnknown.value, true)
+  assert.equal(page.error.value, '暂未确认支付结果，请继续查询')
+  assert.equal(page.payable.value, false)
+  await page.pay()
+  assert.deepEqual(requests.slice(3), [['POST', payUrl], ['GET', statusUrl]])
+
+  lookup = { code: 200, data: { status: 1 } }
+  await page.load()
+  assert.equal(page.paid.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, false)
+  assert.deepEqual(requests.slice(5), [['GET', orderUrl], ['GET', statusUrl]])
 })
 
 test('logistics clears tracking on session changes and ignores requests from expired sessions and hidden pages', async () => {
