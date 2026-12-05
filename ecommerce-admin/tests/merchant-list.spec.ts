@@ -1,10 +1,21 @@
 import { test, expect } from '@playwright/test'
+import type { Route } from '@playwright/test'
 
 const MOCK_MERCHANTS = [
   { id: 1, name: '测试店铺A', contactName: '张三', contactPhone: '13800138000', status: 0, statusText: '待审核', createdAt: '2026-05-01T10:00:00' },
   { id: 2, name: '测试店铺B', contactName: '李四', contactPhone: '13900139000', status: 1, statusText: '已通过', createdAt: '2026-05-02T10:00:00' },
   { id: 3, name: '测试店铺C', contactName: '王五', contactPhone: '13700137000', status: 2, statusText: '已驳回', reason: '资质不全', createdAt: '2026-04-15T08:30:00' },
 ]
+
+const merchantListUrl = '**/api/v1/admin/merchants?*'
+
+function listQuery(url: string) {
+  return Object.fromEntries(new URL(url).searchParams)
+}
+
+function fulfillList(route: Route, records: typeof MOCK_MERCHANTS, total = records.length) {
+  return route.fulfill({ json: { code: 200, data: { records, total } } })
+}
 
 test.describe('Merchant List', () => {
 
@@ -155,4 +166,189 @@ test('营业商家关停失败保留弹窗，成功才更新列表', async ({ pa
   await dialog.getByRole('button', { name: '确认关停' }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('row', { name: /测试店铺B/ }).getByText('已关停', { exact: true })).toBeVisible()
+})
+
+test.describe('商家列表筛选和加载', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  })
+
+  test('深链接和站内导航同步筛选与分页', async ({ page }) => {
+    const queries: ReturnType<typeof listQuery>[] = []
+    await page.route(merchantListUrl, route => {
+      const query = listQuery(route.request().url())
+      queries.push(query)
+      const records = query.status === '0' ? [MOCK_MERCHANTS[0]] : MOCK_MERCHANTS
+      return fulfillList(route, records, 65)
+    })
+
+    const deepLink = '/merchants?status=0&page=2&size=20'
+    await page.goto(deepLink)
+    await expect(page.locator('.el-pager .is-active')).toHaveText('2')
+    await expect(page.locator('.toolbar .el-select')).toContainText('待审核')
+    await expect(page.locator('.el-pagination__sizes')).toContainText('20')
+    await expect(page.getByText('测试店铺B', { exact: true })).toBeHidden()
+
+    await page.getByRole('link', { name: '商家列表' }).click()
+    await expect(page.getByText('测试店铺B', { exact: true })).toBeVisible()
+    await expect(page.locator('.el-pager .is-active')).toHaveText('1')
+    await expect(page.locator('.el-pagination__sizes')).toContainText('10')
+
+    await page.goBack()
+    await expect(page).toHaveURL(deepLink)
+    await expect(page.locator('.el-pager .is-active')).toHaveText('2')
+    expect(queries).toEqual([
+      { status: '0', page: '2', size: '20' },
+      { page: '1', size: '10' },
+      { status: '0', page: '2', size: '20' },
+    ])
+  })
+
+  test('翻页、清除筛选和修改每页条数同步到 URL 和请求', async ({ page }) => {
+    const queries: ReturnType<typeof listQuery>[] = []
+    await page.route(merchantListUrl, route => {
+      const query = listQuery(route.request().url())
+      queries.push(query)
+      const records = query.status === '0' ? [MOCK_MERCHANTS[0]] : MOCK_MERCHANTS
+      return fulfillList(route, records, 65)
+    })
+
+    await page.goto('/merchants?status=0&page=2&size=20')
+    await page.locator('.el-pager').getByText('3', { exact: true }).click()
+    await expect(page).toHaveURL('/merchants?status=0&page=3&size=20')
+    await expect(page.locator('.el-pager .is-active')).toHaveText('3')
+
+    const status = page.locator('.toolbar .el-select')
+    await status.hover()
+    await status.locator('.el-select__clear').click()
+    await expect(page).toHaveURL('/merchants?size=20')
+    await expect(page.getByText('测试店铺B', { exact: true })).toBeVisible()
+    await expect(page.locator('.el-pager .is-active')).toHaveText('1')
+
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(page.locator('.el-pager .is-active')).toHaveText('2')
+    await page.locator('.el-pagination__sizes .el-select').click()
+    await page.getByRole('option', { name: /50/ }).click()
+    await expect(page).toHaveURL('/merchants?size=50')
+    await expect(page.locator('.el-pagination__sizes')).toContainText('50')
+    await expect(page.locator('.el-pager .is-active')).toHaveText('1')
+    expect(queries).toEqual([
+      { status: '0', page: '2', size: '20' },
+      { status: '0', page: '3', size: '20' },
+      { page: '1', size: '20' },
+      { page: '2', size: '20' },
+      { page: '1', size: '50' },
+    ])
+  })
+
+  test('筛选结果不足当前页时仍可修改每页条数', async ({ page }) => {
+    const queries: ReturnType<typeof listQuery>[] = []
+    await page.route(merchantListUrl, route => {
+      const query = listQuery(route.request().url())
+      queries.push(query)
+      return fulfillList(route, query.page === '2' ? [] : [MOCK_MERCHANTS[0]], 1)
+    })
+
+    await page.goto('/merchants?status=0&page=2&size=20')
+    await page.locator('.el-pagination__sizes .el-select').click()
+    await page.getByRole('option', { name: /50/ }).click()
+    await expect(page).toHaveURL('/merchants?status=0&size=50')
+    await expect(page.getByText('测试店铺A', { exact: true })).toBeVisible()
+    expect(queries).toEqual([
+      { status: '0', page: '2', size: '20' },
+      { status: '0', page: '1', size: '50' },
+    ])
+  })
+
+  for (const pendingRespondsFirst of [true, false]) {
+    test(`待审核请求${pendingRespondsFirst ? '先' : '后'}返回时只采纳已通过请求`, async ({ page }) => {
+      let releasePending!: () => void
+      let releaseApproved!: () => void
+      const pending = new Promise<void>(resolve => { releasePending = resolve })
+      const approved = new Promise<void>(resolve => { releaseApproved = resolve })
+      const hasStatus = (url: string, status: string) =>
+        new URL(url).pathname === '/api/v1/admin/merchants' && listQuery(url).status === status
+
+      await page.route(merchantListUrl, async route => {
+        const { status } = listQuery(route.request().url())
+        if (status === '0') {
+          await pending
+          return fulfillList(route, [MOCK_MERCHANTS[0]])
+        }
+        if (status === '1') {
+          await approved
+          return fulfillList(route, [MOCK_MERCHANTS[1]])
+        }
+        return fulfillList(route, MOCK_MERCHANTS)
+      })
+
+      try {
+        const pendingRequest = page.waitForRequest(request => hasStatus(request.url(), '0'))
+        await page.goto('/merchants?status=0')
+        await pendingRequest
+        const approvedRequest = page.waitForRequest(request => hasStatus(request.url(), '1'))
+        await page.locator('.toolbar .el-select').click()
+        await page.getByRole('option', { name: '已通过', exact: true }).click()
+        await approvedRequest
+
+        const pendingResponse = page.waitForResponse(response => hasStatus(response.url(), '0'))
+        if (pendingRespondsFirst) {
+          releasePending()
+        } else {
+          releaseApproved()
+          await expect(page.getByText('测试店铺B', { exact: true })).toBeVisible()
+          releasePending()
+        }
+        await (await pendingResponse).finished()
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await expect(page.getByText('测试店铺A', { exact: true })).toBeHidden()
+
+        if (pendingRespondsFirst) {
+          await expect(page.locator('.el-loading-mask')).toBeVisible()
+          releaseApproved()
+        }
+        await expect(page.getByText('测试店铺B', { exact: true })).toBeVisible()
+        await expect(page.locator('.el-loading-mask')).toBeHidden()
+      } finally {
+        releasePending()
+        releaseApproved()
+      }
+    })
+  }
+
+  test('HTTP 和业务失败清除旧结果，重试沿用当前筛选与分页', async ({ page }) => {
+    const queries: ReturnType<typeof listQuery>[] = []
+    await page.route(merchantListUrl, route => {
+      const query = listQuery(route.request().url())
+      queries.push(query)
+      if (queries.length === 2) return route.fulfill({ status: 503, json: { message: '暂时不可用' } })
+      if (queries.length === 3) return route.fulfill({ json: { code: 500, message: '查询商家失败' } })
+      const record = query.page === '1' ? MOCK_MERCHANTS[0] : { ...MOCK_MERCHANTS[0], id: 4, name: '第二页店铺' }
+      return fulfillList(route, [record], 45)
+    })
+
+    await page.goto('/merchants?status=0&size=20')
+    await expect(page.getByText('测试店铺A', { exact: true })).toBeVisible()
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    const error = page.getByRole('alert').filter({ hasText: '商家列表加载失败' })
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(error).toBeVisible()
+    await expect(page.getByText('测试店铺A', { exact: true })).toBeHidden()
+    await expect(page).toHaveURL('/merchants?status=0&size=20&page=2')
+
+    const businessFailure = page.waitForResponse(response => response.url().includes('/api/v1/admin/merchants?'))
+    await retry.click()
+    expect((await businessFailure).ok()).toBe(true)
+    await expect(error).toBeVisible()
+    await retry.click()
+    await expect(page.getByText('第二页店铺', { exact: true })).toBeVisible()
+    await expect(error).toBeHidden()
+    await expect(page.locator('.el-pager .is-active')).toHaveText('2')
+    expect(queries).toEqual([
+      { status: '0', page: '1', size: '20' },
+      { status: '0', page: '2', size: '20' },
+      { status: '0', page: '2', size: '20' },
+      { status: '0', page: '2', size: '20' },
+    ])
+  })
 })
