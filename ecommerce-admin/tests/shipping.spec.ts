@@ -42,6 +42,88 @@ test('发货单查询被拒绝时提示权限问题并可重试', async ({ page 
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
+test('切换订单状态查询失败时隐藏旧订单，重试原筛选并显示真实空结果', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const listUrl = '**/api/v1/admin/orders?*'
+  const queries: { status: string; page: string | null; size: string | null }[] = []
+  await page.route(listUrl, route => {
+    const params = new URL(route.request().url()).searchParams
+    const status = params.get('status')
+    if (status === '4') {
+      queries.push({ status, page: params.get('page'), size: params.get('size') })
+      if (queries.length === 1) {
+        return route.fulfill({ status: 503, json: { message: '订单查询暂不可用' } })
+      }
+    }
+    const records = status === '1'
+      ? [{ id: '101', orderNo: 'ORD-PAID', status: 1, statusText: '已支付', inventoryReserved: true }]
+      : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+
+  await page.goto('/orders')
+  const status = page.locator('.toolbar').getByRole('combobox')
+  await status.press('Enter')
+  await page.getByRole('option', { name: '已支付' }).click()
+  await expect(page.getByRole('cell', { name: 'ORD-PAID' })).toBeVisible()
+  const ship = page.getByRole('button', { name: '发货', exact: true })
+  await expect(ship).toBeEnabled()
+
+  await status.press('Enter')
+  await page.getByRole('option', { name: '已取消' }).click()
+  await expect(page.getByRole('alert')).toHaveText('订单查询暂不可用')
+  await expect(page.getByRole('cell', { name: 'ORD-PAID' })).toHaveCount(0)
+  await expect(ship).toHaveCount(0)
+  await expect(page.getByText('暂无数据', { exact: true })).toHaveCount(0)
+
+  const retryResponse = page.waitForResponse(response =>
+    response.ok() && new URL(response.url()).searchParams.get('status') === '4')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await retryResponse
+  await expect(page.locator('.table-card .el-loading-mask')).toBeHidden()
+  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(queries).toEqual([
+    { status: '4', page: '1', size: '10' },
+    { status: '4', page: '1', size: '10' },
+  ])
+})
+
+test('迟到的订单列表成功响应不会覆盖当前筛选的加载错误', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const listUrl = '**/api/v1/admin/orders?*'
+  let releaseFirst!: () => void
+  const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
+  await page.route(listUrl, async route => {
+    const status = new URL(route.request().url()).searchParams.get('status')
+    if (status === '4') return route.fulfill({ json: { code: 503, message: '已取消订单暂不可用' } })
+    if (status === '1') await delayed
+    const records = status === '1' ? [{ id: '101', orderNo: 'ORD-LATE', status: 1 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+
+  try {
+    await page.goto('/orders')
+    const status = page.locator('.toolbar').getByRole('combobox')
+    await status.press('Enter')
+    const firstRequest = page.waitForRequest(request => new URL(request.url()).searchParams.get('status') === '1')
+    await page.getByRole('option', { name: '已支付' }).click()
+    await firstRequest
+    await status.press('Enter')
+    await page.getByRole('option', { name: '已取消' }).click()
+    await expect(page.getByRole('alert')).toHaveText('已取消订单暂不可用')
+
+    const firstResponse = page.waitForResponse(response => new URL(response.url()).searchParams.get('status') === '1')
+    releaseFirst()
+    await (await firstResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByRole('alert')).toHaveText('已取消订单暂不可用')
+    await expect(page.getByRole('cell', { name: 'ORD-LATE' })).toHaveCount(0)
+  } finally {
+    releaseFirst()
+  }
+})
+
 test('迟到的仓库响应不会切换发货订单或清空运单号', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const orders = [101, 102].map(id => ({ id, orderNo: `ORD-${id}`, status: 1, inventoryReserved: true, items: [] }))

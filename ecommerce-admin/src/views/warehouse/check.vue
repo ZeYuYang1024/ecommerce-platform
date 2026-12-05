@@ -7,7 +7,7 @@
           <el-button type="primary" @click="showCreateDialog">新增盘点单</el-button>
         </div>
       </template>
-      <el-form :inline="true" :model="query" @submit.prevent="changePage(1)">
+      <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -25,7 +25,11 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="checkNo" label="盘点单号" width="180" />
         <el-table-column prop="warehouseName" label="仓库" width="150" />
         <el-table-column label="状态" width="100">
@@ -42,7 +46,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+      <el-pagination v-if="!loadError && total > pageSize" :current-page="currentPage" :page-size="pageSize"
         :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
@@ -125,12 +129,14 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const warehouseOptions = ref([])
 const query = reactive({ warehouseId: null, status: null })
+let submittedFilters = { ...query }
 
 const dialogVisible = ref(false)
 const creating = ref(false)
@@ -162,6 +168,11 @@ const checkStatusTag = (status) => {
 
 let listRequestVersion = 0
 
+function search() {
+  submittedFilters = { ...query }
+  return changePage(1)
+}
+
 function changePage(page) {
   currentPage.value = page
   return fetchData()
@@ -170,14 +181,19 @@ function changePage(page) {
 const fetchData = async () => {
   const version = ++listRequestVersion
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/checks', {
-      params: { page: currentPage.value, size: pageSize.value, ...query }
+      params: { page: currentPage.value, size: pageSize.value, ...submittedFilters }
     })
-    if (version === listRequestVersion && data.code === 200) {
-      tableData.value = data.data.records || []
-      total.value = Number(data.data.total) || 0
-    }
+    if (version !== listRequestVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '盘点单加载失败')
+    tableData.value = data.data.records || []
+    total.value = Number(data.data.total) || 0
+  } catch (error) {
+    if (version !== listRequestVersion) return
+    tableData.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '盘点单加载失败'
   } finally {
     if (version === listRequestVersion) loading.value = false
   }

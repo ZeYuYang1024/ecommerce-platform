@@ -19,7 +19,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column label="订单号" width="200">
           <template #default="{ row }">
             <span class="font-mono" style="font-size:12px;color:var(--text-secondary)">{{ row.orderNo }}</span>
@@ -68,7 +72,7 @@
 
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadError" class="pagination-row">
           <el-pagination
             v-model:current-page="page"
             v-model:page-size="size"
@@ -120,6 +124,7 @@ import axios from 'axios'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const statusFilter = ref(null)
 const page = ref(1)
@@ -197,12 +202,13 @@ async function releaseExpiredShipping(row) {
 async function fetchData() {
   const requestId = ++latestOrderRequest
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/orders', {
       params: { page: page.value, size: size.value, status: statusFilter.value ?? undefined }
     })
     if (requestId !== latestOrderRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || '订单加载失败')
     const records = data.data.records || []
     // 保留刚提交的待出库状态，直到列表返回更新后的履约状态。
     for (const row of records) {
@@ -213,7 +219,9 @@ async function fetchData() {
     tableData.value = records
     total.value = Number(data.data.total) || tableData.value.length
   } catch (error) {
-    if (requestId === latestOrderRequest) ElMessage.error(error.message || '订单加载失败')
+    if (requestId !== latestOrderRequest) return
+    tableData.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '订单加载失败'
   } finally {
     if (requestId === latestOrderRequest) loading.value = false
   }
