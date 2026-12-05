@@ -295,15 +295,21 @@ test('order list clears earlier pages if a load-more request expires the session
   assert.equal(queries, 2)
 })
 
+async function createAddressPage(request, { fromCheckout = '0', uni = {} } = {}) {
+  const setup = await readPageScript('../pages/address/index.vue')
+  return runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, fetchAddresses, editAddress, setDefault, toggleDefault, saveAddress })`, {
+    ref, token: ref('test-token'), request, checkoutAddressSelectionKey: () => 'checkoutAddressId:test-buyer',
+    watch() {}, onLoad(callback) { callback({ fromCheckout }) }, onShow() {}, onHide() {}, onUnload() {},
+    uni: { pageScrollTo() {}, showToast() {}, ...uni }
+  })
+}
+
+const buyerAddress = { id: '41', receiverName: '买家', receiverPhone: '13800000000', detail: '原地址', isDefault: 1 }
+
 test('address fetch keeps a load failure distinct from a successful empty response', async () => {
-  const source = await readSource('../pages/address/index.vue')
-  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
   let queries = 0
-  const page = runInNewContext(`${setup}\n({ addresses, loading, loadError, fetchAddresses })`, {
-    ref, token: ref('test-token'), watch() {}, onLoad() {}, onShow() {}, onHide() {}, onUnload() {},
-    async request() {
-      return ++queries === 1 ? { code: 503, message: '地址服务暂不可用' } : { code: 200, data: [] }
-    }
+  const page = await createAddressPage(async () => {
+    return ++queries === 1 ? { code: 503, message: '地址服务暂不可用' } : { code: 200, data: [] }
   })
   await page.fetchAddresses()
   assert.equal(page.loading.value, false)
@@ -311,6 +317,109 @@ test('address fetch keeps a load failure distinct from a successful empty respon
   await page.fetchAddresses()
   assert.equal(page.loadError.value, '')
   assert.equal(page.addresses.value.length, 0)
+})
+
+test('editing address details preserves a default changed elsewhere and returns to checkout', async () => {
+  let defaultId = buyerAddress.id
+  let saved
+  const checkoutEvents = []
+  const page = await createAddressPage(async ({ url, method, data }) => {
+    if (!method) return { code: 200, data: [buyerAddress] }
+    assert.equal(url, '/api/v1/users/addresses/41')
+    assert.equal(method, 'PUT')
+    saved = data
+    if (data.isDefault === 1) defaultId = buyerAddress.id
+    return { code: 200, data: { ...buyerAddress, ...data, isDefault: Number(defaultId === buyerAddress.id) } }
+  }, {
+    fromCheckout: '1',
+    uni: {
+      setStorageSync(key, value) { checkoutEvents.push([key, value]) },
+      navigateBack() { checkoutEvents.push('back') }
+    }
+  })
+  await page.fetchAddresses()
+  page.editAddress(page.addresses.value[0])
+  assert.equal(page.form.value.isDefault, 1)
+  defaultId = '42'
+  page.form.value.detail = '新地址'
+  await page.saveAddress()
+
+  assert.equal(saved.detail, '新地址')
+  assert.equal(Object.hasOwn(saved, 'isDefault'), false)
+  assert.equal(defaultId, '42')
+  assert.deepEqual(checkoutEvents, [['checkoutAddressId:test-buyer', '41'], 'back'])
+})
+
+test('changing the default from the list updates an untouched checkbox and preserves address edits', async () => {
+  let defaultId = '41'
+  let saved
+  const otherAddress = { ...buyerAddress, id: '42' }
+  const page = await createAddressPage(async ({ url, method, data }) => {
+    if (!method) {
+      return { code: 200, data: [buyerAddress, otherAddress].map(item => ({ ...item, isDefault: Number(item.id === defaultId) })) }
+    }
+    if (url === '/api/v1/users/addresses/42/default') {
+      defaultId = '42'
+      return { code: 200 }
+    }
+    saved = data
+    return { code: 200 }
+  })
+  await page.fetchAddresses()
+  page.editAddress(page.addresses.value[0])
+  page.form.value.detail = '新地址'
+  await page.setDefault(page.addresses.value[1])
+  await flush()
+
+  assert.equal(page.form.value.isDefault, 0)
+  defaultId = '41'
+  await page.fetchAddresses()
+  assert.equal(page.form.value.isDefault, 1)
+  assert.equal(page.form.value.detail, '新地址')
+  await page.saveAddress()
+  assert.equal(Object.hasOwn(saved, 'isDefault'), false)
+})
+
+test('saving an edit submits an explicit default checkbox choice even after refreshing the list', async () => {
+  let address = { ...buyerAddress, isDefault: 0 }
+  const submitted = []
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return { code: 200, data: [address] }
+    submitted.push(data.isDefault)
+    address = { ...address, ...data }
+    return { code: 200 }
+  })
+  await page.fetchAddresses()
+  for (const choice of [1, 0]) {
+    page.editAddress(page.addresses.value[0])
+    page.toggleDefault()
+    await page.fetchAddresses()
+    assert.equal(page.form.value.isDefault, choice)
+    await page.saveAddress()
+    await flush()
+  }
+  page.editAddress(page.addresses.value[0])
+  await page.saveAddress()
+  assert.deepEqual(submitted, [1, 0, undefined])
+})
+
+test('a new address submits its default checkbox value', async () => {
+  const submitted = []
+  const page = await createAddressPage(async ({ url, method, data }) => {
+    if (!method) return { code: 200, data: [] }
+    assert.equal(url, '/api/v1/users/addresses')
+    assert.equal(method, 'POST')
+    submitted.push(data.isDefault)
+    return { code: 200 }
+  })
+  const { receiverName, receiverPhone, detail } = buyerAddress
+  Object.assign(page.form.value, { receiverName, receiverPhone, detail })
+  await page.saveAddress()
+  Object.assign(page.form.value, { receiverName, receiverPhone, detail })
+  page.toggleDefault()
+  await page.saveAddress()
+
+  assert.deepEqual(submitted, [0, 1])
 })
 
 test('session invalidation clears order details and ignores delayed after-sale data', async () => {

@@ -74,6 +74,7 @@ const form = ref({
 })
 let fromCheckout = false
 const editingId = ref(null)
+let defaultCheckboxChanged = false
 let version = 0
 let addressRequest = 0
 let visible = false
@@ -116,7 +117,7 @@ async function fetchAddresses() {
     if (currentRequest !== addressRequest || session !== token.value) return
     if (res.code === 200) {
       addresses.value = res.data || []
-      if (editingId.value != null && !addresses.value.some(item => String(item.id) === String(editingId.value))) resetForm()
+      syncEditingDefault()
     } else {
       loadError.value = res.message || '获取地址失败'
     }
@@ -132,6 +133,7 @@ function fullAddress(item) {
 }
 
 function toggleDefault() {
+  defaultCheckboxChanged = true
   form.value.isDefault = form.value.isDefault === 1 ? 0 : 1
 }
 
@@ -145,14 +147,23 @@ function validateForm() {
 
 function resetForm() {
   editingId.value = null
+  defaultCheckboxChanged = false
   form.value = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '', isDefault: 0 }
 }
 
 function editAddress(item) {
   editingId.value = item.id
+  defaultCheckboxChanged = false
   const { receiverName, receiverPhone, province, city, district, detail, isDefault } = item
   form.value = { receiverName, receiverPhone, province, city, district, detail, isDefault: Number(isDefault) }
   uni.pageScrollTo({ selector: '.form-card', duration: 200 })
+}
+
+function syncEditingDefault() {
+  if (editingId.value == null) return
+  const address = addresses.value.find(item => String(item.id) === String(editingId.value))
+  if (!address) resetForm()
+  else if (!defaultCheckboxChanged) form.value.isDefault = Number(address.isDefault)
 }
 
 async function saveAddress() {
@@ -160,10 +171,12 @@ async function saveAddress() {
   const currentVersion = version
   const currentToken = token.value
   const id = editingId.value
+  const data = { ...form.value }
+  if (id && !defaultCheckboxChanged) delete data.isDefault
   submitting.value = true
   try {
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
-    const res = await request({ url: path, method: id ? 'PUT' : 'POST', data: { ...form.value } })
+    const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
     if (currentVersion !== version || currentToken !== token.value) return
     if (res.code !== 200) {
       uni.showToast({ title: res.message || '保存失败', icon: 'none' })
@@ -189,6 +202,7 @@ async function setDefault(item) {
     if (session !== token.value) return
     if (res.code === 200) {
       addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
+      syncEditingDefault()
       uni.showToast({ title: '设置成功', icon: 'success' })
       void fetchAddresses()
     } else {
