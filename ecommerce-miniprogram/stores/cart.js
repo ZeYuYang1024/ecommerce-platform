@@ -6,6 +6,8 @@ const items = ref([])
 const totalCount = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
 const checkedItems = computed(() => items.value.filter(item => item.checked && isPurchasable(item)))
 const checkedAmount = computed(() => checkedItems.value.reduce((sum, item) => sum + item.price * item.quantity, 0))
+const pendingAdditions = ref(new Map())
+const addingSkus = new Set()
 let sessionVersion = 0
 let latestFetch
 
@@ -13,6 +15,8 @@ watch(token, () => {
   sessionVersion++
   latestFetch = null
   items.value = []
+  pendingAdditions.value.clear()
+  addingSkus.clear()
 }, { flush: 'sync' })
 
 export function isPurchasable(item) {
@@ -38,15 +42,69 @@ async function fetchCart() {
   return session === sessionVersion ? result : { code: 401, message: '请先登录' }
 }
 
+function changedSession() {
+  return token.value ? { code: 409, message: '登录状态已变化，请重试' } : { code: 401 }
+}
+
+function cartLine(skuId) {
+  return items.value.find(item => String(item.skuId) === skuId) ?? null
+}
+
+function hasPendingAddition(skuId) {
+  return pendingAdditions.value.has(String(skuId))
+}
+
+function cartShowsAddition(before, after, quantity) {
+  if (before === undefined || !after) return false
+  if (!before) return Number(after.quantity) >= quantity
+  if (before.lineId && after.lineId && before.lineId !== after.lineId) return false
+  return Number(after.quantity) - Number(before.quantity) >= quantity
+    || Number(after.addedCount) - Number(before.addedCount) >= quantity
+}
+
 async function addToCart(item) {
   const requestToken = token.value
+  if (!requestToken) return { code: 401 }
+  const skuId = String(item.skuId)
+  if (addingSkus.has(skuId)) return { code: 409, message: '正在核对该商品的购物车数量' }
   const session = sessionVersion
-  const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: item })
-  if (session === sessionVersion) {
-    if (res.code === 200 && requestToken === token.value) await fetchCart()
-    if (session === sessionVersion) return res
+  addingSkus.add(skuId)
+  try {
+    let pending = pendingAdditions.value.get(skuId)
+    const rechecking = Boolean(pending)
+    if (!pending) {
+      const baseline = await fetchCart()
+      if (session !== sessionVersion) return changedSession()
+      if (baseline.code === 401) return baseline
+      const before = baseline.code === 200 ? cartLine(skuId) : undefined
+
+      const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: item })
+      if (session !== sessionVersion) return changedSession()
+      if (!isUncertain(res)) {
+        if (res.code === 200 && requestToken === token.value) await fetchCart()
+        return session === sessionVersion ? res : changedSession()
+      }
+      pending = { before, quantity: Number(item.quantity) }
+      pendingAdditions.value.set(skuId, pending)
+    }
+
+    const refreshed = await fetchCart()
+    if (session !== sessionVersion) return changedSession()
+    if (refreshed.code !== 200) {
+      return { ...refreshed, needsRefresh: true, message: '加购结果待确认，请核对购物车' }
+    }
+    if (cartShowsAddition(pending.before, cartLine(skuId), pending.quantity)) {
+      pendingAdditions.value.delete(skuId)
+      return { code: 200 }
+    }
+    if (rechecking) {
+      pendingAdditions.value.delete(skuId)
+      return { code: -1, message: '加购结果待确认，购物车已刷新，请核对数量' }
+    }
+    return { code: -1, message: '加购结果待确认，请核对购物车' }
+  } finally {
+    if (session === sessionVersion) addingSkus.delete(skuId)
   }
-  return token.value ? { code: 409, message: '登录状态已变化，请重试' } : { code: 401 }
 }
 
 function isUncertain(result) {
@@ -120,6 +178,7 @@ export function useCartStore() {
     get checkedAmount() { return checkedAmount.value },
     fetchCart,
     addToCart,
+    hasPendingAddition,
     adjustQuantity,
     removeItem,
     toggleCheck,

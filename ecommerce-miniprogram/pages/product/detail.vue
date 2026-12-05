@@ -58,7 +58,7 @@
 
       <view class="bottom-bar">
         <button class="cart-link" @click="goCart">购物车</button>
-        <button class="add-button" :disabled="!canPurchase || adding" @click="addCart">加入购物车</button>
+        <button class="add-button" :disabled="!canPurchase || adding" @click="addCart">{{ pendingAddition ? '核对加购结果' : '加入购物车' }}</button>
         <button class="buy-button" :disabled="!canPurchase || adding" @click="buyNow">立即购买</button>
       </view>
     </template>
@@ -81,6 +81,7 @@ const product = ref(null)
 const skus = ref([])
 const selectedSkuId = ref(null)
 const selectedSku = computed(() => skus.value.find(sku => sku.id === selectedSkuId.value))
+const pendingAddition = computed(() => selectedSku.value && cartStore.hasPendingAddition(selectedSku.value.id))
 const images = computed(() => {
   const gallery = product.value ? productImages(product.value) : []
   return gallery.length ? gallery : ['']

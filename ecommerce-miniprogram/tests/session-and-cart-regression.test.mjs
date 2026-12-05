@@ -248,28 +248,168 @@ test('cart deletion reconciles a timeout and requires refresh if the result rema
   assert.equal(cart.items.length, 0)
 })
 
-test('a completed cart addition cannot refresh a replacement session with the same token', async () => {
+async function createCartStore(request, initialToken = 'session-a') {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
-  const token = ref('session-a')
-  let changeSession, finishAdd
-  let refreshes = 0
+  const token = ref(initialToken)
+  let tokenChanged
   const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token,
-    watch(_source, callback) { changeSession = callback },
-    async request({ method }) {
-      if (method === 'POST') return new Promise(resolve => { finishAdd = resolve })
-      refreshes++
-      return { code: 200, data: [] }
-    }
+    ref, computed, token, request,
+    watch(_source, callback) { tokenChanged = callback }
   })
-  const adding = cart.addToCart({ skuId: '41' })
-  token.value = ''
-  changeSession()
-  token.value = 'session-a'
-  changeSession()
-  finishAdd({ code: 200 })
+  return {
+    cart,
+    replaceSession() {
+      token.value = ''
+      tokenChanged()
+      token.value = initialToken
+      tokenChanged()
+    }
+  }
+}
+
+async function createProductPage(cart, skuId = '41') {
+  const setup = await readPageScript('../pages/product/detail.vue')
+  const toasts = []
+  const page = runInNewContext(`${setup}\n({ addCart, pendingAddition })`, {
+    ref, computed, productImages: () => [], recordRecommendationEvents() {},
+    useAuthStore: () => ({ isLogin: true }), useCartStore: () => cart,
+    onLoad: callback => callback({ id: '42' }),
+    async request({ url }) {
+      if (url.endsWith('/reviews')) return { code: 200, data: [] }
+      return { code: 200, data: { spu: { id: '42', status: 1 }, skus: [{ id: skuId, name: '商品', price: 10 }] } }
+    },
+    uni: { showToast: toast => toasts.push(toast) }
+  })
+  await flush()
+  return { ...page, toasts }
+}
+
+test('a cart read confirms a timed-out addition after the quantity increases', async () => {
+  let quantity = 2
+  let postCalls = 0
+  let reads = 0
+  const { cart } = await createCartStore(async ({ url, method, data }) => {
+    if (method === 'POST') {
+      assert.equal(url, '/api/v1/cart/items')
+      postCalls++
+      quantity += data.quantity
+      return { code: -1, message: '网络超时' }
+    }
+    reads++
+    return { code: 200, data: [{ skuId: 41, quantity }] }
+  })
+  const page = await createProductPage(cart)
+  await page.addCart()
+  assert.equal(page.toasts.at(-1).title, '已加入购物车')
+  assert.equal(page.pendingAddition.value, false)
+  assert.equal(cart.items[0].quantity, 3)
+  assert.equal(postCalls, 1)
+  assert.equal(reads, 2)
+})
+
+test('checking an ambiguous addition never repeats the POST when cart quantity stays unchanged', async () => {
+  let postCalls = 0
+  const { cart } = await createCartStore(async ({ method }) => {
+    if (method === 'POST') {
+      postCalls++
+      return { code: 503 }
+    }
+    return { code: 200, data: [{ skuId: '41', quantity: 2 }] }
+  })
+  const page = await createProductPage(cart)
+  await page.addCart()
+  assert.equal(page.pendingAddition.value, true)
+  assert.equal(page.toasts.at(-1).icon, 'none')
+
+  const reopened = await createProductPage(cart)
+  assert.equal(reopened.pendingAddition.value, true)
+  await reopened.addCart()
+  assert.equal(reopened.pendingAddition.value, false)
+  assert.equal(reopened.toasts.at(-1).title, '加购结果待确认，购物车已刷新，请核对数量')
+  assert.equal(postCalls, 1)
+})
+
+test('a completed cart addition cannot refresh a replacement session with the same token', async () => {
+  const posted = deferredResponse()
+  let refreshes = 0
+  const { cart, replaceSession } = await createCartStore(async ({ method }) => {
+    if (method === 'POST') return posted.promise
+    refreshes++
+    return { code: 200, data: [] }
+  })
+  const adding = cart.addToCart({ skuId: '41', quantity: 1 })
+  await flush()
+  replaceSession()
+  posted.resolve({ code: 200 })
   assert.equal((await adding).code, 409)
-  assert.equal(refreshes, 0)
+  assert.equal(refreshes, 1)
+})
+
+test('a replacement session discards a pending add and its delayed cart read', async () => {
+  let reads = 0
+  const pendingRead = deferredResponse()
+  const { cart, replaceSession } = await createCartStore(async ({ method }) => {
+    if (method === 'POST') return { code: -1 }
+    if (++reads === 2) return pendingRead.promise
+    return { code: 200, data: [] }
+  })
+  const adding = cart.addToCart({ skuId: '41', quantity: 1 })
+  await flush()
+  assert.equal(cart.hasPendingAddition('41'), true)
+  replaceSession()
+  pendingRead.resolve({ code: 200, data: [{ skuId: '41', quantity: 1 }] })
+  assert.equal((await adding).code, 409)
+  assert.equal(cart.hasPendingAddition('41'), false)
+  assert.equal(cart.items.length, 0)
+})
+
+test('a timed-out addition and its cart recheck use the local gateway without a duplicate POST', {
+  skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway',
+  timeout: 30000
+}, async t => {
+  let sessionToken
+  async function gatewayRequest({ url, method = 'GET', data }) {
+    const response = await fetch(new URL(url, 'http://127.0.0.1:8080'), {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}) },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      signal: AbortSignal.timeout(8000)
+    })
+    return response.json()
+  }
+  const login = await gatewayRequest({
+    url: '/api/v1/auth/register', method: 'POST',
+    data: { username: `mp_${randomUUID().slice(0, 12)}`, password: randomUUID().slice(0, 30) }
+  })
+  assert.equal(login.code, 200, login.message)
+  sessionToken = login.data.token
+  t.after(async () => {
+    const removed = await gatewayRequest({ url: '/api/v1/cart/items/1', method: 'DELETE' })
+    assert.equal(removed.code, 200, removed.message)
+  })
+
+  let writes = 0
+  let reads = 0
+  const { cart } = await createCartStore(async options => {
+    if (options.method === 'POST') {
+      writes++
+      const result = await gatewayRequest(options)
+      assert.equal(result.code, 200, result.message)
+      return { code: -1 }
+    }
+    if (++reads === 2) return { code: 503 }
+    return gatewayRequest(options)
+  }, sessionToken)
+  const page = await createProductPage(cart, '1')
+  await page.addCart()
+  assert.equal(page.pendingAddition.value, true)
+  assert.equal(page.toasts.at(-1).title, '加购结果待确认，请核对购物车')
+  await page.addCart()
+  assert.equal(page.pendingAddition.value, false)
+  assert.equal(page.toasts.at(-1).title, '已加入购物车')
+  assert.equal(writes, 1)
+  assert.equal(reads, 3)
+  assert.equal(cart.items.find(item => String(item.skuId) === '1')?.quantity, 1)
 })
 
 test('order list clears earlier pages if a load-more request expires the session', async () => {
