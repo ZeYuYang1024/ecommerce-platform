@@ -63,24 +63,105 @@ test('客服显示不同换行格式的流式文本并保留空格和引号', as
   await expect(page.getByText('第一段 null "保留引号" 第二段', { exact: true })).toBeVisible()
 })
 
-test('knowledge page should show login hint when chat stream returns 401', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
-  let requested = false
-  await page.route('**/api/v1/knowledge/chat/stream', async (route) => {
-    requested = true
-    await route.fulfill({
-      status: 401,
-      contentType: 'application/json',
-      body: JSON.stringify({ code: 401, message: 'Unauthorized' }),
-    })
+test('客服流返回 401 时清除过期会话，登录后返回原地址', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'expired-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const streamTokens: (string | undefined)[] = []
+  await page.route('**/api/v1/knowledge/chat/stream', route => {
+    const token = route.request().headers().authorization
+    streamTokens.push(token)
+    if (token === 'Bearer expired-token') return route.fulfill({ status: 401 })
+    return route.fulfill({ contentType: 'text/event-stream', body: sse('answer', { answer: '登录后的客服回复' }) })
+  })
+  await page.route('**/api/v1/auth/login', route => {
+    expect(route.request().headers().authorization).toBeUndefined()
+    return route.fulfill({ json: { code: 200, data: { token: 'fresh-token', username: 'buyer' } } })
   })
 
-  await page.goto('/knowledge')
+  const destination = '/knowledge?source=orders#chat'
+  await page.goto(destination)
   await page.getByPlaceholder('输入您的问题...').fill('帮我查订单')
   await page.getByRole('button', { name: '发送' }).click()
 
   await expect(page.getByText('请先登录后再使用智能客服。')).toBeVisible()
-  expect(requested).toBe(true)
+  await expect(page.getByText('帮我查订单')).toHaveCount(0)
+  await expect.poll(async () => (await page.context().cookies()).filter(cookie => ['token', 'username'].includes(cookie.name))).toEqual([])
+  await page.getByRole('link', { name: '去登录' }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('returnTo') === destination)
+  await page.getByPlaceholder('用户名').fill('buyer')
+  await page.getByPlaceholder('密码').fill('test-pass')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+
+  await expect(page).toHaveURL(`${baseURL}${destination}`)
+  await page.getByPlaceholder('输入您的问题...').fill('我能查看订单了吗？')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByText('登录后的客服回复')).toBeVisible()
+  expect(streamTokens).toEqual(['Bearer expired-token', 'Bearer fresh-token'])
+})
+
+test('切换账号再切回后，客服旧流迟到的 401 不会清除当前会话', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window)
+    let firstStream = true
+    window.fetch = (resource, options) => {
+      if (firstStream && String(resource).endsWith('/knowledge/chat/stream')) {
+        // Deliver the old response even after the page aborts the stream.
+        firstStream = false
+        return fetch(resource, { ...options, signal: undefined }).then(response => {
+          document.documentElement.dataset.oldStreamStatus = String(response.status)
+          return response
+        })
+      }
+      return fetch(resource, options)
+    }
+  })
+  let releaseOldStream!: () => void
+  const oldStream = new Promise<void>(resolve => { releaseOldStream = resolve })
+  const sessions: unknown[] = []
+  const streamPath = '**/api/v1/knowledge/chat/stream'
+  await page.route(streamPath, async route => {
+    const { question, sessionId } = route.request().postDataJSON()
+    if (question === '旧问题') {
+      await oldStream
+      return route.fulfill({ status: 401 })
+    }
+    sessions.push(sessionId)
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: sse('answer', { answer: `当前回答 ${sessions.length}`, sessionId: 'current-session' }),
+    })
+  })
+
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  const send = page.getByRole('button', { name: '发送' })
+  const oldRequest = page.waitForRequest(streamPath)
+  try {
+    await input.fill('旧问题')
+    await send.click()
+    await oldRequest
+    await page.evaluate(() => {
+      const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+      auth.token = 'buyer-b'
+      auth.token = 'buyer-a'
+    })
+    await input.fill('当前问题')
+    await send.click()
+    await expect(page.getByText('当前回答 1')).toBeVisible()
+  } finally {
+    releaseOldStream()
+  }
+
+  await expect(page.locator('html')).toHaveAttribute('data-old-stream-status', '401')
+  await expect(page.getByRole('link', { name: '去登录' })).toHaveCount(0)
+  await expect(page.getByText('当前回答 1')).toBeVisible()
+  await input.fill('继续当前会话')
+  await send.click()
+  await expect(page.getByText('当前回答 2')).toBeVisible()
+  expect(sessions).toEqual([undefined, 'current-session'])
 })
 
 test('knowledge page should show light route and route only in debug mode', async ({ page, baseURL }) => {

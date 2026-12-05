@@ -146,19 +146,45 @@ test('搜索页码越界时可以返回有效页并保留已提交的筛选条�
     const params = Object.fromEntries(new URL(route.request().url()).searchParams)
     queries.push(params)
     const records = params.page === '2' ? [{ id: '31', name: '筛选后的商品', minPrice: 10 }] : []
-    return route.fulfill({ json: { code: 200, data: { records, total: '13' } } })
+    return route.fulfill({ json: { code: 200, data: { records, total: '21' } } })
   })
 
-  await page.goto('/search?keyword=已提交&categoryId=2&sort=price_asc&page=3&size=12')
+  await page.goto('/search?keyword=已提交&categoryId=2&sort=price_asc&page=3&size=20')
   const recover = page.getByRole('link', { name: '返回第 2 页' })
   await expect(recover).toBeVisible()
   await expect(page.getByText('未找到相关商品')).toHaveCount(0)
   await page.getByPlaceholder('搜索商品...').fill('尚未提交')
   await recover.click()
   await expect(page.getByText('筛选后的商品')).toBeVisible()
-  const filters = { keyword: '已提交', categoryId: '2', sort: 'price_asc', size: '12' }
+  const filters = { keyword: '已提交', categoryId: '2', sort: 'price_asc', size: '20' }
   expect(queries).toEqual([{ ...filters, page: '3' }, { ...filters, page: '2' }])
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, page: '2' })
+})
+
+test('搜索窗口外的 URL 恢复到最后一页，重试使用恢复后的分页和筛选条件', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/categories', route => route.fulfill({
+    json: { code: 200, data: [{ id: '2', name: '测试分类' }] },
+  }))
+  await page.route('**/api/v1/search?*', route => {
+    queries.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+    if (queries.length === 1) return route.fulfill({ status: 503, json: { message: '搜索服务暂不可用' } })
+    return route.fulfill({
+      json: { code: 200, data: { records: [{ id: '31', name: '窗口末页商品', minPrice: 10 }], total: 10001 } },
+    })
+  })
+
+  await page.goto('/search?keyword=已提交&categoryId=2&sort=price_asc&page=835&size=12')
+  await expect(page.getByRole('alert')).toHaveText('搜索服务暂不可用')
+  const recovered = { keyword: '已提交', categoryId: '2', sort: 'price_asc', page: '834', size: '12' }
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(recovered)
+  await page.getByPlaceholder('搜索商品...').fill('尚未提交')
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.getByText('窗口末页商品')).toBeVisible()
+  await expect(page.getByText('找到 10000 件商品')).toBeVisible()
+  await expect(page.getByRole('button', { name: '834', exact: true })).toHaveClass(/\bactive\b/)
+  await expect(page.getByRole('button', { name: '>', exact: true })).toBeDisabled()
+  expect(queries).toEqual([recovered, recovered])
 })
 
 test('搜索没有匹配商品时显示空结果', async ({ page }) => {

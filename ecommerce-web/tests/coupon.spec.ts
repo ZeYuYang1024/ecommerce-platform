@@ -99,6 +99,49 @@ for (const [description, loseResponse] of uncertainClaimResponses) {
   })
 }
 
+test('领券提交和两个核对请求超时后可以只重试列表', async ({ page, baseURL }) => {
+  test.setTimeout(25000)
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  const coupon = { id: '14', name: '超时测试券', type: 'FLAT', discountAmount: 5 }
+  const claimMethods: string[] = []
+  const availableMethods: string[] = []
+  const mineMethods: string[] = []
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/claim?templateId=14', route => {
+    claimMethods.push(route.request().method())
+  })
+  await page.route('**/api/v1/coupons/available/me?*', route => {
+    availableMethods.push(route.request().method())
+    if (availableMethods.length === 2) return
+    const records = [{ ...coupon, claimLimitReached: availableMethods.length === 3 }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+  await page.route('**/api/v1/coupons/mine?*', route => {
+    mineMethods.push(route.request().method())
+    if (mineMethods.length === 2) return
+    const records = mineMethods.length === 3 ? [{ ...coupon, userCouponId: '29', status: 0 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+
+  await page.goto('/coupon')
+  const available = page.locator('section').filter({ has: page.getByRole('heading', { name: '可领取优惠券' }) })
+  const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
+  await expect(mine.getByText('暂无优惠券')).toBeVisible()
+  await available.getByRole('button', { name: '立即领取' }).click()
+  await expect(available.getByRole('button', { name: '领取中…' })).toBeDisabled()
+  await expect(page.getByRole('status')).toContainText('正在刷新优惠券', { timeout: 7000 })
+  await expect(page.getByRole('status')).toHaveText('领取结果暂未确认，请查看「我的优惠券」。', { timeout: 7000 })
+  await expect(available.getByRole('alert')).toHaveText('可领取优惠券加载超时')
+  await expect(mine.getByRole('alert')).toHaveText('我的优惠券加载超时')
+  await available.getByRole('button', { name: '重试' }).click()
+  await mine.getByRole('button', { name: '重试' }).click()
+  await expect(available.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
+  await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
+  expect(claimMethods).toEqual(['POST'])
+  expect(availableMethods).toEqual(['GET', 'GET', 'GET'])
+  expect(mineMethods).toEqual(['GET', 'GET', 'GET'])
+})
+
 test('切换账号再切回后忽略之前的领券结果', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   let releaseOldClaim!: () => void

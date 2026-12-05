@@ -26,17 +26,19 @@
             <svg class="mb-3 h-12 w-12" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8.625 9.75a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375m-13.5 3.01c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.184-4.183a1.14 1.14 0 01.778-.332 48.294 48.294 0 005.83-.498c1.585-.233 2.708-1.626 2.708-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" />
             </svg>
-            <p class="text-sm">输入问题，开始对话</p>
-            <div class="mt-4 flex flex-wrap justify-center gap-2">
-              <button
-                v-for="question in quickQuestions"
-                :key="question"
-                class="rounded-full bg-gray-100 px-3 py-1.5 text-xs transition-colors hover:bg-amber-50 hover:text-amber-700"
-                @click="send(question)"
-              >
-                {{ question }}
-              </button>
-            </div>
+            <template v-if="auth.isLoggedIn">
+              <p class="text-sm">输入问题，开始对话</p>
+              <div class="mt-4 flex flex-wrap justify-center gap-2">
+                <button
+                  v-for="question in quickQuestions"
+                  :key="question"
+                  class="rounded-full bg-gray-100 px-3 py-1.5 text-xs transition-colors hover:bg-amber-50 hover:text-amber-700"
+                  @click="send(question)"
+                >
+                  {{ question }}
+                </button>
+              </div>
+            </template>
           </div>
 
           <div v-for="(msg, idx) in messages" :key="idx" :class="['flex', msg.role === 'user' ? 'justify-end' : 'justify-start']">
@@ -75,7 +77,11 @@
         </div>
 
         <div class="shrink-0 border-t border-gray-100 bg-white p-4 lg:p-5">
-          <div class="flex gap-2">
+          <div v-if="!auth.isLoggedIn" class="flex flex-wrap items-center gap-2 text-sm text-gray-600">
+            <p>请先登录后再使用智能客服。</p>
+            <NuxtLink :to="loginDestination" class="font-medium text-amber-700">去登录</NuxtLink>
+          </div>
+          <div v-else class="flex gap-2">
             <input
               v-model="input"
               :disabled="sending"
@@ -121,6 +127,8 @@ const lastLightRoute = ref('')
 const lastRoute = ref('')
 const showDebugMeta = ref(false)
 const auth = useAuthStore()
+const route = useRoute()
+const loginDestination = computed(() => ({ path: '/login', query: { returnTo: route.fullPath } }))
 const { streamKnowledgeChat } = useChatStream()
 let activeStream: AbortController | null = null
 
@@ -169,7 +177,8 @@ function scrollBottom() {
 
 async function send(quick?: string) {
   const text = quick || input.value.trim()
-  if (!text || sending.value) {
+  const token = auth.token
+  if (!text || sending.value || !token) {
     return
   }
 
@@ -237,14 +246,14 @@ async function send(quick?: string) {
     if (activeStream !== stream) return
     aiMsg.loading = false
     aiMsg.content = aiMsg.content || '抱歉，我暂时无法回答这个问题。'
-  } catch (e: any) {
-    if (activeStream !== stream) return
-    aiMsg.loading = false
-    if (e?.status === 401) {
-      aiMsg.content = '请先登录后再使用智能客服。'
-    } else {
-      aiMsg.content = '网络异常，请稍后再试。'
+  } catch (error) {
+    if (activeStream !== stream || auth.token !== token) return
+    if ((error as { status?: number } | null)?.status === 401) {
+      auth.clearSession()
+      return
     }
+    aiMsg.loading = false
+    aiMsg.content = '网络异常，请稍后再试。'
   } finally {
     if (activeStream === stream) {
       activeStream = null
