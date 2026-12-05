@@ -220,7 +220,7 @@ test('真实购物车数量变更响应丢失时查询结果且不重复增减',
     await expect(checkout).toBeEnabled()
     const items = await gatewayData<Array<{ skuId: string; quantity: number }>>(await page.request.get(path, { headers }))
     expect(items.find(item => String(item.skuId) === '1')?.quantity).toBe(2)
-    await expect(page.getByText('2', { exact: true })).toBeVisible()
+    await expect(page.getByRole('main').getByText('2', { exact: true })).toBeVisible()
     expect({ writes, refreshed }).toEqual({ writes: 1, refreshed: true })
   } finally {
     await gatewayData(await page.request.delete(itemPath, { headers }))
