@@ -350,7 +350,7 @@ test('editing address details preserves a default changed elsewhere and returns 
   assert.equal(saved.detail, '新地址')
   assert.equal(Object.hasOwn(saved, 'isDefault'), false)
   assert.equal(defaultId, '42')
-  assert.deepEqual(checkoutEvents, [['checkoutAddressId:test-buyer', '41'], 'back'])
+  assert.deepEqual(checkoutEvents, ['back'])
 })
 
 test('changing the default from the list updates an untouched checkbox and preserves address edits', async () => {
@@ -895,8 +895,9 @@ test('payment reloads on return and clears the order if the status check expires
   let show, hide, tokenChanged
   let orderStatus = 0
   let orderQueries = 0
+  let compensationRefundPending = false
   let sessionExpired = false
-  const page = runInNewContext(`${setup}\n({ order, payable, error })`, {
+  const page = runInNewContext(`${setup}\n({ order, payable, refunding, paymentUnknown, error })`, {
     ...paymentRequests, ref, computed, token, parsePlatformTime: Date.parse,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
@@ -913,7 +914,13 @@ test('payment reloads on return and clears the order if the status check expires
         return { code: 50010001 }
       }
       orderQueries++
-      return { code: 200, data: { orderNo: 'ORDER-1', status: orderStatus, paymentExpiresAt: new Date(Date.now() + 60000).toISOString() } }
+      return {
+        code: 200,
+        data: {
+          orderNo: 'ORDER-1', status: orderStatus, compensationRefundPending,
+          paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
+        }
+      }
     }
   })
   show()
@@ -927,15 +934,24 @@ test('payment reloads on return and clears the order if the status check expires
   assert.equal(orderQueries, 2)
   assert.equal(page.order.value?.status, 4)
   assert.equal(page.payable.value, false)
+  assert.equal(page.refunding.value, false)
+  assert.equal(page.paymentUnknown.value, false)
 
   hide()
-  orderStatus = 0
+  compensationRefundPending = true
+  show()
+  await flush()
+  assert.equal(page.refunding.value, true)
+
+  hide()
   sessionExpired = true
   show()
   await flush()
   assert.equal(page.order.value, null)
   assert.equal(page.error.value, '请先登录后查看订单')
   assert.equal(page.payable.value, false)
+  assert.equal(page.refunding.value, false)
+  assert.equal(page.paymentUnknown.value, false)
 })
 
 test('payment queries after an unavailable lookup or an ambiguous submit before offering payment again', async () => {

@@ -182,7 +182,7 @@ async function saveAddress() {
     uni.showToast({ title: '保存成功', icon: 'success' })
     resetForm()
     if (fromCheckout) {
-      if (res.data?.id != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(res.data.id))
+      if (!id && res.data?.id != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(res.data.id))
       uni.navigateBack()
     } else void fetchAddresses()
   } finally {

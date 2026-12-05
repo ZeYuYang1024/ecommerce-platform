@@ -7,6 +7,7 @@ import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapsho
 const checkout = await readFile(new URL('../pages/checkout/index.vue', import.meta.url), 'utf8')
 const setup = checkout.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
 const key = 'pending-checkout:buyer'
+const addressKey = 'checkout-address'
 const paymentUrl = '/pages/payment/index?orderNo=ORDER-1'
 const productOptions = { spuId: '42', skuId: '41' }
 const flush = () => new Promise(resolve => setImmediate(resolve))
@@ -22,7 +23,8 @@ function createCheckout({ storage = new Map(), options, request }) {
   let tokenChanged
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, retryCartCleanup, submitOrder, loadCoupons,
-    couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice
+    couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
+    address, addresses, selectAddress, goAddresses
   })`, {
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
@@ -33,7 +35,7 @@ function createCheckout({ storage = new Map(), options, request }) {
     onUnload() {},
     useAuthStore: () => auth,
     useCartStore: () => ({ fetchCart: async () => {} }),
-    checkoutAddressSelectionKey: () => 'checkout-address',
+    checkoutAddressSelectionKey: () => addressKey,
     acceptedCartLines, retainCartSnapshots, request,
     uni: {
       getStorageSync: key => storage.get(key),
@@ -42,7 +44,7 @@ function createCheckout({ storage = new Map(), options, request }) {
       navigateTo: ({ url, success }) => {
         navigations.push(url)
         lifecycle.hide()
-        success()
+        success?.()
       }
     }
   })
@@ -151,6 +153,73 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.equal(orderRequests.length, 2)
   assert.notEqual(orderRequests[0], orderRequests[1])
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
+})
+
+test('checkout refreshes edits while keeping the selected address and selects a newly added address', async () => {
+  const source = await readFile(new URL('../pages/address/index.vue', import.meta.url), 'utf8')
+  const addressSetup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
+  const storage = new Map()
+  const selected = { id: 1, receiverName: '买家', receiverPhone: '13800000000', detail: '当前地址', isDefault: 0 }
+  const alternate = { ...selected, id: 2, detail: '备用地址', isDefault: 1 }
+  let addresses = [alternate, selected]
+  async function request(options) {
+    const { url, method, data } = options
+    if (url.endsWith('/summaries')) return { code: 200, data: [] }
+    if (url === '/api/v1/users/addresses' && !method) return { code: 200, data: addresses }
+    if (method === 'PUT') {
+      assert.equal(url, '/api/v1/users/addresses/2')
+      const updated = { ...alternate, ...data }
+      addresses = [updated, selected]
+      return { code: 200, data: updated }
+    }
+    if (method === 'POST') {
+      assert.equal(url, '/api/v1/users/addresses')
+      const created = { ...data, id: 3 }
+      addresses = [...addresses, created]
+      return { code: 200, data: created }
+    }
+    return buyNowRequest(options)
+  }
+  const page = createCheckout({ storage, request, options: productOptions })
+  page.show()
+  await flush()
+  page.selectAddress(selected.id)
+  assert.equal(page.address.value.id, selected.id)
+
+  async function openAddressPage() {
+    page.goAddresses()
+    assert.equal(page.navigations.at(-1), '/pages/address/index?fromCheckout=1')
+    const ref = value => ({ value })
+    const addressPage = runInNewContext(`${addressSetup}\n({ form, fetchAddresses, editAddress, saveAddress })`, {
+      ref, shallowRef: ref, computed: get => ({ get value() { return get() } }),
+      token: ref('first-session'), checkoutAddressSelectionKey: () => addressKey, request,
+      watch() {}, onLoad(callback) { callback({ fromCheckout: '1' }) }, onShow() {}, onHide() {}, onUnload() {},
+      uni: {
+        showToast() {}, pageScrollTo() {},
+        setStorageSync: (key, value) => storage.set(key, value),
+        navigateBack: page.show
+      }
+    })
+    await addressPage.fetchAddresses()
+    return addressPage
+  }
+
+  const editor = await openAddressPage()
+  editor.editAddress(alternate)
+  editor.form.value.detail = '更新后的备用地址'
+  await editor.saveAddress()
+  await flush()
+  assert.equal(page.address.value.id, selected.id)
+  assert.equal(page.addresses.value.find(item => item.id === alternate.id).detail, '更新后的备用地址')
+
+  const creator = await openAddressPage()
+  const { receiverName, receiverPhone } = selected
+  Object.assign(creator.form.value, { receiverName, receiverPhone, detail: '新增地址' })
+  await creator.saveAddress()
+  await flush()
+  assert.equal(page.address.value.id, 3)
+  assert.equal(page.address.value.detail, '新增地址')
+  assert.equal(storage.has(addressKey), false)
 })
 
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {
