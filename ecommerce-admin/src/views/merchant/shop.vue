@@ -29,7 +29,11 @@
     </div>
 
     <el-card shadow="never" class="info-card" v-loading="loading">
-      <div v-if="shop" class="shop-info">
+      <div v-if="loadError" class="empty">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchShop">重试</el-button>
+      </div>
+      <div v-else-if="shop" class="shop-info">
         <div class="shop-hero">
           <div class="shop-logo">
             <img v-if="shop.logo" :src="shop.logo" alt="shop logo" />
@@ -122,7 +126,7 @@
           <el-descriptions-item v-if="shop.reason" label="备注" :span="2">{{ shop.reason }}</el-descriptions-item>
         </el-descriptions>
       </div>
-      <div v-else class="empty">暂无店铺信息</div>
+      <div v-else class="empty">{{ loading ? '正在加载店铺信息' : '暂无店铺信息' }}</div>
     </el-card>
   </div>
 </template>
@@ -135,6 +139,7 @@ import { ensureMerchantContext } from '@/utils/auth'
 import { formatDateTime } from '@/utils/dateTime'
 
 const loading = ref(false)
+const loadError = ref('')
 const saving = ref(false)
 const editing = ref(false)
 const formRef = ref(null)
@@ -173,19 +178,19 @@ function resolveMerchantId() {
 }
 
 async function fetchShop() {
-  const merchantId = resolveMerchantId()
-  if (!merchantId) {
-    shop.value = null
-    return
-  }
-
+  if (loading.value) return
   loading.value = true
+  loadError.value = ''
   try {
+    const merchantId = resolveMerchantId()
+    if (!merchantId) throw new Error('无法获取当前商家信息')
     const { data } = await axios.get(`/api/v1/admin/merchants/${merchantId}`)
-    if (data.code === 200) {
-      shop.value = data.data
-      syncForm(shop.value)
-    }
+    if (data?.code !== 200) throw new Error(data?.message || '店铺信息加载失败')
+    shop.value = data.data
+    syncForm(shop.value)
+  } catch (error) {
+    shop.value = null
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '店铺信息加载失败'
   } finally {
     loading.value = false
   }

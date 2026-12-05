@@ -8,7 +8,11 @@
     </div>
 
     <el-card shadow="never">
-      <el-table :data="users" v-loading="loading">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="users" v-loading="loading">
         <el-table-column prop="id" label="ID" width="200">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.id }}</span>
@@ -41,49 +45,53 @@
       </el-table>
 
       <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchData"
-              />
-            </div>
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="page = 1"
+        />
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import axios from 'axios'
 
 const users = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
-
-function handleSizeChange() {
-  page.value = 1
-  fetchData()
-}
+let latestRequest = 0
 
 async function fetchData() {
+  const requestId = ++latestRequest
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/users', {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      users.value = data.data?.records || []
-      total.value = Number(data.data?.total) || users.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestRequest) return
+    if (data?.code !== 200) throw new Error(data?.message || '用户列表加载失败')
+    users.value = data.data?.records || []
+    total.value = Number(data.data?.total) || users.value.length
+  } catch (error) {
+    if (requestId !== latestRequest) return
+    users.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '用户列表加载失败'
+  } finally {
+    if (requestId === latestRequest) loading.value = false
+  }
 }
 
-fetchData()
+watch([page, size], fetchData, { immediate: true })
 </script>
 
 <style scoped>
