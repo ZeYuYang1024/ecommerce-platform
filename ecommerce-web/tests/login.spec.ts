@@ -76,6 +76,27 @@ async function register(page: Page) {
   await page.getByRole('button', { name: '注 册' }).click()
 }
 
+const protectedPages = [
+  { heading: '购物车', destination: '/cart?source=product' },
+  { heading: '确认订单', destination: '/checkout?source=cart' },
+  { heading: '积分明细', destination: '/user/points?source=profile' },
+]
+
+for (const { heading, destination } of protectedPages) {
+  test(`从${heading}登录后返回原页面 @live`, async ({ page }) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
+    await page.goto(destination)
+    await page.getByRole('main').getByRole('link', { name: '去登录' }).click()
+    await page.getByPlaceholder('用户名', { exact: true }).fill(process.env.DEMO_GATEWAY_USERNAME || 'testuser')
+    await page.getByPlaceholder('密码', { exact: true }).fill(process.env.DEMO_GATEWAY_PASSWORD || 'test123')
+    const loginResponse = page.waitForResponse('**/api/v1/auth/login')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    expect((await (await loginResponse).json()).code).toBe(200)
+    await expect(page).toHaveURL(new URL(destination, page.url()).href)
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+  })
+}
+
 test.describe('注册后的返回地址', () => {
   test.beforeEach(async ({ page }) => {
     await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
@@ -83,6 +104,19 @@ test.describe('注册后的返回地址', () => {
       json: { code: 200, data: { token: 'new-buyer-token', username: 'newbuyer' } },
     }))
   })
+
+  for (const { heading, destination } of protectedPages) {
+    test(`从${heading}切换到注册后返回原页面`, async ({ page }) => {
+      await page.goto(destination)
+      await page.getByRole('main').getByRole('link', { name: '去登录' }).click()
+      await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('returnTo') === destination)
+      await page.getByRole('link', { name: '立即注册' }).click()
+      await expect(page).toHaveURL(url => url.pathname === '/register' && url.searchParams.get('returnTo') === destination)
+      await register(page)
+      await expect(page).toHaveURL(new URL(destination, page.url()).href)
+      await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+    })
+  }
 
   test('从领券入口转到注册后返回原优惠券页面', async ({ page }) => {
     await page.route('**/api/v1/coupons/available?*', route => route.fulfill({

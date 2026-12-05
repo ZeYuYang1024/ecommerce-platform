@@ -63,6 +63,7 @@ const availableLoading = ref(true)
 const availableError = ref('')
 let availableRequest = 0
 const claiming = ref<string | number | null>(null)
+const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
 
 const myPage = ref(1)
 const mySize = ref(10)
@@ -93,18 +94,30 @@ watch(() => auth.token, () => {
 
 async function fetchAvailable() {
   const request = ++availableRequest
+  const token = auth.token
+  const isCurrent = () => request === availableRequest && token === auth.token
+  const page = availablePage.value
+  const size = availableSize.value
   availableLoading.value = true
   availableError.value = ''
   try {
-    const res: any = await api.get(auth.isLoggedIn ? '/coupons/available/me' : '/coupons/available', { page: availablePage.value, size: availableSize.value })
-    if (request !== availableRequest) return
+    const res: any = await api.get(token ? '/coupons/available/me' : '/coupons/available', { page, size }, { cache: 'no-store' })
+    if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '可领取优惠券加载失败')
+    availableTotal.value = Number(res.data?.total || 0)
+    const lastPage = Math.max(1, Math.ceil(availableTotal.value / size))
+    if (page > lastPage) {
+      availablePage.value = lastPage
+      if (availableTotal.value > 0) {
+        await fetchAvailable()
+        return
+      }
+    }
     available.value = res.data?.records || []
-    availableTotal.value = res.data?.total || 0
   } catch (error) {
-    if (request === availableRequest) availableError.value = error instanceof Error ? error.message : '可领取优惠券加载失败'
+    if (isCurrent()) availableError.value = error instanceof Error ? error.message : '可领取优惠券加载失败'
   } finally {
-    if (request === availableRequest) availableLoading.value = false
+    if (isCurrent()) availableLoading.value = false
   }
 }
 
@@ -133,11 +146,15 @@ async function claim(templateId: string | number) {
   const token = auth.token
   claiming.value = templateId
   try {
-    const res: any = await api.post(`/coupons/claim?templateId=${templateId}`)
+    const res = await api.post<{ code: number; message?: string }>(`/coupons/claim?templateId=${templateId}`)
+      .catch((error: { body?: { code?: number; message?: string } }) => ({
+        code: error?.body?.code === 200 ? undefined : error?.body?.code,
+        message: error?.body?.message,
+      }))
     if (token !== auth.token) return
-    if (res.code !== 200) {
-      if (res.code === 70010003) await fetchAvailable()
-      alert(res.message || '领取失败')
+    if (res?.code !== 200) {
+      if (res?.code !== undefined && staleClaimCodes.has(res.code)) await fetchAvailable()
+      if (token === auth.token) alert(res?.message || '领取失败')
       return
     }
     alert('领取成功')

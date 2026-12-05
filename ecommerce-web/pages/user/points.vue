@@ -7,7 +7,7 @@
 
     <div v-if="!auth.isLoggedIn" class="mt-6 rounded-2xl border border-gray-100 bg-white p-6 text-center text-gray-500">
       登录后查看积分明细
-      <NuxtLink to="/login" class="ml-2 text-amber-700 hover:underline">去登录</NuxtLink>
+      <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="ml-2 text-amber-700 hover:underline">去登录</NuxtLink>
     </div>
     <p v-else-if="loading" role="status" class="mt-6 text-center text-gray-500">积分明细加载中…</p>
     <div v-else-if="loadError" class="mt-6 text-center">
@@ -55,6 +55,7 @@ interface TransactionsResponse {
 
 const auth = useAuthStore()
 const api = useApi()
+const route = useRoute()
 const directionLabels = { EARN: '积分增加', SPEND: '积分扣减', EXPIRE: '积分过期' }
 const records = ref<PointsTransaction[]>([])
 const page = ref(1)

@@ -11,6 +11,76 @@ function pendingOrder(items: { id: string; name: string; image?: string }[] = []
   }
 }
 
+test('支付页重试订单加载成功后才查询支付状态', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const requests: string[] = []
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/orders/no/DEMO', route => {
+    requests.push('order')
+    const json = requests.length === 1
+      ? { code: 503, message: '订单查询暂不可用' }
+      : { code: 200, data: pendingOrder() }
+    return route.fulfill({ json })
+  })
+  await page.route('**/api/v1/payment/orders/DEMO', route => {
+    requests.push('payment')
+    return route.fulfill({ json: { code: 50010001 } })
+  })
+
+  const destination = '/payment/DEMO?source=order'
+  await page.goto(destination)
+  await expect(page.getByRole('alert')).toHaveText('订单查询暂不可用')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  await expect(pay).toHaveCount(0)
+  expect(requests).toEqual(['order'])
+  await page.getByRole('button', { name: '重试加载订单' }).click()
+  await expect(pay).toBeEnabled()
+  await expect(page).toHaveURL(new URL(destination, page.url()).href)
+  expect(requests).toEqual(['order', 'order', 'payment'])
+})
+
+test('支付页仅在明确返回订单不存在时显示订单不存在', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/orders/no/MISSING', route => route.fulfill({ status: 404, json: { code: 40010001 } }))
+  await page.goto('/payment/MISSING')
+  await expect(page.getByRole('alert')).toHaveText('订单不存在')
+  await expect(page.getByRole('button', { name: '重试加载订单' })).toHaveCount(0)
+})
+
+test('订单详情和支付页重试时读取真实订单 @live', async ({ page, baseURL, request }) => {
+  const login = await request.post('/api/v1/auth/login', { data: {
+    username: process.env.DEMO_GATEWAY_USERNAME || 'testuser',
+    password: process.env.DEMO_GATEWAY_PASSWORD || 'test123',
+  } })
+  const session = await login.json()
+  expect(session.code).toBe(200)
+  const orders = await request.get('/api/v1/orders?page=1&size=1', {
+    headers: { Authorization: `Bearer ${session.data.token}` },
+  })
+  const result = await orders.json()
+  expect(result.code).toBe(200)
+  const orderNo = result.data.records[0]?.orderNo
+  expect(orderNo, '测试账号需要一笔已有订单').toBeTruthy()
+  await page.context().addCookies([{ name: 'token', value: session.data.token, url: baseURL! }])
+
+  const orderPath = `**/api/v1/orders/no/${encodeURIComponent(orderNo)}`
+  for (const prefix of ['/user/orders', '/payment']) {
+    const destination = `${prefix}/${encodeURIComponent(orderNo)}?source=order`
+    await page.route(orderPath, route =>
+      route.fulfill({ status: 503, json: { message: '订单服务暂不可用' } }), { times: 1 })
+    await page.goto(destination)
+    await expect(page.getByRole('alert')).toHaveText('订单服务暂不可用')
+    const retry = page.waitForResponse(orderPath)
+    await page.getByRole('button', { name: '重试加载订单' }).click()
+    const detail = await (await retry).json()
+    expect(detail.code).toBe(200)
+    expect(detail.data.orderNo).toBe(orderNo)
+    await expect(page.getByText(`订单号: ${orderNo}`, { exact: true })).toBeVisible()
+    await expect(page).toHaveURL(new URL(destination, page.url()).href)
+  }
+})
+
 test('图片重签期间仍可支付，第二个签名失效时显示占位图', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let releaseSigning!: () => void

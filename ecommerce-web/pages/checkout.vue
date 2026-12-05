@@ -3,7 +3,7 @@
     <h1 class="text-2xl font-bold text-gray-900">确认订单</h1>
 
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-400">
-      请先登录 <NuxtLink to="/login" class="text-amber-600">去登录</NuxtLink>
+      请先登录 <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="text-amber-600">去登录</NuxtLink>
     </div>
 
     <div v-else class="mt-8 grid md:grid-cols-3 gap-8">
@@ -159,6 +159,7 @@ import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/uti
 
 const auth = useAuthStore()
 const cart = useCartStore()
+const route = useRoute()
 const router = useRouter()
 const api = useApi()
 

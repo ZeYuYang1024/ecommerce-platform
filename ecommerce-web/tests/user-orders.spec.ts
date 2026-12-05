@@ -185,6 +185,42 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
   })
 
+  test('首次加载订单详情超时后可以在原页重试', async ({ page }) => {
+    const order = MOCK_ORDERS[0]
+    const orderPath = `**/api/v1/orders/no/${order.orderNo}`
+    const destination = `/user/orders/${order.orderNo}?source=profile`
+    let releaseFirst!: () => void
+    const holdFirst = new Promise<void>(resolve => { releaseFirst = resolve })
+    let requests = 0
+    await page.route(orderPath, async route => {
+      if (++requests === 1) {
+        await holdFirst
+        return route.abort()
+      }
+      return route.fulfill({ json: { code: 200, data: order } })
+    })
+    await page.route(`${orderPath}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+
+    try {
+      await page.goto(destination)
+      await expect(page.getByRole('status')).toHaveText('正在加载订单…')
+      await expect(page.getByRole('alert')).toHaveText('订单加载失败，请重试', { timeout: 8000 })
+      await page.getByRole('button', { name: '重试加载订单' }).click()
+      await expect(page.getByText(order.orderNo)).toBeVisible()
+      await expect(page).toHaveURL(new URL(destination, page.url()).href)
+      expect(requests).toBe(2)
+    } finally {
+      releaseFirst()
+    }
+  })
+
+  test('订单详情明确返回订单不存在时显示对应提示', async ({ page }) => {
+    await page.route('**/api/v1/orders/no/MISSING', route => route.fulfill({ json: { code: 40010001 } }))
+    await page.goto('/user/orders/MISSING')
+    await expect(page.getByRole('alert')).toHaveText('订单不存在')
+    await expect(page.getByRole('button', { name: '重试加载订单' })).toHaveCount(0)
+  })
+
   test('售后请求使会话失效时立即清空已展示的订单资料', async ({ page }) => {
     const order = { ...MOCK_ORDERS[0], receiverAddress: '模拟私有收货地址' }
     let release!: () => void

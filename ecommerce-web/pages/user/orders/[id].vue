@@ -6,8 +6,11 @@
       <p>请登录后查看订单详情</p>
       <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="mt-2 inline-block text-amber-700">去登录</NuxtLink>
     </div>
-    <div v-else-if="loading" class="mt-8 text-center py-16 text-gray-400">加载中...</div>
-    <div v-else-if="errorMsg" class="mt-8 text-center py-16 text-red-400">{{ errorMsg }}</div>
+    <p v-else-if="loading" role="status" class="mt-8 text-center py-16 text-gray-400">正在加载订单…</p>
+    <div v-else-if="errorMsg" class="mt-8 text-center py-16 text-red-600">
+      <p role="alert">{{ errorMsg }}</p>
+      <button v-if="canRetryLoad" type="button" class="mt-2 text-amber-700" @click="fetchOrder">重试加载订单</button>
+    </div>
     <div v-else-if="order" class="mt-8 space-y-6">
       <div class="bg-white rounded-2xl border border-gray-100 p-6">
         <div class="flex justify-between items-center mb-4">
@@ -56,38 +59,46 @@ const auth = useAuthStore()
 const order = ref<any>(null)
 const loading = ref(true)
 const errorMsg = ref('')
+const canRetryLoad = ref(false)
 const cancelling = ref(false)
 const cancelError = ref('')
+const orderNotFoundCode = 40010001
 
 let requestId = 0
 
-async function fetchOrder(id?: string | string[]) {
+async function fetchOrder() {
   const currentRequest = ++requestId
-  loading.value = auth.isLoggedIn
+  const id = route.params.id
   errorMsg.value = ''
+  canRetryLoad.value = false
   order.value = null
   cancelError.value = ''
   cancelling.value = false
-  if (!auth.isLoggedIn || !id) return
+  if (!auth.isLoggedIn || typeof id !== 'string' || !id) {
+    loading.value = false
+    return
+  }
+  loading.value = true
   try {
-    const res: any = await api.get(`/orders/no/${encodeURIComponent(String(id))}`)
+    const res: any = await api.get(`/orders/no/${encodeURIComponent(id)}`, undefined, {
+      cache: 'no-store', signal: AbortSignal.timeout(5000),
+    }).catch((error: { body?: { code?: number; message?: string } }) => ({
+      code: error?.body?.code, message: error?.body?.message,
+    }))
     if (currentRequest !== requestId) return
-    if (res.code === 200) {
+    if (res?.code === 200 && res.data) {
       order.value = res.data
     } else {
-      errorMsg.value = res.message || '订单不存在'
+      canRetryLoad.value = res?.code !== orderNotFoundCode
+      errorMsg.value = canRetryLoad.value ? res?.message || '订单加载失败，请重试' : '订单不存在'
     }
-  } catch (e: any) {
-    if (currentRequest === requestId) errorMsg.value = e.message || '网络错误'
   } finally {
     if (currentRequest === requestId) loading.value = false
   }
 }
 
 onMounted(() => {
-  watch([() => route.params.id, () => auth.token], ([id]) => {
-    void fetchOrder(id)
-  }, { immediate: true, flush: 'sync' })
+  watch([() => route.params.id, () => auth.token], fetchOrder, { immediate: true, flush: 'sync' })
 })
 onUnmounted(() => { requestId++ })
 
