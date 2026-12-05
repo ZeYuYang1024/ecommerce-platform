@@ -487,13 +487,16 @@ test('canceling a pending address deletion confirmation allows another write', a
   assert.deepEqual(writes, ['PUT /api/v1/users/addresses/42/default'])
 })
 
-async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a' } = {}) {
-  const setup = await readPageScript('../pages/order-detail/index.vue')
+async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a', uni = {} } = {}) {
+  const source = await readSource('../pages/order-detail/index.vue')
+  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+  const retry = source.match(/@click="(\w+)">\{\{ pendingAction \? '重新查询结果' : '重试' \}\}/)[1]
   const token = ref(sessionToken)
   let show, tokenChanged
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
-    applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, cancel, submitAfterSale, recheckAction })`, {
-    ref, computed, token, request,
+    applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale,
+    recheckAction, retryMissingOrder: ${retry} })`, {
+    ref, computed, token, request, uni,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo }) },
     onShow(callback) { show = callback },
@@ -644,39 +647,62 @@ test('uncertain cancellation clears the error when a detail lookup confirms canc
   assert.equal(page.cancelling.value, false)
 })
 
-test('uncertain cancellation can be rechecked after a failed lookup and an unconfirmed status', async () => {
+test('uncertain cancellation blocks repeat writes and payment until a lookup allows a manual retry', async () => {
+  const failedRecheck = deferredResponse()
   const details = [
     { code: 200, data: pendingOrderDetail },
+    failedRecheck.promise,
     { code: 503, message: '订单服务暂不可用' },
-    { code: 200, data: pendingOrderDetail },
-    { code: 200, data: { ...pendingOrderDetail, status: 4 } }
+    { code: 200, data: pendingOrderDetail }
   ]
+  const navigations = []
+  let writes = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
-    if (method === 'PUT') return { code: 504, message: '网关超时' }
+    if (method === 'PUT') return { code: ++writes === 1 ? 504 : 200, message: '网关超时' }
     if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
     return details.shift()
-  })
+  }, { uni: { navigateTo: options => navigations.push(options.url) } })
 
   await page.load()
+  const cancellation = page.cancel()
+  await flush()
+  assert.equal(page.order.value.status, 0)
+  page.pay()
   await page.cancel()
+  assert.equal(writes, 1)
+  assert.deepEqual(navigations, [])
+  failedRecheck.resolve({ code: 503, message: '订单服务暂不可用' })
+  await cancellation
+
+  await page.retryMissingOrder()
   assert.equal(page.loadError.value, '订单服务暂不可用')
   assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
-  await page.load()
+  page.pay()
+  await page.cancel()
+  assert.equal(writes, 1)
+  assert.deepEqual(navigations, [])
+  await page.retryMissingOrder()
   assert.equal(page.order.value.status, 0)
-  assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
-  await page.recheckAction()
+  assert.equal(page.actionError.value, '订单仍待支付，可重新取消')
+  assert.equal(writes, 1)
+  page.pay()
+  assert.deepEqual(navigations, ['/pages/payment/index?orderNo=ORDER-1'])
+  await page.cancel()
+  assert.equal(writes, 2)
   assert.equal(page.order.value.status, 4)
   assert.equal(page.actionError.value, '')
 })
 
 test('a cancellation lookup from a previous session cannot update the new order or its pending result', async () => {
   const oldLookup = deferredResponse()
+  const newLookup = deferredResponse()
   let detailQueries = 0
   let cancelQueries = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
     if (method === 'PUT') return { code: ++cancelQueries === 1 ? -1 : 503 }
     if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
     if (++detailQueries === 2) return oldLookup.promise
+    if (detailQueries === 4) return newLookup.promise
     return { code: 200, data: { ...pendingOrderDetail, receiverAddress: `地址 ${detailQueries}` } }
   })
 
@@ -686,13 +712,19 @@ test('a cancellation lookup from a previous session cannot update the new order 
   await flush()
   page.setToken('session-b')
   await flush()
-  await page.cancel()
+  const newCancellation = page.cancel()
+  await flush()
   oldLookup.resolve({ code: 200, data: { ...pendingOrderDetail, status: 4 } })
   await oldCancellation
 
-  assert.equal(page.order.value.receiverAddress, '地址 4')
+  assert.equal(page.order.value.receiverAddress, '地址 3')
   assert.equal(page.order.value.status, 0)
   assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+  newLookup.resolve({ code: 200, data: { ...pendingOrderDetail, status: 4, receiverAddress: '地址 4' } })
+  await newCancellation
+  assert.equal(page.order.value.receiverAddress, '地址 4')
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.actionError.value, '')
 })
 
 const refundApplication = { orderNo: 'ORDER-1', status: 'PENDING', reason: '商品有问题' }
@@ -711,6 +743,7 @@ test('uncertain refund submission clears the draft and error when the after-sale
   })
 
   await page.load()
+  await flush()
   page.applying.value = true
   page.reason.value = refundApplication.reason
   await page.submitAfterSale()
@@ -730,46 +763,94 @@ test('a rejected refund submission preserves the business reason even if the sta
   })
 
   await page.load()
+  await flush()
   page.reason.value = refundApplication.reason
   await page.submitAfterSale()
   assert.equal(page.afterSale.value.application, refundApplication)
   assert.equal(page.actionError.value, '订单当前不可申请售后')
 })
 
-test('uncertain refund submission preserves the draft and can be rechecked until an application is found', async () => {
+test('refund recheck uses the after-sale endpoint even when order detail is unavailable', async () => {
+  const delayedRecheck = deferredResponse()
   const lookups = [
     { code: 200, data: { canApply: true } },
     { code: 503 },
-    { code: 200, data: { canApply: true } },
-    { code: 200, data: { canApply: false, application: refundApplication } }
+    delayedRecheck.promise
   ]
+  let detailQueries = 0
+  let writes = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
-    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
-    return method === 'POST' ? { code: 503 } : lookups.shift()
+    if (!url.endsWith('/after-sale')) return ++detailQueries === 1
+      ? { code: 200, data: { ...pendingOrderDetail, status: 1 } } : { code: 503 }
+    if (method === 'POST') {
+      writes++
+      return { code: 503 }
+    }
+    return lookups.shift()
   })
 
   await page.load()
+  await flush()
   page.applying.value = true
   page.reason.value = refundApplication.reason
   await page.submitAfterSale()
   assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
   assert.equal(page.reason.value, refundApplication.reason)
-  await page.recheckAction()
-  assert.equal(page.afterSale.value.canApply, true)
+  await page.submitAfterSale()
+  assert.equal(writes, 1)
+  await page.load()
+  assert.equal(page.order.value, null)
   assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
-  await page.recheckAction()
+  const recheck = page.retryMissingOrder()
+  assert.equal(detailQueries, 2)
+  await page.retryMissingOrder()
+  assert.equal(page.afterSaleLoading.value, true)
+  delayedRecheck.resolve({ code: 200, data: { canApply: false, application: refundApplication } })
+  await recheck
   assert.equal(page.afterSale.value.application, refundApplication)
   assert.equal(page.actionError.value, '')
+  assert.equal(page.applying.value, false)
   assert.equal(page.reason.value, '')
+})
+
+test('a successful refund recheck enables a manual retry with the original reason', async () => {
+  const reasons = []
+  let afterSaleQueries = 0
+  const page = await createOrderDetailPage(async ({ url, method, data }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    if (method === 'POST') {
+      reasons.push(data.reason)
+      return reasons.length === 1 ? { code: -1 } : { code: 200, data: refundApplication }
+    }
+    return ++afterSaleQueries === 2 ? { code: 503 } : { code: 200, data: { canApply: true } }
+  })
+
+  await page.load()
+  await flush()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  await page.recheckAction()
+  assert.equal(page.actionError.value, '未查询到退款申请，可重新提交')
+  assert.equal(page.applying.value, true)
+  assert.equal(page.reason.value, refundApplication.reason)
+  assert.deepEqual(reasons, [refundApplication.reason])
+  await page.submitAfterSale()
+  assert.deepEqual(reasons, [refundApplication.reason, refundApplication.reason])
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(page.actionError.value, '')
 })
 
 test('an after-sale lookup from a previous session leaves the new buyer’s draft and pending result untouched', async () => {
   const oldLookup = deferredResponse()
+  const newLookup = deferredResponse()
   let queries = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
     if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
     if (method === 'POST') return { code: -1 }
-    return ++queries === 2 ? oldLookup.promise : { code: 200, data: { canApply: true } }
+    if (++queries === 2) return oldLookup.promise
+    if (queries === 4) return newLookup.promise
+    return { code: 200, data: { canApply: true } }
   })
 
   page.show()
@@ -781,7 +862,8 @@ test('an after-sale lookup from a previous session leaves the new buyer’s draf
   await flush()
   page.applying.value = true
   page.reason.value = '新会话退款原因'
-  await page.submitAfterSale()
+  const newSubmission = page.submitAfterSale()
+  await flush()
   oldLookup.resolve({ code: 200, data: { application: refundApplication } })
   await oldSubmission
 
@@ -789,6 +871,10 @@ test('an after-sale lookup from a previous session leaves the new buyer’s draf
   assert.equal(page.applying.value, true)
   assert.equal(page.reason.value, '新会话退款原因')
   assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
+  newLookup.resolve({ code: 200, data: { canApply: true } })
+  await newSubmission
+  assert.equal(page.reason.value, '新会话退款原因')
+  assert.equal(page.actionError.value, '未查询到退款申请，可重新提交')
 })
 
 test('a cancellation response from a previous session leaves the current order untouched', async () => {

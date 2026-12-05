@@ -4,37 +4,35 @@
     <button class="btn-cancel" @click="goLogin">去登录</button>
   </view>
   <view v-else-if="loading" class="page text-muted">加载订单中…</view>
-  <view v-else-if="!order" class="page">
-    <text v-if="actionError" class="error" role="alert">{{ actionError }}</text>
-    <text>{{ loadError || '订单不存在' }}</text>
-    <button class="btn-cancel" @click="load">{{ pendingAction ? '重新查询结果' : '重试' }}</button>
-  </view>
   <view v-else class="page">
-    <view class="card">
-      <text class="status-text">{{ orderStatuses[order.status] || order.statusText }}</text>
-      <text class="order-no">订单号 {{ order.orderNo }}</text>
-    </view>
-    <view class="card">
-      <text class="label">收货信息</text>
-      <text>{{ order.receiverName }} {{ order.receiverPhone }}</text>
-      <text class="text-muted">{{ order.receiverAddress }}</text>
-    </view>
-    <view class="card">
-      <text class="label">商品明细</text>
-      <view v-for="item in order.items" :key="item.id" class="item-row">
-        <ProductImage :source="item.image" width="80rpx" height="80rpx" radius="8rpx" />
-        <view class="item-info">
-          <text>{{ item.name }}</text>
-          <text class="text-muted">¥{{ item.price }} × {{ item.quantity }}</text>
+    <text v-if="!order">{{ loadError || '订单不存在' }}</text>
+    <template v-else>
+      <view class="card">
+        <text class="status-text">{{ orderStatuses[order.status] || order.statusText }}</text>
+        <text class="order-no">订单号 {{ order.orderNo }}</text>
+      </view>
+      <view class="card">
+        <text class="label">收货信息</text>
+        <text>{{ order.receiverName }} {{ order.receiverPhone }}</text>
+        <text class="text-muted">{{ order.receiverAddress }}</text>
+      </view>
+      <view class="card">
+        <text class="label">商品明细</text>
+        <view v-for="item in order.items" :key="item.id" class="item-row">
+          <ProductImage :source="item.image" width="80rpx" height="80rpx" radius="8rpx" />
+          <view class="item-info">
+            <text>{{ item.name }}</text>
+            <text class="text-muted">¥{{ item.price }} × {{ item.quantity }}</text>
+          </view>
+          <text class="item-total">¥{{ item.totalPrice }}</text>
         </view>
-        <text class="item-total">¥{{ item.totalPrice }}</text>
+        <view class="total-row">
+          <text>合计</text>
+          <text class="amount">¥{{ order.totalAmount }}</text>
+        </view>
       </view>
-      <view class="total-row">
-        <text>合计</text>
-        <text class="amount">¥{{ order.totalAmount }}</text>
-      </view>
-    </view>
-    <view v-if="afterSale?.application || afterSale?.canApply" class="card">
+    </template>
+    <view v-if="afterSale?.application || (order && afterSale?.canApply)" class="card">
       <text class="label">售后</text>
       <template v-if="afterSale.application">
         <text class="after-sale-status">{{ afterSaleStatuses[afterSale.application.status] }}</text>
@@ -47,11 +45,11 @@
       </template>
       <template v-else-if="applying">
         <text class="text-muted">{{ refundLabel }} ¥{{ afterSale.refundableAmount ?? order.totalAmount }}</text>
-        <textarea v-model="reason" class="reason" placeholder="填写退款原因" maxlength="256" />
-        <button class="btn-primary" :disabled="submitting" @click="submitAfterSale">提交退款申请</button>
-        <button class="btn-cancel" :disabled="submitting" @click="applying = false">返回</button>
+        <textarea v-model="reason" :disabled="orderActionBusy" class="reason" placeholder="填写退款原因" maxlength="256" />
+        <button class="btn-primary" :disabled="!canSubmitAfterSale" @click="submitAfterSale">提交退款申请</button>
+        <button class="btn-cancel" :disabled="orderActionBusy" @click="applying = false">返回</button>
       </template>
-      <button v-else class="btn-cancel" @click="applying = true">{{ refundLabel }}</button>
+      <button v-else class="btn-cancel" :disabled="!canSubmitAfterSale" @click="applying = true">{{ refundLabel }}</button>
     </view>
     <view v-else-if="afterSaleLoading" class="card text-muted">售后信息加载中…</view>
     <view v-else-if="afterSaleError" class="card">
@@ -59,14 +57,13 @@
       <button v-if="pendingAction !== 'refund'" class="btn-cancel" @click="loadAfterSale">重试售后查询</button>
     </view>
     <text v-if="actionError" class="error" role="alert">{{ actionError }}</text>
-    <button v-if="pendingAction" class="btn-cancel"
-      :disabled="cancelling || submitting || (pendingAction === 'refund' && afterSaleLoading)"
-      @click="recheckAction">重新查询结果</button>
-    <view v-if="order.status === 0" class="actions">
-      <button class="btn-primary" :disabled="cancelling" @click="pay">去支付</button>
-      <button class="btn-cancel" :disabled="cancelling" @click="cancel">{{ cancelling ? '取消中…' : '取消订单' }}</button>
+    <button v-if="pendingAction || !order" class="btn-cancel" :disabled="recheckDisabled"
+      @click="recheckAction">{{ pendingAction ? '重新查询结果' : '重试' }}</button>
+    <view v-if="order?.status === 0" class="actions">
+      <button class="btn-primary" :disabled="!canPayOrCancel" @click="pay">去支付</button>
+      <button class="btn-cancel" :disabled="!canPayOrCancel" @click="cancel">{{ cancelling ? '取消中…' : '取消订单' }}</button>
     </view>
-    <view v-if="[2, 3].includes(order.status)" class="actions">
+    <view v-if="[2, 3].includes(order?.status)" class="actions">
       <button class="btn-primary" @click="viewLogistics">查看物流</button>
     </view>
   </view>
@@ -91,6 +88,12 @@ const cancelling = ref(false)
 const reason = ref('')
 const actionFailure = ref('')
 const pendingAction = ref('')
+const orderActionBusy = computed(() => Boolean(pendingAction.value || cancelling.value || submitting.value))
+const canPayOrCancel = computed(() => Boolean(token.value) && order.value?.status === 0 && !orderActionBusy.value)
+const canSubmitAfterSale = computed(() => Boolean(token.value && order.value && afterSale.value?.canApply) &&
+  !afterSale.value.application && !orderActionBusy.value)
+const recheckDisabled = computed(() => loading.value || cancelling.value || submitting.value ||
+  (pendingAction.value === 'refund' && afterSaleLoading.value))
 const actionError = computed(() => {
   if (pendingAction.value === 'cancel') return '暂未确认取消结果，请重新查询'
   if (pendingAction.value === 'refund') return '暂未确认退款申请结果，请重新查询'
@@ -150,8 +153,10 @@ async function load() {
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (version !== orderVersion) return
     order.value = res.code === 200 ? res.data : null
-    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && order.value.status === 4) {
+    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatuses[order.value.status]) {
       pendingAction.value = ''
+      if (order.value.status === 0) actionFailure.value = '订单仍待支付，可重新取消'
+      else if (order.value.status !== 4) actionFailure.value = '订单状态已更新，当前无法取消'
     }
     if (order.value) void loadAfterSale()
     else loadError.value = res.message || '订单加载失败'
@@ -172,12 +177,18 @@ async function loadAfterSale() {
   afterSaleLoading.value = false
   if (result.code === 200) {
     afterSale.value = result.data
-    if (pendingAction.value === 'refund' && result.data?.application?.orderNo === orderNo) {
-      pendingAction.value = ''
-      applying.value = false
-      reason.value = ''
+    const application = result.data?.application
+    if (pendingAction.value === 'refund') {
+      if (application?.orderNo === orderNo) {
+        pendingAction.value = ''
+        applying.value = false
+        reason.value = ''
+      } else if (!application && typeof result.data?.canApply === 'boolean') {
+        pendingAction.value = ''
+        actionFailure.value = result.data.canApply ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
+      }
     }
-    if (result.data?.application?.status === 'REFUNDED') void refreshOrderStatus()
+    if (application?.status === 'REFUNDED') void refreshOrderStatus()
   } else {
     afterSale.value = null
     afterSaleError.value = result.message || '售后状态加载失败'
@@ -191,7 +202,8 @@ async function refreshOrderStatus() {
 }
 
 function recheckAction() {
-  return pendingAction.value === 'cancel' ? load() : loadAfterSale()
+  if (recheckDisabled.value) return
+  return pendingAction.value === 'refund' ? loadAfterSale() : load()
 }
 
 function isUncertain(result) {
@@ -199,7 +211,7 @@ function isUncertain(result) {
 }
 
 async function submitAfterSale() {
-  if (submitting.value || !token.value) return
+  if (!canSubmitAfterSale.value) return
   const session = sessionVersion
   const value = reason.value.trim()
   if (!value) {
@@ -208,7 +220,6 @@ async function submitAfterSale() {
   }
   submitting.value = true
   actionFailure.value = ''
-  pendingAction.value = ''
   try {
     const result = await request({ url: afterSaleUrl(), method: 'POST', data: { reason: value } })
     if (session !== sessionVersion) return
@@ -227,18 +238,17 @@ async function submitAfterSale() {
 }
 
 function pay() {
-  if (cancelling.value) return
+  if (!canPayOrCancel.value) return
   uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
 }
 
 async function cancel() {
+  if (!canPayOrCancel.value) return
   const orderToCancel = order.value
-  if (cancelling.value || !token.value || orderToCancel?.status !== 0) return
   const session = sessionVersion
   cancelling.value = true
   statusVersion++
   actionFailure.value = ''
-  pendingAction.value = ''
   try {
     const res = await request({ url: `/api/v1/orders/${orderToCancel.id}/cancel`, method: 'PUT' })
     if (session !== sessionVersion) return
