@@ -96,7 +96,7 @@
         </template>
       </el-alert>
       <el-table v-if="results.errors.length > 0" :data="results.errors" style="margin-top: 12px;" stripe>
-        <el-table-column type="index" label="#" width="50" />
+        <el-table-column prop="lineNumber" label="行号" width="65" />
         <el-table-column prop="orderId" label="订单ID" width="120" />
         <el-table-column prop="reason" label="失败原因" />
       </el-table>
@@ -227,21 +227,36 @@ const submitBatch = async () => {
     })
     if (data.code === 200) {
       const list = data.data || []
-      const successList = list.filter(v => v.id)
-      const errorList = submittedItems.flatMap((item, i) => list[i]?.id ? [] : [{
-        orderId: item.orderId, reason: list[i]?.outboundError || '发货失败，请检查参数'
-      }])
+      const failedItems = []
+      const errors = []
+      let dispatchedCount = 0
+      let pendingCount = 0
+      submittedItems.forEach((item, index) => {
+        const result = list[index]
+        if (result?.id) {
+          if (result.shippingStatus === 0) pendingCount++
+          else dispatchedCount++
+        } else {
+          failedItems.push(item)
+          errors.push({
+            lineNumber: item.lineNumber,
+            orderId: item.orderId,
+            reason: result?.outboundError || '发货失败，请检查参数'
+          })
+        }
+      })
+      parsedItems.value = failedItems
       results.value = {
-        dispatchedCount: successList.filter(row => row.shippingStatus !== 0).length,
-        pendingCount: successList.filter(row => row.shippingStatus === 0).length,
-        errorCount: errorList.length,
-        errors: errorList
+        dispatchedCount,
+        pendingCount,
+        errorCount: errors.length,
+        errors
       }
-      if (errorList.length === 0) {
-        ElMessage.success(`已接收 ${successList.length} 条发货请求`)
-        parsedItems.value = []
+      const acceptedCount = dispatchedCount + pendingCount
+      if (errors.length === 0) {
+        ElMessage.success(`已接收 ${acceptedCount} 条发货请求`)
       } else {
-        ElMessage.warning(`成功 ${successList.length} 条，失败 ${errorList.length} 条`)
+        ElMessage.warning(`成功 ${acceptedCount} 条，失败 ${errors.length} 条`)
       }
     } else {
       ElMessage.error(data.message || '提交失败')

@@ -183,3 +183,65 @@ test('添加单个权限不会授予已勾选子权限的父权限', async ({ pa
   await page.getByRole('button', { name: '保存', exact: true }).click()
   expect((await saved).postDataJSON().permissionIds.sort()).toEqual([...existingIds, addedId])
 })
+
+test('分页权限正确显示根级和子级，编辑时可以保留或清空图标', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const root = { id: '1987654321098765431', name: '订单管理', code: 'orders', type: 'api', parentId: '0', icon: 'List' }
+  const child = { id: '1987654321098765432', name: '查看订单', code: 'orders:list', type: 'api', parentId: root.id }
+  const records = [
+    root,
+    child,
+    { id: '3', name: '商品管理', code: 'products', type: 'api', parentId: 0 },
+    { id: '4', name: '用户管理', code: 'users', type: 'api', parentId: null },
+  ]
+  await page.route('**/api/v1/admin/permissions?*', route => route.fulfill({
+    json: { code: 200, data: { records, total: '4' } },
+  }))
+  await page.route('**/api/v1/admin/permissions/*', route => {
+    const id = new URL(route.request().url()).pathname.split('/').pop()
+    Object.assign(records.find(record => record.id === id)!, route.request().postDataJSON())
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/permissions')
+  const dialog = page.getByRole('dialog', { name: '编辑权限' })
+  const parent = dialog.getByPlaceholder('根权限')
+  const icon = dialog.getByPlaceholder('Element Plus 图标名')
+  const edit = (name: string) => page.getByRole('row').filter({
+    has: page.getByRole('cell', { name, exact: true }),
+  }).getByRole('button', { name: '编辑' }).click()
+  const save = async (id: string) => {
+    const saved = page.waitForRequest(request => request.method() === 'PUT'
+      && new URL(request.url()).pathname === `/api/v1/admin/permissions/${id}`)
+    const refreshed = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/v1/admin/permissions')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    const payload = (await saved).postDataJSON()
+    await refreshed
+    await expect(dialog).toBeHidden()
+    return payload
+  }
+
+  for (const name of ['商品管理', '用户管理']) {
+    await edit(name)
+    await expect(parent).toHaveValue('根权限')
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toBeHidden()
+  }
+
+  await edit('└ 查看订单')
+  expect(await save(child.id)).toMatchObject({ parentId: root.id })
+
+  await edit('订单管理')
+  await expect(parent).toHaveValue('根权限')
+  await expect(icon).toHaveValue('List')
+  await dialog.getByPlaceholder('权限名称').fill('订单中心')
+  expect(await save(root.id)).toMatchObject({ name: '订单中心', icon: 'List' })
+
+  await edit('订单中心')
+  await expect(icon).toHaveValue('List')
+  await icon.clear()
+  expect(await save(root.id)).toMatchObject({ icon: '' })
+  await edit('订单中心')
+  await expect(icon).toHaveValue('')
+})

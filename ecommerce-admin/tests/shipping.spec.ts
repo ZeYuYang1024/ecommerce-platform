@@ -133,6 +133,65 @@ test('发货校验运单号和重量，并保留表单及幂等键供失败重�
   expect(requests[1]).toEqual(requests[0])
 })
 
+test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
+  }))
+  type BatchItem = {
+    orderId: string; providerId: string; warehouseId: string | null
+    trackingNo: string; packageWeight: number; clientRequestId: string
+  }
+  const requests: BatchItem[][] = []
+  const failure = '运单号已存在'
+  await page.route('**/api/v1/admin/logistics/shipping/batch', route => {
+    requests.push(route.request().postDataJSON().items)
+    const data = requests.length === 1 ? [
+      { id: '21', orderId: '101', shippingStatus: 1 },
+      { orderId: '102', outboundError: failure },
+      { id: '23', orderId: '103', shippingStatus: 0 },
+    ] : [{ id: '22', orderId: '102', shippingStatus: 1 }]
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/logistics/batch')
+  await page.getByPlaceholder(/^每行一条/).fill('101,5,TRACK-101,150\n\n102,5,TRACK-102,200\n103,5,TRACK-103,250')
+  await page.getByText('批量选择发货方式', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await page.getByRole('button', { name: '解析数据' }).click()
+  const warehouseOrder = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '103', exact: true }) })
+  await warehouseOrder.getByText('自行发货', { exact: true }).click()
+  await page.getByRole('option', { name: '测试仓（托管仓）' }).click()
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  await submit.click()
+
+  const summary = page.getByRole('alert').filter({ hasText: '已发货' })
+  await expect(summary).toHaveText('已发货 1 条，待出库 1 条，失败 1 条')
+  const errorRow = page.getByRole('row').filter({ hasText: failure })
+  await expect(errorRow.getByRole('cell').first()).toHaveText('3')
+  await expect(errorRow.getByRole('cell', { name: '102', exact: true })).toBeVisible()
+  const tracking = page.getByPlaceholder('运单号', { exact: true })
+  await expect(tracking).toHaveCount(1)
+  await expect(tracking).toHaveValue('TRACK-102')
+  const retryRow = page.getByRole('row').filter({ has: tracking })
+  await expect(retryRow.getByRole('cell').first()).toHaveText('3')
+
+  await tracking.fill('TRACK-102-FIXED')
+  await submit.click()
+  await expect(summary).toHaveText('已发货 1 条，待出库 0 条')
+  await expect(tracking).toHaveCount(0)
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toEqual([
+    { orderId: '101', providerId: '5', warehouseId: null, trackingNo: 'TRACK-101', packageWeight: 150, clientRequestId: expect.any(String) },
+    { orderId: '102', providerId: '5', warehouseId: null, trackingNo: 'TRACK-102', packageWeight: 200, clientRequestId: expect.any(String) },
+    { orderId: '103', providerId: '5', warehouseId: '8', trackingNo: 'TRACK-103', packageWeight: 250, clientRequestId: expect.any(String) },
+  ])
+  expect(requests[1]).toEqual([{ ...requests[0][1], trackingNo: 'TRACK-102-FIXED' }])
+})
+
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   let created: any
