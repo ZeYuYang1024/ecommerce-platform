@@ -315,7 +315,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { active = false })
 
-async function loadAddresses(preferredId = selectedAddrId.value) {
+async function loadAddresses(preferredId?: Address['id']) {
   const token = auth.token
   const request = ++addressRequest
   const isCurrent = () => active && token === auth.token && request === addressRequest
@@ -328,7 +328,7 @@ async function loadAddresses(preferredId = selectedAddrId.value) {
     if (!isCurrent()) return
     if (res.code !== 200) throw new Error(res.message || '收货地址加载失败')
     addresses.value = res.data || []
-    const preferred = addresses.value.find(address => address.id === preferredId)
+    const preferred = addresses.value.find(address => address.id === (preferredId ?? selectedAddrId.value))
     const fallback = addresses.value.find(address => address.isDefault) || addresses.value[0]
     selectedAddrId.value = (preferred || fallback)?.id ?? null
     addressesReady.value = true
@@ -378,7 +378,7 @@ async function saveAddress() {
       : api.post('/users/addresses', { ...newAddr }),
     async saved => {
       showAddressForm.value = false
-      await loadAddresses(saved?.id ?? selectedAddrId.value)
+      await loadAddresses(editing ? undefined : saved?.id)
     }
   )
 }

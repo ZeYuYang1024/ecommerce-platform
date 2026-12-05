@@ -402,6 +402,64 @@ test('编辑原默认地址时保留编辑期间设置的新默认地址', async
   await expect(newDefault).toBeVisible()
 })
 
+for (const create of [false, true]) {
+  test(create ? '新增地址后选择新地址提交订单' : '编辑备用地址后使用原选择提交订单', async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    const buyerAddresses = addresses.slice(0, 3).map(address => ({ ...address, receiverPhone: `1380000000${address.id}` }))
+    const newAddress = { ...addresses[3], receiverPhone: '13800000004', province: '', city: '', district: '', detail: '新地址' }
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      let data: unknown = []
+      if (pathname.endsWith('/addresses/3') && request.method() === 'PUT') {
+        Object.assign(buyerAddresses[2], request.postDataJSON())
+        data = buyerAddresses[2]
+      } else if (pathname.endsWith('/addresses') && request.method() === 'POST') {
+        const address = { ...newAddress, ...request.postDataJSON() }
+        buyerAddresses.push(address)
+        data = address
+      } else if (pathname.endsWith('/addresses')) {
+        data = buyerAddresses
+      } else if (pathname.endsWith('/cart')) {
+        data = [cartRow(41, '在售商品')]
+      } else if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        data = { orderNo: 'ADDRESS-CHECKOUT', status: 0 }
+      }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/checkout')
+    const manage = page.getByRole('button', { name: '管理地址' })
+    const selected = page.getByRole('radio', { name: /收货人 2/ })
+    await manage.click()
+    await selected.click()
+    await manage.click()
+    if (create) {
+      await page.getByRole('button', { name: '+ 新建地址' }).click()
+      await page.getByPlaceholder('收货人').fill(newAddress.receiverName)
+      await page.getByPlaceholder('手机号').fill(newAddress.receiverPhone)
+    } else {
+      await page.getByRole('button', { name: '编辑', exact: true }).nth(2).click()
+    }
+    const detail = create ? newAddress.detail : '编辑后的备用地址'
+    await page.getByPlaceholder(/详细地址/).fill(detail)
+    await page.getByRole('button', { name: '保存地址' }).click()
+    await expect(page.getByText(detail, { exact: create })).toBeVisible()
+    await expect(create ? page.getByRole('radio', { name: /收货人 4/ }) : selected).toBeChecked()
+
+    const posted = page.waitForRequest(request =>
+      new URL(request.url()).pathname === '/api/v1/orders' && request.method() === 'POST')
+    await page.getByRole('button', { name: '提交订单', exact: true }).click()
+    const expected = create ? newAddress : buyerAddresses[1]
+    const region = `${expected.province}${expected.city}${expected.district}`
+    expect((await posted).postDataJSON()).toMatchObject({
+      receiverName: expected.receiverName,
+      receiverPhone: expected.receiverPhone,
+      receiverAddress: [region, expected.detail].filter(Boolean).join(' '),
+    })
+  })
+}
+
 test('地址刷新失败时不能用已删除地址提交，重试后可明确选择无券下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let deleted = false
