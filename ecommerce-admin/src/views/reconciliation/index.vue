@@ -11,7 +11,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" :loading="loading" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column label="批次号" min-width="200">
           <template #default="{ row }">
             <span class="font-mono" style="font-size: 12px; color: var(--text-secondary)">{{ row.batchNo }}</span>
@@ -58,15 +62,14 @@
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-show="!loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
-          v-model:page-size="size"
+          :page-size="size"
           :page-sizes="[10, 20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleSizeChange"
-          @current-change="fetchData"
+          @update:page-size="handleSizeChange"
         />
       </div>
     </el-card>
@@ -74,7 +77,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -82,6 +85,7 @@ import axios from 'axios'
 const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
+const loadError = ref('')
 const running = ref(false)
 const tableData = ref([])
 const page = ref(1)
@@ -94,23 +98,33 @@ const detailBasePath = computed(() => (isMerchantView.value ? '/merchant/reconci
 const pageDesc = computed(() => (isMerchantView.value ? '查看本店订单关联的对账结果和差异明细' : '比对支付记录与订单记录，发现差异'))
 const emptyDescription = computed(() => (isMerchantView.value ? '暂无本店对账结果' : '暂无对账结果'))
 
-function handleSizeChange() {
+let listRequestVersion = 0
+
+function handleSizeChange(pageSize) {
+  size.value = pageSize
   page.value = 1
-  fetchData()
 }
 
 async function fetchData() {
+  const version = ++listRequestVersion
   loading.value = true
   try {
     const { data } = await axios.get(listUrl.value, {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
-    }
+    if (version !== listRequestVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '对账记录加载失败')
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+    loadError.value = ''
+  } catch (error) {
+    if (version !== listRequestVersion) return
+    tableData.value = []
+    loadError.value = error.response?.status === 403
+      ? '当前账号没有查看对账记录的权限'
+      : error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '对账记录加载失败'
   } finally {
-    loading.value = false
+    if (version === listRequestVersion) loading.value = false
   }
 }
 
@@ -135,7 +149,7 @@ function openDetail(id) {
   router.push(`${detailBasePath.value}/${id}`)
 }
 
-onMounted(fetchData)
+watch([listUrl, page, size], fetchData, { immediate: true })
 </script>
 
 <style scoped>

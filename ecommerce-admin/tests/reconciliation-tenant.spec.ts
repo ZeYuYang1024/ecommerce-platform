@@ -155,3 +155,48 @@ test('merchant reconciliation detail should show an explicit unavailable state w
   await expect(page.locator('.detail-empty')).toContainText('对账记录不存在')
   await expect(page.locator('.summary-card')).toHaveCount(0)
 })
+
+test('商家对账列表显示请求错误，按原页码和每页条数重试', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+  })
+  const queries: [string | null, string | null][] = []
+  let pageTwoAttempts = 0
+  await page.route('**/api/v1/admin/merchant/reconciliation?*', route => {
+    const { searchParams } = new URL(route.request().url())
+    const pageNumber = searchParams.get('page')
+    const pageSize = searchParams.get('size')
+    queries.push([pageNumber, pageSize])
+    if (pageNumber === '2') {
+      pageTwoAttempts++
+      if (pageTwoAttempts === 1) return route.fulfill({ status: 403 })
+      if (pageTwoAttempts === 2) {
+        return route.fulfill({ json: { code: 503, message: '商家对账查询暂不可用' } })
+      }
+    }
+    return route.fulfill({
+      json: { code: 200, data: { records: [{ id: pageNumber, batchNo: `REC-${pageNumber}-${pageSize}` }], total: '65' } },
+    })
+  })
+
+  await page.goto('/merchant/reconciliation')
+  await expect(page.getByRole('cell', { name: 'REC-1-10' })).toBeVisible()
+  await page.locator('.el-pagination').getByText('10条/页', { exact: true }).click()
+  await page.getByRole('option', { name: '20条/页', exact: true }).click()
+  await expect(page.getByRole('cell', { name: 'REC-1-20' })).toBeVisible()
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+
+  const alert = page.getByRole('alert')
+  const retry = page.getByRole('button', { name: '重试' })
+  await expect(alert).toHaveText('当前账号没有查看对账记录的权限')
+  await expect(page.getByText('REC-1-20')).toHaveCount(0)
+  await expect(page.getByText('暂无本店对账结果')).toHaveCount(0)
+
+  await retry.click()
+  await expect(alert).toHaveText('商家对账查询暂不可用')
+  await retry.click()
+  await expect(page.getByRole('cell', { name: 'REC-2-20' })).toBeVisible()
+  await expect(alert).toHaveCount(0)
+  expect(queries).toEqual([['1', '10'], ['1', '20'], ['2', '20'], ['2', '20'], ['2', '20']])
+})

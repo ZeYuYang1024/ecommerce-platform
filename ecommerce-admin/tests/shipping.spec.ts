@@ -243,7 +243,11 @@ for (const { path, endpoint, nameField, label } of [
 }
 
 test('发货单总数为字符串时可翻页，筛选回到第一页并能打开详情', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'super_admin')
+  })
+  await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: {} } }))
   const shipping = {
     id: '21', shippingNo: 'SH-21', orderNo: 'ORD-21', shippingStatus: 1,
     shippingStatusText: '已交运', trackingNo: 'TRACK-21',
@@ -261,7 +265,11 @@ test('发货单总数为字符串时可翻页，筛选回到第一页并能打�
     json: { code: 200, data: { ...shipping, items: [{ id: '1', orderItemId: '77', skuId: '88', quantity: 2 }] } },
   }))
 
-  await page.goto('/logistics/shipping')
+  await page.goto('/dashboard')
+  const shippingLink = page.getByRole('navigation').getByRole('link', { name: '发货单管理', exact: true })
+  await shippingLink.click()
+  await expect(page).toHaveURL(/\/logistics\/shipping$/)
+  await expect(shippingLink).toHaveClass(/\bactive\b/)
   await page.locator('.el-pager').getByText('2', { exact: true }).click()
   await expect(page.getByText(shipping.orderNo)).toBeVisible()
   await page.getByPlaceholder('订单号').fill(shipping.orderNo)
@@ -272,6 +280,7 @@ test('发货单总数为字符串时可翻页，筛选回到第一页并能打�
   await expect(page.getByText(shipping.orderNo)).toBeVisible()
   await page.getByRole('button', { name: '详情' }).click()
   await expect(page).toHaveURL(/\/logistics\/shipping\/21$/)
+  await expect(shippingLink).toHaveClass(/\bactive\b/)
   await expect(page.getByText(shipping.trackingNo)).toBeVisible()
   await expect(page.getByRole('cell', { name: '88' })).toBeVisible()
 })

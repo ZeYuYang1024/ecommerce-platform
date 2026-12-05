@@ -13,7 +13,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading" size="small">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" :loading="loading" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" size="small">
         <el-table-column label="结算日期" width="140">
           <template #default="{ row }">
             <span class="font-mono time-text" style="font-weight: 600">{{ formatDateTime(row.settlementDate) }}</span>
@@ -55,15 +59,14 @@
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-show="!loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
-          v-model:page-size="size"
+          :page-size="size"
           :page-sizes="[10, 20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleSizeChange"
-          @current-change="fetchData"
+          @update:page-size="handleSizeChange"
         />
       </div>
     </el-card>
@@ -71,7 +74,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElDatePicker, ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -79,6 +82,7 @@ import { formatDateTime } from '@/utils/dateTime'
 
 const route = useRoute()
 const loading = ref(false)
+const loadError = ref('')
 const generating = ref(false)
 const settlementDate = ref(null)
 const today = new Date()
@@ -93,9 +97,11 @@ const listUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/s
 const pageDesc = computed(() => (isMerchantView.value ? '查看本店支付与退款汇总' : '按日汇总支付与退款数据'))
 const emptyDescription = computed(() => (isMerchantView.value ? '暂无本店结算记录' : '暂无结算记录'))
 
-function handleSizeChange() {
+let listRequestVersion = 0
+
+function handleSizeChange(pageSize) {
+  size.value = pageSize
   page.value = 1
-  fetchData()
 }
 
 function netClass(val) {
@@ -104,17 +110,25 @@ function netClass(val) {
 }
 
 async function fetchData() {
+  const version = ++listRequestVersion
   loading.value = true
   try {
     const { data } = await axios.get(listUrl.value, {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
-    }
+    if (version !== listRequestVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '结算记录加载失败')
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total) || tableData.value.length
+    loadError.value = ''
+  } catch (error) {
+    if (version !== listRequestVersion) return
+    tableData.value = []
+    loadError.value = error.response?.status === 403
+      ? '当前账号没有查看结算记录的权限'
+      : error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '结算记录加载失败'
   } finally {
-    loading.value = false
+    if (version === listRequestVersion) loading.value = false
   }
 }
 
@@ -134,7 +148,7 @@ async function generateSettlement() {
   }
 }
 
-onMounted(fetchData)
+watch([listUrl, page, size], fetchData, { immediate: true })
 </script>
 
 <style scoped>
