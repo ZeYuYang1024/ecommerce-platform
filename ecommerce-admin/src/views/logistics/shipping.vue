@@ -2,7 +2,7 @@
   <div class="shipping-page">
     <el-card>
       <template #header><span>发货单管理</span></template>
-      <el-form :inline="true" :model="query" @submit.prevent="changePage(1)">
+      <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="订单号">
           <el-input v-model="query.orderNo" placeholder="订单号" clearable />
         </el-form-item>
@@ -67,8 +67,14 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const query = reactive({ orderNo: '', shippingStatus: null })
+let submittedFilters = { ...query }
 
 let listRequestVersion = 0
+
+function search() {
+  submittedFilters = { ...query }
+  return changePage(1)
+}
 
 function changePage(page) {
   currentPage.value = page
@@ -81,7 +87,7 @@ const fetchData = async () => {
   loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/shipping', {
-      params: { page: currentPage.value, size: pageSize.value, ...query }
+      params: { page: currentPage.value, size: pageSize.value, ...submittedFilters }
     })
     if (version !== listRequestVersion) return
     if (data?.code !== 200) throw new Error(data?.message || '发货单加载失败')

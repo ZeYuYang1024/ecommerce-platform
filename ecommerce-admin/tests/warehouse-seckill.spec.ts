@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 
 test('编辑库位只能改名称和容量，库区按 ID 显示名称', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
@@ -280,6 +281,100 @@ test('入库单显示所属仓库，上架明细采用实收数量并提交完�
   await confirm.click()
   await expect(dialog).toBeHidden()
   expect(submitted).toEqual({ placements: [{ itemId: item.id, binId: bin.id }] })
+})
+
+test('入库单翻页、重试和收货后刷新均使用已提交筛选', async ({ page }) => {
+  const listUrl = '**/api/v1/admin/warehouse/inbounds?*'
+  const warehouses = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: warehouses } },
+  }))
+  const pageTwoQueries: Record<string, string>[] = []
+  let received = false
+  await page.route(listUrl, route => {
+    const params = new URL(route.request().url()).searchParams
+    const pageNumber = params.get('page')
+    const warehouse = params.get('warehouseId')
+    if (pageNumber === '2') {
+      pageTwoQueries.push(Object.fromEntries(params))
+      if (pageTwoQueries.length === 1) {
+        return route.fulfill({ json: { code: 503, message: '入库查询暂不可用' } })
+      }
+      if (pageTwoQueries.length === 2) return route.fulfill({ status: 503 })
+    }
+    const records = warehouse && !(pageNumber === '2' && received)
+      ? [{ id: pageNumber, inboundNo: `IN-${warehouse}-${pageNumber}`, status: 0 }]
+      : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length ? '21' : '0' } } })
+  })
+  await page.route('**/api/v1/admin/warehouse/inbounds/2/receive', route => {
+    received = true
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/warehouse/inbound')
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await page.getByRole('option', { name: '甲仓' }).click()
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '待收货' }).click()
+  const search = page.getByRole('button', { name: '查询', exact: true })
+  await search.click()
+  const firstRow = page.getByRole('cell', { name: 'IN-1-1' })
+  await expect(firstRow).toBeVisible()
+
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await page.getByRole('option', { name: '乙仓' }).click()
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '已收货' }).click()
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('入库查询暂不可用')
+  await expect(firstRow).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '确认收货' })).toHaveCount(0)
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await retry.click()
+  await expect(error).toHaveText('入库单加载失败')
+  await retry.click()
+  const secondRow = page.getByRole('row').filter({ hasText: 'IN-1-2' })
+  await expect(secondRow).toBeVisible()
+
+  await secondRow.getByRole('button', { name: '确认收货' }).click()
+  await page.getByRole('dialog', { name: '确认收货' }).getByRole('button', { name: '确定' }).click()
+  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+  const expectedQuery = { page: '2', size: '20', warehouseId: '1', status: '0' }
+  expect(pageTwoQueries).toEqual([expectedQuery, expectedQuery, expectedQuery, expectedQuery])
+
+  const submitted = page.waitForRequest(listUrl)
+  await search.click()
+  expect(Object.fromEntries(new URL((await submitted).url()).searchParams)).toEqual({
+    page: '1', size: '20', warehouseId: '2', status: '1',
+  })
+  await expect(page.getByRole('cell', { name: 'IN-2-1' })).toBeVisible()
+})
+
+test('入库单重试已提交状态并从真实网关加载 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const permission = await page.request.get('/api/v1/admin/warehouse/inbounds?size=1', { headers })
+  test.skip(permission.status() === 403, '当前网关测试账号缺少入库单权限')
+  const listUrl = (url: URL) => url.pathname === '/api/v1/admin/warehouse/inbounds'
+    && url.searchParams.has('status')
+  await page.route(listUrl, route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/warehouse/inbound')
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '待收货' }).click()
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('入库单加载失败')
+
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '已收货' }).click()
+  const response = page.waitForResponse(response => listUrl(new URL(response.url())))
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const listing = await response
+  expect(Object.fromEntries(new URL(listing.url()).searchParams)).toEqual({ page: '1', size: '20', status: '0' })
+  const data = await gatewayData<{ records: { inboundNo: string }[] }>(listing)
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('.el-table__body tr td:first-child')).toHaveText(data.records.map(record => record.inboundNo))
 })
 
 test('创建入库单时校验 SKU 和数量，保留完整的 SKU ID', async ({ page }) => {

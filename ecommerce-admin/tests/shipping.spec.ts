@@ -42,6 +42,92 @@ test('发货单查询被拒绝时提示权限问题并可重试', async ({ page 
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
+test('发货单翻页、重试和取消后刷新均使用已提交筛选', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const listUrl = '**/api/v1/admin/logistics/shipping?*'
+  const pageTwoQueries: Record<string, string>[] = []
+  let cancelled = false
+  await page.route(listUrl, route => {
+    const params = new URL(route.request().url()).searchParams
+    const pageNumber = params.get('page')
+    const orderNo = params.get('orderNo')
+    if (pageNumber === '2') {
+      pageTwoQueries.push(Object.fromEntries(params))
+      if (pageTwoQueries.length === 1) {
+        return route.fulfill({ json: { code: 503, message: '发货单查询暂不可用' } })
+      }
+    }
+    const records = orderNo && !(pageNumber === '2' && cancelled)
+      ? [{ id: pageNumber, shippingNo: `SH-${orderNo}-${pageNumber}`, shippingStatus: 0, warehouseId: '1' }]
+      : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length ? '21' : '0' } } })
+  })
+  await page.route('**/api/v1/admin/logistics/shipping/2/cancel-outbound', route => {
+    cancelled = true
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/logistics/shipping')
+  const order = page.getByPlaceholder('订单号')
+  const status = page.getByRole('combobox', { name: '状态' })
+  const search = page.getByRole('button', { name: '查询', exact: true })
+  await order.fill('ORD-SUBMITTED')
+  await status.press('Enter')
+  await page.getByRole('option', { name: '待出库' }).click()
+  await search.click()
+  const firstRow = page.getByRole('cell', { name: 'SH-ORD-SUBMITTED-1' })
+  await expect(firstRow).toBeVisible()
+
+  await order.fill('ORD-DRAFT')
+  await status.press('Enter')
+  await page.getByRole('option', { name: '已交运' }).click()
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText('发货单查询暂不可用')
+  await expect(firstRow).toHaveCount(0)
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const secondRow = page.getByRole('row').filter({ hasText: 'SH-ORD-SUBMITTED-2' })
+  await expect(secondRow).toBeVisible()
+
+  await secondRow.getByRole('button', { name: '取消出库' }).click()
+  await page.getByRole('dialog', { name: '取消出库' }).getByRole('button', { name: '确定' }).click()
+  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+  const expectedQuery = { page: '2', size: '20', orderNo: 'ORD-SUBMITTED', shippingStatus: '0' }
+  expect(pageTwoQueries).toEqual([expectedQuery, expectedQuery, expectedQuery])
+
+  const submitted = page.waitForRequest(listUrl)
+  await search.click()
+  expect(Object.fromEntries(new URL((await submitted).url()).searchParams)).toEqual({
+    page: '1', size: '20', orderNo: 'ORD-DRAFT', shippingStatus: '1',
+  })
+  await expect(page.getByRole('cell', { name: 'SH-ORD-DRAFT-1' })).toBeVisible()
+})
+
+test('发货单重试已提交订单号并从真实网关加载 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const permission = await page.request.get('/api/v1/admin/logistics/shipping?size=1', { headers })
+  test.skip(permission.status() === 403, '当前网关测试账号缺少发货单权限')
+  const orderNo = `playwright-${Date.now()}`
+  const listUrl = (url: URL) => url.pathname === '/api/v1/admin/logistics/shipping'
+    && url.searchParams.get('orderNo') === orderNo
+  await page.route(listUrl, route => route.fulfill({ json: { code: 503, message: '发货单查询暂不可用' } }), { times: 1 })
+  await page.goto('/logistics/shipping')
+  const order = page.getByPlaceholder('订单号')
+  await order.fill(orderNo)
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('发货单查询暂不可用')
+
+  await order.fill('ORD-UNSUBMITTED')
+  const response = page.waitForResponse(response => listUrl(new URL(response.url())))
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const listing = await response
+  expect(new URL(listing.url()).searchParams.get('page')).toBe('1')
+  const data = await gatewayData<{ records: unknown[] }>(listing)
+  expect(data.records).toEqual([])
+  await expect(error).toHaveCount(0)
+  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+})
+
 test('切换订单状态查询失败时隐藏旧订单，重试原筛选并显示真实空结果', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const listUrl = '**/api/v1/admin/orders?*'

@@ -9,7 +9,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="templates" border stripe v-loading="loading">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="templates" border stripe v-loading="loading">
         <el-table-column prop="id" label="ID" width="180" />
         <el-table-column prop="name" label="券名称" min-width="180" />
         <el-table-column label="类型" width="120">
@@ -36,14 +40,14 @@
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }">
             <el-button text type="primary" @click="edit(row)">编辑</el-button>
-            <el-button text type="danger" @click="toggleStatus(row)">
+            <el-button text type="danger" :loading="updatingStatuses.has(row.id)" @click="toggleStatus(row)">
               {{ row.status === 1 ? '禁用' : '启用' }}
             </el-button>
           </template>
         </el-table-column>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -99,7 +103,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElDatePicker, ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -110,17 +114,19 @@ const isMerchantView = computed(() => route.path.startsWith('/merchant/coupons')
 const pageDesc = computed(() => (isMerchantView.value
   ? '管理当前商家的优惠券活动'
   : '管理平台统一优惠券模板'))
-const listUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/coupons' : '/api/v1/admin/coupons'))
-const saveBaseUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/coupons' : '/api/v1/admin/coupons'))
+const couponUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/coupons' : '/api/v1/admin/coupons'))
 
 const templates = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const showDialog = ref(false)
 const editing = ref(false)
 const form = ref({})
+const updatingStatuses = reactive(new Set())
+let listRequestVersion = 0
 
 function defaultForm() {
   return {
@@ -153,17 +159,23 @@ function handleSizeChange() {
 }
 
 async function fetchData() {
+  const version = ++listRequestVersion
   loading.value = true
+  loadError.value = ''
   try {
-    const { data } = await axios.get(listUrl.value, {
+    const { data } = await axios.get(couponUrl.value, {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      templates.value = data.data?.records || []
-      total.value = Number(data.data?.total) || templates.value.length
-    }
+    if (version !== listRequestVersion) return
+    if (data?.code !== 200) throw new Error(data?.message || '优惠券列表加载失败')
+    templates.value = data.data?.records || []
+    total.value = Number(data.data?.total) || templates.value.length
+  } catch (error) {
+    if (version !== listRequestVersion) return
+    templates.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '优惠券列表加载失败'
   } finally {
-    loading.value = false
+    if (version === listRequestVersion) loading.value = false
   }
 }
 
@@ -189,8 +201,8 @@ async function save() {
   try {
     const { remainingCount: _remaining, ...payload } = form.value
     const { data } = editing.value
-      ? await axios.put(`${saveBaseUrl.value}/${payload.id}`, payload)
-      : await axios.post(saveBaseUrl.value, payload)
+      ? await axios.put(`${couponUrl.value}/${payload.id}`, payload)
+      : await axios.post(couponUrl.value, payload)
     if (data.code !== 200) throw new Error(data.message || '优惠券保存失败')
     ElMessage.success('优惠券已保存')
     showDialog.value = false
@@ -204,12 +216,20 @@ async function save() {
 }
 
 async function toggleStatus(row) {
-  const { data } = await axios.put(`${saveBaseUrl.value}/${row.id}/status`, null, {
-    params: { status: row.status === 1 ? 0 : 1 }
-  })
-  if (data.code !== 200) { ElMessage.error(data.message); return }
-  ElMessage.success('状态已更新')
-  fetchData()
+  if (updatingStatuses.has(row.id)) return
+  updatingStatuses.add(row.id)
+  try {
+    const { data } = await axios.put(`${couponUrl.value}/${row.id}/status`, null, {
+      params: { status: row.status === 1 ? 0 : 1 }
+    })
+    if (data?.code !== 200) throw new Error(data?.message || '优惠券状态更新失败')
+    ElMessage.success('状态已更新')
+    await fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '优惠券状态更新失败')
+  } finally {
+    updatingStatuses.delete(row.id)
+  }
 }
 
 onMounted(() => {

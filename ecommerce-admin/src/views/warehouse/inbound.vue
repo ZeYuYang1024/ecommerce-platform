@@ -7,7 +7,7 @@
           <el-button type="primary" @click="showCreateDialog">创建入库单</el-button>
         </div>
       </template>
-      <el-form :inline="true" :model="query" @submit.prevent="changePage(1)">
+      <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
@@ -26,7 +26,11 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="inboundNo" label="入库单号" width="180" />
         <el-table-column label="仓库" width="150">
           <template #default="{ row }">{{ row.warehouseName || warehouseNames.get(String(row.warehouseId)) || row.warehouseId }}</template>
@@ -48,7 +52,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+      <el-pagination v-if="!loadError && total > pageSize" :current-page="currentPage" :page-size="pageSize"
         :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
@@ -122,6 +126,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -141,6 +146,7 @@ const inboundWarehouseOptions = computed(() => warehouseOptions.value.filter(war
   warehouse.stockMode === 1 && warehouse.status === 1
 ))
 const query = reactive({ warehouseId: null, status: null })
+let submittedFilters = { ...query }
 const form = reactive({
   warehouseId: null, inboundType: 0, sourceOrderNo: '', remark: '',
   items: [{ skuId: '', quantity: 1 }]
@@ -157,6 +163,11 @@ const inboundStatusTag = (status) => {
 let listRequestVersion = 0
 let shelvingRequestVersion = 0
 
+function search() {
+  submittedFilters = { ...query }
+  return changePage(1)
+}
+
 function changePage(page) {
   currentPage.value = page
   return fetchData()
@@ -165,16 +176,20 @@ function changePage(page) {
 const fetchData = async () => {
   const version = ++listRequestVersion
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/inbounds', {
-      params: { page: currentPage.value, size: pageSize.value, ...query }
+      params: { page: currentPage.value, size: pageSize.value, ...submittedFilters }
     })
     if (version !== listRequestVersion) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || '入库单加载失败')
     tableData.value = data.data.records || []
     total.value = Number(data.data.total) || 0
   } catch (error) {
-    if (version === listRequestVersion) ElMessage.error(error.response?.data?.message || error.message || '入库单加载失败')
+    if (version !== listRequestVersion) return
+    tableData.value = []
+    total.value = 0
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '入库单加载失败'
   } finally {
     if (version === listRequestVersion) loading.value = false
   }
