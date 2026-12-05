@@ -14,6 +14,7 @@
       <el-input v-model="filterUserId" placeholder="用户ID" clearable style="width:200px" @change="handleFilterChange" />
       <el-select v-model="filterSource" placeholder="来源类型" clearable style="width:140px" @change="handleFilterChange">
         <el-option label="订单" value="ORDER" />
+        <el-option label="退款" value="REFUND" />
         <el-option label="签到" value="CHECKIN" />
         <el-option label="评价" value="REVIEW" />
         <el-option label="营销活动" value="CAMPAIGN" />
@@ -103,7 +104,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
@@ -114,6 +115,7 @@ const size = ref(20)
 const total = ref(0)
 const filterUserId = ref('')
 const filterSource = ref('')
+let latestListRequest = 0
 
 const grantVisible = ref(false)
 const granting = ref(false)
@@ -135,17 +137,22 @@ function handleFilterChange() {
 }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
   try {
     const params = { page: page.value, size: size.value }
     if (filterUserId.value) params.userId = filterUserId.value
     if (filterSource.value) params.sourceType = filterSource.value
     const { data } = await axios.get('/api/v1/admin/member/points/transactions', { params })
-    if (data.code === 200) {
-      transactions.value = data.data?.records || []
-      total.value = Number(data.data?.total) || transactions.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestListRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    transactions.value = data.data?.records || []
+    total.value = Number(data.data?.total) || transactions.value.length
+  } catch (error) {
+    if (requestId === latestListRequest) ElMessage.error(error.message || '积分流水加载失败')
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 function openGrant() {
@@ -172,6 +179,7 @@ async function doGrant() {
 }
 
 fetchData()
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>

@@ -81,7 +81,8 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const profiles = ref([])
@@ -90,6 +91,7 @@ const page = ref(1)
 const size = ref(20)
 const total = ref(0)
 const filterLevel = ref('')
+let latestListRequest = 0
 
 function tagType(order) {
   const map = { 1: '', 2: 'success', 3: 'warning', 4: 'danger' }
@@ -107,6 +109,7 @@ function handleFilterChange() {
 }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
   try {
     const params = { page: page.value, size: size.value }
@@ -114,16 +117,19 @@ async function fetchData() {
       params.levelCode = filterLevel.value
     }
     const { data } = await axios.get('/api/v1/admin/member/profiles', { params })
-    if (data.code === 200) {
-      profiles.value = data.data?.records || []
-      total.value = Number(data.data?.total) || profiles.value.length
-    }
+    if (requestId !== latestListRequest) return
+    if (data.code !== 200) throw new Error(data.message)
+    profiles.value = data.data?.records || []
+    total.value = Number(data.data?.total) || profiles.value.length
+  } catch (error) {
+    if (requestId === latestListRequest) ElMessage.error(error.message || '会员列表加载失败')
   } finally {
-    loading.value = false
+    if (requestId === latestListRequest) loading.value = false
   }
 }
 
 fetchData()
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>
