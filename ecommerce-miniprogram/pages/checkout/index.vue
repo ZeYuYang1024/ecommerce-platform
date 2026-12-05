@@ -322,6 +322,27 @@ function checkoutStorageKey() {
   return `${legacyCheckoutStorageKey}:${buyer?.userId ?? buyer?.username ?? ''}`
 }
 
+function captureCheckoutSession(key) {
+  const session = sessionVersion
+  const token = auth.token
+  return () => session === sessionVersion && token === auth.token && key === checkoutStorageKey()
+}
+
+function ownsCheckoutRecord(key, order) {
+  const saved = uni.getStorageSync(key)
+  return saved?.id && saved.id === order?.id && saved.revision === order.revision && saved.orderNo === order.orderNo
+    && Boolean(saved.cartLines?.length) === Boolean(order.cartLines?.length)
+}
+
+function checkCheckoutOwnership(key, order) {
+  if (ownsCheckoutRecord(key, order)) return true
+  // Retire this page after another page advanced or consumed its checkout.
+  pendingOrder.value = null
+  confirmedCheckout.value = { key, order: null }
+  submitError.value = ''
+  return false
+}
+
 function getOriginalPayload(order) {
   if (order.payload) return order.payload
   if (!order.signature) return null
@@ -352,9 +373,10 @@ function createPendingOrder(recipient, purchased) {
   const lines = buyNow ? [] : purchased.map(item => ({
     skuId: item.skuId, quantity: item.quantity, lineId: item.lineId ?? '', addedCount: item.addedCount ?? 0
   }))
+  const revision = [Date.now(), Math.random(), Math.random()].map(value => value.toString(36).replace('.', '')).join('-')
   const order = {
-    id: previous?.id || legacyId
-      || [Date.now(), Math.random(), Math.random()].map(value => value.toString(36).replace('.', '')).join('-'),
+    id: previous?.id || legacyId || revision,
+    revision,
     payload,
     ...retainCartSnapshots(previous, previous ? getOriginalPayload(previous) : null, payload, legacyId ? undefined : lines)
   }
@@ -364,15 +386,15 @@ function createPendingOrder(recipient, purchased) {
 
 function openOrder(key, order) {
   if (openingOrder.value || !visible) return
-  const token = auth.token
   const version = pageVersion
-  const canNavigate = () => visible && auth.token === token && version === pageVersion
+  const currentSession = captureCheckoutSession(key)
+  const canNavigate = () => visible && currentSession() && version === pageVersion
   openingOrder.value = true
   const detail = `/pages/order-detail/index?orderNo=${encodeURIComponent(order.orderNo)}`
   // A checkout page can be restored after its original page stack has gone away.
   // redirectTo then fails; navigateTo is safe for both a fresh and restored stack.
   const success = () => {
-    if (!order.cartLines?.length && uni.getStorageSync(key)?.id === order.id) uni.removeStorageSync(key)
+    if (currentSession() && !order.cartLines?.length && ownsCheckoutRecord(key, order)) uni.removeStorageSync(key)
     openingOrder.value = false
   }
   const fail = () => {
@@ -401,19 +423,20 @@ function openConfirmedOrder() {
 }
 
 async function cleanConfirmedCart(key, order, currentSession) {
+  if (!checkCheckoutOwnership(key, order)) return false
   if (!order.cartLines?.length) return true
   const result = await request({
     url: `/api/v1/orders/no/${encodeURIComponent(order.orderNo)}/cart-cleanup`,
     method: 'POST',
     data: { lines: order.cartLines }
   })
-  if (!currentSession()) return false
+  if (!currentSession() || !checkCheckoutOwnership(key, order)) return false
   if (result.code !== 200) {
     submitError.value = '订单已提交，购物车更新失败'
     return false
   }
   const updated = { ...order, cartLines: [] }
-  if (uni.getStorageSync(key)?.id === order.id) uni.setStorageSync(key, updated)
+  uni.setStorageSync(key, updated)
   confirmedCheckout.value = { key, order: updated }
   void cartStore.fetchCart()
   return true
@@ -422,19 +445,17 @@ async function cleanConfirmedCart(key, order, currentSession) {
 async function retryCartCleanup() {
   const order = confirmedOrder.value
   if (submitting.value || openingOrder.value || !order?.cartLines?.length) return
-  const session = sessionVersion
   const version = pageVersion
-  const token = auth.token
-  const currentSession = () => session === sessionVersion && token === auth.token
+  const key = checkoutStorageKey()
+  const currentSession = captureCheckoutSession(key)
   submitting.value = true
   submitError.value = ''
   try {
-    const key = checkoutStorageKey()
-    if (await cleanConfirmedCart(key, order, currentSession) && currentSession() && visible && version === pageVersion) {
-      openOrder(key, confirmedOrder.value)
-    }
+    if (!await cleanConfirmedCart(key, order, currentSession)) return
+    if (!currentSession() || !visible || version !== pageVersion) return
+    if (checkCheckoutOwnership(key, confirmedOrder.value)) openOrder(key, confirmedOrder.value)
   } catch {
-    if (currentSession()) submitError.value = '订单已提交，购物车更新失败'
+    if (currentSession() && checkCheckoutOwnership(key, confirmedOrder.value)) submitError.value = '订单已提交，购物车更新失败'
   } finally {
     if (currentSession()) submitting.value = false
   }
@@ -462,9 +483,12 @@ async function submitOrder() {
     submitting.value = false
     if (!confirmed || version !== pageVersion) return
   }
-  const action = pendingOrder.value ? 'update' : 'submit'
-  const order = createPendingOrder(recipient, items.value)
   const key = checkoutStorageKey()
+  const previous = pendingOrder.value
+  if (previous && !checkCheckoutOwnership(key, previous)) return
+  if (!previous && uni.getStorageSync(key)?.id) return loadCheckout()
+  const action = previous ? 'update' : 'submit'
+  const order = createPendingOrder(recipient, items.value)
   try {
     uni.setStorageSync(key, order)
     if (order.legacy) uni.removeStorageSync(legacyCheckoutStorageKey)
@@ -489,6 +513,7 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
   const status = Number(order.status)
   const confirmation = {
     id: pending.id,
+    revision: pending.revision,
     orderNo: order.orderNo,
     pay: status === 0,
     cartLines: [4, 5].includes(status) ? [] : acceptedCartLines(pending, order, posted)
@@ -500,11 +525,11 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
 
 async function resolveOrder(order, action) {
   if (submitting.value || !auth.isLogin) return
-  const session = sessionVersion
-  const token = auth.token
   const version = pageVersion
   const key = checkoutStorageKey()
-  const currentSession = () => session === sessionVersion && token === auth.token
+  const currentSession = captureCheckoutSession(key)
+  const stillPending = () => currentSession() && checkCheckoutOwnership(key, order)
+  if (!stillPending()) return
   submitting.value = true
   retryOriginal.value = false
   if (action !== 'lookup') editPending.value = false
@@ -513,14 +538,14 @@ async function resolveOrder(order, action) {
     const payload = getOriginalPayload(order)
     const submittingOrder = action === 'submit' || action === 'update'
     let res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
-    if (!currentSession()) return
+    if (!stillPending()) return
     let posted = false
     if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload)) {
       res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
-      if (!currentSession()) return
+      if (!stillPending()) return
       if (res.code === 40010020) {
         res = await lookupCheckoutOrder(order.id)
-        if (!currentSession()) return
+        if (!stillPending()) return
       } else {
         posted = res.code === 200 && Boolean(res.data?.orderNo)
         if (!posted && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
@@ -547,7 +572,7 @@ async function resolveOrder(order, action) {
       saveCheckoutConfirmation(key, order, res.data, posted)
       if (!await cleanConfirmedCart(key, confirmedOrder.value, currentSession)) return
       if (!currentSession() || !visible || version !== pageVersion) return
-      openOrder(key, confirmedOrder.value)
+      if (checkCheckoutOwnership(key, confirmedOrder.value)) openOrder(key, confirmedOrder.value)
       return
     }
     if (res?.code === 40010001) {
@@ -558,7 +583,7 @@ async function resolveOrder(order, action) {
       submitError.value = '暂未确认下单结果，请查询上次订单'
     }
   } catch {
-    if (currentSession()) {
+    if (currentSession() && checkCheckoutOwnership(key, confirmedOrder.value || order)) {
       submitError.value = confirmedOrder.value
         ? '订单已提交，购物车更新失败'
         : '暂未确认下单结果，请查询上次订单'
