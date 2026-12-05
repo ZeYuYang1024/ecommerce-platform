@@ -37,7 +37,8 @@
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
-            <el-tag :type="statusType(row.status)" size="small">{{ row.status === 5 ? '已退款' : row.statusText }}</el-tag>
+            <el-tag v-if="isPendingOutbound(row)" type="warning" size="small">待出库</el-tag>
+            <el-tag v-else :type="statusType(row.status)" size="small">{{ row.status === 5 ? '已退款' : row.statusText }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="收货人" width="140">
@@ -56,7 +57,7 @@
         <el-table-column label="操作" width="190" align="center" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 1">
-              <el-button size="small" type="warning" :disabled="!row.inventoryReserved" @click="openShipDialog(row)">发货</el-button>
+              <el-button size="small" type="warning" :disabled="!canShip(row)" @click="openShipDialog(row)">发货</el-button>
               <el-button size="small" link @click="releaseExpiredShipping(row)">释放过期占用</el-button>
             </template>
             <el-button v-else-if="row.compensationRefundPending" size="small" link type="warning"
@@ -125,6 +126,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 let latestOrderRequest = 0
+const pendingOutboundOrders = reactive(new Set())
 
 // 发货弹窗状态
 const shipDialogVisible = ref(false)
@@ -156,6 +158,14 @@ function handleFilterChange() {
 function statusType(status) {
   const map = { 0: 'warning', 1: 'success', 2: '', 3: 'info', 4: 'danger' }
   return map[status] || 'info'
+}
+
+function isPendingOutbound(row) {
+  return row.status === 1 && (row.fulfillmentStatus === 'PENDING_OUTBOUND' || pendingOutboundOrders.has(row.id))
+}
+
+function canShip(row) {
+  return row.status === 1 && row.inventoryReserved && !isPendingOutbound(row)
 }
 
 async function retryCompensationRefund(row) {
@@ -193,7 +203,14 @@ async function fetchData() {
     })
     if (requestId !== latestOrderRequest) return
     if (data.code !== 200) throw new Error(data.message)
-    tableData.value = data.data.records || []
+    const records = data.data.records || []
+    // 保留刚提交的待出库状态，直到列表返回更新后的履约状态。
+    for (const row of records) {
+      if (row.status !== 1 || (row.fulfillmentStatus && row.fulfillmentStatus !== 'WAITING_SHIP')) {
+        pendingOutboundOrders.delete(row.id)
+      }
+    }
+    tableData.value = records
     total.value = Number(data.data.total) || tableData.value.length
   } catch (error) {
     if (requestId === latestOrderRequest) ElMessage.error(error.message || '订单加载失败')
@@ -203,7 +220,7 @@ async function fetchData() {
 }
 
 const openShipDialog = async (row) => {
-  if (shipSubmitting.value) return
+  if (shipSubmitting.value || !canShip(row)) return
   const requestId = ++latestShipDialogRequest
   shipDialogVisible.value = false
   try {
@@ -267,7 +284,9 @@ const submitShip = async () => {
       items: shipForm.items
     })
     if (data.code === 200) {
-      ElMessage.success(data.data?.shippingStatus === 0 ? '已提交，等待仓库出库' : '已发货')
+      const pendingOutbound = data.data?.shippingStatus === 0
+      if (pendingOutbound) pendingOutboundOrders.add(shipForm.orderId)
+      ElMessage.success(pendingOutbound ? '已提交，等待仓库出库' : '已发货')
       shipDialogVisible.value = false
       fetchData()
     } else {

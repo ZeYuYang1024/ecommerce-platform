@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { gatewayData } from './liveGateway'
 
 test('merchant live smoke for products inventory and shop', async ({ page }) => {
   test.setTimeout(60000)
@@ -6,9 +7,29 @@ test('merchant live smoke for products inventory and shop', async ({ page }) => 
   await page.goto('/login')
   await page.getByPlaceholder('请输入用户名').fill('m_2053170012063142000')
   await page.getByPlaceholder('请输入密码').fill('admin123')
-  await page.locator('.submit-btn').click()
-
-  await page.waitForURL(/merchant\/dashboard|dashboard/, { timeout: 15000 })
+  const stats = [
+    { label: '在售商品', endpoint: 'products', status: '1' },
+    { label: '总订单', endpoint: 'orders', status: null },
+    { label: '待付款', endpoint: 'orders', status: '0' },
+  ]
+  const [, statsTotals] = await Promise.all([
+    page.waitForURL('**/merchant/dashboard', { timeout: 15000 }),
+    Promise.all(stats.map(async ({ label, endpoint, status }) => {
+      const response = await page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.pathname === `/api/v1/admin/merchant/${endpoint}` && url.searchParams.get('status') === status
+      })
+      const { total } = await gatewayData<{ total: number | string }>(response)
+      return { label, total }
+    })),
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/auth/admin/login')
+      .then(gatewayData),
+    page.locator('.submit-btn').click(),
+  ])
+  for (const { label, total } of statsTotals) {
+    const card = page.locator('.stat-card').filter({ hasText: label })
+    await expect(card.locator('.stat-value')).toHaveText(String(total))
+  }
 
   await page.goto('/merchant/products')
   await page.waitForLoadState('networkidle')
