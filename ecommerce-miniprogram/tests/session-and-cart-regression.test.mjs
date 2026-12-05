@@ -253,19 +253,189 @@ async function createCartStore(request, initialToken = 'session-a') {
   const token = ref(initialToken)
   let tokenChanged
   const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token, request,
+    ref, computed, token, request: options => request(options, token.value),
     watch(_source, callback) { tokenChanged = callback }
   })
+  function changeSession(value) {
+    if (value === token.value) return
+    token.value = value
+    tokenChanged()
+  }
   return {
-    cart,
+    cart, changeSession,
     replaceSession() {
-      token.value = ''
-      tokenChanged()
-      token.value = initialToken
-      tokenChanged()
+      changeSession('')
+      changeSession(initialToken)
     }
   }
 }
+
+async function createCartPage(cart, initialToken = 'session-a') {
+  const setup = await readPageScript('../pages/cart/index.vue')
+  const auth = { token: initialToken, get isLogin() { return Boolean(this.token) } }
+  const toasts = []
+  let show
+  let tokenChanged
+  const page = runInNewContext(`${setup}\n({ loadCart, update, loading, busy, needsRefresh, error })`, {
+    ref, computed, isPurchasable: item => item.available !== false,
+    useAuthStore: () => auth, useCartStore: () => cart,
+    onShow: callback => { show = callback }, onHide() {},
+    watch(_source, callback) { tokenChanged = callback },
+    uni: { showToast: toast => toasts.push(toast) }
+  })
+  return {
+    ...page, show, toasts,
+    changeSession(value) {
+      if (value === auth.token) return
+      auth.token = value
+      return tokenChanged()
+    }
+  }
+}
+
+test('an earlier cart load cannot set an error or end the latest load', async () => {
+  const earlier = deferredResponse()
+  const latest = deferredResponse()
+  const reads = [earlier, latest]
+  const page = await createCartPage({ fetchCart: () => reads.shift().promise })
+  const first = page.show()
+  const second = page.loadCart()
+  earlier.resolve({ code: 503, message: '旧加载失败' })
+  await first
+  assert.equal(page.error.value, '')
+  assert.equal(page.loading.value, true)
+
+  latest.resolve({ code: 503, message: '当前加载失败' })
+  await second
+  assert.equal(page.error.value, '当前加载失败')
+  assert.equal(page.loading.value, false)
+})
+
+test('an earlier cart success cannot clear an unverified state after the latest refresh failed', async () => {
+  const earlier = deferredResponse()
+  const responses = [{ code: 200 }, earlier.promise, { code: 503 }, { code: 200 }]
+  const page = await createCartPage({ fetchCart: () => responses.shift() })
+  await page.show()
+  await page.update(() => ({ code: 503, needsRefresh: true }))
+  const stale = page.loadCart()
+  await page.loadCart()
+  assert.equal(page.needsRefresh.value, true)
+  assert.equal(page.error.value, '')
+
+  earlier.resolve({ code: 200 })
+  await stale
+  assert.equal(page.needsRefresh.value, true)
+  page.changeSession('')
+  assert.equal(page.needsRefresh.value, false)
+  await page.changeSession('session-b')
+  assert.equal(page.loading.value, false)
+})
+
+test('a delayed cart read from a logged-out session cannot update the replacement session with the same token', async () => {
+  const original = deferredResponse()
+  const replacement = deferredResponse()
+  const reads = [original, replacement]
+  const page = await createCartPage({ fetchCart: () => reads.shift().promise })
+  const first = page.show()
+  page.changeSession('')
+  assert.equal(page.loading.value, false)
+  const second = page.changeSession('session-a')
+  original.resolve({ code: 401, message: '请先登录' })
+  await first
+  assert.equal(page.error.value, '')
+  assert.equal(page.loading.value, true)
+
+  replacement.resolve({ code: 200 })
+  await second
+  assert.equal(page.error.value, '')
+  assert.equal(page.loading.value, false)
+})
+
+test('a previous buyer’s cart operation cannot block, unlock, or notify the current buyer', async () => {
+  const original = deferredResponse()
+  const replacement = deferredResponse()
+  const page = await createCartPage({ fetchCart: async () => ({ code: 200 }) })
+  await page.show()
+  const first = page.update(() => original.promise)
+  assert.equal(page.busy.value, true)
+  await page.changeSession('session-b')
+  assert.equal(page.busy.value, false)
+  const second = page.update(() => replacement.promise)
+
+  original.resolve({ code: 401, needsRefresh: true, message: '旧操作失败' })
+  await first
+  assert.equal(page.busy.value, true)
+  assert.equal(page.needsRefresh.value, false)
+  assert.deepEqual(page.toasts, [])
+
+  replacement.resolve({ code: 503, needsRefresh: true, message: '购物车状态暂未核实' })
+  await second
+  assert.equal(page.busy.value, false)
+  assert.equal(page.needsRefresh.value, true)
+  assert.deepEqual(page.toasts.map(({ title }) => title), ['购物车状态暂未核实'])
+})
+
+test('live cart session switching ignores a displaced buyer’s delayed cart response', {
+  skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway',
+  timeout: 30000
+}, async t => {
+  async function gatewayRequest({ url, method = 'GET', data }, token) {
+    const response = await fetch(new URL(url, 'http://127.0.0.1:8080'), {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      signal: AbortSignal.timeout(8000)
+    })
+    return response.json()
+  }
+  async function registerBuyer() {
+    const login = await gatewayRequest({
+      url: '/api/v1/auth/register', method: 'POST',
+      data: { username: `mp_${randomUUID().slice(0, 12)}`, password: randomUUID().slice(0, 30) }
+    })
+    assert.equal(login.code, 200, login.message)
+    return login.data.token
+  }
+  const firstToken = await registerBuyer()
+  const secondToken = await registerBuyer()
+  const added = await gatewayRequest({
+    url: '/api/v1/cart/items', method: 'POST', data: { spuId: '1', skuId: '1', quantity: 2 }
+  }, secondToken)
+  assert.equal(added.code, 200, added.message)
+  t.after(async () => {
+    const removed = await gatewayRequest({ url: '/api/v1/cart/items/1', method: 'DELETE' }, secondToken)
+    assert.equal(removed.code, 200, removed.message)
+  })
+
+  const firstRead = deferredResponse()
+  const releaseFirstRead = deferredResponse()
+  const { cart, changeSession } = await createCartStore(async (params, token) => {
+    const result = await gatewayRequest(params, token)
+    if (token === firstToken) {
+      firstRead.resolve(result)
+      await releaseFirstRead.promise
+    }
+    return result
+  }, firstToken)
+  const page = await createCartPage(cart, firstToken)
+  const stale = page.show()
+  try {
+    const result = await Promise.race([firstRead.promise, stale])
+    assert.equal(result?.code, 200, result?.message)
+    assert.deepEqual(result.data, [])
+    changeSession(secondToken)
+    await page.changeSession(secondToken)
+    assert.equal(page.error.value, '')
+    assert.equal(cart.items.find(item => String(item.skuId) === '1')?.quantity, 2)
+  } finally {
+    releaseFirstRead.resolve()
+    await stale
+  }
+  assert.equal(page.loading.value, false)
+  assert.equal(page.error.value, '')
+  assert.deepEqual(page.toasts, [])
+  assert.equal(cart.items.find(item => String(item.skuId) === '1')?.quantity, 2)
+})
 
 async function createProductPage(cart, skuId = '41') {
   const setup = await readPageScript('../pages/product/detail.vue')

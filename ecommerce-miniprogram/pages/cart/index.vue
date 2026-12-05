@@ -53,8 +53,8 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onHide, onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
 import ProductImage from '@/components/ProductImage.vue'
@@ -67,30 +67,51 @@ const needsRefresh = ref(false)
 const error = ref('')
 const hasPurchasable = computed(() => cartStore.items.some(isPurchasable))
 const allChecked = computed(() => hasPurchasable.value && cartStore.items.filter(isPurchasable).every(item => item.checked))
-onShow(loadCart)
+let sessionVersion = 0
+let loadVersion = 0
+let visible = false
+
+onShow(() => {
+  visible = true
+  return loadCart()
+})
+onHide(() => { visible = false })
+watch(() => auth.token, () => {
+  sessionVersion++
+  loadVersion++
+  loading.value = false
+  busy.value = false
+  needsRefresh.value = false
+  error.value = ''
+  if (visible && auth.isLogin) return loadCart()
+}, { flush: 'sync' })
 
 async function loadCart() {
-  error.value = ''
   if (!auth.isLogin) return
+  const version = ++loadVersion
+  error.value = ''
   loading.value = true
   try {
     const res = await cartStore.fetchCart()
+    if (version !== loadVersion) return
     if (res.code === 200) needsRefresh.value = false
-    else if (auth.isLogin && !needsRefresh.value) error.value = res.message || '购物车加载失败'
+    else if (!needsRefresh.value) error.value = res.message || '购物车加载失败'
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
 async function update(operation) {
-  if (busy.value || needsRefresh.value) return
+  if (!auth.isLogin || busy.value || needsRefresh.value) return
+  const session = sessionVersion
   busy.value = true
   try {
     const res = await operation()
+    if (session !== sessionVersion) return
     if (res.needsRefresh) needsRefresh.value = true
     if (res.code !== 200) uni.showToast({ title: res.message || '操作失败，请重试', icon: 'none' })
   } finally {
-    busy.value = false
+    if (session === sessionVersion) busy.value = false
   }
 }
 

@@ -13,7 +13,7 @@ const paymentUrl = '/pages/payment/index?orderNo=ORDER-1'
 const productOptions = { spuId: '42', skuId: '41' }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function createCheckout({ storage = new Map(), options, request, navigate }) {
+function createCheckout({ storage = new Map(), options, request, navigate, cart = { fetchCart: async () => {} } }) {
   const auth = {
     token: 'first-session',
     userInfo: { userId: 'buyer' },
@@ -23,9 +23,9 @@ function createCheckout({ storage = new Map(), options, request, navigate }) {
   const lifecycle = {}
   let tokenChanged
   const page = runInNewContext(`${setup}\n({
-    confirmedOrder, openConfirmedOrder, retryCartCleanup, submitOrder, loadCoupons,
+    confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    address, addresses, selectAddress, goAddresses, pendingOrder
+    address, addresses, selectAddress, goAddresses, pendingOrder, retryOriginal, editPending, submitError
   })`, {
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
@@ -35,7 +35,8 @@ function createCheckout({ storage = new Map(), options, request, navigate }) {
     onHide: callback => { lifecycle.hide = callback },
     onUnload() {},
     useAuthStore: () => auth,
-    useCartStore: () => ({ fetchCart: async () => {} }),
+    useCartStore: () => cart,
+    isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
     acceptedCartLines, retainCartSnapshots, request,
     uni: {
@@ -178,6 +179,91 @@ test('a late rejection cannot delete a newer checkout revision with the same req
   assert.deepEqual(page.navigations, [])
 })
 
+for (const code of [408, -1, 504]) {
+  test(`checkout keeps the request and cart snapshot after an uncertain submit (${code})`, async () => {
+    const storage = new Map()
+    const line = { skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }
+    const item = { ...line, checked: true, price: 10 }
+    const orders = []
+    const cleanups = []
+    let posts = 0
+    let lookupResult = { code: 503 }
+    const page = createCheckout({
+      storage,
+      cart: { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) },
+      async request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (params.url.endsWith('/cart-cleanup')) {
+          cleanups.push(structuredClone(params.data.lines))
+          return { code: 200 }
+        }
+        if (params.url.startsWith('/api/v1/orders')) {
+          orders.push(structuredClone(params))
+          if (params.method !== 'POST') return lookupResult
+          return ++posts === 1 ? { code } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+        }
+        const result = buyNowRequest(params)
+        return { ...result, data: [...result.data, { ...result.data[0], id: 'other', detail: '新地址' }] }
+      }
+    })
+    page.show()
+    await flush()
+    await page.submitOrder()
+    const saved = storage.get(key)
+    assert.ok(saved?.id)
+    assert.deepEqual(structuredClone(saved.cartLines), [line])
+    assert.equal(page.editPending.value, false)
+    assert.equal(page.retryOriginal.value, false)
+    page.selectAddress('other')
+    await page.submitOrder()
+    await page.resolvePreviousOrder(true)
+    assert.equal(posts, 1)
+    assert.equal(storage.get(key), saved)
+    assert.equal(page.retryOriginal.value, false)
+
+    lookupResult = { code: 40010001 }
+    await page.resolvePreviousOrder(false)
+    assert.equal(page.retryOriginal.value, true)
+    await page.resolvePreviousOrder(true)
+    const lookupUrl = `/api/v1/orders/checkout/${saved.id}`
+    assert.deepEqual(orders.map(({ url }) => url), ['/api/v1/orders', lookupUrl, lookupUrl, lookupUrl, '/api/v1/orders'])
+    assert.deepEqual(orders.at(-1).data, orders[0].data)
+    assert.deepEqual(cleanups, [[line]])
+    assert.deepEqual(page.navigations, [paymentUrl])
+    assert.equal(storage.has(key), false)
+  })
+}
+
+test('a definite checkout rejection allows a corrected submission with a fresh request ID', async () => {
+  const storage = new Map()
+  const posts = []
+  const page = createCheckout({
+    storage, options: productOptions,
+    async request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url === '/api/v1/orders') {
+        posts.push(params.data)
+        return posts.length === 1 ? { code: 400, message: '地址无效' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+      }
+      const result = buyNowRequest(params)
+      if (params.url !== '/api/v1/users/addresses') return result
+      return { ...result, data: [...result.data, { ...result.data[0], id: 'valid', detail: '有效地址' }] }
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  assert.equal(page.submitError.value, '地址无效')
+  assert.equal(storage.has(key), false)
+
+  page.selectAddress('valid')
+  await page.submitOrder()
+  assert.equal(posts.length, 2)
+  assert.notEqual(posts[0].clientRequestId, posts[1].clientRequestId)
+  assert.equal(posts[1].receiverAddress, '有效地址')
+  assert.deepEqual(page.navigations, [paymentUrl])
+})
+
 test('late cart cleanup and navigation leave a newer record for the same request intact', async () => {
   const lines = [{ skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }]
   const record = { id: 'request', revision: 'original', orderNo: 'ORDER-1', pay: true, cartLines: lines }
@@ -202,10 +288,12 @@ test('late cart cleanup and navigation leave a newer record for the same request
   assert.deepEqual(cleaning.navigations, [])
 })
 
-test('checkout recovery consumes a delayed order through the local gateway', {
+const gatewayTest = {
   skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway',
   timeout: 30000
-}, async t => {
+}
+
+async function registerGatewayBuyer() {
   let sessionToken
   async function gatewayRequest({ url, method = 'GET', data }) {
     const response = await fetch(new URL(url, 'http://127.0.0.1:8080'), {
@@ -222,6 +310,18 @@ test('checkout recovery consumes a delayed order through the local gateway', {
   })
   assert.equal(login.code, 200, login.message)
   sessionToken = login.data.token
+  return gatewayRequest
+}
+
+function cancelGatewayOrderAfter(t, gatewayRequest, order) {
+  t.after(async () => {
+    const canceled = await gatewayRequest({ url: `/api/v1/orders/${order.id}/cancel`, method: 'PUT' })
+    assert.equal(canceled.code, 200, canceled.message)
+  })
+}
+
+test('checkout recovery consumes a delayed order through the local gateway', gatewayTest, async t => {
+  const gatewayRequest = await registerGatewayBuyer()
 
   await verifyConsumedCheckout({
     options: { spuId: '42', skuId: '1' },
@@ -231,14 +331,60 @@ test('checkout recovery consumes a delayed order through the local gateway', {
     async orderRequest(params) {
       const result = await gatewayRequest(params)
       if (params.method === 'POST' && result.code === 200) {
-        t.after(async () => {
-          const canceled = await gatewayRequest({ url: `/api/v1/orders/${result.data.id}/cancel`, method: 'PUT' })
-          assert.equal(canceled.code, 200, canceled.message)
-        })
+        cancelGatewayOrderAfter(t, gatewayRequest, result.data)
       }
       return result
     }
   })
+})
+
+test('live checkout HTTP 408 recovers the committed order without another POST', gatewayTest, async t => {
+  const gatewayRequest = await registerGatewayBuyer()
+  const savedAddress = await gatewayRequest({
+    url: '/api/v1/users/addresses', method: 'POST',
+    data: { receiverName: '超时回归测试', receiverPhone: '13800000000', detail: '测试地址', isDefault: 1 }
+  })
+  assert.equal(savedAddress.code, 200, savedAddress.message)
+  t.after(async () => {
+    const deleted = await gatewayRequest({ url: `/api/v1/users/addresses/${savedAddress.data.id}`, method: 'DELETE' })
+    assert.equal(deleted.code, 200, deleted.message)
+  })
+
+  const storage = new Map()
+  const initialLoads = []
+  const orderCalls = []
+  let placed
+  const page = createCheckout({
+    storage, options: { spuId: '1', skuId: '1' },
+    async request(params) {
+      const response = gatewayRequest(params)
+      if (!params.url.startsWith('/api/v1/orders')) {
+        initialLoads.push(response)
+        return response
+      }
+      orderCalls.push(params)
+      const result = await response
+      if (params.method !== 'POST') return result
+      if (result.code === 200) cancelGatewayOrderAfter(t, gatewayRequest, result.data)
+      placed = result
+      // Simulate the timeout response seen by the page after the gateway committed the order.
+      return { code: 408 }
+    }
+  })
+  page.show()
+  await Promise.all(initialLoads)
+  await flush()
+  assert.equal(page.address.value?.id, savedAddress.data.id)
+  await page.submitOrder()
+  assert.equal(placed?.code, 200, placed?.message || page.submitError.value)
+  const id = orderCalls[0].data.clientRequestId
+  assert.equal(storage.get(key)?.id, id)
+
+  await page.submitOrder()
+  await page.resolvePreviousOrder(false)
+  assert.deepEqual(orderCalls.map(({ url }) => url), ['/api/v1/orders', `/api/v1/orders/checkout/${id}`])
+  assert.deepEqual(page.navigations, [`/pages/payment/index?orderNo=${placed.data.orderNo}`])
+  assert.equal(storage.has(key), false)
 })
 
 test('returning from a confirmed order keeps cart cleanup available until its retry succeeds', async () => {
