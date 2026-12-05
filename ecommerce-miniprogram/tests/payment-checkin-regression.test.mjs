@@ -119,6 +119,37 @@ test('refund status takes precedence while the order service catches up', async 
   assert.equal(paymentQueries, 7)
 })
 
+test('a cancelled order retains refund tracking until the payment lookup confirms the refund', async () => {
+  const responses = [
+    { code: 200, data: { status: 1 } },
+    { code: 503 },
+    { code: 50010001 },
+    { code: 200, data: { status: 2 } },
+    { code: 200, data: { status: 3 } }
+  ]
+  const page = await createPaymentPage(async ({ url }) => {
+    if (url === '/api/v1/payment/orders/ORDER-1') return responses.shift()
+    assert.equal(url, '/api/v1/orders/no/ORDER-1')
+    return { code: 200, data: { ...orderData(4), compensationRefundPending: true } }
+  })
+
+  for (const remaining of [4, 3, 2, 1]) {
+    assert.equal(responses.length, remaining)
+    assert.equal(page.paid.value, false)
+    assert.equal(page.refunding.value, true)
+    assert.equal(page.refunded.value, false)
+    assert.equal(page.paymentUnknown.value, false)
+    assert.equal(page.payable.value, false)
+    await page.load()
+  }
+
+  assert.equal(responses.length, 0)
+  assert.equal(page.refunded.value, true)
+  assert.equal(page.refunding.value, false)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, false)
+})
+
 async function createMemberPage(request) {
   const source = await readFile(new URL('../pages/user/index.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')

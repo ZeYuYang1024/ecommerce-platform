@@ -146,9 +146,11 @@ async function load() {
       return
     }
     const loadedStatus = Number(result.data.status)
-    const paymentStatus = loadedStatus === 5 ? null : await checkPayment()
+    const lookupStatus = loadedStatus === 5 ? null : await checkPayment()
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     order.value = result.data
+    const compensationRefundPending = loadedStatus === 4 && result.data.compensationRefundPending === true
+    const paymentStatus = compensationRefundPending && lookupStatus !== 'refunded' ? 'refunding' : lookupStatus
     if (loadedStatus === 0 || paymentStatus === 'refunding' || paymentStatus === 'refunded') {
       applyPaymentStatus(paymentStatus)
       if (wasUnknown && paymentStatus === 'unpaid' && !expired.value) {
