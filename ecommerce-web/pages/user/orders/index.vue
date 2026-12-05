@@ -2,7 +2,6 @@
   <div class="max-w-3xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900">我的订单</h1>
 
-    <p v-if="loadError" role="alert" class="mt-4 text-sm text-red-600">{{ loadError }}</p>
     <p v-if="cancelError" role="alert" class="mt-4 text-sm text-red-600">{{ cancelError }}</p>
 
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-400">
@@ -10,7 +9,14 @@
       <NuxtLink :to="{ path: '/login', query: { returnTo: route.fullPath } }" class="text-amber-700">去登录</NuxtLink>
     </div>
 
-    <div v-else-if="orders.length === 0 && !loading && !loadError" class="mt-8 text-center py-16 text-gray-400">
+    <p v-else-if="loading" role="status" class="mt-8 text-center py-16 text-gray-500">正在加载订单…</p>
+
+    <div v-else-if="loadError" class="mt-8 text-center py-16 text-red-600">
+      <p role="alert">{{ loadError }}</p>
+      <button type="button" class="mt-2 text-amber-700" @click="fetchOrders">重试加载订单</button>
+    </div>
+
+    <div v-else-if="orders.length === 0" class="mt-8 text-center py-16 text-gray-400">
       暂无订单
       <NuxtLink to="/" class="text-amber-600">去逛逛 →</NuxtLink>
     </div>
@@ -100,6 +106,7 @@ async function fetchOrders() {
     const records = res.data?.records || []
     orders.value = records
     total.value = res.data?.total || 0
+    loading.value = false
     const items = orders.value.flatMap((order: any) => order.items || [])
     await primeImageUrls(items.map((item: any) => item.image))
     if (!isCurrent()) return

@@ -29,18 +29,23 @@
     </div>
 
     <template v-else-if="!submittedCategory || !categoryError">
-      <div v-if="products.length === 0" class="text-center py-16 text-gray-400">
-        未找到相关商品
-        <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
-      </div>
-
-      <div v-else>
+      <div v-if="products.length > 0">
         <p class="text-sm text-gray-400 mb-4">找到 {{ total }} 件商品</p>
         <div class="grid grid-cols-2 md:grid-cols-4 gap-6">
           <ProductCard v-for="p in products" :key="p.id" :product="p" />
         </div>
 
         <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
+      </div>
+
+      <div v-else-if="lastPage > 0 && page > lastPage" class="text-center py-16 text-gray-500">
+        当前页已超出搜索结果范围
+        <NuxtLink :to="{ query: { ...route.query, page: lastPage === 1 ? undefined : String(lastPage) } }" class="text-amber-700 block mt-2">返回第 {{ lastPage }} 页</NuxtLink>
+      </div>
+
+      <div v-else class="text-center py-16 text-gray-400">
+        未找到相关商品
+        <NuxtLink to="/products" class="text-amber-600 block mt-2">浏览全部商品 →</NuxtLink>
       </div>
     </template>
   </div>
@@ -65,6 +70,7 @@ const loading = ref(true)
 const page = ref(1)
 const size = ref(12)
 const total = ref(0)
+const lastPage = computed(() => Math.ceil(total.value / size.value))
 const searchError = ref('')
 let searchRequestVersion = 0
 let categoriesRequest: Promise<boolean> | undefined
@@ -148,7 +154,7 @@ async function fetchData() {
     if (version !== searchRequestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
     products.value = res.data?.records || []
-    total.value = res.data?.total || 0
+    total.value = Number(res.data?.total) || 0
   } catch (error) {
     if (version === searchRequestVersion) {
       searchError.value = error instanceof Error ? error.message : '搜索失败，请重试'
