@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+})
+
 function pendingOrder(items: { id: string; name: string; image?: string }[] = []) {
   return {
     id: '90', orderNo: 'DEMO', status: 0, totalAmount: 20, items,
@@ -32,13 +36,14 @@ test('图片重签期间仍可支付，第二个签名失效时显示占位图',
     return route.fulfill({ json: { code: 200, data } })
   })
   await page.route('**/signed-payment.svg?*', route => route.fulfill({ status: 403 }))
-  const secondImageFailure = page.waitForResponse('**/signed-payment.svg?signature=2')
+  let secondImageFailure
   try {
     await page.goto('/payment/DEMO')
     await expect.poll(() => signatures).toBe(2)
     await page.getByRole('button', { name: '确认支付', exact: true }).click()
     await expect(page.getByText('支付成功！')).toBeVisible()
     expect(payments).toBe(1)
+    secondImageFailure = page.waitForResponse('**/signed-payment.svg?signature=2', { timeout: 5000 })
   } finally {
     releaseSigning()
   }
