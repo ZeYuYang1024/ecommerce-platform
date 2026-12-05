@@ -427,7 +427,8 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   const setup = await readPageScript('../pages/order-detail/index.vue')
   const token = ref(sessionToken)
   let show, tokenChanged
-  const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling, load, loadAfterSale, refreshOrderStatus, cancel })`, {
+  const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
+    applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, cancel, submitAfterSale, recheckAction })`, {
     ref, computed, token, request,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo }) },
@@ -558,6 +559,172 @@ test('rejected cancellation reports the error and reloads the current order', as
   assert.equal(page.actionError.value, '订单已支付，无法取消')
   assert.equal(page.loading.value, false)
   assert.equal(page.cancelling.value, false)
+})
+
+test('uncertain cancellation clears the error when a detail lookup confirms cancellation', async () => {
+  let cancelled = false
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') {
+      cancelled = true
+      return { code: -1, message: '网络开小差了，请重试' }
+    }
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    assert.equal(url, '/api/v1/orders/no/ORDER-1')
+    return { code: 200, data: { ...pendingOrderDetail, status: cancelled ? 4 : 0 } }
+  })
+
+  await page.load()
+  await page.cancel()
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.cancelling.value, false)
+})
+
+test('uncertain cancellation can be rechecked after a failed lookup and an unconfirmed status', async () => {
+  const details = [
+    { code: 200, data: pendingOrderDetail },
+    { code: 503, message: '订单服务暂不可用' },
+    { code: 200, data: pendingOrderDetail },
+    { code: 200, data: { ...pendingOrderDetail, status: 4 } }
+  ]
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') return { code: 504, message: '网关超时' }
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    return details.shift()
+  })
+
+  await page.load()
+  await page.cancel()
+  assert.equal(page.loadError.value, '订单服务暂不可用')
+  assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+  await page.load()
+  assert.equal(page.order.value.status, 0)
+  assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+  await page.recheckAction()
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.actionError.value, '')
+})
+
+test('a cancellation lookup from a previous session cannot update the new order or its pending result', async () => {
+  const oldLookup = deferredResponse()
+  let detailQueries = 0
+  let cancelQueries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') return { code: ++cancelQueries === 1 ? -1 : 503 }
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    if (++detailQueries === 2) return oldLookup.promise
+    return { code: 200, data: { ...pendingOrderDetail, receiverAddress: `地址 ${detailQueries}` } }
+  })
+
+  page.show()
+  await flush()
+  const oldCancellation = page.cancel()
+  await flush()
+  page.setToken('session-b')
+  await flush()
+  await page.cancel()
+  oldLookup.resolve({ code: 200, data: { ...pendingOrderDetail, status: 4 } })
+  await oldCancellation
+
+  assert.equal(page.order.value.receiverAddress, '地址 4')
+  assert.equal(page.order.value.status, 0)
+  assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+})
+
+const refundApplication = { orderNo: 'ORDER-1', status: 'PENDING', reason: '商品有问题' }
+
+test('uncertain refund submission clears the draft and error when the after-sale lookup finds an application', async () => {
+  let applied = false
+  const page = await createOrderDetailPage(async ({ url, method, data }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    assert.equal(url, '/api/v1/orders/no/ORDER-1/after-sale')
+    if (method === 'POST') {
+      assert.equal(data.reason, refundApplication.reason)
+      applied = true
+      return { code: -1, message: '网络开小差了，请重试' }
+    }
+    return { code: 200, data: applied ? { canApply: false, application: refundApplication } : { canApply: true } }
+  })
+
+  await page.load()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.applying.value, false)
+  assert.equal(page.reason.value, '')
+  assert.equal(page.submitting.value, false)
+})
+
+test('a rejected refund submission preserves the business reason even if the status lookup finds an application', async () => {
+  let queries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    if (method === 'POST') return { code: 40010010, message: '订单当前不可申请售后' }
+    return { code: 200, data: ++queries === 1 ? { canApply: true } : { application: refundApplication } }
+  })
+
+  await page.load()
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(page.actionError.value, '订单当前不可申请售后')
+})
+
+test('uncertain refund submission preserves the draft and can be rechecked until an application is found', async () => {
+  const lookups = [
+    { code: 200, data: { canApply: true } },
+    { code: 503 },
+    { code: 200, data: { canApply: true } },
+    { code: 200, data: { canApply: false, application: refundApplication } }
+  ]
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    return method === 'POST' ? { code: 503 } : lookups.shift()
+  })
+
+  await page.load()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
+  assert.equal(page.reason.value, refundApplication.reason)
+  await page.recheckAction()
+  assert.equal(page.afterSale.value.canApply, true)
+  assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
+  await page.recheckAction()
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.reason.value, '')
+})
+
+test('an after-sale lookup from a previous session leaves the new buyer’s draft and pending result untouched', async () => {
+  const oldLookup = deferredResponse()
+  let queries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    if (method === 'POST') return { code: -1 }
+    return ++queries === 2 ? oldLookup.promise : { code: 200, data: { canApply: true } }
+  })
+
+  page.show()
+  await flush()
+  page.reason.value = refundApplication.reason
+  const oldSubmission = page.submitAfterSale()
+  await flush()
+  page.setToken('session-b')
+  await flush()
+  page.applying.value = true
+  page.reason.value = '新会话退款原因'
+  await page.submitAfterSale()
+  oldLookup.resolve({ code: 200, data: { application: refundApplication } })
+  await oldSubmission
+
+  assert.equal(page.afterSale.value.canApply, true)
+  assert.equal(page.applying.value, true)
+  assert.equal(page.reason.value, '新会话退款原因')
+  assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
 })
 
 test('a cancellation response from a previous session leaves the current order untouched', async () => {
@@ -1103,8 +1270,9 @@ test('seckill refreshes an expired session after a purchase delayed the countdow
 async function createSeckillPurchasePage(request) {
   const time = Date.now()
   const storage = new Map()
+  const auth = { token: 'session-a', isLogin: true, userInfo: { userId: 41 } }
   const page = await createSeckillPage({
-    auth: { token: 'session-a', isLogin: true, userInfo: { userId: 41 } }, now: () => time,
+    auth, now: () => time,
     uni: {
       getStorageInfoSync: () => ({ keys: [...storage.keys()] }),
       getStorageSync: key => storage.get(key),
@@ -1117,8 +1285,97 @@ async function createSeckillPurchasePage(request) {
   const session = {
     startTime: new Date(time - 1000).toISOString(), endTime: new Date(time + 1000).toISOString()
   }
-  return { ...page, storage, buy: () => page.placeOrder(item, session) }
+  return {
+    ...page, storage, buy: () => page.placeOrder(item, session),
+    setBuyer(token, userId) {
+      auth.token = token
+      auth.userInfo = { userId }
+      page.changeSession()
+    }
+  }
 }
+
+test('switching buyers releases a seckill purchase while its late response preserves the original request', async () => {
+  const oldSubmission = deferredResponse()
+  const newLookup = deferredResponse()
+  const oldKey = 'pending-seckill-order:41:20'
+  const newKey = 'pending-seckill-order:42:20'
+  const queries = []
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    queries.push(url)
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: '13812345678', detail: '街道 1 号' }] }
+    }
+    if (url === '/api/v1/seckill/order') return oldSubmission.promise
+    return newLookup.promise
+  })
+
+  const oldPurchase = page.buy()
+  await flush()
+  const originalId = page.storage.get(oldKey).id
+  assert.equal(page.submittingItemId.value, '20')
+  page.storage.set(newKey, { id: 'buyer-b-request' })
+  page.setBuyer('session-b', 42)
+  assert.equal(page.submittingItemId.value, null)
+  assert.equal(page.pendingRequests.value['20'].id, 'buyer-b-request')
+
+  const newRecovery = page.recoverRequest('20')
+  assert.equal(page.submittingItemId.value, '20')
+  oldSubmission.resolve({ code: 200, data: 'SK1' })
+  await oldPurchase
+  assert.equal(page.storage.get(oldKey).id, originalId)
+  assert.equal(page.storage.get(oldKey).orderNo, 'SK1')
+  assert.equal(page.submittingItemId.value, '20')
+  assert.equal(page.pendingRequests.value['20'].id, 'buyer-b-request')
+
+  newLookup.resolve({ code: 503, message: '新买家查询暂不可用' })
+  await newRecovery
+  assert.equal(page.submittingItemId.value, null)
+  assert.equal(page.recoveryMessage.value, '新买家查询暂不可用')
+  assert.deepEqual(queries, [
+    '/api/v1/users/addresses', '/api/v1/seckill/order', '/api/v1/seckill/order-requests/buyer-b-request?itemId=20'
+  ])
+})
+
+test('a previous buyer’s seckill lookup cannot unlock a new buyer’s purchase for the same item', async () => {
+  const oldLookup = deferredResponse()
+  const newSubmission = deferredResponse()
+  const oldKey = 'pending-seckill-order:41:20'
+  const newKey = 'pending-seckill-order:42:20'
+  let submissions = 0
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    if (url.includes('/order-requests/')) return oldLookup.promise
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: '13812345678', detail: '街道 1 号' }] }
+    }
+    assert.equal(url, '/api/v1/seckill/order')
+    submissions++
+    return newSubmission.promise
+  })
+
+  page.storage.set(oldKey, { id: 'buyer-a-request' })
+  page.changeSession()
+  const oldRecovery = page.recoverRequest('20')
+  assert.equal(page.submittingItemId.value, '20')
+  page.setBuyer('session-b', 42)
+  assert.equal(page.submittingItemId.value, null)
+  assert.equal(page.pendingRequests.value['20'], undefined)
+
+  const newPurchase = page.buy()
+  await flush()
+  oldLookup.resolve({ code: 503, message: '旧买家查询暂不可用' })
+  await oldRecovery
+  assert.equal(page.submittingItemId.value, '20')
+  assert.equal(page.recoveryMessage.value, '')
+  assert.equal(page.storage.get(oldKey).id, 'buyer-a-request')
+  assert.ok(page.storage.get(newKey).id)
+  assert.equal(submissions, 1)
+
+  newSubmission.resolve({ code: -1, message: '新买家提交待确认' })
+  await newPurchase
+  assert.equal(page.submittingItemId.value, null)
+  assert.equal(page.recoveryMessage.value, '新买家提交待确认')
+})
 
 test('seckill removes a rejected address snapshot and uses a new request after editing it', async () => {
   const key = 'pending-seckill-order:41:20'

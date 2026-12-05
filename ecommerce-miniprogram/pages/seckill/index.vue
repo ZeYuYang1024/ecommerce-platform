@@ -107,6 +107,7 @@ onLoad(options => {
 
 function invalidateOrderLookup() {
   pageVersion++
+  submittingItemId.value = null
 }
 
 function leavePage() {
@@ -373,8 +374,10 @@ async function recoverRequest(itemId, retry = false) {
   } catch (error) {
     if (current()) recoveryMessage.value = error.message || '查询失败，请重试'
   } finally {
-    if (current()) refreshPendingRequests()
-    submittingItemId.value = null
+    if (current()) {
+      submittingItemId.value = null
+      refreshPendingRequests()
+    }
   }
 }
 
@@ -388,11 +391,12 @@ async function placeOrder(item, session) {
   }
   const token = auth.token
   const version = pageVersion
+  const current = () => auth.token === token && version === pageVersion
   submittingItemId.value = item.id
   recoveryMessage.value = ''
   try {
     const addressResult = await request({ url: '/api/v1/users/addresses' })
-    if (auth.token !== token || version !== pageVersion) return
+    if (!current()) return
     if (addressResult.code !== 200) {
       uni.showToast({ title: addressResult.message || '收货地址加载失败，请重试', icon: 'none' })
       return
@@ -403,7 +407,7 @@ async function placeOrder(item, session) {
         title: '需要收货地址',
         content: '请先添加收货地址，再参加秒杀。',
         success: ({ confirm }) => {
-          if (confirm && version === pageVersion && token === auth.token) {
+          if (confirm && current()) {
             uni.navigateTo({ url: '/pages/address/index' })
           }
         }
@@ -440,10 +444,12 @@ async function placeOrder(item, session) {
     refreshPendingRequests()
     await submitPending(key, pending, payload, token, version)
   } catch (error) {
-    if (auth.token === token && version === pageVersion) recoveryMessage.value = error.message || '秒杀提交结果未确认'
+    if (current()) recoveryMessage.value = error.message || '秒杀提交结果未确认'
   } finally {
-    if (auth.token === token && version === pageVersion) refreshPendingRequests()
-    submittingItemId.value = null
+    if (current()) {
+      submittingItemId.value = null
+      refreshPendingRequests()
+    }
   }
 }
 
