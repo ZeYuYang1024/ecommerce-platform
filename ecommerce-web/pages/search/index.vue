@@ -54,6 +54,7 @@
 <script setup lang="ts">
 type Category = { id: string | number; name: string; children?: Category[] }
 type CategoryOption = { id: string; label: string; scope: string[] }
+const maxSearchResults = 10_000
 
 const route = useRoute()
 const router = useRouter()
@@ -86,8 +87,16 @@ onMounted(() => {
     sort.value = queryText(route.query.sort)
     const requestedPage = Number(queryText(route.query.page))
     const requestedSize = Number(queryText(route.query.size))
-    page.value = Number.isInteger(requestedPage) && requestedPage > 0 && requestedPage <= 2147483647 ? requestedPage : 1
     size.value = [10, 12, 20, 50, 100].includes(requestedSize) ? requestedSize : 12
+    const maxPage = Math.ceil(maxSearchResults / size.value)
+    const validPage = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
+    page.value = Math.min(validPage, maxPage)
+    if (validPage > maxPage) {
+      searchRequestVersion++
+      loading.value = true
+      void router.replace({ query: { ...route.query, page: String(maxPage) }, hash: route.hash })
+      return
+    }
     void fetchData()
   }, { immediate: true })
   if (!submittedCategory.value) void loadCategories()
@@ -154,7 +163,7 @@ async function fetchData() {
     if (version !== searchRequestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
     products.value = res.data?.records || []
-    total.value = Number(res.data?.total) || 0
+    total.value = Math.min(Number(res.data?.total) || 0, maxSearchResults)
   } catch (error) {
     if (version === searchRequestVersion) {
       searchError.value = error instanceof Error ? error.message : '搜索失败，请重试'

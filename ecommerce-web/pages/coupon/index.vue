@@ -68,6 +68,7 @@ let availableRequest = 0
 const claiming = ref<string | number | null>(null)
 const claimOutcomeUnknown = ref(false)
 let claimRequest = 0
+const couponRequestTimeout = 5000
 const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
 type ClaimResult = { code?: number; message?: string }
 
@@ -106,10 +107,11 @@ async function fetchAvailable() {
   const isCurrent = () => request === availableRequest && token === auth.token
   const page = availablePage.value
   const size = availableSize.value
+  const signal = AbortSignal.timeout(couponRequestTimeout)
   availableLoading.value = true
   availableError.value = ''
   try {
-    const res: any = await api.get(token ? '/coupons/available/me' : '/coupons/available', { page, size }, { cache: 'no-store' })
+    const res: any = await api.get(token ? '/coupons/available/me' : '/coupons/available', { page, size }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '可领取优惠券加载失败')
     availableTotal.value = Number(res.data?.total || 0)
@@ -123,7 +125,7 @@ async function fetchAvailable() {
     }
     available.value = res.data?.records || []
   } catch (error) {
-    if (isCurrent()) availableError.value = error instanceof Error ? error.message : '可领取优惠券加载失败'
+    if (isCurrent()) availableError.value = signal.aborted ? '可领取优惠券加载超时' : error instanceof Error ? error.message : '可领取优惠券加载失败'
   } finally {
     if (isCurrent()) availableLoading.value = false
   }
@@ -133,16 +135,19 @@ async function fetchMy() {
   const request = ++myRequest
   const token = auth.token
   if (!token) return
+  const signal = AbortSignal.timeout(couponRequestTimeout)
   myLoading.value = true
   myError.value = ''
   try {
-    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store' })
+    const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store', signal })
     if (request !== myRequest || token !== auth.token) return
     if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
     myCoupons.value = res.data?.records || []
     myTotal.value = res.data?.total || 0
   } catch (error) {
-    if (request === myRequest && token === auth.token) myError.value = error instanceof Error ? error.message : '我的优惠券加载失败'
+    if (request === myRequest && token === auth.token) {
+      myError.value = signal.aborted ? '我的优惠券加载超时' : error instanceof Error ? error.message : '我的优惠券加载失败'
+    }
   } finally {
     if (request === myRequest && token === auth.token) myLoading.value = false
   }
@@ -157,7 +162,9 @@ async function claim(templateId: string | number) {
   claiming.value = templateId
   claimOutcomeUnknown.value = false
   try {
-    const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${templateId}`)
+    const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${templateId}`, undefined, {
+      signal: AbortSignal.timeout(couponRequestTimeout),
+    })
       .catch((error: { status?: number; body?: ClaimResult } | null) => {
         const status = error?.status
         if (status === undefined || status < 400 || status >= 500 || status === 408) return
