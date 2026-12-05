@@ -36,7 +36,7 @@
           <NuxtLink to="/user/orders" class="text-sm text-amber-600 hover:text-amber-700 mt-2 inline-block">查看订单 →</NuxtLink>
         </div>
         <div v-if="errorMsg" class="mt-4 text-center text-red-500 text-sm">{{ errorMsg }}</div>
-        <button v-if="paymentUnknown" type="button" :disabled="checkingPayment" class="mt-3 text-sm text-amber-700" @click="checkPaymentResult('manual')">
+        <button v-if="paymentUnknown || compensationRefundPending" type="button" :disabled="checkingPayment" class="mt-3 text-sm text-amber-700" @click="checkPaymentResult('manual')">
           {{ checkingPayment ? '查询中…' : '查询支付结果' }}
         </button>
       </div>
@@ -76,10 +76,12 @@ const now = ref(0)
 const expiredByServer = ref(false)
 let paymentRejection: number | undefined
 const orderStatus = computed(() => order.value?.status)
+const compensationRefundPending = computed(() => orderStatus.value === 4 && order.value.compensationRefundPending === true)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
 const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
 const canPay = computed(() => auth.isLoggedIn && orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
 const paymentStatus = computed(() => {
+  if (compensationRefundPending.value) return '退款中'
   if (checkingPayment.value) return '正在确认支付状态…'
   if (paid.value) return '已支付'
   if (refunding.value) return '退款中'
@@ -135,7 +137,7 @@ async function loadOrder() {
   if (context !== paymentContext) return
   if (res?.code === 200 && res.data) {
     order.value = res.data
-    if ([0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
+    if (compensationRefundPending.value || [0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
   } else {
     canRetryLoad.value = res?.code !== orderNotFoundCode
     loadError.value = canRetryLoad.value ? res?.message || '订单加载失败，请重试' : '订单不存在'
@@ -155,17 +157,18 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   if (context !== paymentContext) return
 
   const status = res?.code === 200 ? res.data?.status : undefined
-  paid.value = status === 1
+  paid.value = status === 1 && !compensationRefundPending.value
   refunding.value = status === 2
   if (status === 3) order.value.status = 5
   const notFound = res?.code === paymentNotFoundCode
   if (notFound && paymentRejection === orderNotPayableCode) {
-    const latest = await api.get<{ code: number; data?: { status: number } }>(
+    const latest = await api.get<{ code: number; data?: { status: number; compensationRefundPending?: boolean } }>(
       `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
     ).catch(() => null)
     if (context !== paymentContext) return
     if (latest?.code === 200 && (latest.data?.status === 4 || latest.data?.status === 5)) {
       order.value.status = latest.data.status
+      order.value.compensationRefundPending = latest.data.compensationRefundPending
     }
   }
   const closed = orderStatus.value === 4 || orderStatus.value === 5
