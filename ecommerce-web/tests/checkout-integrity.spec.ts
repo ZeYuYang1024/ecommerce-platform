@@ -499,6 +499,137 @@ test('地址刷新失败时不能用已删除地址提交，重试后可明确�
   await expect.poll(() => submitted).toMatchObject({ receiverName: '收货人 2', userCouponId: null })
 })
 
+test('新增地址超时且只查到同内容的旧地址时，禁止再次保存和下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const original = { ...addresses[0], province: '', city: '', district: '' }
+  const buyerAddresses = [original]
+  let submissions = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/addresses') && request.method() === 'POST') {
+      submissions++
+      return
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')]
+      : pathname.endsWith('/addresses') ? buyerAddresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await expect(submit).toBeEnabled()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '+ 新建地址' }).click()
+  await page.getByPlaceholder('收货人').fill(original.receiverName)
+  await page.getByPlaceholder('手机号').fill(original.receiverPhone)
+  await page.getByPlaceholder(/详细地址/).fill(original.detail)
+  await page.getByRole('button', { name: '保存地址' }).click()
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('alert')).toHaveText('地址操作结果待确认，请重新查询收货地址', { timeout: 8000 })
+  await expect(page.getByRole('button', { name: '保存地址' })).toBeDisabled()
+  await expect(submit).toBeDisabled()
+
+  buyerAddresses.push({ ...original, id: 2, isDefault: 0 })
+  await page.getByRole('button', { name: '重试加载收货地址' }).click()
+  await expect(page.getByRole('radio').nth(1)).toBeChecked()
+  await expect(page.getByRole('button', { name: '保存地址' })).toHaveCount(0)
+  await expect(submit).toBeEnabled()
+  expect(submissions).toBe(1)
+})
+
+test('地址编辑明确被拒绝后可以修正，响应丢失时使用查询到的新地址', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const address = { ...addresses[0] }
+  let writes = 0
+  let receiverAddress: string | undefined
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/addresses/1') && request.method() === 'PUT') {
+      if (++writes === 1) return route.fulfill({ status: 400, json: { code: 400, message: '请修正详细地址' } })
+      Object.assign(address, request.postDataJSON())
+      return route.abort()
+    }
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      receiverAddress = request.postDataJSON().receiverAddress
+      return route.fulfill({ json: { code: 400, message: '结束测试' } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')]
+      : pathname.endsWith('/addresses') ? [address] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const save = page.getByRole('button', { name: '保存地址' })
+  await save.click()
+  await expect(page.getByRole('alert')).toHaveText('请修正详细地址')
+  await expect(save).toBeEnabled()
+  await page.getByPlaceholder(/详细地址/).fill('修正后的地址')
+  await save.click()
+  await expect(page.getByText(/修正后的地址/)).toBeVisible()
+  await expect(save).toHaveCount(0)
+  await page.getByRole('button', { name: '提交订单', exact: true }).click()
+  await expect.poll(() => receiverAddress).toBe('北京市北京市朝阳区 修正后的地址')
+  expect(writes).toBe(2)
+})
+
+test('真实删除响应丢失时重新查询并切换到有效地址', { tag: ['@live', '@live-web-address-reconcile'] }, async ({ page, baseURL }) => {
+  const { headers } = await registerBuyer(page, baseURL!)
+  const path = '/api/v1/users/addresses'
+  const skuPath = '/api/v1/cart/items/1'
+  const addressIds: string[] = []
+  let cartSeeded = false
+  let deleted = false
+  try {
+    for (const receiverName of ['待删除收货人', '保留收货人']) {
+      const address = await gatewayData<{ id: string }>(await page.request.post(path, {
+        headers, data: { receiverName, receiverPhone: '13800000001', detail: '地址核对测试' },
+      }))
+      addressIds.push(address.id)
+    }
+    await gatewayData(await page.request.post('/api/v1/cart/items', { headers, data: { skuId: '1', quantity: 1 } }))
+    cartSeeded = true
+    await page.route(`**${path}/${addressIds[0]}`, async route => {
+      expect(route.request().method()).toBe('DELETE')
+      await gatewayData(await route.fetch({ maxRetries: 0 }))
+      deleted = true
+      return route.abort()
+    })
+    let failLookup = true
+    await page.route(`**${path}`, route => {
+      if (deleted && failLookup) {
+        failLookup = false
+        return route.fulfill({ status: 503 })
+      }
+      return route.continue()
+    })
+
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto('/checkout')
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    await expect(submit).toBeEnabled()
+    await page.getByRole('button', { name: '管理地址' }).click()
+    const deleteButton = page.getByRole('button', { name: '删除', exact: true }).first()
+    await deleteButton.click()
+    const retry = page.getByRole('button', { name: '重试加载收货地址' })
+    await expect(retry).toBeEnabled()
+    await expect(submit).toBeDisabled()
+    expect(deleted).toBe(true)
+    await retry.click()
+    await expect(page.getByRole('radio', { name: /保留收货人/ })).toBeChecked()
+    await expect(page.getByText('待删除收货人')).toHaveCount(0)
+    await expect(submit).toBeEnabled()
+  } finally {
+    if (cartSeeded) await gatewayData(await page.request.delete(skuPath, { headers }))
+    for (const id of addressIds.slice(deleted ? 1 : 0)) {
+      await gatewayData(await page.request.delete(`${path}/${id}`, { headers }))
+    }
+  }
+})
+
 test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const merchantId = '1987654321098765001'

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_CART_ITEMS } from './mocks/data'
 
 test.describe('PC Cart', () => {
@@ -134,9 +135,94 @@ test.describe('PC Cart', () => {
     await expect(page.getByRole('alert')).toHaveText('购物车商品不存在')
   })
 
+  for (const action of ['quantity-adjustment', 'check', 'remove'] as const) {
+    test(`${action} 超时后读取服务端结果，队列继续且只写入一次`, async ({ page }) => {
+      const item = { skuId: 11, name: '待修改商品', quantity: 1, price: 12, checked: true }
+      const other = { skuId: 12, name: '下一项商品', quantity: 1, price: 20, checked: true }
+      const path = '**/api/v1/cart/items'
+      const mutationPath = action === 'remove' ? `${path}/11` : `${path}/11/${action}`
+      let mutations = 0
+      let reconciliationReads = 0
+      let releaseRead!: () => void
+      const waitForRead = new Promise<void>(resolve => { releaseRead = resolve })
+      await page.route(mutationPath, () => {
+        mutations++
+        if (action === 'quantity-adjustment') item.quantity++
+        if (action === 'check') item.checked = false
+      })
+      await page.route(`${path}/12/quantity-adjustment`, route => {
+        other.quantity += route.request().postDataJSON().delta
+        return route.fulfill({ json: { code: 200 } })
+      })
+      await page.route('**/api/v1/cart', async route => {
+        if (mutations && ++reconciliationReads === 1) await waitForRead
+        return route.fulfill({ json: { code: 200, data: action === 'remove' && mutations ? [other] : [item, other] } })
+      })
+
+      await page.reload()
+      const checkout = page.getByRole('button', { name: '去结算' })
+      const row = page.locator('div.flex.items-center').filter({ has: page.getByText(item.name, { exact: true }) })
+        .filter({ has: page.getByRole('checkbox') })
+      const control = action === 'quantity-adjustment' ? row.getByRole('button', { name: '+', exact: true })
+        : action === 'check' ? row.getByRole('checkbox')
+        : row.getByRole('button', { name: '', exact: true })
+      const otherPlus = page.getByRole('button', { name: '+', exact: true }).last()
+      try {
+        await expect(checkout).toBeEnabled()
+        await control.click()
+        await otherPlus.click()
+        await expect.poll(() => reconciliationReads, { timeout: 8000 }).toBe(1)
+        await expect(checkout).toBeDisabled()
+        expect(other.quantity).toBe(1)
+      } finally {
+        releaseRead()
+      }
+      await expect(checkout).toBeEnabled()
+      await expect(page.getByRole('alert')).toHaveText('购物车更新超时，请核对当前购物车')
+      if (action === 'quantity-adjustment') await expect(row.getByText('¥24.00', { exact: true })).toBeVisible()
+      if (action === 'check') await expect(row.getByRole('checkbox')).not.toBeChecked()
+      if (action === 'remove') await expect(page.getByText(item.name)).toHaveCount(0)
+      expect(mutations).toBe(1)
+      expect(other.quantity).toBe(2)
+    })
+  }
+
   test('P1: not logged in shows login prompt', async ({ page }) => {
     await page.context().clearCookies()
     await page.goto('/cart')
     await expect(page.locator('text=请先登录后查看购物车')).toBeVisible({ timeout: 3000 })
   })
+})
+
+test('真实购物车数量变更响应丢失时查询结果且不重复增减', { tag: ['@live', '@live-web-cart-reconcile'] }, async ({ page, baseURL }) => {
+  const { headers } = await registerBuyer(page, baseURL!)
+  const path = '/api/v1/cart'
+  const itemPath = `${path}/items/1`
+  await gatewayData(await page.request.post(`${path}/items`, { headers, data: { skuId: '1', quantity: 1 } }))
+  let writes = 0
+  let refreshed = false
+  try {
+    await page.route(`**${itemPath}/quantity-adjustment`, async route => {
+      expect(route.request().postDataJSON()).toEqual({ delta: 1 })
+      writes++
+      await gatewayData(await route.fetch({ maxRetries: 0 }))
+      return route.abort()
+    })
+    await page.route(`**${path}`, route => {
+      if (writes) refreshed = true
+      return route.continue()
+    })
+    await page.goto('/cart')
+    const checkout = page.getByRole('button', { name: '去结算' })
+    await expect(checkout).toBeEnabled()
+    await page.getByRole('button', { name: '+', exact: true }).click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(checkout).toBeEnabled()
+    const items = await gatewayData<Array<{ skuId: string; quantity: number }>>(await page.request.get(path, { headers }))
+    expect(items.find(item => String(item.skuId) === '1')?.quantity).toBe(2)
+    await expect(page.getByText('2', { exact: true })).toBeVisible()
+    expect({ writes, refreshed }).toEqual({ writes: 1, refreshed: true })
+  } finally {
+    await gatewayData(await page.request.delete(itemPath, { headers }))
+  }
 })

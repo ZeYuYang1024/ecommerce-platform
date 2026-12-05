@@ -134,6 +134,48 @@ test('加购响应丢失后核对已有规格的数量增量', async ({ page, ba
   expect({ submissions, quantity }).toEqual({ submissions: 1, quantity: 3 })
 })
 
+test('不同规格同时加购时各自使用本次查询的数量', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  const firstItem = { ...MOCK_CART_ITEMS[0], quantity: 2 }
+  const secondItem = { ...firstItem, skuId: 102, quantity: 1 }
+  const submissions: number[] = []
+  let reads = 0
+  let releaseFirstBaseline!: () => void
+  const firstBaseline = new Promise<void>(resolve => { releaseFirstBaseline = resolve })
+  await page.route('**/api/v1/cart', async route => {
+    if (++reads === 2) {
+      await firstBaseline
+      return route.fulfill({ json: { code: 200, data: [firstItem] } })
+    }
+    const items = submissions.includes(102) ? [firstItem, secondItem] : [firstItem]
+    return route.fulfill({ json: { code: 200, data: items } })
+  })
+  await page.route('**/api/v1/cart/items', route => {
+    const skuId = Number(route.request().postDataJSON().skuId)
+    submissions.push(skuId)
+    return skuId === 101 ? route.abort() : route.fulfill({ json: { code: 200 } })
+  })
+  await Promise.all([page.waitForResponse('**/api/v1/cart'), page.goto('/products/1?sku=101')])
+  const add = page.getByRole('button', { name: '加入购物车', exact: true })
+  try {
+    await add.click()
+    await expect.poll(() => reads).toBe(2)
+    await page.getByRole('button', { name: /256GB/ }).click()
+    await add.click()
+    await expect(page.getByRole('status')).toHaveText('已加入购物车')
+    expect(submissions).toEqual([102])
+  } finally {
+    releaseFirstBaseline()
+  }
+  await page.getByRole('button', { name: /128GB/ }).click()
+  const check = page.getByRole('button', { name: '重新查询加购结果' })
+  await expect(check).toBeVisible()
+  firstItem.quantity++
+  await check.click()
+  await expect(page.getByRole('status')).toHaveText('已加入购物车')
+  expect(submissions).toEqual([102, 101])
+})
+
 test('加购超时且首次核对失败时阻止重复提交，直到查到新增数量', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   const item = MOCK_CART_ITEMS[0]
