@@ -16,12 +16,16 @@
         </view>
       </view>
       <view v-if="loading" class="empty">加载中…</view>
-      <view v-else-if="error" class="empty">
-        <text>{{ error }}</text>
-        <button class="retry" @click="retry">重试</button>
+      <view v-else-if="loadError" class="empty">
+        <text>{{ loadError }}</text>
+        <button class="retry" @click="retryInitialLoad">重试</button>
       </view>
       <view v-else-if="!products.length" class="empty">暂无商品</view>
       <view v-if="loadingMore" class="load-tip">加载中...</view>
+      <view v-else-if="loadMoreError" class="load-tip">
+        <text>{{ loadMoreError }}</text>
+        <button class="retry" @click="retryMore">重试</button>
+      </view>
       <view v-else-if="noMore && products.length > 0" class="load-tip">没有更多了</view>
     </scroll-view>
   </view>
@@ -36,12 +40,13 @@ import ProductImage from '@/components/ProductImage.vue'
 const categories = ref([])
 const products = ref([])
 const activeId = ref(null)
-const page = ref(1)
+const page = ref(0)
 const size = 20
 const total = ref(0)
 const loading = ref(false)
 const loadingMore = ref(false)
-const error = ref('')
+const loadError = ref('')
+const loadMoreError = ref('')
 const noMore = computed(() => products.value.length >= total.value)
 let requestVersion = 0
 
@@ -57,11 +62,11 @@ async function loadCategories() {
   if (!categories.value.length) {
     if (loading.value) return
     loading.value = true
-    error.value = ''
+    loadError.value = ''
     const res = await request({ url: '/api/v1/categories' })
     loading.value = false
     if (res.code !== 200) {
-      error.value = res.message || '分类加载失败'
+      loadError.value = res.message || '分类加载失败'
       return
     }
     categories.value = flattenCategories(res.data || [])
@@ -70,7 +75,7 @@ async function loadCategories() {
   if (selectedId) uni.removeStorageSync('browseCategoryId')
   const selected = categories.value.find(item => String(item.id) === String(selectedId))
   const id = selected?.id ?? activeId.value ?? categories.value[0]?.id
-  if (id != null && (id !== activeId.value || error.value)) await selectCat(id)
+  if (id != null && (id !== activeId.value || loadError.value)) await selectCat(id)
 }
 
 async function selectCat(id) {
@@ -79,7 +84,8 @@ async function selectCat(id) {
   page.value = 0
   products.value = []
   total.value = 0
-  error.value = ''
+  loadError.value = ''
+  loadMoreError.value = ''
   loading.value = true
   loadingMore.value = false
   await loadPage(1, version)
@@ -90,6 +96,7 @@ async function loadPage(nextPage, version) {
   const res = await request({ url: `/api/v1/products?categoryId=${encodeURIComponent(activeId.value)}&page=${nextPage}&size=${size}` })
   if (version !== requestVersion) return
   if (res.code !== 200) {
+    const error = nextPage === 1 ? loadError : loadMoreError
     error.value = res.message || '商品加载失败'
     return
   }
@@ -100,20 +107,22 @@ async function loadPage(nextPage, version) {
 }
 
 async function loadMore() {
-  if (loading.value || loadingMore.value || noMore.value || error.value) return
+  if (loading.value || loadingMore.value || noMore.value || loadError.value || loadMoreError.value) return
   const version = requestVersion
   loadingMore.value = true
   await loadPage(page.value + 1, version)
   if (version === requestVersion) loadingMore.value = false
 }
 
-function retry() {
-  if (activeId.value == null) loadCategories()
-  else if (!page.value) selectCat(activeId.value)
-  else {
-    error.value = ''
-    loadMore()
-  }
+function retryInitialLoad() {
+  if (activeId.value == null) return loadCategories()
+  return selectCat(activeId.value)
+}
+
+function retryMore() {
+  if (!loadMoreError.value) return
+  loadMoreError.value = ''
+  return loadMore()
 }
 
 const goDetail = id => uni.navigateTo({ url: `/pages/product/detail?id=${encodeURIComponent(id)}` })

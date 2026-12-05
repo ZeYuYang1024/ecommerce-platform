@@ -13,6 +13,143 @@ const readPageScript = async path => withoutImports(
   (await readSource(path)).match(/<script setup>([\s\S]+?)<\/script>/)[1]
 )
 
+async function createSearchPage(request) {
+  const source = await readSource('../pages/search/index.vue')
+  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+  const retry = source.match(/<button class="retry" @click="(\w+)">重试<\/button>/)[1]
+  return runInNewContext(`${setup}\n;({ keyword, submittedKeyword, products, error, doSearch, retry: ${retry} })`, {
+    ref, computed, request
+  })
+}
+
+test('search retries the submitted keyword before accepting a new draft', async () => {
+  const queries = []
+  const page = await createSearchPage(async ({ url }) => {
+    const params = new URL(url, 'http://ecommerce.test').searchParams
+    const query = params.get('keyword')
+    queries.push([query, params.get('page')])
+    if (queries.length === 1) return { code: 503, message: '搜索暂不可用' }
+    return { code: 200, data: { records: [{ id: query }], total: 1 } }
+  })
+
+  page.keyword.value = ' 手机 & 配件 '
+  await page.doSearch()
+  assert.equal(page.error.value, '搜索暂不可用')
+  page.keyword.value = '电脑'
+  await page.retry()
+  assert.deepEqual(queries, [['手机 & 配件', '1'], ['手机 & 配件', '1']])
+  assert.equal(page.keyword.value, '电脑')
+  assert.equal(page.submittedKeyword.value, '手机 & 配件')
+  assert.equal(page.products.value[0].id, '手机 & 配件')
+  assert.equal(page.error.value, '')
+
+  await page.doSearch()
+  assert.deepEqual(queries.at(-1), ['电脑', '1'])
+  assert.deepEqual(Array.from(page.products.value, product => product.id), ['电脑'])
+})
+
+async function createCategoryPage(request) {
+  const setup = await readPageScript('../pages/category/index.vue')
+  let show
+  const page = runInNewContext(`${setup}\n;({ products, loadError, loadMoreError, selectCat, loadMore, retryMore })`, {
+    ref, computed, request,
+    onShow(callback) { show = callback },
+    uni: { getStorageSync() {} }
+  })
+  return { ...page, show }
+}
+
+test('returning to the same category preserves loaded products and retries the failed page once', async () => {
+  const queries = []
+  let pageTwoAttempts = 0
+  const page = await createCategoryPage(async ({ url }) => {
+    if (url === '/api/v1/categories') return { code: 200, data: [{ id: '10' }] }
+    const params = new URL(url, 'http://ecommerce.test').searchParams
+    const requestedPage = params.get('page')
+    queries.push([params.get('categoryId'), requestedPage])
+    if (requestedPage === '2' && ++pageTwoAttempts === 1) return { code: 503, message: '第 2 页暂不可用' }
+    return { code: 200, data: { records: [{ id: requestedPage }], total: 3 } }
+  })
+  const productIds = () => Array.from(page.products.value, product => product.id)
+
+  await page.show()
+  await page.loadMore()
+  await page.show()
+  await page.loadMore()
+  assert.deepEqual(queries, [['10', '1'], ['10', '2']])
+  assert.deepEqual(productIds(), ['1'])
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.loadMoreError.value, '第 2 页暂不可用')
+
+  await Promise.all([page.retryMore(), page.retryMore()])
+  await page.retryMore()
+  assert.deepEqual(queries, [['10', '1'], ['10', '2'], ['10', '2']])
+  assert.deepEqual(productIds(), ['1', '2'])
+  assert.equal(page.loadMoreError.value, '')
+
+  await page.loadMore()
+  assert.deepEqual(queries.at(-1), ['10', '3'])
+  assert.deepEqual(productIds(), ['1', '2', '3'])
+})
+
+test('a category first-page failure recovers on return and a later category switch ignores in-flight pagination', async () => {
+  let firstPageAttempts = 0
+  let finishOldPage
+  const page = await createCategoryPage(async ({ url }) => {
+    if (url === '/api/v1/categories') return { code: 200, data: [{ id: '10' }, { id: '20' }] }
+    const params = new URL(url, 'http://ecommerce.test').searchParams
+    if (params.get('categoryId') === '20') return { code: 200, data: { records: [{ id: '20-1' }], total: 1 } }
+    if (params.get('page') === '2') return new Promise(resolve => { finishOldPage = resolve })
+    if (++firstPageAttempts === 1) return { code: 503, message: '首屏暂不可用' }
+    return { code: 200, data: { records: [{ id: '10-1' }], total: 2 } }
+  })
+
+  await page.show()
+  assert.equal(page.loadError.value, '首屏暂不可用')
+  assert.equal(page.loadMoreError.value, '')
+  await page.show()
+  assert.equal(firstPageAttempts, 2)
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.products.value[0].id, '10-1')
+
+  const oldPage = page.loadMore()
+  await page.selectCat('20')
+  finishOldPage({ code: 200, data: { records: [{ id: '10-2' }], total: 2 } })
+  await oldPage
+  assert.deepEqual(Array.from(page.products.value, product => product.id), ['20-1'])
+  assert.equal(page.loadMoreError.value, '')
+})
+
+test('search retries its submitted first page against the local gateway', {
+  skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway'
+}, async () => {
+  let firstUrl
+  let records
+  const page = await createSearchPage(async ({ url }) => {
+    if (!firstUrl) {
+      firstUrl = url
+      return { code: 503 }
+    }
+    assert.equal(url, firstUrl)
+    const response = await fetch(new URL(url, 'http://127.0.0.1:8080'), { signal: AbortSignal.timeout(5000) })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    assert.equal(result.code, 200)
+    records = result.data.records
+    assert.ok(Array.isArray(records))
+    return result
+  })
+
+  page.keyword.value = '商品'
+  await page.doSearch()
+  assert.equal(firstUrl, `/api/v1/search?keyword=${encodeURIComponent('商品')}&page=1&size=20`)
+  assert.ok(page.error.value)
+  page.keyword.value = '电脑'
+  await page.retry()
+  assert.deepEqual(Array.from(page.products.value), records)
+  assert.equal(page.error.value, '')
+})
+
 test('cart selection remains correct if the write succeeds and the refresh fails', async () => {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   let getCalls = 0
