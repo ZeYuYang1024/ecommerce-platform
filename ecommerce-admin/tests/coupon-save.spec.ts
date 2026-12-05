@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 
 test('快速重复点击保存只创建一张优惠券', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
@@ -17,4 +18,155 @@ test('快速重复点击保存只创建一张优惠券', async ({ page }) => {
   })
   await expect(dialog).toBeHidden()
   expect(submissions).toBe(1)
+})
+
+for (const { label, path, type, initialStatus } of [
+  { label: '平台', path: '/coupons', type: 'super_admin', initialStatus: 1 },
+  { label: '商家', path: '/merchant/coupons', type: 'merchant', initialStatus: 0 },
+]) {
+  test.describe(`${label}优惠券`, () => {
+    const endpoint = `/api/v1/admin${path}`
+    const listUrl = (url: URL) => url.pathname === endpoint
+
+    test.beforeEach(async ({ page }) => {
+      await page.addInitScript(userType => {
+        localStorage.setItem('token', 'mock-token')
+        localStorage.setItem('type', userType)
+      }, type)
+    })
+
+    test('列表失败时隐藏旧数据，重试当前页', async ({ page }) => {
+      const pageTwoQueries: Record<string, string>[] = []
+      await page.route(listUrl, route => {
+        const params = new URL(route.request().url()).searchParams
+        const current = params.get('page')
+        if (current === '2') {
+          pageTwoQueries.push(Object.fromEntries(params))
+          if (pageTwoQueries.length === 1) {
+            return route.fulfill({ json: { code: 503, message: '优惠券查询暂不可用' } })
+          }
+          if (pageTwoQueries.length === 2) return route.fulfill({ status: 503 })
+        }
+        return route.fulfill({ json: { code: 200, data: {
+          records: [{ id: current, name: `优惠券-${current}` }], total: '21',
+        } } })
+      })
+
+      await page.goto(path)
+      const firstRow = page.getByRole('cell', { name: '优惠券-1' })
+      await expect(firstRow).toBeVisible()
+      await page.locator('.el-pager').getByText('2', { exact: true }).click()
+      const error = page.getByRole('alert')
+      await expect(error).toHaveText('优惠券查询暂不可用')
+      await expect(firstRow).toHaveCount(0)
+      const retry = page.getByRole('button', { name: '重试', exact: true })
+      await retry.click()
+      await expect(error).toHaveText('优惠券列表加载失败')
+      await retry.click()
+      await expect(page.getByRole('cell', { name: '优惠券-2' })).toBeVisible()
+      await expect(error).toHaveCount(0)
+      expect(pageTwoQueries).toEqual(Array(3).fill({ page: '2', size: '10' }))
+    })
+
+    test('迟到的列表响应不会覆盖当前页', async ({ page }) => {
+      let releasePage!: () => void
+      const delayed = new Promise<void>(resolve => { releasePage = resolve })
+      const secondPage = (url: URL) => listUrl(url) && url.searchParams.get('page') === '2'
+      await page.route(listUrl, async route => {
+        const url = new URL(route.request().url())
+        const current = url.searchParams.get('page')
+        if (secondPage(url)) await delayed
+        return route.fulfill({ json: { code: 200, data: {
+          records: [{ id: current, name: `优惠券-${current}` }], total: '21',
+        } } })
+      })
+
+      try {
+        await page.goto(path)
+        await expect(page.getByRole('cell', { name: '优惠券-1' })).toBeVisible()
+        const pager = page.locator('.el-pager')
+        const request = page.waitForRequest(request => secondPage(new URL(request.url())))
+        await pager.getByText('2', { exact: true }).click()
+        await request
+        await pager.getByText('3', { exact: true }).click()
+        const currentRow = page.getByRole('cell', { name: '优惠券-3' })
+        await expect(currentRow).toBeVisible()
+
+        const response = page.waitForResponse(response => secondPage(new URL(response.url())))
+        releasePage()
+        await (await response).finished()
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await expect(currentRow).toBeVisible()
+        await expect(page.getByRole('cell', { name: '优惠券-2' })).toHaveCount(0)
+      } finally {
+        releasePage()
+      }
+    })
+
+    test('启停请求进行中防止重复提交，失败后可以重试', async ({ page }) => {
+      let status = initialStatus
+      const requestedStatuses: number[] = []
+      const action = status === 1 ? '禁用' : '启用'
+      const nextAction = status === 1 ? '启用' : '禁用'
+      const statusUrl = (url: URL) => url.pathname === `${endpoint}/71/status`
+      await page.route(listUrl, route => route.fulfill({ json: { code: 200, data: {
+        records: [{ id: '71', name: '状态测试券', status }], total: '1',
+      } } }))
+      let releaseStatus!: () => void
+      const delayed = new Promise<void>(resolve => { releaseStatus = resolve })
+      await page.route(statusUrl, async route => {
+        const newStatus = Number(new URL(route.request().url()).searchParams.get('status'))
+        requestedStatuses.push(newStatus)
+        if (requestedStatuses.length === 1) {
+          await delayed
+          return route.fulfill({ status: 503, json: { message: '优惠券状态服务暂不可用' } })
+        }
+        status = newStatus
+        return route.fulfill({ json: { code: 200 } })
+      })
+
+      try {
+        await page.goto(path)
+        const row = page.getByRole('row').filter({ hasText: '状态测试券' })
+        const button = row.getByRole('button', { name: action, exact: true })
+        const request = page.waitForRequest(request => statusUrl(new URL(request.url())))
+        await button.evaluate((element: HTMLButtonElement) => {
+          element.click()
+          element.click()
+        })
+        expect((await request).method()).toBe('PUT')
+        await expect(button).toBeDisabled()
+
+        releaseStatus()
+        await expect(page.getByText('优惠券状态服务暂不可用', { exact: true })).toBeVisible()
+        await expect(button).toBeEnabled()
+        expect(requestedStatuses).toEqual([1 - initialStatus])
+        await button.click()
+        await expect(row.getByRole('button', { name: nextAction, exact: true })).toBeEnabled()
+        expect(requestedStatuses).toEqual([1 - initialStatus, 1 - initialStatus])
+      } finally {
+        releaseStatus()
+      }
+    })
+  })
+}
+
+test('优惠券列表业务错误后重试能从真实网关加载 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const permission = await page.request.get('/api/v1/admin/coupons?size=1', { headers })
+  test.skip(permission.status() === 403, '当前网关测试账号缺少优惠券权限')
+  const listUrl = (url: URL) => url.pathname === '/api/v1/admin/coupons'
+  await page.route(listUrl, route => route.fulfill({ json: { code: 503, message: '优惠券查询暂不可用' } }), { times: 1 })
+  await page.goto('/coupons')
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('优惠券查询暂不可用')
+
+  const response = page.waitForResponse(response => listUrl(new URL(response.url())))
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const listing = await response
+  expect(Object.fromEntries(new URL(listing.url()).searchParams)).toEqual({ page: '1', size: '10' })
+  const data = await gatewayData<{ total: string; records: { name: string }[] }>(listing)
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('.el-table__body tr td:nth-child(2)')).toHaveText(data.records.map(record => record.name))
+  await expect(page.locator('.el-pagination__total')).toContainText(String(data.total))
 })
