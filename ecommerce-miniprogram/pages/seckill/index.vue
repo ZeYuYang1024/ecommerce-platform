@@ -319,14 +319,18 @@ function readRequestStatus(id, itemId) {
 
 async function submitPending(key, pending, payload, token, version) {
   const result = await request({ url: '/api/v1/seckill/order', method: 'POST', data: { ...payload, clientRequestId: pending.id } })
+  const stored = uni.getStorageSync(key)
   if (result.code !== 200 || !result.data) {
-    if ([95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)) {
+    const rejected = [400, 95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)
+    if (rejected && stored?.id === pending.id && !stored.orderNo) {
       uni.removeStorageSync(key)
     }
     throw new Error(result.message || '秒杀提交结果未确认，请查询原请求')
   }
   const orderNo = String(result.data)
-  uni.setStorageSync(key, { id: pending.id, name: pending.name || '', orderNo })
+  if (stored?.id === pending.id && !stored.orderNo) {
+    uni.setStorageSync(key, { id: pending.id, name: pending.name || '', orderNo })
+  }
   if (auth.token === token && pageVersion === version) {
     refreshPendingRequests()
     await waitForOrder(orderNo, token, version, key, pending.id)

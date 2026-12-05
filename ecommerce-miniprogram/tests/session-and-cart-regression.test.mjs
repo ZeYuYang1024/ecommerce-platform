@@ -621,37 +621,43 @@ test('logistics clears tracking on session changes and ignores requests from exp
   assert.equal(page.loading.value, false)
 })
 
-test('home keeps the seckill entry visible and refreshes featured items when shown again', async () => {
+async function createHomePage(token, request) {
   const source = await readSource('../pages/index/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
-  const token = ref('')
   let show, hide, tokenChanged
-  let firstSessionHasItems = false
-  let deferSessions = false
-  let finishSessions
-  const queries = []
   const navigation = []
-  const page = runInNewContext(`${setup}\n({ seckillItems, goSeckill, goSeckillItem })`, {
+  const page = runInNewContext(`${setup}\n({ sections, seckillItems, goSeckill, goSeckillItem, loadSeckill })`, {
     ref, token, reactive: value => value, getCurrentInstance: () => null, async loadRecommendations() {},
     onMounted() {}, onUnload() {},
     onShow(callback) { show = callback },
     onHide(callback) { hide = callback },
     watch(_source, callback) { tokenChanged = callback },
     uni: { navigateTo({ url }) { navigation.push(url) } },
-    async request({ url }) {
-      queries.push(url)
-      const path = new URL(url, 'https://ecommerce.test')
-      if (path.pathname.endsWith('/sessions')) {
-        if (deferSessions) return new Promise(resolve => { finishSessions = resolve })
-        return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }] } }
-      }
-      if (path.searchParams.get('sessionId') === '10') {
-        return { code: 200, data: { records: firstSessionHasItems ? [{ id: '2' }] : [] } }
-      }
-      assert.equal(path.searchParams.get('sessionId'), '20')
-      return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1) })) }
-    }
+    request
   })
+  return { ...page, source, navigation, show, hide, tokenChanged }
+}
+
+test('home keeps the seckill entry visible and refreshes featured items when shown again', async () => {
+  const token = ref('')
+  let firstSessionHasItems = false
+  let deferSessions = false
+  let finishSessions
+  const queries = []
+  const page = await createHomePage(token, async ({ url }) => {
+    queries.push(url)
+    const path = new URL(url, 'https://ecommerce.test')
+    if (path.pathname.endsWith('/sessions')) {
+      if (deferSessions) return new Promise(resolve => { finishSessions = resolve })
+      return { code: 200, data: { records: [{ id: '10' }, { id: '20' }, { id: '30' }], total: 3 } }
+    }
+    if (path.searchParams.get('sessionId') === '10') {
+      return { code: 200, data: { records: firstSessionHasItems ? [{ id: '2' }] : [] } }
+    }
+    assert.equal(path.searchParams.get('sessionId'), '20')
+    return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1) })) }
+  })
+  const { source, navigation, show, hide, tokenChanged } = page
   assert.match(source, /<view class="section">\s+<view class="section-header" @click="goSeckill">/)
   show()
   await flush()
@@ -689,12 +695,74 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
   assert.equal(queries.length, 6, 'hidden homepage must not continue with a request for session items')
 })
 
+test('home looks past unavailable and empty seckill sessions to find items on the next page', async () => {
+  const queries = []
+  let hasFeaturedItem = true
+  const page = await createHomePage(ref('session-a'), async ({ url }) => {
+    queries.push(url)
+    const path = new URL(url, 'https://ecommerce.test')
+    if (path.pathname.endsWith('/sessions')) {
+      const records = path.searchParams.get('page') === '1'
+        ? Array.from({ length: 10 }, (_, index) => ({ id: String(index + 1) }))
+        : [{ id: '11' }]
+      return { code: 200, data: { records, total: 11 } }
+    }
+    const sessionId = path.searchParams.get('sessionId')
+    if (sessionId === '1') return { code: 503 }
+    return { code: 200, data: { records: sessionId === '11' && hasFeaturedItem ? [{ id: '20' }] : [] } }
+  })
+  page.show()
+  await flush()
+  assert.deepEqual(queries, [
+    '/api/v1/seckill/sessions?page=1&size=10&activeOnly=true',
+    ...Array.from({ length: 10 }, (_, index) => `/api/v1/seckill/items?sessionId=${index + 1}`),
+    '/api/v1/seckill/sessions?page=2&size=10&activeOnly=true',
+    '/api/v1/seckill/items?sessionId=11'
+  ])
+  assert.equal(page.sections.seckill.error, false)
+  assert.equal(page.seckillItems.value[0].id, '20')
+  assert.equal(page.seckillItems.value[0].sessionId, '11')
+
+  hasFeaturedItem = false
+  await page.loadSeckill()
+  assert.equal(page.sections.seckill.error, true)
+  assert.equal(page.sections.seckill.loading, false)
+})
+
+test('home drops in-flight seckill items after changing sessions without requesting another page', async () => {
+  const token = ref('session-a')
+  const queries = []
+  let finishOldItems
+  const page = await createHomePage(token, async ({ url }) => {
+    queries.push([token.value, url])
+    if (url.includes('/sessions?')) {
+      const data = token.value === 'session-a'
+        ? { records: [{ id: '10' }], total: 11 }
+        : { records: [{ id: '20' }], total: 1 }
+      return { code: 200, data }
+    }
+    if (token.value === 'session-a') return new Promise(resolve => { finishOldItems = resolve })
+    return { code: 200, data: { records: [{ id: '22' }] } }
+  })
+  page.show()
+  await flush()
+  token.value = 'session-b'
+  page.tokenChanged()
+  await flush()
+  finishOldItems({ code: 503 })
+  await flush()
+
+  assert.equal(queries.length, 4)
+  assert.equal(page.seckillItems.value[0].id, '22')
+  assert.equal(page.sections.seckill.error, false)
+})
+
 async function createSeckillPage({ auth, options, now, request, uni = {} }) {
   const setup = await readPageScript('../pages/seckill/index.vue')
   const lifecycle = {}
   const watchers = []
   const page = runInNewContext(
-    `${setup}\n({ sessions, loading, submittingItemId, pendingRequests, recoveryMessage, recoverRequest, tick, progress })`,
+    `${setup}\n({ sessions, loading, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick, progress })`,
     {
       ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
@@ -762,6 +830,105 @@ test('seckill refreshes an expired session after a purchase delayed the countdow
   await flush()
   assert.equal(sessionQueries, 2)
   assert.equal(page.sessions.value.length, 0)
+})
+
+async function createSeckillPurchasePage(request) {
+  const time = Date.now()
+  const storage = new Map()
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true, userInfo: { userId: 41 } }, now: () => time,
+    uni: {
+      getStorageInfoSync: () => ({ keys: [...storage.keys()] }),
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key)
+    },
+    request: options => request(options, storage)
+  })
+  const item = { id: '20', remainingCount: 1 }
+  const session = {
+    startTime: new Date(time - 1000).toISOString(), endTime: new Date(time + 1000).toISOString()
+  }
+  return { ...page, storage, buy: () => page.placeOrder(item, session) }
+}
+
+test('seckill removes a rejected address snapshot and uses a new request after editing it', async () => {
+  const key = 'pending-seckill-order:41:20'
+  const submissions = []
+  let phone = '12345'
+  const page = await createSeckillPurchasePage(async ({ url, data }) => {
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: phone, detail: '街道 1 号' }] }
+    }
+    if (url === '/api/v1/orders/no/SK2') return { code: 503 }
+    assert.equal(url, '/api/v1/seckill/order')
+    submissions.push(data)
+    return submissions.length === 1 ? { code: 400, message: '收货手机号无效' } : { code: 200, data: 'SK2' }
+  })
+
+  await page.buy()
+  assert.equal(page.storage.has(key), false)
+  assert.equal(page.pendingRequests.value['20'], undefined)
+  assert.equal(page.recoveryMessage.value, '收货手机号无效')
+
+  phone = '13812345678'
+  await page.buy()
+  assert.deepEqual(submissions.map(submission => submission.receiverPhone), ['12345', '13812345678'])
+  assert.notEqual(submissions[0].clientRequestId, submissions[1].clientRequestId)
+  assert.equal(page.storage.get(key).orderNo, 'SK2')
+})
+
+test('seckill keeps the original key and address after an uncertain submission until a definite rejection', async () => {
+  const key = 'pending-seckill-order:41:20'
+  const submissions = []
+  const statuses = [-1, 503, 400]
+  let phone = '12345'
+  const page = await createSeckillPurchasePage(async ({ url, data }) => {
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: phone, detail: '街道 1 号' }] }
+    }
+    if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SK1', reserved: false, canRetry: true } }
+    if (url === '/api/v1/orders/no/SK1') return { code: 40010001 }
+    assert.equal(url, '/api/v1/seckill/order')
+    submissions.push(data)
+    return { code: statuses.shift() }
+  })
+
+  await page.buy()
+  const original = page.storage.get(key)
+  assert.equal(original.id, submissions[0].clientRequestId)
+  phone = '13812345678'
+  await page.buy()
+  assert.equal(submissions.length, 1)
+  assert.equal(page.recoveryMessage.value, '暂未查到受理记录，可以重试原请求。')
+
+  await page.recoverRequest('20', true)
+  assert.equal(page.storage.get(key), original)
+  await page.recoverRequest('20', true)
+  assert.equal(page.storage.has(key), false)
+  assert.equal(page.pendingRequests.value['20'], undefined)
+  assert.deepEqual(submissions, [submissions[0], submissions[0], submissions[0]])
+})
+
+test('seckill keeps a newer request or confirmed order when a rejection arrives late', async () => {
+  const key = 'pending-seckill-order:41:20'
+  let replacement = () => ({ id: 'newer-request' })
+  const page = await createSeckillPurchasePage(async ({ url, data }, storage) => {
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: '12345', detail: '街道 1 号' }] }
+    }
+    assert.equal(url, '/api/v1/seckill/order')
+    storage.set(key, replacement(data.clientRequestId))
+    return { code: 400 }
+  })
+  await page.buy()
+  assert.equal(page.storage.get(key).id, 'newer-request')
+
+  page.storage.delete(key)
+  page.changeSession()
+  replacement = id => ({ id, orderNo: 'SK1' })
+  await page.buy()
+  assert.equal(page.storage.get(key).orderNo, 'SK1')
 })
 
 test('seckill recovery retries an outage and preserves a confirmed order if navigation fails', async () => {
