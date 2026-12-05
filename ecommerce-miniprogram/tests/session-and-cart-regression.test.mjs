@@ -298,8 +298,10 @@ test('order list clears earlier pages if a load-more request expires the session
 
 async function createAddressPage(request, { fromCheckout = '0', uni = {} } = {}) {
   const setup = await readPageScript('../pages/address/index.vue')
-  return runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, fetchAddresses, editAddress, setDefault, toggleDefault, saveAddress })`, {
-    ref, token: ref('test-token'), request, checkoutAddressSelectionKey: () => 'checkoutAddressId:test-buyer',
+  return runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, fetchAddresses, editAddress,
+    setDefault, toggleDefault, saveAddress, removeAddress })`, {
+    ref, shallowRef: ref, computed, token: ref('test-token'), request,
+    checkoutAddressSelectionKey: () => 'checkoutAddressId:test-buyer',
     watch() {}, onLoad(callback) { callback({ fromCheckout }) }, onShow() {}, onHide() {}, onUnload() {},
     uni: { pageScrollTo() {}, showToast() {}, ...uni }
   })
@@ -421,6 +423,68 @@ test('a new address submits its default checkbox value', async () => {
   await page.saveAddress()
 
   assert.deepEqual(submitted, [0, 1])
+})
+
+for (const [mutation, expectedWrite] of [
+  ['save', 'PUT /api/v1/users/addresses/41'],
+  ['set default', 'PUT /api/v1/users/addresses/42/default'],
+  ['delete', 'DELETE /api/v1/users/addresses/42']
+]) {
+  test(`pending address ${mutation} blocks other writes and releases the lock on failure`, async () => {
+    const otherAddress = { ...buyerAddress, id: '42', isDefault: 0 }
+    const delayedWrite = deferredResponse()
+    const writes = []
+    const toasts = []
+    const page = await createAddressPage(async ({ url, method }) => {
+      if (!method) return { code: 200, data: [buyerAddress, otherAddress] }
+      writes.push(`${method} ${url}`)
+      return writes.length === 1 ? delayedWrite.promise : { code: 200 }
+    }, {
+      uni: { showModal: async () => ({ confirm: true }), showToast: ({ title }) => toasts.push(title) }
+    })
+    await page.fetchAddresses()
+    page.editAddress(buyerAddress)
+    const mutations = {
+      save: () => page.saveAddress(),
+      'set default': () => page.setDefault(otherAddress),
+      delete: () => page.removeAddress(otherAddress)
+    }
+
+    const pending = mutations[mutation]()
+    await flush()
+    await Promise.all(Object.values(mutations).map(write => write()))
+    assert.deepEqual(writes, [expectedWrite])
+
+    delayedWrite.resolve({ code: 503, message: '地址暂时无法修改' })
+    await pending
+    assert.deepEqual(toasts, ['地址暂时无法修改'])
+    const nextMutation = mutation === 'save' ? 'set default' : 'save'
+    await mutations[nextMutation]()
+    assert.equal(writes.length, 2)
+    assert.notEqual(writes[1], expectedWrite)
+  })
+}
+
+test('canceling a pending address deletion confirmation allows another write', async () => {
+  const confirmation = deferredResponse()
+  const writes = []
+  const otherAddress = { ...buyerAddress, id: '42', isDefault: 0 }
+  const page = await createAddressPage(async ({ url, method }) => {
+    if (!method) return { code: 200, data: [buyerAddress, otherAddress] }
+    writes.push(`${method} ${url}`)
+    return { code: 200 }
+  }, { uni: { showModal: () => confirmation.promise } })
+  await page.fetchAddresses()
+  page.editAddress(buyerAddress)
+
+  const pending = page.removeAddress(otherAddress)
+  await Promise.all([page.saveAddress(), page.setDefault(otherAddress)])
+  assert.deepEqual(writes, [])
+
+  confirmation.resolve({ confirm: false })
+  await pending
+  await page.setDefault(otherAddress)
+  assert.deepEqual(writes, ['PUT /api/v1/users/addresses/42/default'])
 })
 
 async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a' } = {}) {
