@@ -29,7 +29,7 @@
           <!-- First-time: no address -->
           <div v-else-if="addressesReady && !showAddrList && addresses.length === 0" class="text-center py-6 text-gray-400 text-sm">
             暂无地址，请添加收货地址
-            <button @click="showAddrList = true; openAddressForm()" class="ml-2 text-amber-600 font-medium">+ 新建</button>
+            <button @click="openAddressForm()" :disabled="!canChangeAddress" class="ml-2 text-amber-600 font-medium">+ 新建</button>
           </div>
 
           <!-- Expanded: address list + new form -->
@@ -50,19 +50,19 @@
                 </label>
                 <div class="text-xs text-gray-600 mt-1">{{ fullAddress(addr) }}</div>
                 <div class="flex gap-4 mt-2 text-sm text-amber-700">
-                  <button @click="openAddressForm(addr)" :disabled="savingAddr">编辑</button>
-                  <button @click="deleteAddress(addr)" :disabled="savingAddr">删除</button>
-                  <button v-if="!addr.isDefault" @click="setDefaultAddress(addr)" :disabled="savingAddr">设为默认</button>
+                  <button @click="openAddressForm(addr)" :disabled="!canChangeAddress">编辑</button>
+                  <button @click="deleteAddress(addr)" :disabled="!canChangeAddress">删除</button>
+                  <button v-if="!addr.isDefault" @click="setDefaultAddress(addr)" :disabled="!canChangeAddress">设为默认</button>
                 </div>
               </div>
             </div>
 
-            <button @click="showAddressForm ? (showAddressForm = false) : openAddressForm()" class="text-sm text-amber-600 hover:text-amber-700 font-medium">
+            <button @click="showAddressForm ? (showAddressForm = false) : openAddressForm()" :disabled="!canChangeAddress" class="text-sm text-amber-600 hover:text-amber-700 font-medium">
               {{ showAddressForm ? '取消' : '+ 新建地址' }}
             </button>
 
           <!-- New Address Form -->
-          <div v-if="showAddressForm" class="space-y-3">
+          <fieldset v-if="showAddressForm" :disabled="!canChangeAddress" class="space-y-3">
             <div class="grid grid-cols-2 gap-3">
               <input v-model="newAddr.receiverName" placeholder="收货人" class="h-11 px-4 rounded-xl border border-gray-200 text-sm" />
               <input v-model="newAddr.receiverPhone" placeholder="手机号" class="h-11 px-4 rounded-xl border border-gray-200 text-sm" />
@@ -73,10 +73,10 @@
               <input v-model="newAddr.district" placeholder="区" class="h-11 px-4 rounded-xl border border-gray-200 text-sm" />
             </div>
             <input v-model="newAddr.detail" placeholder="详细地址（街道/门牌号）" class="w-full h-11 px-4 rounded-xl border border-gray-200 text-sm" />
-            <button @click="saveAddress" :disabled="savingAddr" class="w-full h-11 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors text-sm">
+            <button @click="saveAddress" class="w-full h-11 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors text-sm">
               {{ savingAddr ? '保存中...' : '保存地址' }}
             </button>
-          </div>
+          </fieldset>
           </div> <!-- end showAddrList -->
           <div v-if="addressError" class="mt-3 text-sm text-red-600">
             <span role="alert">{{ addressError }}</span>
@@ -144,7 +144,7 @@
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
-          <button v-if="canRetryPending" type="button" :disabled="submitting" @click="retryPendingCheckout">重试上次提交</button>
+            <button v-if="canRetryPending" type="button" :disabled="submitting || !addressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
           <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
           <button v-if="legacyCartReview" type="button" @click="finishLegacyCartReview">已核对购物车</button>
@@ -218,6 +218,15 @@ const addressesLoading = ref(false)
 const addressesReady = ref(false)
 let addressRequest = 0
 const emptyAddress = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '' }
+type AddressFields = typeof emptyAddress
+type AddressChange =
+  | { kind: 'create'; fields: AddressFields; existingIds: Set<Address['id']> }
+  | { kind: 'edit'; id: Address['id']; fields: AddressFields }
+  | { kind: 'delete' | 'default'; id: Address['id'] }
+type AddressResult = { code: number; message?: string; data?: Address }
+const pendingAddressChange = shallowRef<AddressChange | null>(null)
+const addressReadyForOrder = computed(() => addressesReady.value && !addressesLoading.value && !savingAddr.value)
+const canChangeAddress = computed(() => addressReadyForOrder.value && !submitting.value)
 const newAddr = reactive({ ...emptyAddress })
 const acceptAvailableItems = ref(false)
 const coupons = ref<any[]>([])
@@ -274,8 +283,8 @@ const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
 
 const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
-  && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressesReady.value
-  && !addressesLoading.value && !savingAddr.value && canSubmitCouponChoice.value
+  && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressReadyForOrder.value
+  && canSubmitCouponChoice.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
 onMounted(() => {
@@ -299,6 +308,8 @@ onMounted(() => {
     addressesLoading.value = false
     addressesReady.value = false
     savingAddr.value = false
+    pendingAddressChange.value = null
+    editingAddress.value = null
     selectedAddrId.value = null
     showAddrList.value = false
     showAddressForm.value = false
@@ -324,10 +335,20 @@ async function loadAddresses(preferredId?: Address['id']) {
   addressesReady.value = false
   addressError.value = ''
   try {
-    const res: any = await api.get('/users/addresses', undefined, { cache: 'no-store', signal })
+    const res = await api.get<{ code: number; message?: string; data?: Address[] }>('/users/addresses', undefined, { cache: 'no-store', signal })
     if (!isCurrent()) return
-    if (res.code !== 200) throw new Error(res.message || '收货地址加载失败')
-    addresses.value = res.data || []
+    if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error(res?.message || '收货地址加载失败')
+    addresses.value = res.data
+    const pending = pendingAddressChange.value
+    if (pending) {
+      const result = confirmAddressChange(pending, res.data)
+      if (!result) {
+        addressError.value = '地址操作结果待确认，请重新查询收货地址'
+        return
+      }
+      preferredId = result.preferredId
+      finishAddressChange(pending)
+    }
     const preferred = addresses.value.find(address => address.id === (preferredId ?? selectedAddrId.value))
     const fallback = addresses.value.find(address => address.isDefault) || addresses.value[0]
     selectedAddrId.value = (preferred || fallback)?.id ?? null
@@ -341,60 +362,91 @@ async function loadAddresses(preferredId?: Address['id']) {
 }
 
 function openAddressForm(address: Address | null = null) {
+  if (!canChangeAddress.value) return
   editingAddress.value = address
-  if (addressesReady.value) addressError.value = ''
+  addressError.value = ''
   for (const key of Object.keys(emptyAddress) as (keyof typeof emptyAddress)[]) {
     newAddr[key] = address?.[key] || ''
   }
+  showAddrList.value = true
   showAddressForm.value = true
 }
 
-async function changeAddress(change: () => Promise<any>, onSuccess: (data: any) => Promise<void>) {
-  if (savingAddr.value || addressesLoading.value || submitting.value) return
+function addressFieldsMatch(address: Address, fields: AddressFields) {
+  return (Object.keys(fields) as (keyof AddressFields)[]).every(key => (address[key] ?? '') === fields[key])
+}
+
+function confirmAddressChange(change: AddressChange, latest: Address[]): { preferredId?: Address['id'] } | undefined {
+  if (change.kind === 'create') {
+    const created = latest.find(address => !change.existingIds.has(address.id) && addressFieldsMatch(address, change.fields))
+    return created && { preferredId: created.id }
+  }
+  const address = latest.find(address => address.id === change.id)
+  if (!address) return {}
+  if (change.kind === 'edit' && addressFieldsMatch(address, change.fields)) return {}
+  if (change.kind === 'default' && address.isDefault) return {}
+}
+
+function finishAddressChange(change: AddressChange) {
+  pendingAddressChange.value = null
+  if (change.kind === 'create' || change.kind === 'edit' || (change.kind === 'delete' && editingAddress.value?.id === change.id)) {
+    showAddressForm.value = false
+  }
+  if (change.kind === 'delete') {
+    addresses.value = addresses.value.filter(address => address.id !== change.id)
+    if (selectedAddrId.value === change.id) selectedAddrId.value = null
+  }
+}
+
+async function changeAddress(change: AddressChange, write: (signal: AbortSignal) => Promise<AddressResult>) {
+  if (!canChangeAddress.value) return
   const token = auth.token
+  const isCurrent = () => active && token === auth.token
   savingAddr.value = true
   addressError.value = ''
   try {
-    const response = await change()
-    if (token !== auth.token) return
-    if (response.code !== 200) throw new Error(response.message || '地址操作失败')
-    await onSuccess(response.data)
-  } catch (error) {
-    if (token === auth.token) addressError.value = error instanceof Error ? error.message : '地址操作失败'
+    const response = await write(AbortSignal.timeout(checkoutRequestTimeout)).catch((error: Error & { status?: number; body?: AddressResult }) => ({
+      code: error.body?.code ?? error.status, message: error.message, data: undefined,
+    }))
+    if (!isCurrent()) return
+    if (response?.code === 200) {
+      finishAddressChange(change)
+      await loadAddresses(change.kind === 'create' ? response.data?.id : undefined)
+    } else if (response?.code !== undefined && [400, 422, 10010003].includes(response.code)) {
+      addressError.value = response.message || '地址操作失败'
+    } else {
+      pendingAddressChange.value = change
+      await loadAddresses()
+    }
   } finally {
-    if (token === auth.token) savingAddr.value = false
+    if (isCurrent()) savingAddr.value = false
   }
 }
 
 async function saveAddress() {
+  if (!canChangeAddress.value) return
   if (!newAddr.receiverName.trim() || !newAddr.receiverPhone.trim() || !newAddr.detail.trim()) {
     addressError.value = '请填写收货人、手机号和详细地址'
     return
   }
   const editing = editingAddress.value
-  await changeAddress(
-    () => editing
-      ? api.put(`/users/addresses/${editing.id}`, { ...newAddr })
-      : api.post('/users/addresses', { ...newAddr }),
-    async saved => {
-      showAddressForm.value = false
-      await loadAddresses(editing ? undefined : saved?.id)
-    }
-  )
+  const fields = { ...newAddr }
+  if (editing) {
+    await changeAddress({ kind: 'edit', id: editing.id, fields },
+      signal => api.put(`/users/addresses/${editing.id}`, fields, { signal }))
+  } else {
+    await changeAddress({ kind: 'create', fields, existingIds: new Set(addresses.value.map(address => address.id)) },
+      signal => api.post('/users/addresses', fields, { signal }))
+  }
 }
 
 async function deleteAddress(address: Address) {
-  if (!window.confirm('删除此收货地址？')) return
-  await changeAddress(() => api.delete(`/users/addresses/${address.id}`), async () => {
-    addresses.value = addresses.value.filter(item => item.id !== address.id)
-    if (selectedAddrId.value === address.id) selectedAddrId.value = null
-    if (editingAddress.value?.id === address.id) showAddressForm.value = false
-    await loadAddresses()
-  })
+  if (!canChangeAddress.value || !window.confirm('删除此收货地址？')) return
+  await changeAddress({ kind: 'delete', id: address.id }, signal => api.delete(`/users/addresses/${address.id}`, { signal }))
 }
 
 async function setDefaultAddress(address: Address) {
-  await changeAddress(() => api.put(`/users/addresses/${address.id}/default`), () => loadAddresses())
+  await changeAddress({ kind: 'default', id: address.id }, signal => api.put(`/users/addresses/${address.id}/default`, undefined, { signal }))
 }
 
 function readPendingCheckout(key: string): PendingCheckout | null {
@@ -509,7 +561,7 @@ function checkPendingCheckout() {
 }
 
 function retryPendingCheckout() {
-  if (pendingCheckout.value && canRetryPending.value) return resolveCheckout(pendingCheckout.value, 'retry')
+  if (pendingCheckout.value && canRetryPending.value && addressReadyForOrder.value) return resolveCheckout(pendingCheckout.value, 'retry')
 }
 
 async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
