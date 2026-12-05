@@ -70,6 +70,54 @@ test('仓库列表总数为字符串时可翻页', async ({ page }) => {
   await expect(page.getByRole('cell', { name: '1987654321098765432', exact: true })).toBeVisible()
 })
 
+for (const { path, endpoint, field, label } of [
+  { path: '/warehouse/list', endpoint: 'warehouses', field: 'warehouseName', label: '仓库' },
+  { path: '/logistics/providers', endpoint: 'logistics/providers', field: 'providerName', label: '物流公司' },
+  { path: '/logistics/template', endpoint: 'logistics/templates', field: 'templateName', label: '运费模板' },
+]) {
+  for (const remaining of [20, 0]) {
+    test(`${label}从末页删除后剩余 ${remaining} 条时重新加载第一页`, async ({ page }) => {
+      let records = Array.from({ length: 21 }, (_, index) => ({
+        id: String(index + 1), [field]: `${label}-${index + 1}`,
+      }))
+      const requestedPages: number[] = []
+      await page.route(`**/api/v1/admin/${endpoint}**`, route => {
+        const request = route.request()
+        if (request.method() === 'DELETE') {
+          records = records.slice(0, remaining)
+          return route.fulfill({ json: { code: 200 } })
+        }
+        const params = new URL(request.url()).searchParams
+        const pageNumber = Number(params.get('page'))
+        const size = Number(params.get('size'))
+        if (size === 20) requestedPages.push(pageNumber)
+        return route.fulfill({ json: { code: 200, data: {
+          records: records.slice((pageNumber - 1) * size, pageNumber * size),
+          total: String(records.length),
+        } } })
+      })
+
+      await page.goto(path)
+      const list = path === '/warehouse/list'
+        ? page.getByRole('tabpanel', { name: '仓库管理' })
+        : page.getByRole('main')
+      await list.locator('.el-pager').getByText('2', { exact: true }).click()
+      const lastRow = list.getByRole('row').filter({ hasText: `${label}-21` })
+      await lastRow.getByRole('button', { name: '删除', exact: true }).click()
+      await page.getByRole('dialog', { name: '确认删除' }).getByRole('button', { name: '确定' }).click()
+
+      await expect.poll(() => requestedPages).toEqual([1, 2, 2, 1])
+      await expect(list.locator('.el-pagination')).toBeHidden()
+      await expect(lastRow).toHaveCount(0)
+      if (remaining) {
+        await expect(list.getByRole('cell', { name: `${label}-1`, exact: true })).toBeVisible()
+      } else {
+        await expect(list.getByText('暂无数据', { exact: true })).toBeVisible()
+      }
+    })
+  }
+}
+
 for (const { path, endpoint, numberField, label } of [
   { path: '/warehouse/check', endpoint: 'checks', numberField: 'checkNo', label: '盘点单' },
   { path: '/warehouse/inbound', endpoint: 'inbounds', numberField: 'inboundNo', label: '入库单' },
@@ -293,7 +341,7 @@ test('仓库新增和编辑提交整数枚举，业务拒绝时保留表单', as
   ])
 })
 
-test('秒杀商品保存时保留完整的 SPU 和 SKU ID', async ({ page }) => {
+test('秒杀商品可选择场次列表第二页的数据并保留完整的 SPU 和 SKU ID', async ({ page }) => {
   let submitted: unknown
   await page.route('**/api/v1/admin/seckill/**', route => {
     const request = route.request()
@@ -301,15 +349,26 @@ test('秒杀商品保存时保留完整的 SPU 和 SKU ID', async ({ page }) => 
       submitted = request.postDataJSON()
       return route.fulfill({ json: { code: 200 } })
     }
-    const records = new URL(request.url()).pathname.endsWith('/sessions') ? [{ id: '10', name: '测试场次' }] : []
-    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+    const url = new URL(request.url())
+    if (!url.pathname.endsWith('/sessions')) {
+      return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+    }
+    const pageNumber = Number(url.searchParams.get('page'))
+    const records = pageNumber === 1
+      ? Array.from({ length: 10 }, (_, index) => ({ id: String(index + 1), name: `场次-${index + 1}` }))
+      : [{ id: '1987654321098765431', name: '第二页场次' }]
+    return route.fulfill({ json: { code: 200, data: { records, total: '11' } } })
   })
 
   await page.goto('/seckill')
   await page.getByRole('button', { name: '添加商品' }).click()
-  const dialog = page.getByRole('dialog')
-  await dialog.locator('.el-select').click()
-  await page.getByRole('option', { name: '测试场次' }).click()
+  const dialog = page.getByRole('dialog', { name: '添加秒杀商品' })
+  await dialog.locator('.el-pager').getByText('2', { exact: true }).click()
+  await dialog.getByRole('combobox', { name: '场次' }).press('Enter')
+  await page.getByRole('option', { name: '第二页场次' }).click()
+  await dialog.locator('.el-pager').getByText('1', { exact: true }).click()
+  await expect(dialog.getByText('第二页场次', { exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: '场次-1', exact: true })).toBeVisible()
   await dialog.getByRole('textbox', { name: '商品名称' }).fill('测试商品')
   await dialog.getByRole('textbox', { name: 'SPU ID' }).fill('1987654321098765432')
   const sku = dialog.getByRole('textbox', { name: 'SKU ID' })
@@ -320,7 +379,56 @@ test('秒杀商品保存时保留完整的 SPU 和 SKU ID', async ({ page }) => 
   await sku.fill('9223372036854775807')
   await dialog.getByRole('button', { name: '保存' }).click()
   await expect(dialog).toBeHidden()
-  expect(submitted).toMatchObject({ spuId: '1987654321098765432', skuId: '9223372036854775807' })
+  expect(submitted).toMatchObject({
+    sessionId: '1987654321098765431', spuId: '1987654321098765432', skuId: '9223372036854775807',
+  })
+})
+
+test('秒杀场次和商品分页分别使用各自的页码和每页条数', async ({ page }) => {
+  let releaseSessions!: () => void
+  const delayedSessions = new Promise<void>(resolve => { releaseSessions = resolve })
+  await page.route('**/api/v1/admin/seckill/**', async route => {
+    const url = new URL(route.request().url())
+    const pageNumber = Number(url.searchParams.get('page'))
+    const size = Number(url.searchParams.get('size'))
+    const start = (pageNumber - 1) * size
+    const isSession = url.pathname.endsWith('/sessions')
+    if (isSession && pageNumber === 1 && size === 20) await delayedSessions
+    const label = isSession ? '场次' : '商品'
+    const total = 45
+    const records = Array.from({ length: Math.min(size, total - start) }, (_, index) => {
+      const id = start + index + 1
+      return { id, name: `${label}-${id}` }
+    })
+    return route.fulfill({ json: { code: 200, data: { records, total } } })
+  })
+
+  try {
+    await page.goto('/seckill')
+    const sessions = page.getByRole('tabpanel', { name: '秒杀场次' })
+    await expect(sessions.getByRole('cell', { name: '场次-10', exact: true })).toBeVisible()
+    await sessions.locator('.el-pagination__sizes').getByRole('combobox').press('Enter')
+    await page.getByRole('option', { name: /20\s*条\/页/ }).click()
+    await expect(sessions.locator('.el-loading-mask')).toBeVisible()
+
+    await page.getByRole('tab', { name: '秒杀商品' }).click()
+    const items = page.getByRole('tabpanel', { name: '秒杀商品' })
+    await items.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(items.getByRole('cell', { name: '商品-11', exact: true })).toBeVisible()
+    await expect(items.locator('.el-loading-mask')).toBeHidden()
+    await items.locator('.el-pagination__sizes').getByRole('combobox').press('Enter')
+    await page.getByRole('option', { name: /50\s*条\/页/ }).click()
+    await expect(items.getByRole('cell', { name: '商品-45', exact: true })).toBeVisible()
+
+    await page.getByRole('tab', { name: '秒杀场次' }).click()
+    await expect(sessions.locator('.el-loading-mask')).toBeVisible()
+    releaseSessions()
+    await expect(sessions.getByRole('cell', { name: '场次-20', exact: true })).toBeVisible()
+    await sessions.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(sessions.getByRole('cell', { name: '场次-21', exact: true })).toBeVisible()
+  } finally {
+    releaseSessions()
+  }
 })
 
 test('秒杀列表按开放时间展示未开始、进行中和已结束', async ({ page }) => {

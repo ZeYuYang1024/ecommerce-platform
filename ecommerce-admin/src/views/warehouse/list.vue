@@ -41,8 +41,8 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-pagination v-if="total > pageSize" v-model:current-page="currentPage" :page-size="pageSize"
-            :total="total" layout="total, prev, pager, next" @current-change="fetchData" />
+          <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+            :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
         </el-card>
 
         <!-- 仓库新增/编辑弹窗 -->
@@ -220,23 +220,40 @@ const dialogVisible = ref(false)
 const isEdit = ref(false)
 const savingWarehouse = ref(false)
 const warehouseOptions = ref([])
+let latestListRequest = 0
 const form = reactive({
   id: null, warehouseName: '', warehouseCode: '', warehouseType: null,
   stockMode: null, merchantId: '', contactName: '', contactPhone: '', address: ''
 })
 
+function changePage(page) {
+  currentPage.value = page
+  return fetchData()
+}
+
 const fetchData = async () => {
+  const requestId = ++latestListRequest
+  const requestedPage = currentPage.value
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/warehouses', {
-      params: { page: currentPage.value, size: pageSize.value }
+      params: { page: requestedPage, size: pageSize.value }
     })
+    if (requestId !== latestListRequest) return
     if (data.code !== 200) throw new Error(data.message)
-    tableData.value = data.data.records || []
     total.value = Number(data.data.total) || 0
+    const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (requestedPage > lastPage) {
+      tableData.value = []
+      await changePage(lastPage)
+      return
+    }
+    tableData.value = data.data.records || []
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || error.message || '仓库加载失败')
-  } finally { loading.value = false }
+    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '仓库加载失败')
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 const fetchWarehouseOptions = async () => {

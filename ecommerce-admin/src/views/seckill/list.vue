@@ -7,14 +7,14 @@
       </div>
       <div class="header-actions">
         <el-button @click="showSessionDialog = true">新建场次</el-button>
-        <el-button type="primary" @click="showItemDialog = true" :disabled="!sessions.length">添加商品</el-button>
+        <el-button type="primary" @click="openItemDialog">添加商品</el-button>
       </div>
     </div>
 
     <el-tabs v-model="activeTab">
       <el-tab-pane label="秒杀场次" name="session">
         <el-card shadow="never" class="table-card">
-          <el-table :data="sessions" border stripe v-loading="loadingSessions">
+          <el-table :data="sessionList.records" border stripe v-loading="sessionList.loading">
             <el-table-column prop="id" label="ID" width="180" />
             <el-table-column prop="name" label="场次名称" min-width="180" />
             <el-table-column label="时间" width="320">
@@ -31,13 +31,13 @@
 
           <div class="pagination-row">
             <el-pagination
-              v-model:current-page="sessionPage"
-              v-model:page-size="size"
+              v-model:current-page="sessionList.page"
+              v-model:page-size="sessionList.size"
               :page-sizes="[10, 20, 50, 100]"
-              :total="sessionTotal"
+              :total="sessionList.total"
               layout="total, sizes, prev, pager, next, jumper"
-              @size-change="handleSessionSizeChange"
-              @current-change="fetchSessions"
+              @size-change="sessionList.page = 1"
+              @change="fetchSessions"
             />
           </div>
         </el-card>
@@ -45,7 +45,7 @@
 
       <el-tab-pane label="秒杀商品" name="item">
         <el-card shadow="never" class="table-card">
-          <el-table :data="items" border stripe v-loading="loadingItems">
+          <el-table :data="itemList.records" border stripe v-loading="itemList.loading">
             <el-table-column prop="id" label="ID" width="180" />
             <el-table-column prop="name" label="商品名称" min-width="180" />
             <el-table-column label="原价/秒杀价" width="180">
@@ -64,13 +64,13 @@
 
           <div class="pagination-row">
             <el-pagination
-              v-model:current-page="itemPage"
-              v-model:page-size="size"
+              v-model:current-page="itemList.page"
+              v-model:page-size="itemList.size"
               :page-sizes="[10, 20, 50, 100]"
-              :total="itemTotal"
+              :total="itemList.total"
               layout="total, sizes, prev, pager, next, jumper"
-              @size-change="handleItemSizeChange"
-              @current-change="fetchItems"
+              @size-change="itemList.page = 1"
+              @change="fetchItems"
             />
           </div>
         </el-card>
@@ -99,9 +99,17 @@
       :show-close="!savingItem" :close-on-click-modal="!savingItem" :close-on-press-escape="!savingItem">
       <el-form :model="itemForm" label-width="90px">
         <el-form-item label="场次">
-          <el-select v-model="itemForm.sessionId" style="width: 100%">
-            <el-option v-for="session in sessions" :key="session.id" :label="session.name" :value="session.id" />
+          <el-select v-model="itemForm.sessionId" :loading="sessionOptions.loading" placeholder="请选择场次" style="width: 100%">
+            <el-option v-for="session in sessionOptions.records" :key="session.id" :label="session.name" :value="session.id" />
           </el-select>
+          <el-pagination
+            v-model:current-page="sessionOptions.page"
+            :page-size="sessionOptions.size"
+            :total="sessionOptions.total"
+            layout="prev, pager, next"
+            hide-on-single-page
+            @current-change="fetchSessionOptions"
+          />
         </el-form-item>
         <el-form-item label="商品名称">
           <el-input v-model="itemForm.name" />
@@ -124,14 +132,14 @@
       </el-form>
       <template #footer>
         <el-button :disabled="savingItem" @click="showItemDialog = false">取消</el-button>
-        <el-button type="primary" :loading="savingItem" @click="saveItem">保存</el-button>
+        <el-button type="primary" :loading="savingItem" :disabled="itemForm.sessionId == null" @click="saveItem">保存</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElDatePicker, ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -146,13 +154,13 @@ const pageDesc = computed(() => (isMerchantView.value
 const sessionUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/seckill/sessions' : '/api/v1/admin/seckill/sessions'))
 const itemUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/seckill/items' : '/api/v1/admin/seckill/items'))
 
-const sessions = ref([])
-const items = ref([])
-const sessionPage = ref(1)
-const itemPage = ref(1)
-const size = ref(10)
-const sessionTotal = ref(0)
-const itemTotal = ref(0)
+function createPageState() {
+  return reactive({ page: 1, size: 10, total: 0, records: [], loading: false, requestId: 0 })
+}
+
+const sessionList = createPageState()
+const itemList = createPageState()
+const sessionOptions = createPageState()
 const activeTab = ref('session')
 const showSessionDialog = ref(false)
 const showItemDialog = ref(false)
@@ -160,10 +168,8 @@ const savingItem = ref(false)
 const savingSession = ref(false)
 const now = ref(Date.now())
 let clock
-const loadingSessions = ref(false)
-const loadingItems = ref(false)
-const sessionForm = ref({})
-const itemForm = ref({})
+const sessionForm = ref(defaultSessionForm())
+const itemForm = ref(defaultItemForm())
 
 function defaultSessionForm() {
   return { name: '', startTime: '', endTime: '' }
@@ -181,11 +187,6 @@ function defaultItemForm() {
     remainingCount: 100,
     status: 1
   }
-}
-
-function resetForms() {
-  sessionForm.value = defaultSessionForm()
-  itemForm.value = defaultItemForm()
 }
 
 function sessionStatusLabel(status) {
@@ -218,48 +219,45 @@ function sessionStatusType(status) {
   }[status] || 'info'
 }
 
-function handleSessionSizeChange() {
-  sessionPage.value = 1
-  fetchSessions()
-}
-
-function handleItemSizeChange() {
-  itemPage.value = 1
-  fetchItems()
-}
-
-async function fetchSessions() {
-  loadingSessions.value = true
+async function fetchPage(state, url, errorMessage) {
+  const requestId = ++state.requestId
+  state.loading = true
   try {
-    const { data } = await axios.get(sessionUrl.value, {
-      params: { page: sessionPage.value, size: size.value }
+    const { data } = await axios.get(url, {
+      params: { page: state.page, size: state.size }
     })
-    if (data.code === 200) {
-      sessions.value = data.data?.records || []
-      sessionTotal.value = Number(data.data?.total) || sessions.value.length
+    if (requestId !== state.requestId) return
+    if (data.code !== 200) throw new Error(data.message)
+    state.records = data.data?.records || []
+    state.total = Number(data.data?.total) || state.records.length
+  } catch (error) {
+    if (requestId === state.requestId) {
+      state.records = []
+      ElMessage.error(error.response?.data?.message || error.message || errorMessage)
     }
   } finally {
-    loadingSessions.value = false
+    if (requestId === state.requestId) state.loading = false
   }
 }
 
-async function fetchItems() {
-  loadingItems.value = true
-  try {
-    const { data } = await axios.get(itemUrl.value, {
-      params: { page: itemPage.value, size: size.value }
-    })
-    if (data.code === 200) {
-      items.value = data.data?.records || []
-      itemTotal.value = Number(data.data?.total) || items.value.length
-    }
-  } finally {
-    loadingItems.value = false
-  }
+function fetchSessions() {
+  return fetchPage(sessionList, sessionUrl.value, '秒杀场次加载失败')
 }
 
-async function fetchAll() {
-  await Promise.all([fetchSessions(), fetchItems()])
+function fetchItems() {
+  return fetchPage(itemList, itemUrl.value, '秒杀商品加载失败')
+}
+
+function fetchSessionOptions() {
+  return fetchPage(sessionOptions, sessionUrl.value, '可选秒杀场次加载失败')
+}
+
+function openItemDialog() {
+  sessionOptions.page = 1
+  sessionOptions.total = 0
+  sessionOptions.records = []
+  showItemDialog.value = true
+  fetchSessionOptions()
 }
 
 async function saveSession() {
@@ -271,7 +269,7 @@ async function saveSession() {
     ElMessage.success('场次已保存')
     showSessionDialog.value = false
     sessionForm.value = defaultSessionForm()
-    fetchAll()
+    fetchSessions()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '场次保存失败')
   } finally {
@@ -299,7 +297,7 @@ async function saveItem() {
     ElMessage.success('秒杀商品已保存')
     showItemDialog.value = false
     itemForm.value = defaultItemForm()
-    fetchAll()
+    fetchItems()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '秒杀商品保存失败')
   } finally {
@@ -309,10 +307,15 @@ async function saveItem() {
 
 onMounted(() => {
   clock = setInterval(() => { now.value = Date.now() }, 1000)
-  resetForms()
-  fetchAll()
+  fetchSessions()
+  fetchItems()
 })
-onUnmounted(() => clearInterval(clock))
+onUnmounted(() => {
+  clearInterval(clock)
+  sessionList.requestId++
+  itemList.requestId++
+  sessionOptions.requestId++
+})
 </script>
 
 <style scoped>
