@@ -301,6 +301,33 @@ test('收货地址查询超时后可重试，恢复前不能提交订单', async
   expect(addressQueries).toBe(2)
 })
 
+test('结算购物车读取超时后可重试', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let cartAvailable = false
+  let retries = 0
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/cart')) {
+      if (!cartAvailable) return
+      retries++
+      return route.fulfill({ json: { code: 200, data: [cartRow(42, '重试后加载的商品')] } })
+    }
+    return route.fulfill({ json: { code: 200, data: pathname.endsWith('/addresses') ? addresses : [] } })
+  })
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await expect(page.getByText('正在加载购物车…')).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await expect(page.getByText('购物车加载失败，请重试')).toBeVisible({ timeout: 8000 })
+  await expect(submit).toBeDisabled()
+
+  cartAvailable = true
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.getByText('重试后加载的商品')).toBeVisible()
+  await expect(submit).toBeEnabled()
+  expect(retries).toBe(1)
+})
+
 test('编辑原默认地址时保留编辑期间设置的新默认地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const buyerAddresses = addresses.slice(0, 2).map(address => ({ ...address }))

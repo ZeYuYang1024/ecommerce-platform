@@ -1,15 +1,23 @@
 import { toValue, type MaybeRefOrGetter } from 'vue'
 
 const placeholder = '/placeholder.svg'
+type ImageLink = { url: string }
+const placeholderLink: ImageLink = { url: placeholder }
+// Images displaying the same failed link share a refresh even if their errors arrive at different times.
+const refreshedLinks = new WeakMap<ImageLink, Promise<ImageLink>>()
+
+function isObjectName(src: string) {
+  return !!src && !/^https?:\/\//i.test(src) && !src.startsWith('/')
+}
 
 export const useImageUrl = () => {
   const api = useApi()
-  const resolvedMap = useState<Record<string, string>>('image-url-map', () => ({}))
-  const pendingMap = useState<Record<string, Promise<string>>>('image-url-pending', () => ({}))
+  const resolvedMap = useState<Record<string, ImageLink>>('image-url-map', () => ({}))
+  const pendingMap = useState<Record<string, Promise<ImageLink>>>('image-url-pending', () => ({}))
 
-  async function resolveImageUrl(src?: string | null): Promise<string> {
-    if (!src) return placeholder
-    if (/^https?:\/\//i.test(src) || src.startsWith('/')) return src
+  async function resolveImage(src: string): Promise<ImageLink> {
+    if (!src) return placeholderLink
+    if (!isObjectName(src)) return { url: src }
 
     if (Object.hasOwn(resolvedMap.value, src)) {
       return resolvedMap.value[src]
@@ -20,13 +28,15 @@ export const useImageUrl = () => {
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 5000)
       pendingMap.value[src] = api
-        .get<{ code: number; data?: string }>(`/files/${encodeURIComponent(src)}/url`, undefined, { signal: controller.signal })
-        .then((res) => {
-          if (res?.code !== 200 || typeof res.data !== 'string' || !res.data) return placeholder
-          resolvedMap.value = { ...resolvedMap.value, [src]: res.data }
-          return res.data
+        .get<{ code: number; data?: string }>(`/files/${encodeURIComponent(src)}/url`, undefined, {
+          cache: 'no-store', signal: controller.signal
         })
-        .catch(() => placeholder)
+        .then((res) => {
+          if (res?.code !== 200 || typeof res.data !== 'string' || !res.data) return placeholderLink
+          resolvedMap.value = { ...resolvedMap.value, [src]: { url: res.data } }
+          return resolvedMap.value[src]
+        })
+        .catch(() => placeholderLink)
         .finally(() => {
           clearTimeout(timeout)
           const next = { ...pendingMap.value }
@@ -38,20 +48,53 @@ export const useImageUrl = () => {
     return pendingMap.value[src]
   }
 
-  function useResolvedImage(src: MaybeRefOrGetter<string | null | undefined>) {
-    const value = computed(() => toValue(src) || '')
-    const resolved = ref(placeholder)
+  async function resolveImageUrl(src?: string | null): Promise<string> {
+    return (await resolveImage(src || '')).url
+  }
 
-    // 绑定到响应式数据源，图片对象名变化后自动重新解析。
-    watch(value, async (next, _previous, onCleanup) => {
+  function invalidateImage(src: string, link: ImageLink) {
+    if (resolvedMap.value[src] === link) delete resolvedMap.value[src]
+  }
+
+  function refreshImage(src: string, failedLink: ImageLink) {
+    let refresh = refreshedLinks.get(failedLink)
+    if (!refresh) {
+      invalidateImage(src, failedLink)
+      refresh = resolveImage(src)
+      refreshedLinks.set(failedLink, refresh)
+    }
+    return refresh
+  }
+
+  function useResolvedImage(src: MaybeRefOrGetter<string | null | undefined>) {
+    const image = ref(placeholder)
+    let handleError: ((event: Event) => Promise<void>) | undefined
+
+    watch(() => toValue(src) || '', async (next, _previous, onCleanup) => {
       let current = true
       onCleanup(() => { current = false })
-      resolved.value = placeholder
-      const url = await resolveImageUrl(next)
-      if (current) resolved.value = url
+      image.value = placeholder
+      let link = await resolveImage(next)
+      if (!current) return
+
+      let retried = false
+      handleError = async (event) => {
+        if (!current || image.value === placeholder
+          || (event.currentTarget as HTMLImageElement).getAttribute('src') !== image.value) return
+        image.value = placeholder
+        if (!isObjectName(next)) return
+        if (retried) {
+          invalidateImage(next, link)
+          return
+        }
+        retried = true
+        link = await refreshImage(next, link)
+        if (current) image.value = link.url
+      }
+      image.value = link.url
     }, { immediate: true })
 
-    return resolved
+    return { image, onImageError: (event: Event) => handleError?.(event) }
   }
 
   async function primeImageUrls(values: Array<string | null | undefined>) {

@@ -171,7 +171,56 @@ test('商品分类子类直接打开自己的商品目录', async ({ page }) => 
   await expect(page.getByText('测试电视', { exact: true })).toBeVisible()
 })
 
-test('售罄后可查询已受理的秒杀请求，查询不再提交订单', async ({ page, baseURL }) => {
+test('秒杀地址校验拒绝后从最新地址创建新请求', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const submissions: { clientRequestId: string; receiverPhone: string; receiverAddress: string }[] = []
+  const orderNo = 'SK-UPDATED-ADDRESS'
+  const message = 'receiverPhone: must match "[0-9+() -]{6,20}"'
+  let address = { receiverName: '买家', receiverPhone: 'invalid', detail: '旧地址' }
+  let addressReads = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/seckill/order')) {
+      submissions.push(request.postDataJSON())
+      return submissions.length === 1
+        ? route.fulfill({ status: 400, json: { code: 400, message } })
+        : route.fulfill({ json: { code: 200, data: orderNo } })
+    }
+    if (path.endsWith('/users/addresses')) {
+      addressReads++
+      return route.fulfill({ json: { code: 200, data: [address] } })
+    }
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '秒杀商品', remainingCount: 1 }] }
+      : path.endsWith(`/orders/no/${orderNo}`) ? { orderNo, status: 0, totalAmount: 5, items: [] } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/seckill')
+  const buy = page.getByRole('button', { name: '立即秒杀' })
+  await buy.click()
+  await expect(page.getByRole('alert')).toHaveText(message)
+  await expect(page.getByRole('button', { name: '查询提交结果' })).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('seckill-request:name:buyer:42'))).toBeNull()
+
+  address = { ...address, receiverPhone: '13800000000', detail: '新地址' }
+  await buy.click()
+  await expect(page).toHaveURL(`/payment/${orderNo}`)
+  expect(addressReads).toBe(2)
+  expect(submissions).toMatchObject([
+    { receiverPhone: 'invalid', receiverAddress: '旧地址' },
+    { receiverPhone: '13800000000', receiverAddress: '新地址' },
+  ])
+  expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)
+})
+
+test('秒杀提交返回 503 后，售罄时仍可查询已受理的原请求', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'mock-token', url: baseURL! },
     { name: 'username', value: 'buyer', url: baseURL! }
@@ -185,7 +234,7 @@ test('售罄后可查询已受理的秒杀请求，查询不再提交订单', as
     if (path.endsWith('/seckill/order') && request.method() === 'POST') {
       posts++
       requestId = request.postDataJSON().clientRequestId
-      return route.abort()
+      return route.fulfill({ status: 503, json: { code: 400, message: '暂时无法确认提交结果' } })
     }
     if (path.endsWith(`/order-requests/${requestId}`)) {
       return route.fulfill({ json: { code: 200, data: { orderNo, reserved: true, canRetry: false } } })
@@ -202,7 +251,7 @@ test('售罄后可查询已受理的秒杀请求，查询不再提交订单', as
   })
   await page.goto('/seckill')
   await page.getByRole('button', { name: '立即秒杀' }).click()
-  await expect.poll(() => posts).toBe(1)
+  await expect(page.getByRole('alert')).toHaveText('暂时无法确认提交结果')
   await page.reload()
   await page.getByRole('button', { name: '查询提交结果' }).first().click()
   await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
