@@ -132,10 +132,16 @@ test('merchant live smoke recovers dashboard statistics and shows products, inve
   const skuRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: skuName, exact: true }) })
   await expect(skuRow.getByRole('cell').nth(4)).toHaveText(String(stock))
 
+  const shopRequest = (url: URL) => url.pathname === `${merchantsPath}/${merchantId}`
+  await page.route(shopRequest, route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/merchant/shop')
+  const shopError = page.getByRole('alert')
+  await expect(shopError).toHaveText('店铺信息加载失败')
   const [shopResponse] = await Promise.all([
-    waitForGet(page, url => url.pathname === `${merchantsPath}/${merchantId}`),
-    page.goto('/merchant/shop'),
+    waitForGet(page, shopRequest),
+    page.getByRole('button', { name: '重试', exact: true }).click(),
   ])
   await gatewayData(shopResponse)
   await expect(page.getByRole('heading', { name: shopName, exact: true })).toBeVisible()
+  await expect(shopError).toHaveCount(0)
 })

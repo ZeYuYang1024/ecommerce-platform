@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 import { MOCK_CATEGORIES_TREE, MOCK_CATEGORIES_ALL } from './mocks/data'
 
 test.describe('Category Management', () => {
@@ -87,6 +89,48 @@ test.describe('Category Management', () => {
     await expect(page.locator('.el-dialog')).not.toBeVisible()
   })
 
+  test('分类快速双击只保存一次，并在列表刷新后关闭表单', async ({ page }) => {
+    const name = '只保存一次的分类'
+    let posts = 0
+    let releaseSave!: () => void
+    const pendingSave = new Promise<void>(resolve => { releaseSave = resolve })
+    let releaseRefresh!: () => void
+    const pendingRefresh = new Promise<void>(resolve => { releaseRefresh = resolve })
+    await page.route('**/api/v1/admin/categories', async route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      posts++
+      await pendingSave
+      return route.fulfill({ json: { code: 200, data: { id: 99 } } })
+    })
+    await page.route('**/api/v1/categories', async route => {
+      await pendingRefresh
+      return route.fulfill({ json: { code: 200, data: [{ id: 99, name, level: 1 }, ...MOCK_CATEGORIES_TREE] } })
+    })
+
+    try {
+      await page.getByRole('button', { name: '新增分类' }).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByPlaceholder('请输入分类名称').fill(name)
+      const save = dialog.getByRole('button', { name: '保存' })
+      await save.dblclick()
+      await expect.poll(() => posts).toBe(1)
+      await expect(save).toBeDisabled()
+      await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+
+      const refresh = page.waitForRequest('**/api/v1/categories')
+      releaseSave()
+      await refresh
+      await expect(save).toBeDisabled()
+      releaseRefresh()
+      await expect(dialog).toBeHidden()
+      await expect(page.locator('.tree-label').filter({ hasText: name })).toHaveCount(1)
+      expect(posts).toBe(1)
+    } finally {
+      releaseSave()
+      releaseRefresh()
+    }
+  })
+
   test('can select a second-level parent and reports rejected creation', async ({ page }) => {
     await page.route('**/api/v1/admin/categories', route => {
       if (route.request().method() !== 'POST') return route.fallback()
@@ -122,7 +166,7 @@ test.describe('Category Management', () => {
   test('keeps the edit form and reports a rejected update', async ({ page }) => {
     await page.route('**/api/v1/admin/categories/1', route => route.fulfill({
       json: { code: 20010011, message: '上级分类不存在或会形成循环' }
-    }))
+    }), { times: 1 })
     await page.getByRole('button', { name: '编辑' }).first().click()
     const dialog = page.getByRole('dialog')
     const name = dialog.getByPlaceholder('请输入分类名称')
@@ -132,6 +176,10 @@ test.describe('Category Management', () => {
     await expect(page.getByText('上级分类不存在或会形成循环')).toBeVisible()
     await expect(dialog).toBeVisible()
     await expect(name).toHaveValue('待修改分类')
+    const retried = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/categories/1'))
+    await dialog.getByRole('button', { name: '保存' }).click()
+    expect((await retried).postDataJSON()).toMatchObject({ name: '待修改分类' })
+    await expect(dialog).toBeHidden()
   })
 
   test('P1: "子分类" button opens dialog for child', async ({ page }) => {
@@ -204,4 +252,49 @@ test.describe('Category Management', () => {
     const addChildBtns = page.locator('button:has-text("子分类")')
     expect(await addChildBtns.count()).toBeGreaterThan(0)
   })
+})
+
+test('真实网关快速双击保存分类只创建一条记录 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const name = `pw-category-${randomUUID()}`
+  const publicPath = '/api/v1/categories'
+  const adminPath = '/api/v1/admin/categories'
+  type Category = { id: string; name: string }
+  let posts = 0
+  let releaseSave!: () => void
+  const pendingSave = new Promise<void>(resolve => { releaseSave = resolve })
+  await page.route(`**${adminPath}`, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posts++
+    await pendingSave
+    return route.fulfill({ response: await route.fetch() })
+  })
+
+  try {
+    const categories = page.waitForResponse(`**${publicPath}`)
+    await page.goto('/categories')
+    await gatewayData(await categories)
+    await page.getByRole('button', { name: '新增分类' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByPlaceholder('请输入分类名称').fill(name)
+    const saved = page.waitForResponse(response => new URL(response.url()).pathname === adminPath
+      && response.request().method() === 'POST')
+    const refreshed = page.waitForResponse(`**${publicPath}`)
+    await dialog.getByRole('button', { name: '保存' }).dblclick()
+    releaseSave()
+    const created = await gatewayData<Category>(await saved)
+    const roots = await gatewayData<Category[]>(await refreshed)
+    await expect(dialog).toBeHidden()
+    expect(posts).toBe(1)
+    expect(roots.filter(category => category.name === name)).toEqual([expect.objectContaining({ id: created.id })])
+  } finally {
+    releaseSave()
+    await page.unrouteAll({ behavior: 'wait' })
+    if (posts > 0) {
+      const roots = await gatewayData<Category[]>(await page.request.get(publicPath))
+      for (const category of roots.filter(category => category.name === name)) {
+        await gatewayData(await page.request.delete(`${adminPath}/${category.id}`, { headers }))
+      }
+    }
+  }
 })

@@ -83,16 +83,24 @@ function changePage(page) {
 
 const fetchData = async () => {
   const version = ++listRequestVersion
+  const requestedPage = currentPage.value
   loading.value = true
   loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/shipping', {
-      params: { page: currentPage.value, size: pageSize.value, ...submittedFilters }
+      params: { page: requestedPage, size: pageSize.value, ...submittedFilters }
     })
     if (version !== listRequestVersion) return
     if (data?.code !== 200) throw new Error(data?.message || '发货单加载失败')
-    tableData.value = data.data.records || []
     total.value = Number(data.data.total) || 0
+    const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (requestedPage > lastPage) {
+      tableData.value = []
+      if (total.value > 0) return changePage(lastPage)
+      currentPage.value = lastPage
+    } else {
+      tableData.value = data.data.records || []
+    }
   } catch (error) {
     if (version !== listRequestVersion) return
     tableData.value = []

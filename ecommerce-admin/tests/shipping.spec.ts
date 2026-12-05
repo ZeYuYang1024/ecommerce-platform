@@ -45,14 +45,17 @@ test('发货单查询被拒绝时提示权限问题并可重试', async ({ page 
 test('发货单翻页、重试和取消后刷新均使用已提交筛选', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const listUrl = '**/api/v1/admin/logistics/shipping?*'
+  const listQueries: Record<string, string>[] = []
   const pageTwoQueries: Record<string, string>[] = []
   let cancelled = false
   await page.route(listUrl, route => {
     const params = new URL(route.request().url()).searchParams
+    const query = Object.fromEntries(params)
+    listQueries.push(query)
     const pageNumber = params.get('page')
     const orderNo = params.get('orderNo')
     if (pageNumber === '2') {
-      pageTwoQueries.push(Object.fromEntries(params))
+      pageTwoQueries.push(query)
       if (pageTwoQueries.length === 1) {
         return route.fulfill({ json: { code: 503, message: '发货单查询暂不可用' } })
       }
@@ -60,7 +63,8 @@ test('发货单翻页、重试和取消后刷新均使用已提交筛选', async
     const records = orderNo && !(pageNumber === '2' && cancelled)
       ? [{ id: pageNumber, shippingNo: `SH-${orderNo}-${pageNumber}`, shippingStatus: 0, warehouseId: '1' }]
       : []
-    return route.fulfill({ json: { code: 200, data: { records, total: records.length ? '21' : '0' } } })
+    const total = !orderNo ? '0' : orderNo === 'ORD-SUBMITTED' && cancelled ? '20' : '21'
+    return route.fulfill({ json: { code: 200, data: { records, total } } })
   })
   await page.route('**/api/v1/admin/logistics/shipping/2/cancel-outbound', route => {
     cancelled = true
@@ -90,9 +94,12 @@ test('发货单翻页、重试和取消后刷新均使用已提交筛选', async
 
   await secondRow.getByRole('button', { name: '取消出库' }).click()
   await page.getByRole('dialog', { name: '取消出库' }).getByRole('button', { name: '确定' }).click()
-  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+  await expect(firstRow).toBeVisible()
+  await expect(secondRow).toHaveCount(0)
+  await expect(page.locator('.el-pagination')).toHaveCount(0)
   const expectedQuery = { page: '2', size: '20', orderNo: 'ORD-SUBMITTED', shippingStatus: '0' }
   expect(pageTwoQueries).toEqual([expectedQuery, expectedQuery, expectedQuery])
+  expect(listQueries.slice(-2)).toEqual([expectedQuery, { ...expectedQuery, page: '1' }])
 
   const submitted = page.waitForRequest(listUrl)
   await search.click()
@@ -100,6 +107,55 @@ test('发货单翻页、重试和取消后刷新均使用已提交筛选', async
     page: '1', size: '20', orderNo: 'ORD-DRAFT', shippingStatus: '1',
   })
   await expect(page.getByRole('cell', { name: 'SH-ORD-DRAFT-1' })).toBeVisible()
+})
+
+test('迟到的越界页响应不会覆盖新筛选的空结果', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const listUrl = '**/api/v1/admin/logistics/shipping?*'
+  const queries: { page: string | null; orderNo: string | null }[] = []
+  let releaseOldPage!: () => void
+  const pendingOldPage = new Promise<void>(resolve => { releaseOldPage = resolve })
+  await page.route(listUrl, async route => {
+    const params = new URL(route.request().url()).searchParams
+    const pageNumber = params.get('page')
+    const orderNo = params.get('orderNo')
+    queries.push({ page: pageNumber, orderNo })
+    if (pageNumber === '2') {
+      await pendingOldPage
+      return route.fulfill({ json: { code: 200, data: { records: [], total: '20' } } })
+    }
+    const data = orderNo ? { records: [], total: '0' } : { records: [{ shippingNo: 'SH-OLD' }], total: '21' }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  try {
+    await page.goto('/logistics/shipping')
+    await expect(page.getByRole('cell', { name: 'SH-OLD' })).toBeVisible()
+    const oldPageUrl = (url: URL) => url.pathname.endsWith('/logistics/shipping') && url.searchParams.get('page') === '2'
+    const oldRequest = page.waitForRequest(request => oldPageUrl(new URL(request.url())))
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await oldRequest
+
+    await page.getByPlaceholder('订单号').fill('ORD-NOT-FOUND')
+    await page.getByRole('button', { name: '查询', exact: true }).click()
+    const empty = page.getByText('暂无数据', { exact: true })
+    await expect(empty).toBeVisible()
+
+    const oldResponse = page.waitForResponse(response => oldPageUrl(new URL(response.url())))
+    releaseOldPage()
+    await (await oldResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(empty).toBeVisible()
+    await expect(page.locator('.el-pagination')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(queries).toEqual([
+      { page: '1', orderNo: '' },
+      { page: '2', orderNo: '' },
+      { page: '1', orderNo: 'ORD-NOT-FOUND' },
+    ])
+  } finally {
+    releaseOldPage()
+  }
 })
 
 test('发货单重试已提交订单号并从真实网关加载 @live', async ({ page }) => {

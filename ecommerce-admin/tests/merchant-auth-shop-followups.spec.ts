@@ -190,6 +190,55 @@ test.describe('Merchant auth and shop follow-ups', () => {
     await expect(page.locator('[data-testid=\"shop-edit-button\"]')).toBeVisible()
   })
 
+  test('店铺加载出错时显示失败原因并按当前商家重试', async ({ page }) => {
+    const tokenFor = (merchantId: number) => makeJwt({ type: 'merchant', merchantId })
+    await page.addInitScript(token => {
+      localStorage.setItem('token', token)
+      localStorage.setItem('type', 'merchant')
+    }, tokenFor(2001))
+    const requestedMerchantIds: string[] = []
+    await page.route('**/api/v1/admin/merchants/*', route => {
+      const merchantId = new URL(route.request().url()).pathname.split('/').pop()!
+      requestedMerchantIds.push(merchantId)
+      if (requestedMerchantIds.length === 1) {
+        return route.fulfill({ status: 503, json: { message: '店铺服务暂不可用' } })
+      }
+      if (requestedMerchantIds.length === 2) {
+        return route.fulfill({ json: { code: 503, message: '店铺资料加载超时' } })
+      }
+      return route.fulfill({ json: { code: 200, data: { id: merchantId, name: 'Recovered Shop' } } })
+    })
+
+    await page.goto('/merchant/shop')
+    const error = page.getByRole('alert')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(error).toHaveText('店铺服务暂不可用')
+    await expect(page.getByText('暂无店铺信息', { exact: true })).toHaveCount(0)
+
+    await page.evaluate(token => localStorage.setItem('token', token), tokenFor(3001))
+    await retry.click()
+    await expect(error).toHaveText('店铺资料加载超时')
+    await retry.click()
+    await expect(page.getByRole('heading', { name: 'Recovered Shop' })).toBeVisible()
+    await expect(page.getByText('商家 ID 3001')).toBeVisible()
+    await expect(error).toHaveCount(0)
+    expect(requestedMerchantIds).toEqual(['2001', '3001', '3001'])
+  })
+
+  test('成功返回空店铺时显示空状态', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('type', 'merchant')
+      localStorage.setItem('merchantId', '2001')
+    })
+    await page.route('**/api/v1/admin/merchants/2001', route => route.fulfill({ json: { code: 200, data: null } }))
+    await page.goto('/merchant/shop')
+
+    await expect(page.getByText('暂无店铺信息', { exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+  })
+
   test('merchant shop should restore merchantId from token claims when local storage is missing it', async ({ page }) => {
     await page.addInitScript((token) => {
       localStorage.setItem('token', token)

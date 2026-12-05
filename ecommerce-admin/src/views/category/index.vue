@@ -52,8 +52,9 @@
     </el-card>
     <el-empty v-else description="暂无分类" />
 
-    <el-dialog :title="dialogTitle" v-model="dialogVisible" width="520px">
-      <el-form :model="form" label-position="top">
+    <el-dialog :title="dialogTitle" v-model="dialogVisible" width="520px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-position="top">
         <el-form-item label="分类名称">
           <el-input v-model="form.name" placeholder="请输入分类名称" size="large" />
         </el-form-item>
@@ -74,8 +75,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submit">保存</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -90,6 +91,7 @@ const categories = ref([])
 const page = ref(1)
 const size = ref(10)
 const dialogVisible = ref(false)
+const saving = ref(false)
 const editingId = ref(null)
 const form = reactive({ name: '', parentId: null, sort: 0 })
 
@@ -136,6 +138,8 @@ function showDialog(row) {
 }
 
 async function submit() {
+  if (saving.value || !dialogVisible.value) return
+  saving.value = true
   const payload = {
     name: form.name,
     parentId: form.parentId || 0,
@@ -146,12 +150,13 @@ async function submit() {
       ? await axios.put(`/api/v1/admin/categories/${editingId.value}`, payload)
       : await axios.post('/api/v1/admin/categories', payload)
     if (data?.code !== 200) throw new Error(data?.message)
+    await fetchData()
+    dialogVisible.value = false
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '保存分类失败')
-    return
+  } finally {
+    saving.value = false
   }
-  dialogVisible.value = false
-  await fetchData()
 }
 
 async function handleDelete(id) {
