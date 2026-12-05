@@ -28,10 +28,14 @@ test('merchant inventory page should use merchant inventory endpoint', async ({ 
     })
   })
 
-  await page.goto('/merchant/inventory')
+  const skuId = '9223372036854775806'
+  await page.goto(`/merchant/inventory?skuId=${skuId}&skuId=101&stockStatus=&page=-1&size=20`)
 
-  await expect.poll(() => merchantUrls.length).toBeGreaterThan(0)
-  expect(platformUrls).toHaveLength(0)
   await expect(page.locator('.section-label')).toHaveText('库存管理')
   await expect(page.getByText('暂无本店库存记录，可先创建商品或补充 SKU')).toBeVisible()
+  await expect(page.getByPlaceholder('SKU ID')).toHaveValue(skuId)
+  await expect.poll(() => merchantUrls.map(url => Object.fromEntries(new URL(url).searchParams))).toEqual([
+    { skuId, page: '1', size: '20' },
+  ])
+  expect(platformUrls).toHaveLength(0)
 })

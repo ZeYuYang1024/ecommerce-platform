@@ -29,7 +29,7 @@
         <el-table-column label="商品" min-width="280">
           <template #default="{ row }">
             <div class="product-cell">
-              <div v-if="row.mainImage" class="thumb" :style="{ backgroundImage: `url(${thumbUrl(row.mainImage)})` }"></div>
+              <div v-if="imageUrls.has(row.mainImage)" class="thumb" :style="{ backgroundImage: `url(${imageUrls.get(row.mainImage)})` }"></div>
               <div v-else class="thumb thumb-empty">
                 <el-icon :size="20"><Picture /></el-icon>
               </div>
@@ -78,7 +78,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
-import { resolveImageUrls } from '@/utils/image'
+import { resolveImageUrl } from '@/utils/image'
 
 const loading = ref(false)
 const loadFailed = ref(false)
@@ -88,7 +88,7 @@ const status = ref(null)
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
-const imageMap = ref({})
+const imageUrls = ref(new Map())
 const updating = reactive(new Set())
 const deleting = reactive(new Set())
 let submittedFilters = {}
@@ -112,9 +112,13 @@ function search() {
   fetchData()
 }
 
-function thumbUrl(src) {
-  if (!src) return ''
-  return imageMap.value[src] || ''
+function loadThumbnails(records, requestId) {
+  const sources = new Set(records.map(row => row.mainImage).filter(src => typeof src === 'string' && src))
+  for (const src of sources) {
+    resolveImageUrl(src).catch(() => '').then(url => {
+      if (url && requestId === latestRequestId) imageUrls.value.set(src, url)
+    })
+  }
 }
 
 async function fetchData() {
@@ -139,11 +143,10 @@ async function fetchData() {
       page.value = lastPage
       return fetchData()
     }
-    const images = await resolveImageUrls(records.map(row => row.mainImage))
-    if (requestId !== latestRequestId) return
     tableData.value = records
-    imageMap.value = images
     total.value = recordTotal
+    imageUrls.value = new Map()
+    loadThumbnails(records, requestId)
   } catch {
     if (requestId === latestRequestId) loadFailed.value = true
   } finally {

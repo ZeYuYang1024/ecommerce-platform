@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 import { MOCK_PRODUCTS } from './mocks/data'
 
 const productListPath = /\/api\/v1\/admin\/products(?:\?.*)?$/
@@ -81,6 +82,61 @@ test.describe('Product List', () => {
 
   test('P0: pagination component is visible', async ({ page }) => {
     await expect(page.locator('.el-pagination')).toBeVisible()
+  })
+
+  test('列表与分页先显示，各缩略图独立更新并忽略旧筛选的回包', async ({ page }) => {
+    await mockProductPages(page, [
+      { ...MOCK_PRODUCTS[0], name: '测试 慢图', mainImage: 'slow-test.jpg' },
+      { ...MOCK_PRODUCTS[1], name: '测试 快图', mainImage: 'fast-test.jpg' },
+      { ...MOCK_PRODUCTS[2], name: '测试 失败图', mainImage: 'broken-test.jpg' },
+      { ...MOCK_PRODUCTS[2], id: 4, name: '另一筛选', mainImage: '/other-test.svg' },
+    ])
+    let releaseImage!: () => void
+    const pending = new Promise<void>(resolve => { releaseImage = resolve })
+    const slowImagePath = '**/api/v1/files/slow-test.jpg/url'
+    await page.route(slowImagePath, async route => {
+      await pending
+      return route.fulfill({ json: { code: 200, data: '/slow-test.svg' } })
+    })
+    await page.route('**/api/v1/files/fast-test.jpg/url', route => route.fulfill({
+      json: { code: 200, data: '/fast-test.svg' },
+    }))
+    await page.route('**/api/v1/files/broken-test.jpg/url', route => route.fulfill({ status: 503 }))
+    let slowPreviews = 0
+    await page.route('**/*-test.svg', route => {
+      if (route.request().url().endsWith('/slow-test.svg')) slowPreviews++
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' })
+    })
+
+    const search = page.getByPlaceholder('搜索商品...')
+    const row = (name: string) => page.getByRole('row').filter({ hasText: name })
+    try {
+      const slowRequest = page.waitForRequest(slowImagePath)
+      const failedImage = page.waitForResponse('**/api/v1/files/broken-test.jpg/url')
+      await search.fill('测试')
+      await search.press('Enter')
+      await slowRequest
+      await (await failedImage).finished()
+      await expect(page.locator('.product-name')).toHaveCount(3)
+      await expect(page.locator('.el-pagination__total')).toContainText('3')
+      await expect(page.locator('.el-loading-mask')).toHaveCount(0)
+      await expect(row('测试 慢图').locator('.thumb-empty')).toBeVisible()
+      await expect(row('测试 快图').locator('.thumb')).toHaveCSS('background-image', /fast-test\.svg/)
+      await expect(row('测试 失败图').locator('.thumb-empty')).toBeVisible()
+
+      await search.fill('另一筛选')
+      await search.press('Enter')
+      await expect(page.locator('.product-name')).toHaveText(['另一筛选'])
+      const slowResponse = page.waitForResponse(slowImagePath)
+      releaseImage()
+      await (await slowResponse).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(page.locator('.product-name')).toHaveText(['另一筛选'])
+      await expect(row('另一筛选').locator('.thumb')).toHaveCSS('background-image', /other-test\.svg/)
+      expect(slowPreviews).toBe(0)
+    } finally {
+      releaseImage()
+    }
   })
 
   for (const { label, failure } of [
@@ -376,8 +432,10 @@ for (const { label, failure } of [
       ++imageRequests === 1 ? failure : { json: { code: 200, data: previewUrl } },
     ))
 
+    const firstImage = page.waitForResponse(`**/api/v1/files/${product.mainImage}/url`)
     await page.goto('/products')
-    await expect(page.locator('.thumb')).not.toHaveCSS('background-image', /test-product-preview\.png/)
+    await (await firstImage).finished()
+    await expect(page.locator('.thumb-empty')).toBeVisible()
     await page.getByRole('link', { name: product.name }).click()
     await expect(page.locator('img.main-image')).toHaveAttribute('src', previewUrl)
     await page.getByRole('button', { name: '返回商品列表' }).click()
@@ -385,3 +443,28 @@ for (const { label, failure } of [
     expect(imageRequests).toBe(2)
   })
 }
+
+test('真实网关商品目录在缩略图签名等待期间显示列表和总数 @live', async ({ page }) => {
+  await signInAdmin(page)
+  let releaseImages!: () => void
+  const pending = new Promise<void>(resolve => { releaseImages = resolve })
+  const imagePath = '**/api/v1/files/*/url'
+  await page.route(imagePath, async route => {
+    await pending
+    await route.continue()
+  })
+
+  try {
+    const response = page.waitForResponse(productListPath)
+    const imageRequest = page.waitForRequest(imagePath)
+    await page.goto('/products')
+    const listing = await gatewayData<{ total: string; records: { name: string }[] }>(await response)
+    expect(listing.records.length).toBeGreaterThan(0)
+    await imageRequest
+    await expect(page.locator('.product-name')).toHaveText(listing.records.map(product => product.name))
+    await expect(page.locator('.el-pagination__total')).toContainText(String(listing.total))
+    await expect(page.locator('.el-loading-mask')).toHaveCount(0)
+  } finally {
+    releaseImages()
+  }
+})
