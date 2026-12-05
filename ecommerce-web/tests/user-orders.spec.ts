@@ -21,18 +21,85 @@ test.describe('PC User Orders', () => {
     })
   })
 
-  test('P1: order list loads', async ({ page }) => {
+  test('P1: order list loads while product images resolve', async ({ page }) => {
+    let releaseImage!: () => void
+    const imagePending = new Promise<void>(resolve => { releaseImage = resolve })
+    const imagePath = '**/api/v1/files/macbook.jpg/url'
+    await page.route(imagePath, async route => {
+      await imagePending
+      return route.fulfill({ json: { code: 200, data: '/placeholder.svg' } })
+    })
+
+    try {
+      await page.goto('/user/orders')
+      await expect(page.locator('h1')).toContainText('我的订单')
+      await expect(page.getByText('iPhone')).toBeVisible({ timeout: 3000 })
+    } finally {
+      releaseImage()
+    }
+  })
+
+  test('首次加载订单遇到 503 后可以重试，成功后才显示空列表', async ({ page }) => {
+    let releaseRetry!: () => void
+    const holdRetry = new Promise<void>(resolve => { releaseRetry = resolve })
+    let requests = 0
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, async route => {
+      const params = new URL(route.request().url()).searchParams
+      expect(Object.fromEntries(params)).toEqual({ page: '1', size: '10' })
+      if (++requests === 1) return route.fulfill({ status: 503, json: { message: '订单服务暂不可用' } })
+      await holdRetry
+      return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+    })
+
     await page.goto('/user/orders')
-    await expect(page.locator('h1')).toContainText('我的订单')
-    await expect(page.getByText('iPhone')).toBeVisible({ timeout: 5000 })
+    try {
+      await expect(page.getByRole('alert')).toHaveText('订单服务暂不可用')
+      await expect(page.getByText('暂无订单')).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载订单' }).click()
+      await expect(page.getByRole('status')).toHaveText('正在加载订单…')
+      await expect(page.getByText('暂无订单')).toHaveCount(0)
+    } finally {
+      releaseRetry()
+    }
+    await expect(page.getByText('暂无订单')).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(requests).toBe(2)
+  })
+
+  test('订单分页请求遇到业务失败后按原页码和页大小重试', async ({ page }) => {
+    const queries: Record<string, string>[] = []
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(params)
+      if (queries.length === 3) return route.fulfill({ json: { code: 500, message: '订单查询失败' } })
+      const order = { ...MOCK_ORDERS[0], orderNo: `PAGE-${params.page}-SIZE-${params.size}` }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: 21 } } })
+    })
+
+    await page.goto('/user/orders')
+    await expect(page.getByText('PAGE-1-SIZE-10')).toBeVisible()
+    await page.getByRole('combobox').selectOption('20')
+    await expect(page.getByText('PAGE-1-SIZE-20')).toBeVisible()
+    await page.getByRole('button', { name: '2', exact: true }).click()
+    await expect(page.getByRole('alert')).toHaveText('订单查询失败')
+    await expect(page.getByText('PAGE-1')).toHaveCount(0)
+    await page.getByRole('button', { name: '重试加载订单' }).click()
+    await expect(page.getByText('PAGE-2-SIZE-20')).toBeVisible()
+    expect(queries).toEqual([
+      { page: '1', size: '10' },
+      { page: '1', size: '20' },
+      { page: '2', size: '20' },
+      { page: '2', size: '20' },
+    ])
   })
 
   test('订单列表收到 401 后提示登录并保留返回地址', async ({ page }) => {
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({ status: 401, json: { message: '会话过期' } }))
-    await page.goto('/user/orders')
+    await page.goto('/user/orders?from=profile')
     await expect(page.getByText('登录后查看订单')).toBeVisible()
     const login = await page.getByRole('link', { name: '去登录' }).getAttribute('href')
-    expect(new URL(login!, page.url()).searchParams.get('returnTo')).toBe('/user/orders')
+    expect(new URL(login!, page.url()).searchParams.get('returnTo')).toBe('/user/orders?from=profile')
+    await expect(page.getByRole('button', { name: '重试加载订单' })).toHaveCount(0)
     await expect(page.getByText('暂无订单')).toHaveCount(0)
   })
 

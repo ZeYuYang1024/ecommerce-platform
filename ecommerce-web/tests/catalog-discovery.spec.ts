@@ -23,6 +23,42 @@ test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索',
   await expect(page.getByText('搜索结果 new')).toBeVisible()
 })
 
+test('搜索页码越界时可以返回有效页并保留已提交的筛选条件', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/categories', route => route.fulfill({
+    json: { code: 200, data: [{ id: '2', name: '测试分类' }] },
+  }))
+  await page.route('**/api/v1/search?*', route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    queries.push(params)
+    const records = params.page === '2' ? [{ id: '31', name: '筛选后的商品', minPrice: 10 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: '13' } } })
+  })
+
+  await page.goto('/search?keyword=已提交&categoryId=2&sort=price_asc&page=3&size=12')
+  const recover = page.getByRole('link', { name: '返回第 2 页' })
+  await expect(recover).toBeVisible()
+  await expect(page.getByText('未找到相关商品')).toHaveCount(0)
+  await page.getByPlaceholder('搜索商品...').fill('尚未提交')
+  await recover.click()
+  await expect(page.getByText('筛选后的商品')).toBeVisible()
+  const filters = { keyword: '已提交', categoryId: '2', sort: 'price_asc', size: '12' }
+  expect(queries).toEqual([{ ...filters, page: '3' }, { ...filters, page: '2' }])
+  expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, page: '2' })
+})
+
+test('搜索没有匹配商品时显示空结果', async ({ page }) => {
+  await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/search?*', route => route.fulfill({
+    json: { code: 200, data: { records: [], total: 0 } },
+  }))
+
+  await page.goto('/search?keyword=没有结果&page=2')
+  await expect(page.getByText('未找到相关商品')).toBeVisible()
+  await expect(page.getByRole('link', { name: /浏览全部商品/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: /返回第/ })).toHaveCount(0)
+})
+
 for (const { path, failure, message } of [
   { path: '/products', failure: { json: { code: 503, message: '分类服务暂不可用' } }, message: '分类服务暂不可用' },
   { path: '/search', failure: { status: 503, json: { message: '分类服务暂不可用' } }, message: '分类服务暂不可用' },
