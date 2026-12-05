@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
@@ -422,33 +423,238 @@ test('a new address submits its default checkbox value', async () => {
   assert.deepEqual(submitted, [0, 1])
 })
 
-test('session invalidation clears order details and ignores delayed after-sale data', async () => {
-  const page = await readSource('../pages/order-detail/index.vue')
-  const setup = withoutImports(page.match(/<script setup>([\s\S]+?)<\/script>/)[1])
-  const token = ref('session-a')
-  let show, tokenChanged, finishAfterSale
-  const afterSale = new Promise(resolve => { finishAfterSale = resolve })
-  const state = runInNewContext(`${setup}\n({ order, afterSale })`, {
-    ref, computed, token,
+async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a' } = {}) {
+  const setup = await readPageScript('../pages/order-detail/index.vue')
+  const token = ref(sessionToken)
+  let show, tokenChanged
+  const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling, load, loadAfterSale, refreshOrderStatus, cancel })`, {
+    ref, computed, token, request,
     watch(_source, callback) { tokenChanged = callback },
-    onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
+    onLoad(callback) { callback({ orderNo }) },
     onShow(callback) { show = callback },
-    onHide() {}, onUnload() {},
-    async request({ url }) {
-      if (url.endsWith('/after-sale')) return afterSale
-      return { code: 200, data: { orderNo: 'ORDER-1', receiverAddress: '模拟地址' } }
+    onHide() {}, onUnload() {}
+  })
+  return {
+    ...page, show,
+    setToken(value) {
+      token.value = value
+      tokenChanged()
+    }
+  }
+}
+
+function deferredResponse() {
+  let resolve
+  const promise = new Promise(respond => { resolve = respond })
+  return { promise, resolve }
+}
+
+const pendingOrderDetail = { id: '41', orderNo: 'ORDER-1', status: 0, receiverAddress: '模拟地址' }
+
+test('session invalidation clears order details and ignores delayed after-sale data', async () => {
+  const afterSale = deferredResponse()
+  const page = await createOrderDetailPage(async ({ url }) => {
+    if (url.endsWith('/after-sale')) return afterSale.promise
+    return { code: 200, data: { ...pendingOrderDetail } }
+  })
+  page.show()
+  await flush()
+  assert.equal(page.order.value?.receiverAddress, '模拟地址')
+  page.setToken('')
+  assert.equal(page.order.value, null)
+  afterSale.resolve({ code: 200, data: { canApply: true } })
+  await flush()
+  assert.equal(page.afterSale.value, null)
+})
+
+test('successful cancellation discards delayed detail, status and after-sale responses and allows a fresh load', async () => {
+  const cancelResponse = deferredResponse()
+  const staleDetail = deferredResponse()
+  const staleStatus = deferredResponse()
+  const staleAfterSale = deferredResponse()
+  const details = [
+    { code: 200, data: { ...pendingOrderDetail } },
+    staleDetail.promise,
+    staleStatus.promise,
+    { code: 200, data: { ...pendingOrderDetail, status: 4, receiverAddress: '刷新后的地址' } }
+  ]
+  let afterSaleQueries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') {
+      assert.equal(url, '/api/v1/orders/41/cancel')
+      return cancelResponse.promise
+    }
+    if (url.endsWith('/after-sale')) {
+      return ++afterSaleQueries === 2 ? staleAfterSale.promise : { code: 200, data: { canApply: false } }
+    }
+    assert.equal(url, '/api/v1/orders/no/ORDER-1')
+    return details.shift()
+  })
+  page.show()
+  await flush()
+  assert.equal(page.order.value.status, 0)
+
+  const cancellation = page.cancel()
+  page.show()
+  const status = page.refreshOrderStatus()
+  const afterSale = page.loadAfterSale()
+  assert.equal(page.loading.value, true)
+  assert.equal(page.afterSaleLoading.value, true)
+
+  cancelResponse.resolve({ code: 200 })
+  await cancellation
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.loading.value, false)
+  assert.equal(page.afterSaleLoading.value, false)
+  assert.equal(page.cancelling.value, false)
+
+  staleDetail.resolve({ code: 200, data: { ...pendingOrderDetail } })
+  staleStatus.resolve({ code: 200, data: { ...pendingOrderDetail } })
+  staleAfterSale.resolve({ code: 200, data: { canApply: true } })
+  await Promise.all([status, afterSale, flush()])
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.afterSale.value.canApply, false)
+  assert.equal(afterSaleQueries, 2)
+
+  page.show()
+  await flush()
+  assert.equal(page.order.value.status, 4)
+  assert.equal(page.order.value.receiverAddress, '刷新后的地址')
+  assert.equal(afterSaleQueries, 3)
+})
+
+test('successful cancellation restores the order when a concurrent detail refresh has failed', async () => {
+  const cancelResponse = deferredResponse()
+  const details = [{ code: 200, data: { ...pendingOrderDetail } }, { code: 503, message: '订单服务暂不可用' }]
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') return cancelResponse.promise
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    return details.shift()
+  })
+  await page.load()
+  const cancellation = page.cancel()
+  await page.load()
+  assert.equal(page.order.value, null)
+  assert.equal(page.loadError.value, '订单服务暂不可用')
+
+  cancelResponse.resolve({ code: 200 })
+  await cancellation
+  assert.equal(page.order.value?.status, 4)
+  assert.equal(page.order.value.receiverAddress, pendingOrderDetail.receiverAddress)
+  assert.equal(page.loadError.value, '')
+})
+
+test('rejected cancellation reports the error and reloads the current order', async () => {
+  let detailQueries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') return { code: 409, message: '订单已支付，无法取消' }
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    return { code: 200, data: { ...pendingOrderDetail, status: detailQueries++ } }
+  })
+  await page.load()
+  await page.cancel()
+  assert.equal(detailQueries, 2)
+  assert.equal(page.order.value.status, 1)
+  assert.equal(page.actionError.value, '订单已支付，无法取消')
+  assert.equal(page.loading.value, false)
+  assert.equal(page.cancelling.value, false)
+})
+
+test('a cancellation response from a previous session leaves the current order untouched', async () => {
+  const cancelResponse = deferredResponse()
+  let detailQueries = 0
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') return cancelResponse.promise
+    if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+    const address = detailQueries++ === 0 ? '旧会话地址' : '新会话地址'
+    return { code: 200, data: { ...pendingOrderDetail, receiverAddress: address } }
+  })
+  page.show()
+  await flush()
+  const cancellation = page.cancel()
+  page.setToken('session-b')
+  await flush()
+  cancelResponse.resolve({ code: 200 })
+  await cancellation
+
+  assert.equal(page.order.value.receiverAddress, '新会话地址')
+  assert.equal(page.order.value.status, 0)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.cancelling.value, false)
+})
+
+test('live order detail cancellation', {
+  skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway'
+}, async t => {
+  let sessionToken
+  async function gatewayRequest({ url, method = 'GET', data }) {
+    const response = await fetch(new URL(url, 'http://127.0.0.1:8080'), {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {})
+      },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      signal: AbortSignal.timeout(8000)
+    })
+    return response.json()
+  }
+
+  const login = await gatewayRequest({
+    url: '/api/v1/auth/login', method: 'POST', data: { username: 'testuser', password: 'test123' }
+  })
+  assert.equal(login.code, 200, login.message)
+  sessionToken = login.data.token
+  const created = await gatewayRequest({
+    url: '/api/v1/orders', method: 'POST',
+    data: {
+      clientRequestId: randomUUID(), items: [{ skuId: '1', quantity: 1 }],
+      receiverName: '取消订单测试', receiverPhone: '13800000000', receiverAddress: '测试地址'
     }
   })
-  show()
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(state.order.value?.receiverAddress, '模拟地址')
-  token.value = ''
-  tokenChanged()
-  assert.equal(state.order.value, null)
-  finishAfterSale({ code: 200, data: { canApply: true } })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(state.afterSale.value, null)
-})
+  assert.equal(created.code, 200, created.message)
+  const { id, orderNo } = created.data
+  const detailUrl = `/api/v1/orders/no/${encodeURIComponent(orderNo)}`
+  t.after(async () => {
+    const detail = await gatewayRequest({ url: detailUrl })
+    assert.equal(detail.code, 200, detail.message)
+    if (detail.data.status === 0) {
+      const result = await gatewayRequest({ url: `/api/v1/orders/${id}/cancel`, method: 'PUT' })
+      assert.equal(result.code, 200, result.message)
+    }
+  })
+
+  const snapshot = deferredResponse()
+  const releaseSnapshot = deferredResponse()
+  let delayDetail = false
+  const page = await createOrderDetailPage(async options => {
+    const result = await gatewayRequest(options)
+    if (delayDetail && options.url === detailUrl) {
+      snapshot.resolve(result)
+      await releaseSnapshot.promise
+    }
+    return result
+  }, { orderNo, sessionToken })
+  await page.load()
+  assert.equal(page.order.value?.status, 0, page.loadError.value)
+
+  delayDetail = true
+  const refresh = page.load()
+  try {
+    const staleDetail = await Promise.race([snapshot.promise, refresh])
+    assert.equal(staleDetail?.data?.status, 0, staleDetail?.message)
+    await page.cancel()
+    assert.equal(page.order.value?.status, 4, page.actionError.value)
+    assert.equal(page.loading.value, false)
+  } finally {
+    delayDetail = false
+    releaseSnapshot.resolve()
+    await refresh
+  }
+  assert.equal(page.order.value.status, 4)
+  await page.load()
+  assert.equal(page.order.value?.status, 4, page.loadError.value)
+  })
 
 test('payment reloads on return and clears the order if the status check expires the session', async () => {
   const source = await readSource('../pages/payment/index.vue')
