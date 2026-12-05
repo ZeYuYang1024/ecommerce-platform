@@ -192,13 +192,20 @@ async function fetchData() {
     const { data } = await axios.get('/api/v1/admin/merchants', {
       params: { status: statusFilter.value, page: page.value, size: size.value }
     })
-    if (request !== latestRequest) return
+    if (request !== latestRequest || route.name !== 'Merchants') return
     if (data?.code !== 200) {
       loadFailed.value = true
       return
     }
-    tableData.value = data.data?.records || []
-    total.value = Number(data.data?.total) || tableData.value.length
+    const records = data.data?.records || []
+    const recordTotal = Number(data.data?.total) || records.length
+    const lastPage = Math.max(1, Math.ceil(recordTotal / size.value))
+    if (page.value > lastPage) {
+      await updateQuery(statusFilter.value, lastPage, size.value)
+      return
+    }
+    tableData.value = records
+    total.value = recordTotal
   } catch {
     if (request === latestRequest) loadFailed.value = true
   } finally {

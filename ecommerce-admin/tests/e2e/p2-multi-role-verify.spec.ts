@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import type { Response } from '@playwright/test'
 import { gatewayData, signInAdmin } from '../liveGateway'
 
 test.describe('P2 Multi-Role UI Verification', () => {
@@ -54,23 +55,43 @@ test.describe('P2 Multi-Role UI Verification', () => {
     }
   })
 
-  test('super_admin: pending merchant deep link uses gateway pagination', async ({ page }) => {
+  test('super_admin: retries a filtered merchant page through the gateway', { tag: '@live-merchant-list' }, async ({ page }) => {
     await signInAdmin(page)
     const deepLink = '/merchants?status=0&page=2&size=20'
-    const listResponse = page.waitForResponse(response =>
-      new URL(response.url()).pathname === '/api/v1/admin/merchants' && response.request().method() === 'GET'
-    )
+    const listPath = /\/api\/v1\/admin\/merchants(?:\?.*)?$/
+    const expectedQuery = { status: '0', page: '2', size: '20' }
+    await page.route(listPath, route => {
+      expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual(expectedQuery)
+      return route.fulfill({ status: 503, json: { message: '商家服务暂不可用' } })
+    }, { times: 1 })
+
     await page.goto(deepLink)
-    const response = await listResponse
-    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({ status: '0', page: '2', size: '20' })
-    const result = await gatewayData<{ current: number; size: number; records: { name: string; status: number }[] }>(response)
-    expect(Number(result.current)).toBe(2)
-    expect(Number(result.size)).toBe(20)
-    expect(result.records.every(record => record.status === 0)).toBe(true)
+    await expect(page.getByRole('alert')).toHaveText('商家列表加载失败')
     await expect(page).toHaveURL(deepLink)
+    const successfulPages = new Map<string | null, Response>()
+    page.on('response', response => {
+      if (!listPath.test(response.url()) || response.request().method() !== 'GET' || !response.ok()) return
+      successfulPages.set(new URL(response.url()).searchParams.get('page'), response)
+    })
+    const listResponse = page.waitForResponse(response =>
+      listPath.test(response.url()) && response.request().method() === 'GET'
+    )
+    await page.getByRole('button', { name: '重试' }).click()
+    const response = await listResponse
+    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual(expectedQuery)
+    type MerchantPage = { current: string; size: string; total: string; records: { name: string; status: number }[] }
+    const retriedPage = await gatewayData<MerchantPage>(response)
+    expect(Number(retriedPage.current)).toBe(2)
+    expect(Number(retriedPage.size)).toBe(20)
+    const displayedPage = Number(retriedPage.total) > 20 ? '2' : '1'
+    await expect(page).toHaveURL(displayedPage === '2' ? deepLink : '/merchants?status=0&size=20')
     await expect(page.locator('.toolbar .el-select')).toContainText('待审核')
     await expect(page.locator('.el-pagination__sizes')).toContainText('20')
-    await expect(page.locator('.el-pagination__jump input')).toHaveValue('2')
+    await expect(page.locator('.el-pagination__jump input')).toHaveValue(displayedPage)
+    const displayedResponse = successfulPages.get(displayedPage)!
+    expect(Object.fromEntries(new URL(displayedResponse.url()).searchParams)).toEqual({ ...expectedQuery, page: displayedPage })
+    const result = await gatewayData<MerchantPage>(displayedResponse)
+    expect(result.records.every(record => record.status === 0)).toBe(true)
     await expect(page.locator('.merchant-name')).toHaveText(result.records.map(record => record.name))
   })
 

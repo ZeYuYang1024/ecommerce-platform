@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { APIResponse } from '@playwright/test'
 import { expect, test } from '@playwright/test'
+import { gatewayData, registerBuyer } from '../liveGateway'
 
 type ResultResponse = Pick<APIResponse, 'ok' | 'url' | 'status' | 'text'>
 const inventoryPort = 8083 + Number(process.env.DEMO_PORT_OFFSET || 0)
@@ -71,6 +72,33 @@ test('recovers an out-of-range search page with the real catalog', async ({ page
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
     keyword: 'BCD-500', categoryId: '11', sort: 'price_asc', size: '20',
   })
+})
+
+test('retries the order list through the gateway after a temporary failure', { tag: '@live-order-list-retry' }, async ({ page, baseURL }) => {
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
+  const { headers } = await registerBuyer(page, baseURL!)
+  const listPath = /\/api\/v1\/orders(?:\?.*)?$/
+  const expectedQuery = { page: '1', size: '10' }
+  await page.route(listPath, route => {
+    expect(Object.fromEntries(new URL(route.request().url()).searchParams)).toEqual(expectedQuery)
+    return route.fulfill({ status: 503, json: { message: '订单服务暂不可用' } })
+  }, { times: 1 })
+
+  await page.goto('/user/orders')
+  await expect(page.getByRole('alert')).toHaveText('订单服务暂不可用')
+  await expect(page.getByText('暂无订单')).toBeHidden()
+  const listResponse = page.waitForResponse(response =>
+    listPath.test(response.url()) && response.request().method() === 'GET'
+  )
+  await page.getByRole('button', { name: '重试加载订单' }).click()
+  const response = await listResponse
+  expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual(expectedQuery)
+  expect(await response.request().headerValue('authorization')).toBe(headers.Authorization)
+  const orders = await gatewayData<{ records: unknown[]; total: number }>(response)
+  expect(orders.records).toEqual([])
+  expect(Number(orders.total)).toBe(0)
+  await expect(page.getByText('暂无订单')).toBeVisible()
+  await expect(page.getByRole('alert')).toBeHidden()
 })
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url))

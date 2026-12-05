@@ -241,7 +241,7 @@ test.describe('商家列表筛选和加载', () => {
     ])
   })
 
-  test('筛选结果不足当前页时仍可修改每页条数', async ({ page }) => {
+  test('筛选结果不足当前页时回到有效页，仍可修改每页条数', async ({ page }) => {
     const queries: ReturnType<typeof listQuery>[] = []
     await page.route(merchantListUrl, route => {
       const query = listQuery(route.request().url())
@@ -250,12 +250,15 @@ test.describe('商家列表筛选和加载', () => {
     })
 
     await page.goto('/merchants?status=0&page=2&size=20')
+    await expect(page).toHaveURL('/merchants?status=0&size=20')
+    await expect(page.getByText('测试店铺A', { exact: true })).toBeVisible()
     await page.locator('.el-pagination__sizes .el-select').click()
     await page.getByRole('option', { name: /50/ }).click()
     await expect(page).toHaveURL('/merchants?status=0&size=50')
     await expect(page.getByText('测试店铺A', { exact: true })).toBeVisible()
     expect(queries).toEqual([
       { status: '0', page: '2', size: '20' },
+      { status: '0', page: '1', size: '20' },
       { status: '0', page: '1', size: '50' },
     ])
   })
