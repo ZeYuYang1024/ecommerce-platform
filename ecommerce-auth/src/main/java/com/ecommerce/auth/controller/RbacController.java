@@ -144,6 +144,7 @@ public class RbacController {
                 vo.setCode(p.getCode());
                 vo.setType(p.getType());
                 vo.setPath(p.getPath());
+                vo.setIcon(p.getIcon());
                 vo.setParentId(p.getParentId());
                 vo.setSort(p.getSort());
                 return vo;
