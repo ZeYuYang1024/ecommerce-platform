@@ -11,7 +11,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading" size="small">
+      <div v-if="loadFailed" class="list-error">
+        <span role="alert">品牌列表加载失败</span>
+        <el-button type="primary" link @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" size="small">
         <el-table-column label="品牌" min-width="280">
           <template #default="{ row }">
             <div class="brand-cell">
@@ -60,15 +64,15 @@
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadFailed" class="pagination-row">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="size"
+          :current-page="page"
+          :page-size="size"
           :page-sizes="[10, 20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleSizeChange"
-          @current-change="fetchData"
+          @update:page-size="handleSizeChange"
+          @update:current-page="changePage"
         />
       </div>
     </el-card>
@@ -94,7 +98,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -116,6 +120,7 @@ const saveButtonText = computed(() => (isMerchantView.value && !isEdit.value ? '
 const emptyDescription = computed(() => (isMerchantView.value ? '暂无自有品牌，可先申请品牌' : '暂无品牌记录'))
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const tableData = ref([])
 const page = ref(1)
 const size = ref(10)
@@ -124,6 +129,7 @@ const visible = ref(false)
 const isEdit = ref(false)
 const form = ref({ name: '', logo: '', description: '' })
 let editId = null
+let latestRequestId = 0
 
 function merchantStatusLabel(status) {
   const map = {
@@ -143,23 +149,38 @@ function merchantStatusType(status) {
   return map[status] || 'info'
 }
 
-function handleSizeChange() {
+function handleSizeChange(nextSize) {
+  size.value = nextSize
   page.value = 1
   fetchData()
 }
 
+function changePage(nextPage) {
+  if (page.value === nextPage) return
+  page.value = nextPage
+  fetchData()
+}
+
 async function fetchData() {
+  const requestId = ++latestRequestId
+  const requestedRoute = route.name
   loading.value = true
+  loadFailed.value = false
   try {
     const { data } = await axios.get(baseUrl.value, {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      tableData.value = data.data?.records || []
-      total.value = Number(data.data?.total) || tableData.value.length
+    if (requestId !== latestRequestId || route.name !== requestedRoute) return
+    if (data?.code !== 200) {
+      loadFailed.value = true
+      return
     }
+    tableData.value = data.data?.records || []
+    total.value = Number(data.data?.total ?? tableData.value.length)
+  } catch {
+    if (requestId === latestRequestId && route.name === requestedRoute) loadFailed.value = true
   } finally {
-    loading.value = false
+    if (requestId === latestRequestId && route.name === requestedRoute) loading.value = false
   }
 }
 
@@ -171,7 +192,8 @@ async function auditBrand(row, status) {
   try {
     const { data } = await axios.put(`${baseUrl.value}/${row.id}/audit`, null, { params: { status } })
     if (data.code !== 200) throw new Error(data.message || '品牌审核失败')
-    await fetchData()
+    ElMessage.success('品牌审核成功')
+    void fetchData()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '品牌审核失败')
   } finally {
@@ -194,19 +216,15 @@ function openEdit(row) {
 }
 
 async function save() {
+  const successMessage = isMerchantView.value && !isEdit.value ? '品牌申请已提交' : '保存成功'
   try {
     const { data } = isEdit.value
       ? await axios.put(`${baseUrl.value}/${editId}`, form.value)
       : await axios.post(baseUrl.value, form.value)
     if (data?.code !== undefined && data.code !== 200) throw new Error(data.message || '操作失败')
     visible.value = false
-    try {
-      await fetchData()
-    } catch (refreshError) {
-      ElMessage.error('操作已成功，但列表刷新失败，请手动刷新')
-      return
-    }
-    ElMessage.success(isMerchantView.value && !isEdit.value ? '品牌申请已提交' : '保存成功')
+    ElMessage.success(successMessage)
+    void fetchData()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '操作失败')
   }
@@ -220,15 +238,17 @@ async function doDelete(id) {
     ElMessage.error(error.response?.data?.message || error.message || '删除失败')
     return
   }
-  try {
-    await fetchData()
-    ElMessage.success('删除成功')
-  } catch (error) {
-    ElMessage.error('删除已成功，但列表刷新失败，请手动刷新')
-  }
+  ElMessage.success('删除成功')
+  void fetchData()
 }
 
-onMounted(fetchData)
+watch(() => route.name, name => {
+  if (name !== 'Brands' && name !== 'MerchantBrands') return
+  page.value = 1
+  tableData.value = []
+  total.value = 0
+  void fetchData()
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -247,6 +267,14 @@ onMounted(fetchData)
 
 .table-card {
   border-radius: var(--radius-lg);
+}
+
+.list-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
 }
 
 .brand-cell {

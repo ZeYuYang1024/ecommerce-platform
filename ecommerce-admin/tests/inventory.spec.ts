@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 import { MOCK_STOCK } from './mocks/data'
+
+const inventoryListPath = /\/api\/v1\/admin\/inventory(?:\?.*)?$/
 
 function createInventoryRow(overrides = {}) {
   return {
@@ -139,24 +142,73 @@ test.describe('Inventory Management', () => {
     await expect(page.getByText('暂无库存记录')).toBeVisible()
   })
 
+  test('库存查询从 URL 恢复筛选、页码和页大小，并支持前进后退', async ({ page }) => {
+    const skuId = '9223372036854775806'
+    const queries: URLSearchParams[] = []
+    await page.route(inventoryListPath, route => {
+      const query = new URL(route.request().url()).searchParams
+      queries.push(query)
+      const skuName = `库存 ${query.get('page')}/${query.get('size')}`
+      return route.fulfill({
+        json: { code: 200, data: { records: [createInventoryRow({ skuId, skuName })], total: 60 } },
+      })
+    })
+
+    const pageInput = page.locator('.el-pagination__jump input')
+    const skuInput = page.getByPlaceholder('SKU ID')
+    await page.goto(`/inventory?skuId=${skuId}&skuId=101&stockStatus&page=2&size=20`)
+    await expect(page.getByText('库存 2/20', { exact: true })).toBeVisible()
+    await expect(skuInput).toHaveValue(skuId)
+    await expect(pageInput).toHaveValue('2')
+    expect(queries.map(query => Object.fromEntries(query))).toEqual([{ skuId, page: '2', size: '20' }])
+
+    await page.locator('.el-pagination .btn-next').click()
+    await expect(page).toHaveURL(url => url.searchParams.get('page') === '3')
+    await expect(page.getByText('库存 3/20', { exact: true })).toBeVisible()
+    await page.reload()
+    await expect(pageInput).toHaveValue('3')
+    await expect(page.getByText('库存 3/20', { exact: true })).toBeVisible()
+
+    await page.locator('.el-pagination__sizes .el-select').click()
+    await page.getByRole('option', { name: /50/ }).click()
+    await expect(page).toHaveURL(url => !url.searchParams.has('page') && url.searchParams.get('size') === '50')
+    await expect(page.getByText('库存 1/50', { exact: true })).toBeVisible()
+
+    await page.goBack()
+    await expect(page.getByText('库存 3/20', { exact: true })).toBeVisible()
+    await expect(pageInput).toHaveValue('3')
+    await page.goBack()
+    await expect(page.getByText('库存 2/20', { exact: true })).toBeVisible()
+    await expect(skuInput).toHaveValue(skuId)
+    await page.goForward()
+    await expect(page.getByText('库存 3/20', { exact: true })).toBeVisible()
+
+    await page.locator('.toolbar-left .el-select').click()
+    await page.getByRole('option', { name: '缺货', exact: true }).click()
+    await expect(page).toHaveURL(/stockStatus=0/)
+    await expect(page.getByText('库存 1/20', { exact: true })).toBeVisible()
+    expect(Object.fromEntries(queries.at(-1)!)).toEqual({ skuId, stockStatus: '0', page: '1', size: '20' })
+  })
+
   test('旧库存查询返回后仍更新当前筛选的 SKU', async ({ page }) => {
     let releaseFirst!: () => void
     const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
-    await page.route('**/api/v1/admin/inventory?*', async route => {
+    await page.route(inventoryListPath, async route => {
       const skuId = new URL(route.request().url()).searchParams.get('skuId')
       if (skuId === '101') await delayed
       return route.fulfill({ json: { code: 200, data: { records: [createInventoryRow({ skuId })], total: 1 } } })
     })
     const searchInput = page.getByPlaceholder('SKU ID')
+    const firstQuery = (url: string) => inventoryListPath.test(url) && new URL(url).searchParams.get('skuId') === '101'
     try {
-      const firstRequest = page.waitForRequest('**/api/v1/admin/inventory?*skuId=101')
+      const firstRequest = page.waitForRequest(request => firstQuery(request.url()))
       await searchInput.fill('101')
       await searchInput.press('Enter')
       await firstRequest
       await searchInput.fill('102')
       await searchInput.press('Enter')
       await expect(page.getByRole('cell', { name: '102', exact: true })).toBeVisible()
-      const firstResponse = page.waitForResponse('**/api/v1/admin/inventory?*skuId=101')
+      const firstResponse = page.waitForResponse(response => firstQuery(response.url()))
       releaseFirst()
       await (await firstResponse).finished()
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -180,4 +232,27 @@ test.describe('Inventory Management', () => {
     await expect(row).toContainText('50')
     await expect(row).toContainText('450')
   })
+})
+
+test('真实网关库存按 URL 中的 SKU 和页大小查询并在刷新后恢复 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const initial = await gatewayData<{ records: { skuId: string }[] }>(
+    await page.request.get('/api/v1/admin/inventory', { headers }),
+  )
+  expect(initial.records.length).toBeGreaterThan(0)
+  const skuId = String(initial.records[0].skuId)
+
+  const response = page.waitForResponse(inventoryListPath)
+  await page.goto(`/inventory?skuId=${skuId}&stockStatus&size=20`)
+  const listing = await response
+  expect(Object.fromEntries(new URL(listing.url()).searchParams)).toEqual({ skuId, page: '1', size: '20' })
+  const filtered = await gatewayData<{ records: { skuId: string }[] }>(listing)
+  expect(filtered.records.map(record => String(record.skuId))).toEqual([skuId])
+  await expect(page.getByRole('cell', { name: skuId, exact: true })).toBeVisible()
+
+  const reloadResponse = page.waitForResponse(inventoryListPath)
+  await page.reload()
+  expect(new URL((await reloadResponse).url()).search).toBe(new URL(listing.url()).search)
+  await expect(page.getByPlaceholder('SKU ID')).toHaveValue(skuId)
+  await expect(page.getByRole('cell', { name: skuId, exact: true })).toBeVisible()
 })

@@ -73,13 +73,14 @@
 
       <div class="pagination-row">
         <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="size"
-          :page-sizes="[10, 20, 50, 100]"
+          :current-page="criteria.page"
+          :page-size="criteria.size"
+          :page-sizes="pageSizes"
           :total="total"
+          :disabled="loading"
           layout="total, sizes, prev, pager, next, jumper"
-          @size-change="handleSizeChange"
-          @current-change="fetchData"
+          @update:page-size="changePageSize"
+          @update:current-page="changePage"
         />
       </div>
     </el-card>
@@ -104,7 +105,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -115,10 +116,7 @@ const isMerchantView = computed(() => route.path.startsWith('/merchant/inventory
 const pageDesc = computed(() => (isMerchantView.value
   ? '查询并维护本店商品 SKU 库存'
   : '查询和管理全量商品 SKU 库存'))
-const listUrl = computed(() => isMerchantView.value
-  ? '/api/v1/admin/merchant/inventory'
-  : '/api/v1/admin/inventory')
-const updateUrl = computed(() => isMerchantView.value
+const inventoryUrl = computed(() => isMerchantView.value
   ? '/api/v1/admin/merchant/inventory'
   : '/api/v1/admin/inventory')
 const emptyDescription = computed(() => (isMerchantView.value
@@ -127,11 +125,21 @@ const emptyDescription = computed(() => (isMerchantView.value
 
 const loading = ref(false)
 const tableData = ref([])
-const page = ref(1)
-const size = ref(10)
 const total = ref(0)
+const pageSizes = [10, 20, 50, 100]
 const skuIdFilter = ref('')
 const stockStatus = ref(null)
+const criteria = computed(() => {
+  const skuId = queryValue(route.query.skuId)
+  const status = queryValue(route.query.stockStatus)
+  const size = positiveQueryInt(route.query.size)
+  return {
+    skuId: skuId || undefined,
+    stockStatus: ['0', '1', '2'].includes(status) ? Number(status) : undefined,
+    page: positiveQueryInt(route.query.page) ?? 1,
+    size: pageSizes.includes(size) ? size : pageSizes[0]
+  }
+})
 let latestInventoryRequest = 0
 
 const updateVisible = ref(false)
@@ -139,26 +147,59 @@ const updateForm = ref({})
 const newStock = ref(0)
 const saving = ref(false)
 
-function handleSizeChange() {
-  page.value = 1
-  fetchData()
+function queryValue(value) {
+  const first = Array.isArray(value) ? value[0] : value
+  return first?.trim() ?? ''
+}
+
+function positiveQueryInt(value) {
+  const text = queryValue(value)
+  if (!/^\d+$/.test(text)) return
+  const number = Number(text)
+  if (number > 0 && number <= 2_147_483_647) return number
+}
+
+function inventoryLocation({ skuId, stockStatus, page, size }) {
+  return {
+    query: {
+      ...route.query,
+      skuId,
+      stockStatus,
+      page: page === 1 ? undefined : page,
+      size: size === pageSizes[0] ? undefined : size
+    }
+  }
+}
+
+function changePageSize(size) {
+  return router.push(inventoryLocation({ ...criteria.value, page: 1, size }))
+}
+
+function changePage(page) {
+  if (loading.value || total.value === 0 || page === criteria.value.page) return
+  return router.push(inventoryLocation({ ...criteria.value, page }))
 }
 
 async function fetchData() {
   const requestId = ++latestInventoryRequest
+  const requestedRoute = route.name
+  const params = criteria.value
   loading.value = true
   try {
-    const params = { page: page.value, size: size.value }
-    const sid = skuIdFilter.value.trim()
-    if (sid) params.skuId = sid
-    if (stockStatus.value !== null && stockStatus.value !== '') params.stockStatus = stockStatus.value
-    const { data } = await axios.get(listUrl.value, { params })
-    if (requestId !== latestInventoryRequest) return
+    const { data } = await axios.get(inventoryUrl.value, { params })
+    if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
     if (data.code !== 200) throw new Error(data.message)
-    tableData.value = data.data?.records || []
-    total.value = Number(data.data?.total) || tableData.value.length
+    const records = data.data?.records || []
+    const recordTotal = Number(data.data?.total ?? records.length)
+    const lastPage = Math.max(1, Math.ceil(recordTotal / params.size))
+    if (params.page > lastPage) {
+      await router.replace(inventoryLocation({ ...params, page: lastPage }))
+      return
+    }
+    tableData.value = records
+    total.value = recordTotal
   } catch (error) {
-    if (requestId !== latestInventoryRequest) return
+    if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
     tableData.value = []
     total.value = 0
     ElMessage.error(error.message || '库存加载失败')
@@ -168,9 +209,14 @@ async function fetchData() {
 }
 
 function search() {
-  page.value = 1
-  updateQuery()
-  fetchData()
+  const location = inventoryLocation({
+    skuId: skuIdFilter.value.trim() || undefined,
+    stockStatus: [0, 1, 2].includes(stockStatus.value) ? stockStatus.value : undefined,
+    page: 1,
+    size: criteria.value.size
+  })
+  if (router.resolve(location).fullPath === route.fullPath) return fetchData()
+  return router.push(location)
 }
 
 function openUpdate(row) {
@@ -184,7 +230,7 @@ async function doUpdate() {
   if (saving.value) return
   saving.value = true
   try {
-    const { data } = await axios.post(`${updateUrl.value}/${updateForm.value.skuId}`, { totalStock: newStock.value })
+    const { data } = await axios.post(`${inventoryUrl.value}/${updateForm.value.skuId}`, { totalStock: newStock.value })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('库存更新成功')
     updateVisible.value = false
@@ -194,24 +240,12 @@ async function doUpdate() {
   } finally { saving.value = false }
 }
 
-function updateQuery() {
-  const query = {}
-  if (page.value !== 1) query.page = page.value
-  if (size.value !== 10) query.size = size.value
-  if (stockStatus.value !== null && stockStatus.value !== '') query.stockStatus = stockStatus.value
-  if (skuIdFilter.value.trim()) query.skuId = skuIdFilter.value.trim()
-  router.replace({ query })
-}
-
-onMounted(() => {
-  const sid = route.query.skuId
-  if (sid) skuIdFilter.value = sid
-  const ss = route.query.stockStatus
-  if (ss !== undefined && ss !== '') stockStatus.value = Number(ss)
-  if (route.query.page) page.value = Number(route.query.page)
-  if (route.query.size) size.value = Number(route.query.size)
-  fetchData()
-})
+watch([() => route.name, () => route.query], ([name]) => {
+  if (name !== 'Inventory' && name !== 'MerchantInventory') return
+  skuIdFilter.value = criteria.value.skuId ?? ''
+  stockStatus.value = criteria.value.stockStatus ?? null
+  void fetchData()
+}, { immediate: true })
 </script>
 
 <style scoped>
