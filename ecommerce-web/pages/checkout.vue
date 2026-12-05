@@ -87,7 +87,7 @@
         <!-- Order Items -->
         <div class="bg-white rounded-2xl border border-gray-100 p-6">
           <h3 class="font-medium text-gray-900 mb-4">商品明细</h3>
-          <p v-if="!cart.ready" class="text-sm text-gray-600" role="status">
+          <p v-if="!cartReady" class="text-sm text-gray-600" role="status">
             {{ cart.loadError || '正在加载购物车…' }}
             <button v-if="cart.loadError" @click="cart.fetchCart" class="text-amber-700">重试</button>
           </p>
@@ -271,9 +271,10 @@ const couponDiscountCents = computed(() => {
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
 const hasAddress = computed(() => !!selectedAddr.value)
+const cartReady = computed(() => cart.ready && !cart.loading)
 
 const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
-  && auth.isLoggedIn && !cart.pendingMutations && cart.ready && hasAddress.value && addressesReady.value
+  && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressesReady.value
   && !addressesLoading.value && !savingAddr.value && canSubmitCouponChoice.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
@@ -323,12 +324,14 @@ watch(() => checkedItems.value, async items => {
 async function loadAddresses(preferredId = selectedAddrId.value) {
   const token = auth.token
   const request = ++addressRequest
+  const isCurrent = () => active && token === auth.token && request === addressRequest
+  const signal = AbortSignal.timeout(checkoutRequestTimeout)
   addressesLoading.value = true
   addressesReady.value = false
   addressError.value = ''
   try {
-    const res: any = await api.get('/users/addresses', undefined, { cache: 'no-store' })
-    if (token !== auth.token || request !== addressRequest) return
+    const res: any = await api.get('/users/addresses', undefined, { cache: 'no-store', signal })
+    if (!isCurrent()) return
     if (res.code !== 200) throw new Error(res.message || '收货地址加载失败')
     addresses.value = res.data || []
     const preferred = addresses.value.find(address => address.id === preferredId)
@@ -336,9 +339,10 @@ async function loadAddresses(preferredId = selectedAddrId.value) {
     selectedAddrId.value = (preferred || fallback)?.id ?? null
     addressesReady.value = true
   } catch (error) {
-    if (token === auth.token && request === addressRequest) addressError.value = error instanceof Error ? error.message : '收货地址加载失败'
+    if (!isCurrent()) return
+    addressError.value = signal.aborted ? '收货地址查询超时' : error instanceof Error ? error.message : '收货地址加载失败'
   } finally {
-    if (token === auth.token && request === addressRequest) addressesLoading.value = false
+    if (isCurrent()) addressesLoading.value = false
   }
 }
 
@@ -376,7 +380,7 @@ async function saveAddress() {
   const editing = editingAddress.value
   await changeAddress(
     () => editing
-      ? api.put(`/users/addresses/${editing.id}`, { ...newAddr, isDefault: editing.isDefault })
+      ? api.put(`/users/addresses/${editing.id}`, { ...newAddr })
       : api.post('/users/addresses', { ...newAddr }),
     async saved => {
       showAddressForm.value = false

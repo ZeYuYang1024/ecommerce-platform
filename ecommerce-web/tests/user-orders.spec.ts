@@ -178,6 +178,48 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText(/模拟私有收货地址/)).toHaveCount(0)
   })
 
+  test('售后刷新失败后可重试，迟到的进度不会覆盖已退款状态', async ({ page }) => {
+    const order = MOCK_ORDERS[1]
+    const afterSalePath = `**/api/v1/orders/no/${order.orderNo}/after-sale`
+    const pending = { status: 'PENDING', reason: '测试退款原因' }
+    let releaseOld!: () => void
+    const oldStatus = new Promise<void>(resolve => { releaseOld = resolve })
+    let queries = 0
+    await page.route(`**/api/v1/orders/no/${order.orderNo}`, route =>
+      route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(afterSalePath, async route => {
+      const query = ++queries
+      if (query === 2) return route.fulfill({ status: 503 })
+      if (query === 4) await oldStatus
+      const application = query === 5 ? { ...pending, status: 'REFUNDED', refundNo: 'REFUND-41' }
+        : query === 3 ? { ...pending, status: 'REFUNDING' } : pending
+      return route.fulfill({ json: { code: 200, data: { canApply: false, application } } })
+    })
+
+    await page.goto(`/user/orders/${order.orderNo}`)
+    const refresh = page.getByRole('button', { name: '刷新进度' })
+    await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+    await refresh.click()
+    await expect(page.getByText('暂时无法查询售后进度')).toBeVisible()
+    await page.getByRole('button', { name: '重试售后查询' }).click()
+    await expect(page.getByText('退款处理中', { exact: true })).toBeVisible()
+    await expect(page.getByText('暂时无法查询售后进度')).toHaveCount(0)
+
+    const [oldRequest] = await Promise.all([page.waitForRequest(afterSalePath), refresh.click()])
+    const refundNumber = page.getByText('退款单号 REFUND-41')
+    try {
+      await refresh.click()
+      await expect(refundNumber).toBeVisible()
+    } finally {
+      releaseOld()
+    }
+    await (await oldRequest.response())?.finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(refundNumber).toBeVisible()
+    await expect(page.getByText('待审核', { exact: true })).toHaveCount(0)
+    await expect(refresh).toHaveCount(0)
+  })
+
   test('P2: order status text shown correctly', async ({ page }) => {
     await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })

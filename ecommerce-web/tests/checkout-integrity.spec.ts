@@ -230,6 +230,116 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
   await expect.poll(() => submittedCoupon).toBeNull()
 })
 
+test('从购物车进入结算时等待最新商品，刷新失败后可重试', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const item = cartRow(41, '在售商品')
+  let releaseRefresh!: () => void
+  const refreshPending = new Promise<void>(resolve => { releaseRefresh = resolve })
+  let checkoutReads = 0
+  let submittedItems: unknown
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/cart')) return route.fulfill({ json: { code: 200, data: [item] } })
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submittedItems = request.postDataJSON().items
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'FRESH-CART', status: 0 } } })
+    }
+    return route.fulfill({ json: { code: 200, data: pathname.endsWith('/addresses') ? addresses : [] } })
+  })
+
+  await page.goto('/cart')
+  const checkout = page.getByRole('button', { name: '去结算' })
+  await expect(checkout).toBeEnabled()
+  await page.route('**/api/v1/cart', async route => {
+    if (++checkoutReads === 1) {
+      await refreshPending
+      return route.fulfill({ status: 503 })
+    }
+    return route.fulfill({ json: { code: 200, data: [{ ...item, quantity: 3 }] } })
+  })
+
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  try {
+    await checkout.click()
+    await expect(page.getByLabel('优惠券')).toBeVisible()
+    await expect(page.getByText('收货人 1', { exact: true })).toBeVisible()
+    await expect(page.getByText('正在加载购物车…')).toBeVisible()
+    await expect(submit).toBeDisabled()
+  } finally {
+    releaseRefresh()
+  }
+  await expect(page.getByText('购物车加载失败，请重试')).toBeVisible()
+  await expect(submit).toBeDisabled()
+  expect(submittedItems).toBeUndefined()
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await submit.click()
+  await expect.poll(() => submittedItems).toEqual([{ skuId: 41, quantity: 3 }])
+})
+
+test('收货地址查询超时后可重试，恢复前不能提交订单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let addressQueries = 0
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/addresses')) {
+      if (++addressQueries === 1) return
+      return route.fulfill({ json: { code: 200, data: addresses } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const chooseAddress = page.getByRole('button', { name: '请选择收货地址' })
+  await expect(page.getByText('正在加载收货地址…')).toBeVisible()
+  await expect(chooseAddress).toBeDisabled()
+  await expect(page.getByRole('alert')).toHaveText('收货地址查询超时', { timeout: 8000 })
+  await expect(chooseAddress).toBeDisabled()
+  await page.getByRole('button', { name: '重试加载收货地址' }).click()
+  await expect(page.getByRole('button', { name: '提交订单', exact: true })).toBeEnabled()
+  expect(addressQueries).toBe(2)
+})
+
+test('编辑原默认地址时保留编辑期间设置的新默认地址', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const buyerAddresses = addresses.slice(0, 2).map(address => ({ ...address }))
+  let edited: Record<string, unknown> | undefined
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    let data: unknown = []
+    if (pathname.endsWith('/addresses/2/default')) {
+      buyerAddresses[0].isDefault = 0
+      buyerAddresses[1].isDefault = 1
+    } else if (pathname.endsWith('/addresses/1') && request.method() === 'PUT') {
+      const payload = request.postDataJSON()
+      edited = payload
+      Object.assign(buyerAddresses[0], payload)
+      if (payload.isDefault === 1) buyerAddresses[1].isDefault = 0
+      data = buyerAddresses[0]
+    } else if (pathname.endsWith('/addresses')) {
+      data = buyerAddresses
+    } else if (pathname.endsWith('/cart')) {
+      data = [cartRow(41, '在售商品')]
+    }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).first().click()
+  await page.getByRole('button', { name: '设为默认' }).click()
+  const newDefault = page.getByRole('radio', { name: /收货人 2.*默认/ })
+  await expect(newDefault).toBeVisible()
+  await page.getByPlaceholder(/详细地址/).fill('更新后的地址')
+  await page.getByRole('button', { name: '保存地址' }).click()
+  await expect(page.getByText(/更新后的地址/)).toBeVisible()
+  expect(edited).toMatchObject({ detail: '更新后的地址' })
+  expect(edited).not.toHaveProperty('isDefault')
+  await expect(newDefault).toBeVisible()
+})
+
 test('地址刷新失败时不能用已删除地址提交，重试后可明确选择无券下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let deleted = false

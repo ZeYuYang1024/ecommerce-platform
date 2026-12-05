@@ -4,6 +4,7 @@ export const useCartStore = defineStore('cart', () => {
   const items = ref<any[]>([])
   const count = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
   const ready = ref(false)
+  const loading = ref(false)
   const loadError = ref('')
   const mutationError = ref('')
   const pendingMutations = ref(0)
@@ -18,6 +19,7 @@ export const useCartStore = defineStore('cart', () => {
     sessionVersion++
     items.value = []
     ready.value = false
+    loading.value = false
     loadError.value = ''
     mutationError.value = ''
     pendingMutations.value = 0
@@ -28,13 +30,14 @@ export const useCartStore = defineStore('cart', () => {
   async function fetchCart() {
     if (!auth.isLoggedIn) return false
     const sequence = ++fetchSequence
+    loading.value = true
+    loadError.value = ''
     try {
-      const res: any = await api.get('/cart')
+      const res: any = await api.get('/cart', undefined, { cache: 'no-store' })
       if (sequence !== fetchSequence) return false
       if (res.code !== 200) throw new Error(res.message || '购物车加载失败')
       items.value = Array.isArray(res.data) ? res.data : []
       ready.value = true
-      loadError.value = ''
       return true
     } catch {
       if (sequence === fetchSequence) {
@@ -42,6 +45,8 @@ export const useCartStore = defineStore('cart', () => {
         loadError.value = '购物车加载失败，请重试'
       }
       return false
+    } finally {
+      if (sequence === fetchSequence) loading.value = false
     }
   }
 
@@ -107,5 +112,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loadError, mutationError, pendingMutations, fetchCart, addItem, changeQuantity, removeItem, toggleCheck, clearCart }
+  return { items, count, ready, loading, loadError, mutationError, pendingMutations, fetchCart, addItem, changeQuantity, removeItem, toggleCheck, clearCart }
 })
