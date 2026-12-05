@@ -77,6 +77,55 @@ test.describe('Merchant auth and shop follow-ups', () => {
     })
   })
 
+  test('工作台保留成功统计，单独重试失败的统计并显示零值', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('username', 'merchant-a')
+      localStorage.setItem('type', 'merchant')
+      localStorage.setItem('merchantId', '2001')
+    })
+    let productRequests = 0
+    let orderRequests = 0
+    let pendingRequests = 0
+    await page.route('**/api/v1/admin/merchant/products?*', route => {
+      if (++productRequests === 1) return route.fulfill({ status: 503 })
+      return route.fulfill({ json: { code: 200, data: { total: '0' } } })
+    })
+    await page.route('**/api/v1/admin/merchant/orders?*', route => {
+      const { searchParams } = new URL(route.request().url())
+      if (searchParams.get('status') === '0') {
+        if (++pendingRequests === 1) return route.fulfill({ json: { code: 503, message: '暂不可用' } })
+        if (pendingRequests === 2) return route.fulfill({ json: { code: 200, data: {} } })
+        return route.fulfill({ json: { code: 200, data: { total: 0 } } })
+      }
+      orderRequests++
+      return route.fulfill({ json: { code: 200, data: { total: '12' } } })
+    })
+    await page.goto('/merchant/dashboard')
+    const stat = (label: string) => page.locator('.stat-card').filter({ hasText: label }).locator('.stat-value')
+    await expect(stat('总订单')).toHaveText('12')
+    await expect(stat('在售商品')).toHaveText('暂不可用')
+    await expect(stat('待付款')).toHaveText('暂不可用')
+
+    const productRetry = page.getByRole('button', { name: '重试在售商品统计' })
+    const pendingRetry = page.getByRole('button', { name: '重试待付款统计' })
+    await productRetry.click()
+    await expect(stat('在售商品')).toHaveText('0')
+    await expect(productRetry).toHaveCount(0)
+    await expect(stat('待付款')).toHaveText('暂不可用')
+
+    await pendingRetry.click()
+    await expect.poll(() => pendingRequests).toBe(2)
+    await expect(stat('待付款')).toHaveText('暂不可用')
+    await pendingRetry.click()
+    await expect(stat('待付款')).toHaveText('0')
+    await expect(pendingRetry).toHaveCount(0)
+    await expect(stat('总订单')).toHaveText('12')
+    expect(productRequests).toBe(2)
+    expect(orderRequests).toBe(1)
+    expect(pendingRequests).toBe(3)
+  })
+
   test('merchant shop page should load current shop and save updates', async ({ page }) => {
     await page.addInitScript(() => {
       localStorage.setItem('token', 'mock-token')

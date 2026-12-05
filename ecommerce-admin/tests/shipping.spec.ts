@@ -133,6 +133,71 @@ test('发货校验运单号和重量，并保留表单及幂等键供失败重�
   expect(requests[1]).toEqual(requests[0])
 })
 
+test('托管仓待出库订单在提交成功后和重新加载后均不可重复发货', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const paidOrder = {
+    status: 1, statusText: '已支付', inventoryReserved: true,
+    items: [{ id: '77', skuId: '88', quantity: 2 }],
+  }
+  const waitingToShip = { ...paidOrder, fulfillmentStatus: 'WAITING_SHIP' }
+  const pendingOutbound = { ...paidOrder, fulfillmentStatus: 'PENDING_OUTBOUND' }
+  let releaseRefresh!: () => void
+  const delayedRefresh = new Promise<void>(resolve => { releaseRefresh = resolve })
+  let listRequests = 0
+  await page.route('**/api/v1/admin/orders?*', async route => {
+    const requestNumber = ++listRequests
+    if (requestNumber === 2) await delayedRefresh
+    const records = [
+      { ...(requestNumber < 3 ? waitingToShip : pendingOutbound), id: '101', orderNo: 'ORD-101' },
+      { ...waitingToShip, id: '102', orderNo: 'ORD-102' },
+      { ...pendingOutbound, id: '103', orderNo: 'ORD-103' },
+    ]
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
+  }))
+  await page.route('**/api/v1/admin/logistics/shipping', route => route.fulfill({
+    json: { code: 200, data: { shippingStatus: 0 } },
+  }))
+
+  const order = (orderNo: string) => page.getByRole('row').filter({ hasText: orderNo })
+  const shipButton = (orderNo: string) => order(orderNo).getByRole('button', { name: '发货', exact: true })
+  const expectPendingOutbound = async (orderNo: string) => {
+    await expect(order(orderNo).getByRole('cell', { name: '待出库', exact: true })).toBeVisible()
+    await expect(shipButton(orderNo)).toBeDisabled()
+  }
+  try {
+    await page.goto('/orders')
+    await expectPendingOutbound('ORD-103')
+    await shipButton('ORD-101').click()
+    const dialog = page.getByRole('dialog', { name: '订单发货' })
+    await dialog.getByText('选择托管仓或自行发货', { exact: true }).click()
+    await page.getByRole('option', { name: '测试仓（托管仓）' }).click()
+    await dialog.getByText('选择物流公司', { exact: true }).click()
+    await page.getByRole('option', { name: '测试快递' }).click()
+    await dialog.getByPlaceholder('输入运单号').fill('TRACK-101')
+    await dialog.getByRole('button', { name: '确认发货' }).click()
+    await expect(dialog).toBeHidden()
+    await expectPendingOutbound('ORD-101')
+
+    const refreshed = page.waitForResponse('**/api/v1/admin/orders?*')
+    releaseRefresh()
+    await (await refreshed).finished()
+    await expect(page.locator('.table-card .el-loading-mask')).toBeHidden()
+    await expectPendingOutbound('ORD-101')
+
+    await page.reload()
+    await expectPendingOutbound('ORD-101')
+    await expect(shipButton('ORD-102')).toBeEnabled()
+  } finally {
+    releaseRefresh()
+  }
+})
+
 test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
