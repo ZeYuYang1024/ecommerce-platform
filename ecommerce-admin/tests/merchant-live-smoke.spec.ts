@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, APIResponse, Page, Response } from '@playwright/test'
-import { adminSession, gatewayData } from './liveGateway'
+import { adminSession, gatewayData, signInAdmin } from './liveGateway'
 
 const loginPath = '/api/v1/auth/admin/login'
 const merchantsPath = '/api/v1/admin/merchants'
@@ -35,12 +35,12 @@ async function prepareMerchant(request: APIRequestContext) {
   }))
   expect([0, 1]).toContain(merchant.status)
 
-  const { username } = await gatewayData<{ username: string }>(
-    await request.post('/api/v1/admin/merchant-account', { headers, data: { merchantId: merchant.id } }),
-  )
   if (merchant.status === 0) {
     await gatewayData(await request.put(`${merchantsPath}/${merchant.id}/audit`, { headers, data: { action: 1 } }))
   }
+  const { username } = await gatewayData<{ username: string }>(
+    await request.post('/api/v1/admin/merchant-account', { headers, data: { merchantId: merchant.id } }),
+  )
   return { username, password: `merchant_${merchant.id}`, merchantId: merchant.id }
 }
 
@@ -86,6 +86,74 @@ async function knowledgeData<T>(response: APIResponse | Response) {
   expect(body.code, body.message).toBe(0)
   return body.data as T
 }
+
+test('平台页面通过审核后，新商家可登录并读取商品、订单和店铺 @live', async ({ page }) => {
+  test.setTimeout(60000)
+
+  const headers = await signInAdmin(page)
+  const name = `Playwright 审核开通 ${Date.now()}-${process.pid}`
+  const merchant = await gatewayData<Merchant>(await page.request.post('/api/v1/merchants/register', {
+    data: { name, contactName: 'Playwright', contactPhone: '13800000000', businessLicense: 'playwright-test' },
+  }))
+  expect(merchant.status).toBe(0)
+  const shopPath = `${merchantsPath}/${merchant.id}`
+  const auditPath = `${shopPath}/audit`
+  let approved = false
+
+  try {
+    await page.goto('/merchants?status=0&size=100')
+    const merchantRow = page.getByRole('row').filter({ hasText: name })
+    await merchantRow.getByRole('button', { name: '审核', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '商家审核' })
+    await expect(dialog).toContainText(name)
+    const auditResponse = page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname === auditPath)
+    await dialog.getByRole('button', { name: '通过', exact: true }).click()
+    const audited = await gatewayData<Merchant>(await auditResponse)
+    approved = audited.status === 1
+    expect(audited).toMatchObject({ id: merchant.id, name, status: 1 })
+    await expect(dialog).toBeHidden()
+    await expect(merchantRow).toHaveCount(0)
+
+    const credentials = { username: `m_${merchant.id}`, password: `merchant_${merchant.id}` }
+    await expect.poll(async () => {
+      const response = await page.request.post(loginPath, { data: credentials })
+      return response.ok() ? (await response.json()).code : response.status()
+    }, { timeout: 25000, message: '审核通过事件应自动开通商家账号' }).toBe(200)
+
+    await page.locator('.logout-btn').click()
+    await page.waitForURL('**/login')
+    await page.getByPlaceholder('请输入用户名').fill(credentials.username)
+    await page.getByPlaceholder('请输入密码').fill(credentials.password)
+    const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === loginPath)
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    expect(await gatewayData(await loginResponse)).toMatchObject({
+      type: 'merchant', username: credentials.username, merchantId: merchant.id,
+    })
+    await expect(page).toHaveURL(/\/merchant\/dashboard$/)
+
+    const sidebar = page.getByRole('navigation')
+    for (const [label, path] of [['商品管理', productsPath], ['订单管理', ordersPath]]) {
+      const [response] = await Promise.all([
+        waitForGet(page, url => url.pathname === path && url.searchParams.get('size') === '10'),
+        sidebar.getByRole('link', { name: label, exact: true }).click(),
+      ])
+      expect((await gatewayData<ResultPage<unknown>>(response)).records).toEqual([])
+    }
+    const [shopResponse] = await Promise.all([
+      waitForGet(page, url => url.pathname === shopPath),
+      sidebar.getByRole('link', { name: '店铺信息', exact: true }).click(),
+    ])
+    expect(await gatewayData(shopResponse)).toMatchObject({ id: merchant.id, name, status: 1 })
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  } finally {
+    if (approved) {
+      await gatewayData(await page.request.put(auditPath, {
+        headers, data: { action: 3, comment: 'Playwright 测试结束' },
+      }))
+    }
+  }
+})
 
 test('merchant live smoke recovers dashboard statistics and shows products, inventory and shop', async ({ page }) => {
   test.setTimeout(60000)

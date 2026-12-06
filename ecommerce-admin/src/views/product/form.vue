@@ -24,10 +24,15 @@
                 v-model="form.spu.categoryId"
                 :data="categories"
                 :props="{ children: 'children', label: 'name', value: 'id' }"
-                placeholder="请选择分类"
+                :placeholder="loadingCategories ? '商品分类加载中…' : '请选择分类'"
+                :disabled="loadingCategories || categoryLoadFailed"
                 check-strictly
                 style="width: 100%"
               />
+              <div v-if="categoryLoadFailed">
+                <span role="alert">商品分类加载失败</span>
+                <el-button type="primary" link :loading="loadingCategories" @click="loadCategories">重试加载分类</el-button>
+              </div>
             </el-form-item>
           </div>
 
@@ -208,6 +213,8 @@ const loadingProduct = ref(false)
 const productLoadError = ref('')
 let productVersion = 0
 const categories = ref([])
+const loadingCategories = ref(false)
+const categoryLoadFailed = ref(false)
 const brands = ref([])
 const originalBrandId = ref(null)
 const loadingBrands = ref(false)
@@ -321,12 +328,21 @@ function imageUrl(objectName) {
   return imageMap.value[objectName] || ''
 }
 
-onMounted(async () => {
+async function loadCategories() {
+  if (loadingCategories.value) return
+  loadingCategories.value = true
   try {
     const { data } = await axios.get('/api/v1/categories')
-    if (data.code === 200) categories.value = data.data
-  } catch { /* 商品资料可独立加载 */ }
-})
+    categoryLoadFailed.value = data?.code !== 200 || !Array.isArray(data.data)
+    if (!categoryLoadFailed.value) categories.value = data.data
+  } catch {
+    categoryLoadFailed.value = true
+  } finally {
+    loadingCategories.value = false
+  }
+}
+
+onMounted(loadCategories)
 
 async function loadProduct() {
   const version = ++productVersion

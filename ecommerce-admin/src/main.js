@@ -105,7 +105,8 @@ ensureMerchantContext()
 axios.interceptors.response.use(
   res => res,
   (err) => {
-    if (err.response && err.response.status === 401) {
+    const token = localStorage.getItem('token')
+    if (err.response?.status === 401 && token && err.config?.headers?.get('Authorization') === `Bearer ${token}`) {
       clearAuthContext()
       router.push('/login')
     }

@@ -155,6 +155,65 @@ test.describe('Product Form', () => {
     await expect(page.locator('.el-tree-node__content').first()).toBeVisible()
   })
 
+  for (const merchant of [false, true]) {
+    test(`${merchant ? '商家' : '平台'}新增商品时可重试加载分类并保留草稿`, async ({ page }) => {
+      const productsPath = merchant ? '/merchant/products' : '/products'
+      const productsApi = merchant ? '/api/v1/admin/merchant/products' : '/api/v1/admin/products'
+      if (merchant) {
+        await page.addInitScript(() => localStorage.setItem('type', 'merchant'))
+        await page.route(url => url.pathname === productsApi, route => route.fulfill({
+          json: { code: 200, data: { records: [], total: 0 } },
+        }))
+      }
+      await page.route('**/api/v1/categories', route => route.fulfill(merchant
+        ? { json: { code: 500, message: '分类服务暂不可用' } }
+        : { status: 503 }), { times: 1 })
+
+      await page.goto(`${productsPath}/create`)
+      const category = page.locator('.el-form-item').filter({ hasText: '商品分类' })
+      const name = page.getByPlaceholder('请输入商品名称')
+      const price = page.getByPlaceholder('售价', { exact: true })
+      await expect(category.getByRole('alert')).toHaveText('商品分类加载失败')
+      await expect(category.getByRole('combobox')).toBeDisabled()
+      await name.fill('分类重试草稿')
+      await price.fill('12.50')
+      await category.getByRole('button', { name: '重试加载分类' }).click()
+      await expect(category.getByRole('alert')).toHaveCount(0)
+      await expect(category.getByRole('combobox')).toBeEnabled()
+      await expect(name).toHaveValue('分类重试草稿')
+      await expect(price).toHaveValue('12.50')
+      await selectCategory(page)
+
+      const create = page.waitForRequest(request => request.method() === 'POST'
+        && new URL(request.url()).pathname === productsApi)
+      await page.getByRole('button', { name: '创建商品' }).click()
+      expect((await create).postDataJSON()).toMatchObject({
+        spu: { name: '分类重试草稿', categoryId: 1 },
+        skus: [{ price: '12.50' }],
+      })
+      await page.waitForURL(`**${productsPath}`)
+    })
+  }
+
+  test('编辑商品时分类加载失败仍可保留原分类并保存', async ({ page }) => {
+    await page.route('**/api/v1/categories', route => route.fulfill({ status: 503 }))
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({
+      json: { code: 200, data: MOCK_PRODUCT_DETAIL },
+    }))
+    await gotoEditForm(page)
+    const category = page.locator('.el-form-item').filter({ hasText: '商品分类' })
+    await expect(category.getByRole('alert')).toHaveText('商品分类加载失败')
+    await expect(category.getByRole('combobox')).toBeDisabled()
+    await page.getByPlaceholder('请输入商品名称').fill('保留原分类')
+    const update = page.waitForRequest(request => request.method() === 'PUT'
+      && new URL(request.url()).pathname === '/api/v1/admin/products/1')
+    await page.getByRole('button', { name: '保存修改' }).click()
+    expect((await update).postDataJSON()).toMatchObject({
+      name: '保留原分类', categoryId: MOCK_PRODUCT_DETAIL.spu.categoryId,
+    })
+    await page.waitForURL('**/products')
+  })
+
   test('P1: can add a SKU', async ({ page }) => {
     await gotoCreateForm(page)
 
