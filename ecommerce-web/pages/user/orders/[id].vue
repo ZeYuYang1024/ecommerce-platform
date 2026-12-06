@@ -16,7 +16,7 @@
         <div class="flex justify-between items-center mb-4">
           <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
           <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
-          <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ order.statusText }}</span>
+          <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
         </div>
         <div class="text-sm text-gray-500 space-y-1">
           <div>收货人: {{ order.receiverName }} {{ order.receiverPhone }}</div>
@@ -56,6 +56,7 @@
 
 <script setup lang="ts">
 import { useOrderCancellation } from '~/composables/useApi'
+import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const route = useRoute()
 const api = useApi()

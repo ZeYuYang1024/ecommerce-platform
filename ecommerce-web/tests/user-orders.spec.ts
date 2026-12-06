@@ -11,13 +11,13 @@ test.describe('PC User Orders', () => {
       { name: 'username', value: 'testuser', url: baseURL! }
     ])
     await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
-    let orders = MOCK_ORDERS.map(order => ({ ...order }))
+    let orders = MOCK_ORDERS.map(order => ({ ...order, statusText: order.status === 0 ? 'PENDING' : 'PAID' }))
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({
       json: { code: 200, data: { records: orders, total: orders.length } }
     }))
     await page.route('**/api/v1/orders/*/cancel', async (route) => {
       const orderId = Number(new URL(route.request().url()).pathname.split('/').at(-2))
-      orders = orders.map(order => order.id === orderId ? { ...order, status: 4, statusText: '已取消' } : order)
+      orders = orders.map(order => order.id === orderId ? { ...order, status: 4, statusText: 'CANCELLED' } : order)
       await route.fulfill({ json: { code: 200 } })
     })
   })
@@ -170,6 +170,12 @@ test.describe('PC User Orders', () => {
     await expect(order.getByText('已取消')).toBeVisible()
     await expect(cancelButton).toHaveCount(0)
     await expect(page).toHaveURL(/\/user\/orders$/)
+
+    await page.reload()
+    await expect(order.getByText('已取消', { exact: true })).toBeVisible()
+    await expect(order.getByText('CANCELLED', { exact: true })).toHaveCount(0)
+    await expect(cancelButton).toHaveCount(0)
+    await expect(order.getByRole('link', { name: '去支付' })).toHaveCount(0)
   })
 
   test('取消返回 503 后只冻结该笔订单，查单失败时可以重查', async ({ page }) => {
@@ -415,10 +421,11 @@ test.describe('PC User Orders', () => {
     await page.goto('/user/orders')
     await expect(page.getByText('待支付')).toBeVisible({ timeout: 5000 })
     await expect(page.getByText('已支付')).toBeVisible({ timeout: 5000 })
+    await expect(page.getByText(/^(PENDING|PAID)$/)).toHaveCount(0)
   })
 
   test('shipped orders show carrier, tracking number and history', async ({ page }) => {
-    const order = { ...MOCK_ORDERS[0], status: 2, statusText: '已发货' }
+    const order = { ...MOCK_ORDERS[0], status: 2, statusText: 'SHIPPED' }
     await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => route.fulfill({ json: { code: 200, data: order } }))
     await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route =>
       route.fulfill({ json: { code: 200, data: { canApply: false } } }))
@@ -429,6 +436,8 @@ test.describe('PC User Orders', () => {
       } }
     }))
     await page.goto(`/user/orders/${order.orderNo}`)
+    await expect(page.getByText('已发货', { exact: true })).toBeVisible()
+    await expect(page.getByText('SHIPPED', { exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: '查看物流' }).click()
     await expect(page.getByText(/测试快递.*TRACK-41/)).toBeVisible()
     await expect(page.getByText(/快件已揽收/)).toBeVisible()

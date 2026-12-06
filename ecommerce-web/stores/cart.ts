@@ -284,8 +284,8 @@ export const useCartStore = defineStore('cart', () => {
     enqueueMutation(signal => api.delete(`/cart/items/${encodeURIComponent(skuId)}`, { signal }))
   }
 
-  function toggleCheck(skuId: string | number) {
-    enqueueMutation(signal => api.put(`/cart/items/${encodeURIComponent(skuId)}/check`, undefined, { signal }))
+  function setChecked(skuId: string | number, checked: boolean) {
+    enqueueMutation(signal => api.put(`/cart/items/${encodeURIComponent(skuId)}/check`, { checked }, { signal }))
   }
 
   async function clearCart() {
@@ -295,5 +295,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loading, loadError, mutationError, pendingMutations, additions, fetchCart, addItem, checkAddition, retryAddition, changeQuantity, removeItem, toggleCheck, clearCart }
+  return { items, count, ready, loading, loadError, mutationError, pendingMutations, additions, fetchCart, addItem, checkAddition, retryAddition, changeQuantity, removeItem, setChecked, clearCart }
 })

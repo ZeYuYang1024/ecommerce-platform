@@ -13,8 +13,9 @@ function pendingOrder(items: { id: string; name: string; image?: string }[] = []
 
 test('详情的取消响应丢失后，返回列表仍可确认同一笔订单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
-  const order = { ...pendingOrder(), statusText: '待支付' }
+  const order = { ...pendingOrder(), statusText: 'PENDING' }
   const other = { ...order, id: '91', orderNo: 'OTHER' }
+  const cancelled = { ...order, status: 4, statusText: 'CANCELLED' }
   let submissions = 0
   let lookups = 0
   let releaseLookup!: () => void
@@ -30,7 +31,7 @@ test('详情的取消响应丢失后，返回列表仍可确认同一笔订单',
         await pendingLookup
         return route.fulfill({ status: 502 })
       }
-      const data = lookups === 1 ? order : { ...order, status: 4, statusText: '已取消' }
+      const data = lookups === 1 ? order : cancelled
       return route.fulfill({ json: { code: 200, data } })
     }
     const data = path.endsWith('/orders') ? { records: [order, other], total: 2 }
@@ -62,6 +63,14 @@ test('详情的取消响应丢失后，返回列表仍可确认同一笔订单',
   await expect(target.getByRole('button', { name: '取消订单' })).toHaveCount(0)
   await expect(target.getByRole('link', { name: '去支付' })).toHaveCount(0)
   expect({ submissions, lookups }).toEqual({ submissions: 1, lookups: 3 })
+
+  await target.getByRole('link', { name: /订单号: DEMO/ }).click()
+  await expect(detail.getByRole('heading', { name: '订单详情' })).toBeVisible()
+  await expect(detail.getByText('已取消', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(detail.getByText('已取消', { exact: true })).toBeVisible()
+  await expect(detail.getByText('CANCELLED', { exact: true })).toHaveCount(0)
+  await expect(detail.getByRole('link', { name: '去支付' })).toHaveCount(0)
 })
 
 test('取消请求超时后，首次查到待支付仍需重查', async ({ page, baseURL }) => {

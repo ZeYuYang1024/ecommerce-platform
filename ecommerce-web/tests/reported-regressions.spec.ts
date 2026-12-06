@@ -31,6 +31,7 @@ liveTest('C 端真实网关会话失效后清空旧资料和登录状态', async
 
 const test = liveTest.extend({
   page: async ({ page }, use) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
     await use(page)
   },
@@ -103,6 +104,92 @@ test('保存资料收到 401 后立即清空旧资料和表单', async ({ page, 
   await expect(page.getByText('请先登录后查看个人资料')).toBeVisible()
   await expect(page.getByRole('heading', { name: '原账号' })).toHaveCount(0)
   await expect(page.getByPlaceholder('输入手机号')).toHaveCount(0)
+})
+
+test('切回相同令牌后仅当前会话的 401 清除登录', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let saves = 0
+  let releaseOldSave!: () => void
+  const pendingSave = new Promise<void>(resolve => { releaseOldSave = resolve })
+  await page.route('**/api/v1/auth/me', async route => {
+    const request = route.request()
+    if (request.method() === 'PUT') {
+      if (++saves === 1) await pendingSave
+      return route.fulfill({ status: 401, json: { code: 401 } })
+    }
+    const username = request.headers().authorization === 'Bearer buyer-a' ? '账号 A' : '账号 B'
+    return route.fulfill({ json: { code: 200, data: { username } } })
+  })
+
+  await page.goto('/user/settings')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  const oldResponse = page.waitForResponse(response =>
+    response.url().endsWith('/auth/me') && response.request().method() === 'PUT')
+  const switchAccount = (token: string) => page.evaluate(token => {
+    const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+    auth.token = token
+  }, token)
+  try {
+    await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
+    await save.click()
+    await expect.poll(() => saves).toBe(1)
+    await switchAccount('buyer-b')
+    await expect(page.getByRole('heading', { name: '账号 B' })).toBeVisible()
+    await switchAccount('buyer-a')
+    await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
+  } finally {
+    releaseOldSave()
+  }
+  await (await oldResponse).finished()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
+
+  await save.click()
+  await expect(page.getByText('请先登录后查看个人资料')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '账号 A' })).toHaveCount(0)
+  expect(saves).toBe(2)
+})
+
+test('个人资料保存成功仅在当前草稿与确认值一致时显示', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  const initial = { username: '账号 A', phone: '13800000000', avatar: '' }
+  const first = { phone: '13900000000', avatar: '' }
+  const second = { phone: '13700000000', avatar: '/avatar.png' }
+  const saves: Array<typeof first> = []
+  let releaseFirstSave!: () => void
+  const pendingSave = new Promise<void>(resolve => { releaseFirstSave = resolve })
+  await page.route('**/api/v1/auth/me', async route => {
+    if (route.request().method() !== 'PUT') return route.fulfill({ json: { code: 200, data: initial } })
+    const fields = route.request().postDataJSON()
+    saves.push(fields)
+    if (saves.length === 1) await pendingSave
+    return route.fulfill({ json: { code: 200, data: { username: initial.username, ...fields } } })
+  })
+
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  const avatar = page.getByPlaceholder('输入头像链接')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  const saved = page.getByText('保存成功')
+  try {
+    await phone.fill(first.phone)
+    await save.click()
+    await expect.poll(() => saves).toEqual([first])
+    await phone.fill(second.phone)
+    await avatar.fill(second.avatar)
+  } finally {
+    releaseFirstSave()
+  }
+  await expect(save).toBeEnabled()
+  await expect(phone).toHaveValue(second.phone)
+  await expect(avatar).toHaveValue(second.avatar)
+  await expect(saved).toHaveCount(0)
+
+  await save.click()
+  await expect(saved).toBeVisible()
+  expect(saves).toEqual([first, second])
+  await avatar.fill('')
+  await expect(saved).toHaveCount(0)
 })
 
 test('切换账号后旧资料保存响应不影响当前表单', async ({ page, baseURL }) => {
