@@ -11,7 +11,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="roles" v-loading="loading">
+      <div v-if="listError" class="list-error">
+        <span role="alert">{{ listError }}</span>
+        <el-button type="primary" link @click="fetchRoles">重试</el-button>
+      </div>
+      <el-table v-else :data="roles" v-loading="loading">
         <el-table-column prop="name" label="角色名称" min-width="150">
           <template #default="{ row }">
             <span style="font-weight:600">{{ row.name }}</span>
@@ -39,16 +43,16 @@
       </el-table>
 
       <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchRoles"
-              />
-            </div>
+        <el-pagination
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @update:page-size="handleSizeChange"
+          @update:current-page="changePage"
+        />
+      </div>
     </el-card>
 
     <el-dialog v-model="visible" :title="isEdit ? '编辑角色' : '新增角色'" width="560px">
@@ -96,6 +100,7 @@ import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const loading = ref(false)
+const listError = ref('')
 const roles = ref([])
 const page = ref(1)
 const size = ref(10)
@@ -111,6 +116,7 @@ const isEdit = ref(false)
 const permTreeRef = ref(null)
 const form = ref({ name: '', code: '', description: '', permissionIds: [] })
 let editId = null
+let latestListRequest = 0
 
 watch([visible, permTree], async ([isVisible]) => {
   if (!isVisible) return
@@ -118,22 +124,37 @@ watch([visible, permTree], async ([isVisible]) => {
   permTreeRef.value?.setCheckedKeys(form.value.permissionIds)
 })
 
-function handleSizeChange() {
+function handleSizeChange(nextSize) {
+  size.value = nextSize
   page.value = 1
   fetchRoles()
 }
 
+function changePage(nextPage) {
+  if (page.value === nextPage) return
+  page.value = nextPage
+  fetchRoles()
+}
+
 async function fetchRoles() {
+  const requestId = ++latestListRequest
   loading.value = true
+  listError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/roles', {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      roles.value = data.data?.records || []
-      total.value = Number(data.data?.total) || roles.value.length
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestListRequest) return
+    if (data?.code !== 200) throw new Error(data?.message || '角色列表加载失败')
+    roles.value = data.data?.records || []
+    total.value = Number(data.data?.total) || roles.value.length
+  } catch (error) {
+    if (requestId !== latestListRequest) return
+    roles.value = []
+    listError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '角色列表加载失败'
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 async function fetchPerms() {
@@ -189,8 +210,13 @@ async function save() {
 }
 
 async function doDelete(id) {
-  await axios.delete(`/api/v1/admin/roles/${id}`)
-  fetchRoles()
+  try {
+    const { data } = await axios.delete(`/api/v1/admin/roles/${id}`)
+    if (data?.code !== 200) throw new Error(data?.message || '删除角色失败')
+    fetchRoles()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '删除角色失败')
+  }
 }
 
 onMounted(() => { fetchRoles(); fetchPerms() })
@@ -200,5 +226,6 @@ onMounted(() => { fetchRoles(); fetchPerms() })
 .toolbar { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
 .page-desc { font-size: 13.5px; color: var(--text-muted); margin-top: 4px; }
 .table-card { border-radius: var(--radius-lg); }
+.list-error { display: flex; align-items: center; gap: 12px; padding: 18px 24px; }
 .pagination-row { padding: 18px 24px; display: flex; justify-content: flex-end; border-top: 1px solid var(--border-subtle); background: var(--bg-card); }
 </style>

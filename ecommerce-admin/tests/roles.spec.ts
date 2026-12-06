@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 
+const rolesPath = '/api/v1/admin/roles'
+const isRoleList = (url: URL) => url.pathname === rolesPath
+
 test('管理端真实网关角色权限保留原有子权限并保存新增权限', async ({ page }) => {
   const headers = await signInAdmin(page)
   type Permission = { id: string; children?: Permission[] }
@@ -49,6 +52,148 @@ test('管理端真实网关角色权限保留原有子权限并保存新增权�
   } finally {
     await gatewayData(await page.request.delete(rolePath, { headers }))
   }
+})
+
+test('角色列表加载失败后按原条件从真实网关重试', async ({ page }) => {
+  await signInAdmin(page)
+  await page.route(isRoleList, route => route.fulfill({
+    status: 503, json: { message: '角色列表暂不可用' },
+  }), { times: 1 })
+
+  await page.goto('/roles')
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('角色列表暂不可用')
+  const retried = page.waitForResponse(response => isRoleList(new URL(response.url())))
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+
+  const response = await retried
+  expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({ page: '1', size: '10' })
+  const data = await gatewayData<{ records: { name: string }[]; total: string | number }>(response)
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('.el-loading-mask')).toBeHidden()
+  await expect(page.locator('.el-table__body tbody tr td:first-child')).toHaveText(data.records.map(role => role.name))
+  await expect(page.locator('.el-pagination__total')).toContainText(String(data.total))
+})
+
+test('迟到的角色列表响应不会覆盖当前页或结束加载', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({ json: { code: 200, data: [] } }))
+  const releases: Record<string, () => void> = {}
+  const pending = new Map(['2', '3', '4'].map(number => [number, new Promise<void>(resolve => {
+    releases[number] = resolve
+  })]))
+  const isPage = (requestUrl: string, number: string) => {
+    const url = new URL(requestUrl)
+    return isRoleList(url) && url.searchParams.get('page') === number
+  }
+  await page.route(isRoleList, async route => {
+    const number = new URL(route.request().url()).searchParams.get('page')!
+    await pending.get(number)
+    if (number === '3') return route.fulfill({ status: 503, json: { message: '第 3 页加载失败' } })
+    const total = number === '2' ? 25 : 42
+    return route.fulfill({ json: { code: 200, data: { records: [{ id: number, name: `角色-${number}` }], total } } })
+  })
+
+  try {
+    await page.goto('/roles')
+    await expect(page.getByRole('cell', { name: '角色-1' })).toBeVisible()
+    const pager = page.locator('.el-pager')
+    for (const number of ['2', '3', '4']) {
+      const requested = page.waitForRequest(request => isPage(request.url(), number))
+      await pager.getByText(number, { exact: true }).click()
+      await requested
+    }
+
+    const finishPage = async (number: string) => {
+      const response = page.waitForResponse(response => isPage(response.url(), number))
+      releases[number]()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    }
+    await finishPage('3')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    const loading = page.locator('.el-table .el-loading-mask')
+    await expect(loading).toBeVisible()
+    await expect(loading).not.toHaveClass(/el-loading-fade-leave/)
+
+    const currentRole = page.getByRole('cell', { name: '角色-4' })
+    releases['4']()
+    await expect(currentRole).toBeVisible()
+    await expect(loading).toBeHidden()
+    await finishPage('2')
+    await expect(currentRole).toBeVisible()
+    await expect(pager.locator('.is-active')).toHaveText('4')
+    await expect(page.locator('.el-pagination__total')).toContainText('42')
+  } finally {
+    Object.values(releases).forEach(release => release())
+  }
+})
+
+test('角色列表业务和 HTTP 错误都可重试当前页和每页条数', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({ json: { code: 200, data: [] } }))
+  const secondPageQueries: Record<string, string>[] = []
+  await page.route(isRoleList, route => {
+    const params = new URL(route.request().url()).searchParams
+    const number = params.get('page')
+    if (number === '2') {
+      secondPageQueries.push(Object.fromEntries(params))
+      if (secondPageQueries.length === 1) return route.fulfill({ json: { code: 503, message: '角色查询失败' } })
+      if (secondPageQueries.length === 2) return route.fulfill({ status: 503, body: '' })
+    }
+    return route.fulfill({ json: { code: 200, data: { records: [{ id: number, name: `角色-${number}` }], total: 42 } } })
+  })
+
+  await page.goto('/roles')
+  const firstRole = page.getByRole('cell', { name: '角色-1' })
+  await expect(firstRole).toBeVisible()
+  await page.locator('.el-pagination__sizes .el-select').click()
+  await page.getByRole('option', { name: '20条/页' }).click()
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  const error = page.getByRole('alert')
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await expect(error).toHaveText('角色查询失败')
+  await expect(firstRole).toHaveCount(0)
+  await retry.click()
+  await expect(error).toHaveText('角色列表加载失败')
+  await retry.click()
+  await expect(page.getByRole('cell', { name: '角色-2' })).toBeVisible()
+  await expect(error).toHaveCount(0)
+  expect(secondPageQueries).toEqual(Array(3).fill({ page: '2', size: '20' }))
+})
+
+test('删除角色失败保留记录并显示错误，成功后才刷新列表', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({ json: { code: 200, data: [] } }))
+  let deleteRequests = 0
+  let listRequests = 0
+  await page.route(isRoleList, route => {
+    listRequests++
+    const records = deleteRequests === 3 ? [] : [{ id: 1, name: '订单管理员' }]
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await page.route(`**${rolesPath}/1`, route => {
+    deleteRequests++
+    if (deleteRequests === 1) return route.fulfill({ json: { code: 409, message: '角色仍被使用' } })
+    if (deleteRequests === 2) return route.fulfill({ status: 503, json: { message: '删除服务暂不可用' } })
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/roles')
+  const row = page.getByRole('row').filter({ hasText: '订单管理员' })
+  const removeRole = async () => {
+    await row.getByRole('button', { name: '删除', exact: true }).click()
+    await page.locator('.el-popconfirm__action .el-button--primary').click()
+  }
+  for (const message of ['角色仍被使用', '删除服务暂不可用']) {
+    await removeRole()
+    await expect(page.getByText(message, { exact: true })).toBeVisible()
+    await expect(row).toBeVisible()
+    expect(listRequests).toBe(1)
+  }
+  await removeRole()
+  await expect(row).toHaveCount(0)
+  expect(listRequests).toBe(2)
 })
 
 test('role permissions load for the selected role and are saved', async ({ page }) => {
