@@ -264,6 +264,36 @@ test('a definite checkout rejection allows a corrected submission with a fresh r
   assert.deepEqual(page.navigations, [paymentUrl])
 })
 
+test('a checkout HTTP 499 keeps the original request ID and recovers the order without another POST', async () => {
+  const storage = new Map()
+  const orderCalls = []
+  async function request(params) {
+    if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+    if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
+    orderCalls.push(params)
+    if (params.method === 'POST') return { code: 499 }
+    return { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+  }
+
+  const first = createCheckout({ storage, request, options: productOptions })
+  first.show()
+  await flush()
+  await first.submitOrder()
+  const requestId = orderCalls[0].data.clientRequestId
+  assert.equal(storage.get(key)?.id, requestId)
+  assert.equal(first.pendingOrder.value?.id, requestId)
+  assert.match(first.submitError.value, /待确认|暂未确认/)
+  await first.submitOrder()
+  first.hide()
+
+  const reopened = createCheckout({ storage, request, options: productOptions })
+  reopened.show()
+  await flush()
+  assert.deepEqual(orderCalls.map(({ url }) => url), ['/api/v1/orders', `/api/v1/orders/checkout/${requestId}`])
+  assert.deepEqual(reopened.navigations, [paymentUrl])
+  assert.equal(storage.has(key), false)
+})
+
 test('late cart cleanup and navigation leave a newer record for the same request intact', async () => {
   const lines = [{ skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }]
   const record = { id: 'request', revision: 'original', orderNo: 'ORDER-1', pay: true, cartLines: lines }
@@ -475,13 +505,14 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
 })
 
-test('checkout refreshes edits while keeping the selected address and selects a newly added address', async () => {
+test('checkout keeps the selected address after edits and selects a new address after recovering a timed-out save', async () => {
   const source = await readFile(new URL('../pages/address/index.vue', import.meta.url), 'utf8')
   const addressSetup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const storage = new Map()
   const selected = { id: 1, receiverName: '买家', receiverPhone: '13800000000', detail: '当前地址', isDefault: 0 }
   const alternate = { ...selected, id: 2, detail: '备用地址', isDefault: 1 }
   const creation = deferredResponse()
+  const posted = deferredResponse()
   let creates = 0
   let addresses = [alternate, selected]
   async function request(options) {
@@ -499,8 +530,9 @@ test('checkout refreshes edits while keeping the selected address and selects a 
       creates++
       const created = { ...data, id: 3 }
       addresses = [...addresses, created]
+      posted.resolve()
       await creation.promise
-      return { code: 200, data: created }
+      return { code: 408 }
     }
     return buyNowRequest(options)
   }
@@ -543,6 +575,7 @@ test('checkout refreshes edits while keeping the selected address and selects a 
   const { receiverName, receiverPhone } = selected
   Object.assign(creator.form.value, { receiverName, receiverPhone, detail: '新增地址' })
   const saving = creator.saveAddress()
+  await posted.promise
   creator.hide()
   creation.resolve()
   await saving

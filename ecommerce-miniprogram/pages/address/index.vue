@@ -19,9 +19,9 @@
         </view>
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
-          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null" @click="setDefault(item)">设为默认</button>
-          <button class="action default-action" :disabled="addressMutation !== null && addressMutation.type !== 'default'" @click="editAddress(item)">编辑</button>
-          <button class="action default-action danger" :disabled="addressMutation !== null" @click="removeAddress(item)">删除</button>
+          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null || pendingCreation !== null" @click="setDefault(item)">设为默认</button>
+          <button class="action default-action" :disabled="pendingCreation !== null || (addressMutation !== null && addressMutation.type !== 'default')" @click="editAddress(item)">编辑</button>
+          <button class="action default-action danger" :disabled="addressMutation !== null || pendingCreation !== null" @click="removeAddress(item)">删除</button>
         </view>
       </view>
     </view>
@@ -33,20 +33,23 @@
 
     <view v-if="token" class="form-card">
       <text class="form-title">{{ editingId ? '编辑收货地址' : '新增收货地址' }}</text>
-      <input v-model="form.receiverName" class="input" placeholder="收货人姓名" />
-      <input v-model="form.receiverPhone" class="input" placeholder="手机号" />
+      <input v-model="form.receiverName" class="input" placeholder="收货人姓名" :disabled="formLocked" />
+      <input v-model="form.receiverPhone" class="input" placeholder="手机号" :disabled="formLocked" />
       <view class="grid">
-        <input v-model="form.province" class="input" placeholder="省份" />
-        <input v-model="form.city" class="input" placeholder="城市" />
-        <input v-model="form.district" class="input" placeholder="区县" />
+        <input v-model="form.province" class="input" placeholder="省份" :disabled="formLocked" />
+        <input v-model="form.city" class="input" placeholder="城市" :disabled="formLocked" />
+        <input v-model="form.district" class="input" placeholder="区县" :disabled="formLocked" />
       </view>
-      <input v-model="form.detail" class="input" placeholder="详细地址" />
+      <input v-model="form.detail" class="input" placeholder="详细地址" :disabled="formLocked" />
       <label class="default-row">
-        <checkbox :checked="form.isDefault === 1" @click="toggleDefault" />
+        <checkbox :checked="form.isDefault === 1" :disabled="formLocked" @click="toggleDefault" />
         <text>设为默认地址</text>
       </label>
       <button v-if="editingId" :disabled="submitting" @click="resetForm">取消编辑</button>
-      <button class="btn-primary" :disabled="addressMutation !== null" @click="saveAddress">{{ submitting ? '保存中...' : '保存地址' }}</button>
+      <text v-if="pendingCreation" class="save-status" role="alert">地址保存结果待确认</text>
+      <button class="btn-primary" :disabled="addressMutation !== null || (pendingCreation !== null && loading)" @click="saveAddress">
+        {{ pendingCreation ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
+      </button>
     </view>
   </view>
 </template>
@@ -60,7 +63,9 @@ import { checkoutAddressSelectionKey, token } from '@/utils/session'
 const loading = ref(false)
 const loadError = ref('')
 const addressMutation = shallowRef(null)
+const pendingCreation = shallowRef(null)
 const submitting = computed(() => addressMutation.value?.type === 'save')
+const formLocked = computed(() => submitting.value || pendingCreation.value !== null)
 const addresses = ref([])
 const form = ref({
   receiverName: '',
@@ -82,6 +87,7 @@ onUnload(() => {
   visible = false
   addressRequest++
   addressMutation.value = null
+  pendingCreation.value = null
   savedAddress = null
 })
 onShow(() => {
@@ -96,6 +102,7 @@ watch(token, () => {
   loadError.value = ''
   loading.value = false
   addressMutation.value = null
+  pendingCreation.value = null
   savedAddress = null
   resetForm()
   if (visible && token.value) void fetchAddresses()
@@ -113,6 +120,8 @@ async function fetchAddresses() {
     if (res.code === 200) {
       addresses.value = res.data || []
       syncEditingDefault()
+      confirmPendingCreation()
+      return addresses.value
     } else {
       loadError.value = res.message || '获取地址失败'
     }
@@ -128,6 +137,7 @@ function fullAddress(item) {
 }
 
 function toggleDefault() {
+  if (formLocked.value) return
   defaultCheckboxChanged = true
   form.value.isDefault = form.value.isDefault === 1 ? 0 : 1
 }
@@ -147,6 +157,7 @@ function resetForm() {
 }
 
 function editAddress(item) {
+  if (pendingCreation.value || (addressMutation.value && addressMutation.value.type !== 'default')) return
   editingId.value = item.id
   defaultCheckboxChanged = false
   const { receiverName, receiverPhone, province, city, district, detail, isDefault } = item
@@ -162,17 +173,33 @@ function syncEditingDefault() {
 }
 
 async function saveAddress() {
-  if (!visible || !token.value || addressMutation.value || !validateForm()) return
+  if (!visible || !token.value || addressMutation.value) return
+  if (pendingCreation.value) {
+    if (!loading.value) return fetchAddresses()
+    return
+  }
+  if (!validateForm()) return
   const id = editingId.value
   const data = { ...form.value }
   if (id && !defaultCheckboxChanged) delete data.isDefault
   const mutation = { type: 'save' }
   addressMutation.value = mutation
   try {
+    let existingIds
+    if (!id) {
+      const existing = await fetchAddresses()
+      if (!visible || addressMutation.value !== mutation || !existing) return
+      existingIds = new Set(existing.map(address => String(address.id)))
+    }
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
     if (addressMutation.value !== mutation) return
     if (res.code !== 200) {
+      if (existingIds && (res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600))) {
+        pendingCreation.value = { existingIds, data }
+        if (visible) await fetchAddresses()
+        return
+      }
       if (visible) uni.showToast({ title: res.message || '保存失败', icon: 'none' })
       return
     }
@@ -181,6 +208,19 @@ async function saveAddress() {
   } finally {
     if (addressMutation.value === mutation) addressMutation.value = null
   }
+}
+
+function confirmPendingCreation() {
+  if (!pendingCreation.value) return
+  const { existingIds, data } = pendingCreation.value
+  const isDefault = existingIds.size === 0 ? 1 : data.isDefault
+  const fields = ['receiverName', 'receiverPhone', 'province', 'city', 'district', 'detail']
+  const matches = addresses.value.filter(item => item.id != null && !existingIds.has(String(item.id))
+    && Number(item.isDefault) === isDefault && fields.every(field => (item[field] ?? '') === (data[field] ?? '')))
+  if (matches.length !== 1) return
+  pendingCreation.value = null
+  savedAddress = { newId: matches[0].id }
+  if (visible) finishSave()
 }
 
 function finishSave() {
@@ -196,7 +236,7 @@ function finishSave() {
 }
 
 async function setDefault(item) {
-  if (!token.value || addressMutation.value || item.isDefault === 1) return
+  if (!token.value || addressMutation.value || pendingCreation.value || item.isDefault === 1) return
   const mutation = { type: 'default' }
   addressMutation.value = mutation
   try {
@@ -218,7 +258,7 @@ async function setDefault(item) {
 }
 
 async function removeAddress(item) {
-  if (!visible || !token.value || addressMutation.value) return
+  if (!visible || !token.value || addressMutation.value || pendingCreation.value) return
   const mutation = { type: 'delete' }
   addressMutation.value = mutation
   try {
@@ -263,5 +303,6 @@ async function removeAddress(item) {
 .input { width: 100%; height: 84rpx; margin-bottom: 16rpx; padding: 0 22rpx; border: 1px solid #E5E7EB; border-radius: 16rpx; background: #fff; box-sizing: border-box; font-size: 26rpx; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12rpx; }
 .default-row { display: flex; align-items: center; gap: 12rpx; margin: 8rpx 0 24rpx; color: #6B7280; font-size: 26rpx; }
+.save-status { display: block; margin-bottom: 16rpx; color: #B45309; font-size: 26rpx; }
 .btn-primary { width: 100%; height: 84rpx; line-height: 84rpx; border-radius: 42rpx; background: linear-gradient(135deg, #F59E0B, #F97316); color: #fff; font-size: 28rpx; border: none; }
 </style>
