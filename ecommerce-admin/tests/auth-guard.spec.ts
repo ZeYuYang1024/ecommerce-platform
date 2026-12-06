@@ -30,6 +30,51 @@ test.describe('Auth Guard & Layout', () => {
     await page.waitForURL('**/login', { timeout: 5000 })
   })
 
+  for (const replaceSession of [false, true]) {
+    test(replaceSession ? '旧会话迟到的 401 保留新会话' : '当前会话的 401 清理登录信息并返回登录页', async ({ page }) => {
+      const originalSession = { token: 'old-token', username: 'old-merchant', type: 'merchant', merchantId: '101' }
+      const newSession = { token: 'new-token', username: 'new-merchant', type: 'merchant', merchantId: '202' }
+      await page.addInitScript(session => {
+        for (const [key, value] of Object.entries(session)) localStorage.setItem(key, value)
+      }, originalSession)
+
+      let releaseResponse!: () => void
+      const pendingResponse = new Promise<void>(resolve => { releaseResponse = resolve })
+      const productsPath = '**/api/v1/admin/merchant/products?*'
+      await page.route(productsPath, async route => {
+        await pendingResponse
+        await route.fulfill({ status: 401, json: { message: '会话已过期' } })
+      })
+
+      try {
+        const request = page.waitForRequest(productsPath)
+        await page.goto('/merchant/products')
+        expect(await (await request).headerValue('authorization')).toBe('Bearer old-token')
+        if (replaceSession) {
+          await page.evaluate(session => {
+            for (const [key, value] of Object.entries(session)) localStorage.setItem(key, value)
+          }, newSession)
+        }
+
+        releaseResponse()
+        if (replaceSession) {
+          await expect(page.getByText('会话已过期', { exact: true })).toBeVisible()
+          await expect(page).toHaveURL(/\/merchant\/products$/)
+        } else {
+          await expect(page).toHaveURL(/\/login$/)
+        }
+        const session = await page.evaluate(keys => Object.fromEntries(
+          keys.map(key => [key, localStorage.getItem(key)]),
+        ), Object.keys(originalSession))
+        expect(session).toEqual(replaceSession ? newSession : {
+          token: null, username: null, type: null, merchantId: null,
+        })
+      } finally {
+        releaseResponse()
+      }
+    })
+  }
+
   // ---- P1: Core features ----
 
   test('P1: sidebar navigation between pages', async ({ page }) => {
