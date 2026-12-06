@@ -87,7 +87,9 @@ async function knowledgeData<T>(response: APIResponse | Response) {
   return body.data as T
 }
 
-test('平台页面通过审核后，新商家可登录并读取商品、订单和店铺 @live', async ({ page }) => {
+test('平台页面通过审核后，新商家可登录并读取商品、订单和店铺', {
+  tag: ['@live', '@live-merchant-approval'],
+}, async ({ page }) => {
   test.setTimeout(60000)
 
   const headers = await signInAdmin(page)

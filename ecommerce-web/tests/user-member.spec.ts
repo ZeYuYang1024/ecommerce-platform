@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, registerBuyer } from './liveGateway'
 
 test.describe('PC User Member', () => {
 
@@ -235,4 +236,52 @@ test.describe('PC User Member', () => {
     await expect(page.getByText('今日签到获得 6 积分')).toHaveCount(0)
     expect(profilesForNewAccount).toBe(1)
   })
+})
+
+test('真实签到写入成功后可恢复丢失的回执和积分', {
+  tag: ['@live', '@live-web-check-in-reconcile'],
+}, async ({ page, baseURL }) => {
+  const { headers } = await registerBuyer(page, baseURL!)
+  const profilePath = '/api/v1/member/profile'
+  const checkInPath = '/api/v1/member/check-in'
+  const statusPath = `${checkInPath}/status`
+  type CheckInStatus = { checkedToday: boolean; pointsAwardedToday: number }
+  type MemberProfile = { availablePoints: string | number }
+
+  const before = await gatewayData<MemberProfile>(await page.request.get(profilePath, { headers }))
+  let writes = 0
+  let statusReads = 0
+  await page.route(`**${checkInPath}`, async route => {
+    expect(route.request().method()).toBe('POST')
+    writes++
+    const written = await gatewayData<CheckInStatus>(await route.fetch({ maxRetries: 0 }))
+    expect(written.checkedToday).toBe(true)
+    expect(written.pointsAwardedToday).toBeGreaterThan(0)
+    await route.abort()
+  })
+  await page.route(`**${statusPath}`, route => {
+    if (++statusReads === 2) return route.abort()
+    return route.continue()
+  })
+
+  await page.goto('/user')
+  const pointsBalance = page.getByText('可用积分', { exact: true }).locator('..')
+  await expect(pointsBalance.getByText(String(before.availablePoints), { exact: true })).toBeVisible()
+  const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
+  await checkIn.click()
+  await expect(page.getByText('签到结果待确认，请重试查询签到状态')).toBeVisible()
+  await expect(checkIn).toHaveCount(0)
+
+  const [recoveredResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === statusPath),
+    page.getByRole('button', { name: '重试查询签到状态' }).click(),
+  ])
+  const recovered = await gatewayData<CheckInStatus>(recoveredResponse)
+  expect(recovered.checkedToday).toBe(true)
+  expect(recovered.pointsAwardedToday).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+  await expect(page.getByText(`今日签到获得 ${recovered.pointsAwardedToday} 积分`)).toBeVisible()
+  const expectedBalance = Number(before.availablePoints) + recovered.pointsAwardedToday
+  await expect(pointsBalance.getByText(String(expectedBalance), { exact: true })).toBeVisible()
+  expect({ writes, statusReads }).toEqual({ writes: 1, statusReads: 3 })
 })
