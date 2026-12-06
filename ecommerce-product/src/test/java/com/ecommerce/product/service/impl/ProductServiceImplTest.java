@@ -9,6 +9,7 @@ import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.product.client.MerchantSalesClient;
 import com.ecommerce.product.common.ProductErrorCode;
+import com.ecommerce.product.controller.ProductController;
 import com.ecommerce.product.dto.request.CreateProductRequest;
 import com.ecommerce.product.dto.response.ProductDetailVO;
 import com.ecommerce.product.dto.response.SpuVO;
@@ -18,6 +19,7 @@ import com.ecommerce.product.entity.Spu;
 import com.ecommerce.product.mapper.CategoryMapper;
 import com.ecommerce.product.mapper.SkuMapper;
 import com.ecommerce.product.mapper.SpuMapper;
+import com.ecommerce.product.service.BrandService;
 import com.ecommerce.common.outbox.OutboxService;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.SqlSession;
@@ -34,10 +36,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.json.JsonMapper;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
-import java.sql.SQLException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -45,6 +47,9 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class ProductServiceImplTest {
@@ -296,11 +301,13 @@ class ProductServiceImplTest {
 
         @ParameterizedTest
         @CsvSource(textBlock = """
-                '{}', 129.00
-                '{"originalPrice":null}',
-                '{"originalPrice":"159.00"}', 159.00
+                '', 129.00, 129.00
+                ', "originalPrice": null', 0.00,
+                ', "originalPrice": "159.00"', 129.00, 159.00
+                ', "originalPrice": "0"', 129.00, 0.00
                 """)
-        void updateProduct_shouldPersistOriginalPriceFromJson(String json, BigDecimal expected) throws SQLException {
+        void updateProduct_shouldPersistOriginalPriceFromHttp(String priceField, BigDecimal previous, BigDecimal expected)
+                throws Exception {
             JdbcDataSource dataSource = new JdbcDataSource();
             dataSource.setURL("jdbc:h2:mem:product_sku_original_price");
             MybatisConfiguration configuration = new MybatisConfiguration();
@@ -320,18 +327,22 @@ class ProductServiceImplTest {
                 }
                 SkuMapper mappedSkuMapper = session.getMapper(SkuMapper.class);
                 sku.setDeleted(0);
+                sku.setOriginalPrice(previous);
                 mappedSkuMapper.insert(sku);
                 ProductServiceImpl service = new ProductServiceImpl(
                         categoryMapper, spuMapper, mappedSkuMapper, outboxService, merchantSales);
-                CreateProductRequest.SkuRequest request = JsonMapper.builder().build()
-                        .readValue(json, CreateProductRequest.SkuRequest.class);
-                request.setId(sku.getId());
-                request.setPrice("109.00");
-
-                service.updateProduct(spu, List.of(request));
+                var mvc = MockMvcBuilders.standaloneSetup(new ProductController(service, mock(BrandService.class))).build();
+                mvc.perform(put("/api/v1/admin/products/1")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {"name": "测试商品", "categoryId": "10",
+                                         "skus": [{"id": "100", "price": "0"%s}]}
+                                        """.formatted(priceField)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.code").value(200));
 
                 Sku saved = mappedSkuMapper.selectById(sku.getId());
-                assertThat(saved.getPrice()).isEqualByComparingTo("109.00");
+                assertThat(saved.getPrice()).isEqualByComparingTo("0");
                 assertThat(saved.getOriginalPrice()).isEqualTo(expected);
                 verify(outboxService).enqueue("product", "1", "product-search-sync",
                         new ProductSearchSyncMessage(1L, ProductSearchSyncMessage.Action.UPSERT));

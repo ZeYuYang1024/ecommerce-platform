@@ -385,6 +385,8 @@ Both dev servers forward `/api` to the gateway on your host. Use the URL printed
 | Merchant knowledge base | [http://localhost:5173/merchant/knowledge](http://localhost:5173/merchant/knowledge) | Approved merchant administrator |
 | Spring Boot Admin | [http://localhost:8094/admin/](http://localhost:8094/admin/) | Local service monitoring |
 
+For an existing database, apply the [knowledge base permission migration](docs/sql/migrations/2026-12-06-admin-knowledge-permission.sql), then sign back into the admin console to refresh session permissions.
+
 For a first walkthrough, sign in to the storefront, open a product, and add it to the cart. In the admin console, open the product and inventory pages. Then try image uploads, simulated payment, or the knowledge base. Payment in this setup is for local demonstrations.
 
 ### 7. Optional: index the sample products for search

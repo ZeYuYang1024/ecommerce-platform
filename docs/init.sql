@@ -811,7 +811,8 @@ INSERT IGNORE INTO permission (id, name, code, type, parent_id, path, icon, sort
 (61, '仓储管理', 'warehouse', 'menu', 0, '/warehouses', 'Box', 16),
 (62, '会员管理', 'member', 'menu', 0, '/member', 'UserFilled', 17),
 (63, '搜索管理', 'search', 'menu', 0, '/search', 'Search', 18),
-(64, '通知管理', 'notification', 'menu', 0, '/notifications', 'Bell', 19);
+(64, '通知管理', 'notification', 'menu', 0, '/notifications', 'Bell', 19),
+(65, '知识库', 'knowledge', 'menu', 0, '/knowledge', 'Document', 20);
 
 -- super_admin: 所有权限
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)
@@ -822,10 +823,10 @@ INSERT IGNORE INTO role_permission (id, role_id, permission_id)
 SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 2, id FROM permission
 WHERE id NOT IN (10, 11, 12, 50, 51, 52, 60, 61, 62, 63, 64);
 
--- merchant: 商品与本店订单、库存、店铺资料
+-- merchant: 商品与本店订单、库存、店铺资料、知识库
 INSERT IGNORE INTO role_permission (id, role_id, permission_id)
 SELECT FLOOR(RAND() * 9000000000000000000) + 1000000000000000000, 3, id FROM permission
-WHERE code IN ('products', 'products:list', 'products:edit', 'orders', 'inventory', 'merchants');
+WHERE code IN ('products', 'products:list', 'products:edit', 'orders', 'inventory', 'merchants', 'knowledge');
 
 -- 管理员分配 super_admin 角色
 INSERT IGNORE INTO admin_user_role (id, admin_user_id, role_id)

@@ -394,6 +394,8 @@ npm run dev
 | 商家知识库 | [http://localhost:5173/merchant/knowledge](http://localhost:5173/merchant/knowledge) | 审核通过的商家管理员 |
 | Spring Boot Admin | [http://localhost:8094/admin/](http://localhost:8094/admin/) | 本地服务监控 |
 
+已有数据库可导入[知识库权限迁移](docs/sql/migrations/2026-12-06-admin-knowledge-permission.sql)，再重新登录管理后台以更新会话权限。
+
 初次使用建议试一次：商城登录、查看商品详情、加入购物车；后台打开商品和库存页；有需要再试文件上传、模拟支付和知识库。默认支付适合本地演示，不代表已接入真实支付渠道。
 
 ### 7. 可选：给样例商品建立搜索索引
