@@ -61,11 +61,15 @@
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty :description="emptyDescription" />
+          <div v-if="loadError">
+            <span role="alert">{{ loadError }}</span>
+            <el-button text type="primary" @click="fetchData">重试</el-button>
+          </div>
+          <el-empty v-else-if="!loading" :description="emptyDescription" />
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -125,6 +129,7 @@ import { formatDateTime } from '@/utils/dateTime'
 
 const route = useRoute()
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const page = ref(1)
 const size = ref(10)
@@ -160,16 +165,19 @@ function statusType(status) {
 async function fetchData() {
   const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  tableData.value = []
   try {
     const { data } = await axios.get(listUrl.value, {
       params: { status: statusFilter.value ?? undefined, page: page.value, size: size.value }
     })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
     tableData.value = data.data?.records || []
     total.value = Number(data.data?.total) || tableData.value.length
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.message || '支付记录加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '支付记录加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }

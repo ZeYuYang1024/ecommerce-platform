@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import type { App } from 'vue'
+import { gatewayData, signInAdmin } from './liveGateway'
 import { MOCK_PRODUCT_DETAIL, MOCK_CATEGORIES_TREE } from './mocks/data'
 
 function testImage(name: string) {
@@ -28,6 +30,11 @@ async function gotoEditForm(page) {
 
   await page.goto('/products/1/edit')
   await Promise.all([categoriesResponse, detailResponse])
+}
+
+async function selectCategory(page: Page) {
+  await page.locator('.el-form-item').filter({ hasText: '商品分类' }).locator('.el-select__wrapper').click()
+  await page.locator('.el-tree-node__content').first().click()
 }
 
 test.describe('Product Form', () => {
@@ -88,14 +95,38 @@ test.describe('Product Form', () => {
     await expect(page.locator('.form-card .el-input input').first()).toHaveValue('')
   })
 
-  test('P0: creating product with only name succeeds', async ({ page }) => {
+  test('创建前校验商品名称、分类和每个 SKU 售价，允许零元商品', async ({ page }) => {
+    const submissions: unknown[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && request.url().endsWith('/admin/products')) {
+        submissions.push(request.postDataJSON())
+      }
+    })
     await gotoCreateForm(page)
-
-    await page.locator('.form-card .el-input input').first().fill('test product')
-    await page.locator('.submit-bar .el-button--primary').click()
-
+    const name = page.getByPlaceholder('请输入商品名称')
+    const save = page.getByRole('button', { name: '创建商品' })
+    const warnings = page.locator('.el-message--warning')
+    await name.fill('   ')
+    await save.click()
+    await expect(warnings.filter({ hasText: '请输入商品名称' })).toBeVisible()
+    await name.fill('零元商品')
+    await save.click()
+    await expect(warnings.filter({ hasText: '请选择商品分类' })).toBeVisible()
+    await selectCategory(page)
+    await save.click()
+    await expect(warnings.filter({ hasText: '请输入 SKU #1 的售价' })).toBeVisible()
+    await page.getByPlaceholder('售价', { exact: true }).fill('0')
+    await page.getByRole('button', { name: '添加 SKU' }).click()
+    await save.click()
+    await expect(warnings.filter({ hasText: '请输入 SKU #2 的售价' })).toBeVisible()
+    expect(submissions).toHaveLength(0)
+    await page.getByPlaceholder('售价', { exact: true }).last().fill('1.25')
+    await save.click()
     await page.waitForURL('**/products')
-    await expect(page.locator('.el-message--success')).toBeVisible({ timeout: 5000 })
+    expect(submissions).toMatchObject([{
+      spu: { name: '零元商品', categoryId: 1 },
+      skus: [{ price: '0' }, { price: '1.25' }],
+    }])
   })
 
   test('shows business save errors and preserves the product form', async ({ page }) => {
@@ -105,17 +136,12 @@ test.describe('Product Form', () => {
     await gotoCreateForm(page)
     const name = page.locator('.form-card .el-input input').first()
     await name.fill('待保存商品')
+    await selectCategory(page)
+    await page.getByPlaceholder('售价', { exact: true }).fill('12.50')
     await page.locator('.submit-bar .el-button--primary').click()
     await expect(page.locator('.el-message--error')).toHaveText('商品规格价格格式不正确')
     await expect(page).toHaveURL(/\/products\/create$/)
     await expect(name).toHaveValue('待保存商品')
-  })
-
-  test('P0: empty product name submission still reaches submit flow', async ({ page }) => {
-    await gotoCreateForm(page)
-
-    await page.locator('.submit-bar .el-button--primary').click()
-    await page.waitForTimeout(500)
   })
 
   test('P1: category select shows options', async ({ page }) => {
@@ -277,18 +303,32 @@ test.describe('Product Form', () => {
     await expect.poll(() => updateBody?.skus?.[0]).toMatchObject({ id: 101, name: '128GB 黑色改名' })
   })
 
-  test('clearing an existing SKU original price sends explicit null', async ({ page }) => {
+  test('编辑时校验售价，保留已有零元价格并显式清空原价', async ({ page }) => {
+    const [firstSku, secondSku] = MOCK_PRODUCT_DETAIL.skus
     await page.route('**/api/v1/admin/products/1', route => route.fulfill({
-      json: route.request().method() === 'PUT' ? { code: 200 } : { code: 200, data: MOCK_PRODUCT_DETAIL }
+      json: route.request().method() === 'PUT' ? { code: 200 } : { code: 200, data: {
+        ...MOCK_PRODUCT_DETAIL,
+        skus: [firstSku, { ...secondSku, price: 0, originalPrice: 0 }],
+      } }
     }))
     await gotoEditForm(page)
     const originalPrice = page.getByPlaceholder('原价').first()
+    const price = page.getByPlaceholder('售价', { exact: true }).first()
+    const save = page.getByRole('button', { name: '保存修改' })
     await expect(originalPrice).toHaveValue('7999.00')
     await originalPrice.fill('')
+    await price.fill('')
+    await save.click()
+    await expect(page.locator('.el-message--warning')).toHaveText('请输入 SKU #1 的售价')
+    await expect(page).toHaveURL(/\/products\/1\/edit$/)
+    await price.fill('6999.00')
 
     const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/products/1'))
-    await page.getByRole('button', { name: '保存修改' }).click()
-    expect((await update).postDataJSON().skus[0]).toMatchObject({ id: 101, originalPrice: null })
+    await save.click()
+    expect((await update).postDataJSON().skus).toMatchObject([
+      { id: 101, originalPrice: null },
+      { id: 102, price: 0, originalPrice: 0 },
+    ])
     await page.waitForURL('**/products')
   })
 
@@ -308,9 +348,12 @@ test.describe('Product Form', () => {
 
     try {
       await gotoCreateForm(page)
+      await page.getByPlaceholder('请输入商品名称').fill('图片上传回归商品')
+      await selectCategory(page)
       await page.getByRole('button', { name: '添加 SKU' }).click()
       const secondSku = page.locator('.sku-block').last()
       await secondSku.getByPlaceholder('SKU 名称，例如 128GB 黑色').fill('保留的 SKU')
+      await secondSku.getByPlaceholder('售价', { exact: true }).fill('10')
       const save = page.getByRole('button', { name: '创建商品' })
       const mainRequested = page.waitForRequest(uploadUrl)
       await page.locator('.upload-box input[type=file]').setInputFiles(testImage('main.png'))
@@ -431,4 +474,46 @@ test.describe('Product Form', () => {
     await expect(page.locator('.sku-block')).toHaveCount(2)
     await expect(page.getByRole('button', { name: '保存修改' })).toBeEnabled()
   })
+})
+
+test('通过真实网关创建零元 SKU，编辑后保留零售价并清空原价 @live', async ({ page }) => {
+  const headers = await signInAdmin(page)
+  const name = `管理端商品表单回归 ${Date.now()}-${process.pid}`
+  const categories = waitForCategories(page)
+  await page.goto('/products/create')
+  await gatewayData(await categories)
+  await page.getByPlaceholder('请输入商品名称').fill(name)
+  await selectCategory(page)
+  await page.getByPlaceholder('SKU 名称，例如 128GB 黑色').fill('回归规格')
+  await page.getByPlaceholder('售价', { exact: true }).fill('0')
+  await page.getByPlaceholder('原价', { exact: true }).fill('0')
+
+  const create = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/v1/admin/products')
+  await page.getByRole('button', { name: '创建商品' }).click()
+  const { id } = await gatewayData<{ id: string }>(await create)
+  const detailUrl = `/api/v1/admin/products/${id}`
+  try {
+    await page.waitForURL('**/products')
+    await page.goto(`/products/${id}/edit`)
+    const price = page.getByPlaceholder('售价', { exact: true })
+    const originalPrice = page.getByPlaceholder('原价', { exact: true })
+    await expect(price).toHaveValue(/^0(?:\.0+)?$/)
+    await expect(originalPrice).toHaveValue(/^0(?:\.0+)?$/)
+    await originalPrice.fill('')
+    const update = page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname === detailUrl)
+    await page.getByRole('button', { name: '保存修改' }).click()
+    const updated = await update
+    expect(updated.request().postDataJSON().skus).toMatchObject([{ originalPrice: null }])
+    await gatewayData(updated)
+    const detail = await gatewayData<{ skus: { price: string | number; originalPrice?: string | number | null }[] }>(
+      await page.request.get(detailUrl, { headers }),
+    )
+    expect(detail.skus).toHaveLength(1)
+    expect(String(detail.skus[0].price)).toMatch(/^0(?:\.0+)?$/)
+    expect(detail.skus[0].originalPrice ?? null, '网关确认更新后，商品详情应返回空原价').toBeNull()
+  } finally {
+    await gatewayData(await page.request.delete(detailUrl, { headers }))
+  }
 })

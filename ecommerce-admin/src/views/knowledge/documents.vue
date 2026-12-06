@@ -9,10 +9,10 @@
     </div>
 
     <div class="filter-row">
-      <el-select v-model="filterCategoryId" placeholder="全部分类" clearable @change="fetchData" style="width: 200px">
+      <el-select v-model="filterCategoryId" placeholder="全部分类" clearable @change="reloadFirstPage" style="width: 200px">
         <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
       </el-select>
-      <el-select v-model="filterStatus" placeholder="全部状态" clearable @change="fetchData" style="width: 160px; margin-left: 12px">
+      <el-select v-model="filterStatus" placeholder="全部状态" clearable @change="reloadFirstPage" style="width: 160px; margin-left: 12px">
         <el-option label="已发布" value="published" />
         <el-option label="草稿" value="draft" />
         <el-option label="已归档" value="archived" />
@@ -46,18 +46,22 @@
         </template>
       </el-table-column>
       <template #empty>
-        <el-empty :description="emptyDescription" />
+        <div v-if="loadError">
+          <span role="alert">{{ loadError }}</span>
+          <el-button text type="primary" @click="fetchData">重试</el-button>
+        </div>
+        <el-empty v-else-if="!loading" :description="emptyDescription" />
       </template>
     </el-table>
 
-    <div class="pagination-row">
+    <div v-if="!loadError" class="pagination-row">
       <el-pagination
         v-model:current-page="page"
         v-model:page-size="size"
         :page-sizes="[10, 20, 50]"
         :total="total"
         layout="total, sizes, prev, pager, next, jumper"
-        @size-change="handleSizeChange"
+        @size-change="reloadFirstPage"
         @current-change="fetchData"
       />
     </div>
@@ -77,9 +81,10 @@
           <el-input v-model="form.content" type="textarea" :rows="10" placeholder="文档正文内容..." />
         </el-form-item>
         <el-form-item label="来源">
-          <el-select v-model="form.sourceType" style="width: 100%">
-            <el-option label="手动录入" value="manual" />
-            <el-option label="批量导入" value="import" />
+          <span v-if="editing">{{ sourceLabels[form.sourceType] || form.sourceType || '-' }}</span>
+          <el-select v-else v-model="form.sourceType" style="width: 100%">
+            <el-option :label="sourceLabels.manual" value="manual" />
+            <el-option :label="sourceLabels.import" value="import" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="editing" label="状态">
@@ -99,7 +104,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -124,6 +129,8 @@ const emptyDescription = computed(() => (isMerchantView.value
 const list = ref([])
 const categories = ref([])
 const loading = ref(false)
+const loadError = ref('')
+let latestListRequest = 0
 const saving = ref(false)
 const showDialog = ref(false)
 const editing = ref(false)
@@ -133,6 +140,7 @@ const total = ref(0)
 const filterCategoryId = ref(null)
 const filterStatus = ref('')
 const form = ref({})
+const sourceLabels = { manual: '手动录入', import: '批量导入', auto_sync: '自动同步' }
 
 function isSuccess(code) {
   return code === 200 || code === 0
@@ -154,25 +162,30 @@ function statusType(status) {
   }[status] || 'info'
 }
 
-function handleSizeChange() {
+function reloadFirstPage() {
   page.value = 1
   fetchData()
 }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  list.value = []
   try {
     const params = { page: page.value, size: size.value }
     if (filterCategoryId.value) params.categoryId = filterCategoryId.value
     if (filterStatus.value) params.status = filterStatus.value
     const { data } = await axios.get(documentApiBase.value, { params })
-    if (!isSuccess(data.code)) throw new Error(data.message)
+    if (requestId !== latestListRequest) return
+    if (!isSuccess(data?.code)) throw new Error(data?.message)
     list.value = (data.data?.records || []).map((row) => ({ ...row, _reindexing: false }))
     total.value = Number(data.data?.total) || list.value.length
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || error.message || '文档列表加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '文档列表加载失败'
   } finally {
-    loading.value = false
+    if (requestId === latestListRequest) loading.value = false
   }
 }
 
@@ -188,7 +201,7 @@ async function fetchCategories() {
 }
 
 function resetForm() {
-  form.value = { title: '', categoryId: null, content: '', sourceType: 'manual', status: 'published' }
+  form.value = { title: '', categoryId: null, content: '', sourceType: 'manual' }
   editing.value = false
 }
 
@@ -214,10 +227,11 @@ async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    const payload = { ...form.value }
+    const { id, title, categoryId, content, sourceType, status } = form.value
+    const payload = { title, categoryId, content }
     const { data } = editing.value
-      ? await axios.put(`${documentApiBase.value}/${payload.id}`, payload)
-      : await axios.post(documentApiBase.value, payload)
+      ? await axios.put(`${documentApiBase.value}/${id}`, { ...payload, status })
+      : await axios.post(documentApiBase.value, { ...payload, sourceType })
     if (!isSuccess(data.code)) throw new Error(data.message)
     showDialog.value = false
     resetForm()
@@ -257,6 +271,7 @@ onMounted(() => {
   fetchCategories()
   fetchData()
 })
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>

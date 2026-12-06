@@ -16,10 +16,10 @@
         <template #header><span class="card-title">基本信息</span></template>
         <el-form label-position="top">
           <div class="form-grid-2">
-            <el-form-item label="商品名称">
+            <el-form-item label="商品名称" required>
               <el-input v-model="form.spu.name" placeholder="请输入商品名称" size="large" />
             </el-form-item>
-            <el-form-item label="商品分类">
+            <el-form-item label="商品分类" required>
               <el-tree-select
                 v-model="form.spu.categoryId"
                 :data="categories"
@@ -166,7 +166,7 @@
               <el-input v-model="sku.name" placeholder="SKU 名称，例如 128GB 黑色" class="sku-name" />
 
               <div class="price-row">
-                <el-input v-model="sku.price" placeholder="售价" type="number" class="price-inp">
+                <el-input v-model="sku.price" placeholder="售价" type="number" aria-required="true" class="price-inp">
                   <template #prepend>售价</template>
                 </el-input>
                 <el-input v-model="sku.originalPrice" placeholder="原价" type="number" class="price-inp">
@@ -384,8 +384,18 @@ async function loadProduct() {
 watch(detailUrl, loadProduct, { immediate: true, flush: 'sync' })
 onUnmounted(() => { productVersion++ })
 
+function isEmptyPrice(price) {
+  return price == null || price === ''
+}
+
 async function submit() {
   if (saving.value || uploadingImages.value || loadingProduct.value || productLoadError.value) return
+  if (!form.spu.name.trim()) return ElMessage.warning('请输入商品名称')
+  if (form.spu.categoryId == null || form.spu.categoryId === '') return ElMessage.warning('请选择商品分类')
+  if (!form.skus.length) return ElMessage.warning('商品至少需要一个 SKU')
+  const missingPriceIndex = form.skus.findIndex(sku => isEmptyPrice(sku.price))
+  if (missingPriceIndex !== -1) return ElMessage.warning(`请输入 SKU #${missingPriceIndex + 1} 的售价`)
+
   const version = productVersion
   saving.value = true
   try {
@@ -404,7 +414,7 @@ async function submit() {
         name: s.name,
         spec: s.spec,
         price: s.price,
-        originalPrice: s.originalPrice || null,
+        originalPrice: isEmptyPrice(s.originalPrice) ? null : s.originalPrice,
         image: s.image
       }))
     }
