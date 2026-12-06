@@ -32,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -191,8 +193,9 @@ class ProductServiceImplTest {
                     .doesNotContain("script", "unsafe", "onerror");
         }
 
-        @Test
-        void createProduct_shouldInsertSpuAndSkus() {
+        @ParameterizedTest
+        @ValueSource(strings = {"50.00", "0"})
+        void createProduct_shouldInsertSpuAndSkus(String price) {
             CreateProductRequest request = new CreateProductRequest();
             CreateProductRequest.SpuRequest spuReq = new CreateProductRequest.SpuRequest();
             spuReq.setName("新品");
@@ -201,7 +204,7 @@ class ProductServiceImplTest {
 
             CreateProductRequest.SkuRequest skuReq = new CreateProductRequest.SkuRequest();
             skuReq.setName("新SKU");
-            skuReq.setPrice("50.00");
+            skuReq.setPrice(price);
             request.setSkus(Collections.singletonList(skuReq));
 
             when(spuMapper.insert(any(Spu.class))).thenReturn(1);
@@ -211,9 +214,34 @@ class ProductServiceImplTest {
 
             assertThat(result.getName()).isEqualTo("新品");
             verify(spuMapper).insert(any(Spu.class));
-            verify(skuMapper).insert(any(Sku.class));
+            ArgumentCaptor<Sku> captor = ArgumentCaptor.forClass(Sku.class);
+            verify(skuMapper).insert(captor.capture());
+            assertThat(captor.getValue().getPrice()).isEqualByComparingTo(price);
             verify(outboxService).enqueue(eq("product"), any(String.class), eq("product-created"),
                     any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+        }
+
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(longs = 88L)
+        void createProduct_shouldRejectNegativeSkuSalePrice(Long merchantId) {
+            CreateProductRequest.SpuRequest spuRequest = new CreateProductRequest.SpuRequest();
+            spuRequest.setName("新品");
+            spuRequest.setCategoryId(1L);
+            CreateProductRequest.SkuRequest skuRequest = new CreateProductRequest.SkuRequest();
+            skuRequest.setName("新SKU");
+            skuRequest.setPrice("-0.01");
+            CreateProductRequest request = new CreateProductRequest();
+            request.setSpu(spuRequest);
+            request.setSkus(List.of(skuRequest));
+
+            assertThatThrownBy(() -> productService.createProduct(request, merchantId))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> {
+                        assertThat(error.getErrorCode().getCode()).isEqualTo(ProductErrorCode.INVALID_PRICE_FORMAT.getCode());
+                        assertThat(error).hasMessage("SKU 售价不能为负数");
+                    });
+
+            verifyNoInteractions(skuMapper, outboxService);
         }
 
         @Test
@@ -282,7 +310,7 @@ class ProductServiceImplTest {
 
             CreateProductRequest.SkuRequest newRequest = new CreateProductRequest.SkuRequest();
             newRequest.setName("新增 SKU");
-            newRequest.setPrice("129.00");
+            newRequest.setPrice("0");
 
             when(spuMapper.updateById(any(Spu.class))).thenReturn(1);
             when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
@@ -293,10 +321,32 @@ class ProductServiceImplTest {
             assertThat(sku.getName()).isEqualTo("更新后的 SKU");
             assertThat(sku.getPrice()).isEqualByComparingTo("109.00");
             verify(skuMapper).updateById(sku);
-            verify(skuMapper).insert(any(Sku.class));
+            ArgumentCaptor<Sku> captor = ArgumentCaptor.forClass(Sku.class);
+            verify(skuMapper).insert(captor.capture());
+            assertThat(captor.getValue().getPrice()).isEqualByComparingTo("0");
             verify(skuMapper, never()).deleteById(100L);
             verify(outboxService).enqueue(eq("product"), eq("1"), eq("product-created"),
                     any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+        }
+
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(longs = 100L)
+        void updateProduct_shouldRejectNegativeSkuSalePrice(Long skuId) {
+            CreateProductRequest.SkuRequest request = new CreateProductRequest.SkuRequest();
+            request.setId(skuId);
+            request.setPrice("-0.01");
+            when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
+
+            assertThatThrownBy(() -> productService.updateProduct(spu, List.of(request)))
+                    .isInstanceOfSatisfying(BusinessException.class, error -> {
+                        assertThat(error.getErrorCode().getCode()).isEqualTo(ProductErrorCode.INVALID_PRICE_FORMAT.getCode());
+                        assertThat(error).hasMessage("SKU 售价不能为负数");
+                    });
+
+            verify(skuMapper).selectList(any(LambdaQueryWrapper.class));
+            verifyNoMoreInteractions(skuMapper);
+            verifyNoInteractions(outboxService);
         }
 
         @ParameterizedTest
