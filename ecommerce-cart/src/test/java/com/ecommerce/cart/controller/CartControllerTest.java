@@ -11,6 +11,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -24,8 +25,10 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -105,5 +108,46 @@ class CartControllerTest {
                 .andExpect(jsonPath("$.code").value(409));
 
         verifyNoInteractions(recommendationPublisher);
+    }
+
+    @Test
+    void returnsUncachedReceiptStatusForTheCurrentBuyer() throws Exception {
+        when(cartService.hasAddReceipt(7L, "add-1", 42L, 2)).thenReturn(false, true);
+
+        for (boolean found : new boolean[]{false, true}) {
+            mockMvc.perform(get("/api/v1/cart/add-requests/add-1")
+                            .header("X-User-Id", "7")
+                            .param("skuId", "42")
+                            .param("quantity", "2"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data").value(found));
+        }
+
+        verifyNoInteractions(recommendationPublisher);
+    }
+
+    @Test
+    void returnsAConflictWhenTheReceiptBelongsToADifferentSkuOrQuantity() throws Exception {
+        when(cartService.hasAddReceipt(7L, "add-1", 42L, 2))
+                .thenThrow(new ResponseStatusException(HttpStatus.CONFLICT, "加购请求标识已用于其他商品规格或数量"));
+
+        mockMvc.perform(get("/api/v1/cart/add-requests/add-1")
+                        .header("X-User-Id", "7")
+                        .param("skuId", "42")
+                        .param("quantity", "2"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(409));
+    }
+
+    @Test
+    void requiresTheBuyerHeader() throws Exception {
+        mockMvc.perform(get("/api/v1/cart/add-requests/add-1")
+                        .param("skuId", "42")
+                        .param("quantity", "2"))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(cartService, recommendationPublisher);
     }
 }

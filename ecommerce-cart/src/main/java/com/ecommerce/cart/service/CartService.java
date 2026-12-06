@@ -12,6 +12,10 @@ public interface CartService {
 
     /** Returns whether this call committed the addition. A successful replay returns false. */
     boolean addItem(Long userId, CartItem item, String clientRequestId);
+
+    /** A missing receipt can become visible later if the addition is still in progress. */
+    boolean hasAddReceipt(Long userId, String clientRequestId, Long skuId, int quantity);
+
     void updateQuantity(Long userId, Long skuId, int quantity);
     void adjustQuantity(Long userId, Long skuId, int delta);
     void removeItem(Long userId, Long skuId);

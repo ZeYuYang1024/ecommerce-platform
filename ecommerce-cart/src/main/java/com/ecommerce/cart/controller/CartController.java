@@ -9,6 +9,8 @@ import com.ecommerce.common.result.Result;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Getter;
 import lombok.Setter;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -42,6 +44,15 @@ public class CartController {
             recommendationPublisher.added(userId, item);
         }
         return Result.ok();
+    }
+
+    @GetMapping("/add-requests/{clientRequestId}")
+    public ResponseEntity<Result<Boolean>> getAddReceipt(@RequestHeader("X-User-Id") Long userId,
+                                                         @PathVariable String clientRequestId,
+                                                         @RequestParam Long skuId,
+                                                         @RequestParam int quantity) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(Result.ok(cartService.hasAddReceipt(userId, clientRequestId, skuId, quantity)));
     }
 
     @Getter
