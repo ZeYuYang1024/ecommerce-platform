@@ -2,8 +2,10 @@ import { shallowRef } from 'vue'
 
 export const token = shallowRef(uni.getStorageSync('token') || '')
 export const userInfo = shallowRef(token.value ? uni.getStorageSync('userInfo') || null : null)
+export let sessionVersion = 0
 
 export function saveSession(user) {
+  sessionVersion++
   token.value = user.token
   userInfo.value = { username: user.username, userId: user.userId }
   uni.setStorageSync('token', token.value)
@@ -11,6 +13,7 @@ export function saveSession(user) {
 }
 
 export function clearSession() {
+  sessionVersion++
   token.value = ''
   userInfo.value = null
   uni.removeStorageSync('token')

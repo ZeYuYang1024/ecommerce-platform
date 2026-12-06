@@ -53,6 +53,42 @@ async function createLoginFlow(request) {
 
 const loginSuccess = username => ({ code: 200, data: { token: `token-${username}`, username, userId: username } })
 
+test('only a 401 from the current session can clear a reused mini program token', async () => {
+  const sessionScript = withoutImports(await readSource('../utils/session.js'))
+  const apiScript = withoutImports(await readSource('../utils/api.js'))
+    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+    .replace(/^export default .+$/m, '')
+  const requests = []
+  const storage = new Map()
+  const { token, saveSession, clearSession, request } = runInNewContext(
+    `${[sessionScript, apiScript].join('\n').replace(/^export /gm, '')}\n;({ token, saveSession, clearSession, request })`,
+    {
+      shallowRef: ref,
+      uni: {
+        getStorageSync: key => storage.get(key),
+        setStorageSync: (key, value) => storage.set(key, value),
+        removeStorageSync: key => storage.delete(key),
+        request: options => requests.push(options)
+      }
+    }
+  )
+
+  const buyer = loginSuccess('buyer-a').data
+  saveSession(buyer)
+  const oldRequest = request({ url: '/api/v1/cart' })
+  clearSession()
+  saveSession(buyer)
+  const currentRequest = request({ url: '/api/v1/cart' })
+  requests[0].success({ statusCode: 401 })
+  assert.equal((await oldRequest).code, 401)
+  assert.equal(token.value, buyer.token)
+  assert.equal(storage.get('userInfo').userId, buyer.userId)
+  requests[1].success({ statusCode: 401 })
+  assert.equal((await currentRequest).code, 401)
+  assert.equal(token.value, '')
+  assert.equal(storage.size, 0)
+})
+
 test('logging out invalidates an in-flight login even when there is no saved token', async () => {
   const response = deferredResponse()
   const { auth, storage, page } = await createLoginFlow(() => response.promise)

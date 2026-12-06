@@ -103,6 +103,9 @@ public class AuthServiceImpl implements AuthService {
 
         String adminType = admin.getType() != null ? admin.getType() : "super_admin";
         Set<String> permissionCodes = getAdminPermissionCodes(admin.getId());
+        if ("merchant".equals(adminType) && permissionCodes.isEmpty()) {
+            throw new BusinessException(AuthErrorCode.MERCHANT_PERMISSIONS_MISSING);
+        }
         String token = JwtUtils.generateWithPermissions(admin.getId(), admin.getUsername(), "admin", adminType,
                 admin.getMerchantId(), permissionCodes);
         return LoginResponse.of(token, admin.getId(), admin.getUsername(), adminType, admin.getMerchantId());

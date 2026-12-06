@@ -367,7 +367,10 @@ public class CartServiceImpl implements CartService {
         if (sku == null) return;
         item.setSpuId(sku.getSpuId());
         item.setMerchantId(sku.getMerchantId());
-        if (item.getName() == null || item.getName().isBlank()) item.setName(sku.getSkuName());
+        if (item.getName() == null || item.getName().isBlank()) {
+            String skuName = sku.getSkuName();
+            item.setName(skuName == null || skuName.isBlank() ? sku.getSpuName() : skuName);
+        }
         if (item.getImage() == null || item.getImage().isBlank()) item.setImage(sku.getImage());
         item.setPrice(sku.getPrice());
     }

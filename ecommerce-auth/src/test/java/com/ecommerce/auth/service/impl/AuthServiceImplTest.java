@@ -6,6 +6,9 @@ import com.ecommerce.auth.dto.request.LoginRequest;
 import com.ecommerce.auth.dto.request.RegisterRequest;
 import com.ecommerce.auth.dto.response.LoginResponse;
 import com.ecommerce.auth.entity.AdminUser;
+import com.ecommerce.auth.entity.AdminUserRole;
+import com.ecommerce.auth.entity.Permission;
+import com.ecommerce.auth.entity.RolePermission;
 import com.ecommerce.auth.mapper.AdminUserRoleMapper;
 import com.ecommerce.auth.mapper.PermissionMapper;
 import com.ecommerce.auth.mapper.RolePermissionMapper;
@@ -21,6 +24,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -57,6 +62,18 @@ class AuthServiceImplTest {
         admin.setUsername("admin");
         admin.setPassword(MD5_PASSWORD);
         admin.setStatus(1);
+    }
+
+    private void stubMerchantRole() {
+        var assignment = new AdminUserRole();
+        assignment.setRoleId(3L);
+        when(adminUserRoleMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(assignment));
+        var grant = new RolePermission();
+        grant.setPermissionId(20L);
+        when(rolePermissionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(grant));
+        var permission = new Permission();
+        permission.setCode("products");
+        when(permissionMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(permission));
     }
 
     @Nested
@@ -163,6 +180,21 @@ class AuthServiceImplTest {
 
             assertThat(resp.getUsername()).isEqualTo("admin");
             assertThat(resp.getToken()).isNotBlank();
+        }
+
+        @Test
+        void merchantLoginRejectsAnAccountWithoutPermissions() {
+            admin.setType("merchant");
+            admin.setMerchantId(2001L);
+            LoginRequest request = new LoginRequest();
+            request.setUsername(admin.getUsername());
+            request.setPassword(TEST_PASSWORD);
+            when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+            when(adminUserRoleMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+            assertThatThrownBy(() -> authService.adminLogin(request))
+                    .isInstanceOfSatisfying(BusinessException.class, failure ->
+                            assertThat(failure.getErrorCode()).isEqualTo(AuthErrorCode.MERCHANT_PERMISSIONS_MISSING));
         }
 
         @Test
@@ -479,6 +511,7 @@ class AuthServiceImplTest {
             req.setUsername("m_100"); req.setPassword(TEST_PASSWORD);
             admin.setType("merchant"); admin.setMerchantId(100L);
             when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+            stubMerchantRole();
 
             LoginResponse resp = authService.adminLogin(req);
             assertThat(resp.getType()).isEqualTo("merchant");
@@ -492,6 +525,7 @@ class AuthServiceImplTest {
             admin.setType("merchant");
             admin.setMerchantId(2001L);
             when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+            stubMerchantRole();
 
             LoginResponse resp = authService.adminLogin(req);
 
@@ -550,6 +584,7 @@ class AuthServiceImplTest {
             req.setUsername("m_100"); req.setPassword(TEST_PASSWORD);
             admin.setType("merchant"); admin.setMerchantId(100L);
             when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+            stubMerchantRole();
 
             LoginResponse resp = authService.adminLogin(req);
             Long mid = com.ecommerce.common.util.JwtUtils.getMerchantId(resp.getToken());
@@ -590,6 +625,7 @@ class AuthServiceImplTest {
                 LoginRequest req = new LoginRequest();
                 req.setUsername(type); req.setPassword(TEST_PASSWORD);
                 when(adminUserMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(admin);
+                if ("merchant".equals(type)) stubMerchantRole();
 
                 LoginResponse resp = authService.adminLogin(req);
                 assertThat(resp.getType()).isEqualTo(type);

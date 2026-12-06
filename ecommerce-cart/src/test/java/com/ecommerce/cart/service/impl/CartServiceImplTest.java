@@ -79,6 +79,20 @@ class CartServiceImplTest {
         }
 
         @Test
+        void usesTheProductNameWhenTheCartAndCatalogSkuNamesAreBlank() {
+            SkuBatchVO snapshot = catalogItem(BigDecimal.ONE, 1);
+            snapshot.setSkuName(" ");
+            snapshot.setSpuName("衬衫");
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(snapshot)));
+            CartItem item = createItem(1L, BigDecimal.ONE, 1);
+            item.setName(null);
+
+            service.addItem(1L, item);
+
+            verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"name\":\"衬衫\""));
+        }
+
+        @Test
         void shouldIncrementQuantityWhenExisting() throws Exception {
             when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(new BigDecimal("99.00"), 1))));
             when(hashOps.get("cart:user:1", "1"))

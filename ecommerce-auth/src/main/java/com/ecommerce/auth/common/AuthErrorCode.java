@@ -18,6 +18,7 @@ public enum AuthErrorCode implements ErrorCode {
     PERMISSION_PARENT_INVALID(10100006, "父级权限不存在或会形成循环"),
     PERMISSION_HAS_CHILDREN(10100007, "权限下仍有子级，无法删除"),
     ROLE_NOT_FOUND(10100008, "角色不存在"),
+    MERCHANT_PERMISSIONS_MISSING(10100009, "商家账号暂无后台权限，请联系平台管理员"),
     ;
 
     private final int code;

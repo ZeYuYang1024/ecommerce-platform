@@ -1,4 +1,4 @@
-import { clearSession, token } from './session'
+import { clearSession, sessionVersion, token } from './session'
 
 let defaultBase = ''
 // #ifdef MP-WEIXIN
@@ -8,6 +8,7 @@ export const API_BASE = (import.meta.env.VITE_API_BASE_URL || defaultBase).repla
 
 export function request(options) {
   const requestToken = options.auth === false ? '' : token.value
+  const requestSession = sessionVersion
   return new Promise((resolve) => {
     uni.request({
       url: API_BASE + options.url,
@@ -20,7 +21,7 @@ export function request(options) {
         ...(options.header || {})
       },
       success(res) {
-        if (res.statusCode === 401 && requestToken && requestToken === token.value) clearSession()
+        if (res.statusCode === 401 && requestToken && requestSession === sessionVersion) clearSession()
         if (res.statusCode >= 400) {
           resolve({
             code: res.data?.code || res.statusCode,
