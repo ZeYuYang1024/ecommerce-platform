@@ -4,27 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.auth.client.MerchantStatsClient;
 import com.ecommerce.auth.client.ProductStatsClient;
-import com.ecommerce.auth.common.AuthErrorCode;
-import com.ecommerce.common.dto.CreateMerchantAccountRequest;
 import com.ecommerce.auth.dto.response.DashboardStatsVO;
-import com.ecommerce.common.dto.MerchantAccountVO;
 import com.ecommerce.auth.dto.response.UserVO;
-import com.ecommerce.auth.entity.AdminUser;
-import com.ecommerce.auth.entity.AdminUserRole;
-import com.ecommerce.auth.entity.Role;
-import com.ecommerce.auth.mapper.AdminUserRoleMapper;
-import com.ecommerce.auth.mapper.AdminUserMapper;
-import com.ecommerce.auth.mapper.RoleMapper;
 import com.ecommerce.auth.mapper.UserMapper;
-import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.auth.service.impl.MerchantAccountProvisioningService;
+import com.ecommerce.common.dto.CreateMerchantAccountRequest;
+import com.ecommerce.common.dto.MerchantAccountVO;
 import com.ecommerce.common.result.Result;
-import com.ecommerce.common.util.SnowflakeUtils;
 import jakarta.validation.Valid;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.DigestUtils;
 import org.springframework.web.bind.annotation.*;
 
-import java.nio.charset.StandardCharsets;
 import java.util.stream.Collectors;
 
 @RestController
@@ -32,22 +21,16 @@ import java.util.stream.Collectors;
 public class AdminController {
 
     private final UserMapper userMapper;
-    private final AdminUserMapper adminUserMapper;
-    private final AdminUserRoleMapper adminUserRoleMapper;
-    private final RoleMapper roleMapper;
+    private final MerchantAccountProvisioningService provisioningService;
     private final MerchantStatsClient merchantStatsClient;
     private final ProductStatsClient productStatsClient;
 
     public AdminController(UserMapper userMapper,
-                           AdminUserMapper adminUserMapper,
-                           AdminUserRoleMapper adminUserRoleMapper,
-                           RoleMapper roleMapper,
+                           MerchantAccountProvisioningService provisioningService,
                            MerchantStatsClient merchantStatsClient,
                            ProductStatsClient productStatsClient) {
         this.userMapper = userMapper;
-        this.adminUserMapper = adminUserMapper;
-        this.adminUserRoleMapper = adminUserRoleMapper;
-        this.roleMapper = roleMapper;
+        this.provisioningService = provisioningService;
         this.merchantStatsClient = merchantStatsClient;
         this.productStatsClient = productStatsClient;
     }
@@ -99,55 +82,7 @@ public class AdminController {
     }
 
     @PostMapping("/merchant-account")
-    @Transactional
     public Result<MerchantAccountVO> createMerchantAccount(@Valid @RequestBody CreateMerchantAccountRequest request) {
-        Long merchantId = request.getMerchantId();
-        String username = "m_" + merchantId;
-        String password = DigestUtils.md5DigestAsHex(("merchant_" + merchantId).getBytes(StandardCharsets.UTF_8));
-
-        AdminUser existing = adminUserMapper.selectOne(
-                new LambdaQueryWrapper<AdminUser>().eq(AdminUser::getMerchantId, merchantId));
-        Role merchantRole = roleMapper.selectOne(new LambdaQueryWrapper<Role>().eq(Role::getCode, "merchant"));
-        if (merchantRole == null) {
-            throw new BusinessException(AuthErrorCode.ROLE_NOT_FOUND);
-        }
-        if (existing != null) {
-            assignRoleIfMissing(existing.getId(), merchantRole.getId());
-            MerchantAccountVO vo = new MerchantAccountVO();
-            vo.setUsername(existing.getUsername());
-            vo.setCreated(false);
-            return Result.ok(vo);
-        }
-
-        AdminUser admin = new AdminUser();
-        admin.setId(SnowflakeUtils.nextId());
-        admin.setUsername(username);
-        admin.setPassword(password);
-        admin.setType("merchant");
-        admin.setMerchantId(merchantId);
-        admin.setStatus(1);
-        adminUserMapper.insert(admin);
-        assignRoleIfMissing(admin.getId(), merchantRole.getId());
-
-        MerchantAccountVO vo = new MerchantAccountVO();
-        vo.setUsername(username);
-        vo.setCreated(true);
-        return Result.ok(vo);
-    }
-
-    private void assignRoleIfMissing(Long adminUserId, Long roleId) {
-        AdminUserRole existing = adminUserRoleMapper.selectOne(new LambdaQueryWrapper<AdminUserRole>()
-                .eq(AdminUserRole::getAdminUserId, adminUserId)
-                .eq(AdminUserRole::getRoleId, roleId));
-        if (existing != null) {
-            return;
-        }
-
-        adminUserRoleMapper.hardDeleteByUserAndRole(adminUserId, roleId);
-        AdminUserRole link = new AdminUserRole();
-        link.setId(SnowflakeUtils.nextId());
-        link.setAdminUserId(adminUserId);
-        link.setRoleId(roleId);
-        adminUserRoleMapper.insert(link);
+        return Result.ok(provisioningService.provision(request.getMerchantId()));
     }
 }
