@@ -207,7 +207,7 @@ function recheckAction() {
 }
 
 function isUncertain(result) {
-  return result.code === -1 || result.code === 408 || (result.code >= 500 && result.code < 600)
+  return result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)
 }
 
 async function submitAfterSale() {

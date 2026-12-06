@@ -213,7 +213,7 @@ async function claim(templateId) {
       uni.showToast({ title: '领取成功', icon: 'success' })
       tab.value = 1
       await refreshLists(false)
-    } else if (res.code === -1 || res.code === 408 || (res.code >= 500 && res.code < 600)) {
+    } else if (res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600)) {
       pendingClaims.set(templateId, previousIds)
       await checkClaimResults()
     } else {

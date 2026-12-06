@@ -15,12 +15,15 @@
 
 <script setup>
 import { ref } from 'vue'
+import { onUnload } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
 const auth = useAuthStore()
+
+onUnload(auth.cancelLogin)
 
 async function doLogin() {
   if (loading.value) return
@@ -31,14 +34,15 @@ async function doLogin() {
   loading.value = true
   try {
     const res = await auth.login(username.value.trim(), password.value)
-    if (res.code === 200 && auth.isLogin) {
+    if (!auth.isCurrentLogin()) return
+    if (res.code === 200 && res.data?.token) {
       if (getCurrentPages().length > 1) uni.navigateBack()
       else uni.switchTab({ url: '/pages/index/index' })
     } else {
       uni.showToast({ title: res.message || '登录失败', icon: 'none' })
     }
   } catch {
-    uni.showToast({ title: '登录失败', icon: 'none' })
+    if (auth.isCurrentLogin()) uni.showToast({ title: '登录失败', icon: 'none' })
   } finally {
     loading.value = false
   }

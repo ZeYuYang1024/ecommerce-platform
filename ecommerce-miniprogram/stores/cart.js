@@ -123,7 +123,7 @@ async function addToCart(item) {
       return { code: 409, message: '无法保存本次加购请求，请重试' }
     }
     const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
-    const uncertain = isUncertain(res) || res.code === 499
+    const uncertain = isUncertain(res)
     if (res.code === 200 || (session === sessionVersion && res.code !== 401 && !uncertain)) {
       try {
         clearPendingAddition(key, skuId, pending.data.clientRequestId)
@@ -143,7 +143,7 @@ async function addToCart(item) {
 }
 
 function isUncertain(result) {
-  return result.code === -1 || result.code === 408 || (result.code >= 500 && result.code < 600)
+  return result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)
 }
 
 async function adjustQuantity(skuId, delta) {

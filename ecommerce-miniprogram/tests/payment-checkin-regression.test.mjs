@@ -50,6 +50,37 @@ const orderData = status => ({
   paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
 })
 
+test('an HTTP 499 payment stays pending when the first lookup misses a late commit', async () => {
+  const calls = []
+  let lookup = { code: 50010001 }
+  const page = await createPaymentPage(async ({ url, method = 'GET' }) => {
+    calls.push([method, url])
+    if (url === '/api/v1/payment/pay') return { code: 499 }
+    if (url === '/api/v1/payment/orders/ORDER-1') return lookup
+    assert.equal(url, '/api/v1/orders/no/ORDER-1')
+    return { code: 200, data: orderData(0) }
+  })
+  assert.equal(page.payable.value, true)
+
+  await page.pay()
+  assert.equal(page.paymentUnknown.value, true)
+  assert.equal(page.payable.value, false)
+  assert.equal(page.error.value, '暂未确认支付结果，请继续查询')
+  await page.pay()
+
+  lookup = { code: 200, data: { status: 1 } }
+  await page.load()
+  assert.equal(page.paid.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, false)
+  assert.deepEqual(calls.slice(2), [
+    ['POST', '/api/v1/payment/pay'],
+    ['GET', '/api/v1/payment/orders/ORDER-1'],
+    ['GET', '/api/v1/orders/no/ORDER-1'],
+    ['GET', '/api/v1/payment/orders/ORDER-1']
+  ])
+})
+
 test('payment rejection for an order cancelled elsewhere refreshes the order and blocks a second submission', async () => {
   const recheck = deferred()
   let orderQueries = 0

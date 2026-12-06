@@ -148,7 +148,7 @@ test('a failed availability refresh after a claim rejection can be retried', asy
   assert.equal(page.lists[0].rows.length, 0)
 })
 
-test('an HTTP 408 claim stays pending when the first lookup fails and retries with reads only', async () => {
+test('an HTTP 499 claim stays pending when the first lookup fails and retries with reads only', async () => {
   const template = { id: 'template' }
   const oldCoupon = { id: template.id, userCouponId: 'previous' }
   const newCoupon = { id: template.id, userCouponId: 'new' }
@@ -159,7 +159,7 @@ test('an HTTP 408 claim stays pending when the first lookup fails and retries wi
   const page = createCouponPage(async ({ url, method = 'GET' }) => {
     calls.push([method, url])
     if (url === available) return success([template])
-    if (url === claimTemplate) return { code: 408 }
+    if (url === claimTemplate) return { code: 499 }
     assert.equal(url, mine)
     if (++mineQueries === 3) return firstCheck.promise
     return success(owned)
