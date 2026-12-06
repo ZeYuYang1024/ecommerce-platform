@@ -4,7 +4,10 @@
       <el-button text @click="$router.back()"><el-icon><ArrowLeft /></el-icon> 返回</el-button>
     </div>
 
-    <el-card v-if="merchant" class="detail-card">
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon>
+      <el-button text type="primary" @click="loadDetail">重新加载</el-button>
+    </el-alert>
+    <el-card v-else-if="merchant" class="detail-card">
       <div class="merchant-hero">
         <div class="hero-logo">
           <img v-if="merchant.logo" :src="merchant.logo" />
@@ -39,29 +42,45 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
 
 const route = useRoute()
 const loading = ref(false)
+const loadError = ref('')
 const merchant = ref(null)
 const auditComment = ref('')
 const auditing = ref(false)
+let loadVersion = 0
 
 function statusType(status) {
   const map = { 0: 'warning', 1: 'success', 2: 'danger', 3: 'info' }
   return map[status] || 'info'
 }
 
-onMounted(async () => {
+async function loadDetail() {
+  const version = ++loadVersion
+  const id = route.params.id
+  if (!id) return
   loading.value = true
+  loadError.value = ''
+  merchant.value = null
+  auditComment.value = ''
+  auditing.value = false
   try {
-    const { data } = await axios.get(`/api/v1/admin/merchants/${route.params.id}`)
-    if (data.code === 200) merchant.value = data.data
-  } finally { loading.value = false }
-})
+    const { data } = await axios.get(`/api/v1/admin/merchants/${encodeURIComponent(id)}`)
+    if (version !== loadVersion) return
+    if (data?.code !== 200 || !data.data) throw new Error(data?.message || '商家详情加载失败')
+    merchant.value = data.data
+  } catch (error) {
+    if (version !== loadVersion) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '商家详情加载失败'
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
 
 async function doAudit(action) {
   if (auditing.value) return
@@ -71,17 +90,22 @@ async function doAudit(action) {
     return
   }
   auditing.value = true
+  const version = loadVersion
   try {
-    const { data } = await axios.put(`/api/v1/admin/merchants/${route.params.id}/audit`, { action, comment })
+    const { data } = await axios.put(`/api/v1/admin/merchants/${encodeURIComponent(route.params.id)}/audit`, { action, comment })
+    if (version !== loadVersion) return
     if (data.code !== 200) throw new Error(data.message)
     merchant.value = data.data ?? { ...merchant.value, status: action, reason: comment }
     auditComment.value = ''
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
+    if (version === loadVersion) ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
   } finally {
-    auditing.value = false
+    if (version === loadVersion) auditing.value = false
   }
 }
+
+watch(() => route.params.id, loadDetail, { immediate: true })
+onUnmounted(() => { loadVersion++ })
 </script>
 
 <style scoped>

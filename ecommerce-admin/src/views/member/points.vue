@@ -80,23 +80,25 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="grantVisible" title="手动发放积分" width="440px" destroy-on-close>
-      <el-form :model="grantForm" label-width="100px">
-        <el-form-item label="用户ID">
+    <el-dialog v-model="grantVisible" title="手动发放积分" width="440px" destroy-on-close
+      :show-close="!granting" :close-on-click-modal="!granting" :close-on-press-escape="!granting">
+      <el-form :model="grantForm" :disabled="granting" label-width="100px">
+        <el-form-item label="用户ID" required>
           <el-input v-model="grantForm.userId" placeholder="请输入用户ID" />
         </el-form-item>
-        <el-form-item label="积分数量">
-          <el-input-number v-model="grantForm.amount" :min="1" :step="10" style="width:100%" />
+        <el-form-item label="积分数量" required>
+          <el-input-number v-model="grantForm.amount" style="width:100%" />
         </el-form-item>
-        <el-form-item label="来源标识">
+        <el-form-item label="来源标识" required>
           <el-input v-model="grantForm.sourceId" placeholder="如活动ID" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="grantForm.remark" placeholder="发放原因" />
         </el-form-item>
       </el-form>
+      <el-alert v-if="grantError" :title="grantError" type="error" :closable="false" show-icon />
       <template #footer>
-        <el-button @click="grantVisible = false">取消</el-button>
+        <el-button :disabled="granting" @click="grantVisible = false">取消</el-button>
         <el-button type="primary" @click="doGrant" :loading="granting">确认发放</el-button>
       </template>
     </el-dialog>
@@ -119,7 +121,9 @@ let latestListRequest = 0
 
 const grantVisible = ref(false)
 const granting = ref(false)
+const grantError = ref('')
 const grantForm = ref({ userId: '', amount: 10, sourceId: '', remark: '' })
+const maxGrantAmount = 2147483647
 
 function dirLabel(d) {
   const map = { EARN: '获取', SPEND: '消耗', EXPIRE: '过期' }
@@ -157,24 +161,37 @@ async function fetchData() {
 
 function openGrant() {
   grantForm.value = { userId: '', amount: 10, sourceId: '', remark: '' }
+  grantError.value = ''
   grantVisible.value = true
 }
 
 async function doGrant() {
-  if (!grantForm.value.userId || !grantForm.value.amount || !grantForm.value.sourceId) {
-    ElMessage.warning('请填写用户ID、积分数量和来源标识')
+  if (granting.value) return
+  const { userId, amount, sourceId, remark } = grantForm.value
+  if (!userId.trim() || amount == null || !sourceId.trim()) {
+    grantError.value = '请填写用户ID、积分数量和来源标识'
     return
   }
+  if (!Number.isInteger(amount) || amount < 1 || amount > maxGrantAmount) {
+    grantError.value = `积分数量须为 1 到 ${maxGrantAmount} 的整数`
+    return
+  }
+  if (sourceId.length > 64) {
+    grantError.value = '来源标识不能超过 64 个字符'
+    return
+  }
+  grantError.value = ''
   granting.value = true
   try {
-    const { data } = await axios.post('/api/v1/admin/member/points/grant', grantForm.value)
-    if (data.code === 200) {
-      ElMessage.success('发放成功')
-      grantVisible.value = false
-      fetchData()
-    } else {
-      ElMessage.error(data.message || '发放失败')
-    }
+    const { data } = await axios.post('/api/v1/admin/member/points/grant', {
+      userId: userId.trim(), amount, sourceId, remark,
+    })
+    if (data?.code !== 200) throw new Error(data?.message || '发放失败')
+    ElMessage.success('发放成功')
+    grantVisible.value = false
+    fetchData()
+  } catch (error) {
+    grantError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '发放失败'
   } finally { granting.value = false }
 }
 

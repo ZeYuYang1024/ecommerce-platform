@@ -59,6 +59,38 @@ test('重新查询时服务端明确拒绝的退款可以编辑金额', async ({
   await expect(dialog.getByRole('button', { name: '确认退款' })).toBeEnabled()
 })
 
+for (const merchant of [false, true]) {
+  test(`${merchant ? '商家' : '平台'}订单显示中文状态和独立的退款、履约状态`, async ({ page }) => {
+    await page.addInitScript(merchant => {
+      localStorage.setItem('token', 'mock-token')
+      if (merchant) localStorage.setItem('type', 'merchant')
+    }, merchant)
+    const path = merchant ? '/merchant/orders' : '/orders'
+    const records = [
+      { id: '1', orderNo: 'ORD-PENDING', status: 0, statusText: 'PENDING' },
+      { id: '2', orderNo: 'ORD-PAID', status: '1', statusText: 'PAID' },
+      { id: '3', orderNo: 'ORD-SHIPPED', status: 2, statusText: 'SHIPPED' },
+      { id: '4', orderNo: 'ORD-COMPLETED', status: 3, statusText: 'COMPLETED' },
+      { id: '5', orderNo: 'ORD-CANCELLED', status: 4, statusText: 'CANCELLED' },
+      { id: '6', orderNo: 'ORD-REFUNDED', status: '5', statusText: 'REFUNDED' },
+      { id: '7', orderNo: 'ORD-COMPENSATION', status: 4, statusText: 'CANCELLED', compensationRefundPending: true },
+      { id: '8', orderNo: 'ORD-OUTBOUND', status: 1, statusText: 'PAID', fulfillmentStatus: 'PENDING_OUTBOUND' },
+      { id: '9', orderNo: 'ORD-OTHER', status: 6, statusText: '部分退款' },
+    ]
+    await page.route(`**/api/v1/admin${path}?*`, route => route.fulfill({ json: { code: 200, data: {
+      records, total: records.length,
+    } } }))
+
+    await page.goto(path)
+    const row = (orderNo: string) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: orderNo, exact: true }) })
+    const labels = ['待支付', '已支付', '已发货', '已完成', '已取消', '已退款', '退款中', '待出库', '部分退款']
+    for (const [index, { orderNo }] of records.entries()) {
+      await expect(row(orderNo).getByRole('cell', { name: labels[index], exact: true })).toBeVisible()
+    }
+    if (!merchant) await expect(row('ORD-COMPENSATION').getByRole('button', { name: '重试补偿退款' })).toBeEnabled()
+  })
+}
+
 test('切换售后状态后旧响应不会覆盖记录、总数或加载状态', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/orders?*', route => route.fulfill({
