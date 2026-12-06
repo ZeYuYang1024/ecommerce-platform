@@ -77,8 +77,9 @@ type ClaimSession = {
   claiming: string | null
   pending: Record<string, ClaimReview>
   confirmed: Record<string, boolean>
+  refreshVersion: number
 }
-const newClaimSession = (token: string | null): ClaimSession => ({ token, claiming: null, pending: {}, confirmed: {} })
+const newClaimSession = (token: string | null): ClaimSession => ({ token, claiming: null, pending: {}, confirmed: {}, refreshVersion: 0 })
 const claimSession = useState('coupon-claims', () => newClaimSession(null))
 let active = true
 onBeforeUnmount(() => { active = false })
@@ -90,6 +91,7 @@ const myTotal = ref(0)
 const myLoading = ref(true)
 const myError = ref('')
 let myRequest = 0
+let claimRefresh: Promise<void[]> | undefined
 
 function typeLabel(t: string) { return {FULL_REDUCTION:'满减',DISCOUNT:'折扣',FLAT:'立减'}[t]||t }
 function discountText(c: any) {
@@ -111,6 +113,16 @@ watch(() => auth.token, () => {
     void fetchMy()
   }
 }, { immediate: true, flush: 'sync' })
+
+watch(() => claimSession.value.refreshVersion, version => {
+  if (!active || !version || !isCurrentSession(claimSession.value)) return
+  claimRefresh = Promise.all([fetchAvailable(), fetchMy()])
+}, { flush: 'sync' })
+
+function refreshClaimLists(session: ClaimSession) {
+  session.refreshVersion++
+  return active ? claimRefresh : undefined
+}
 
 async function fetchAvailable() {
   const request = ++availableRequest
@@ -166,6 +178,7 @@ async function fetchMy() {
 }
 
 function claimableTemplate(templateId: string) {
+  if (availableLoading.value) return
   return available.value.find(template => String(template.id) === templateId && !template.claimLimitReached)
 }
 
@@ -190,10 +203,10 @@ async function claimHoldings(templateId: string) {
 async function reconcileClaim(session: ClaimSession, templateId: string, review: ClaimReview) {
   const [holdings] = await Promise.all([
     claimHoldings(templateId),
-    active ? fetchAvailable() : undefined,
-    active ? fetchMy() : undefined,
+    active ? refreshClaimLists(session) : undefined,
   ])
   if (!isCurrentSession(session)) return
+  if (!active) refreshClaimLists(session)
   if (holdings?.some(id => !review.baseline.includes(id))) {
     delete session.pending[templateId]
     session.confirmed[templateId] = true
@@ -243,16 +256,14 @@ async function claim(templateId: string, another = false) {
     const code = res?.code
     if (code === 200) {
       session.confirmed[templateId] = true
-      if (active) {
-        alert('领取成功')
-        await Promise.all([fetchAvailable(), fetchMy()])
-      }
+      if (active) alert('领取成功')
+      await refreshClaimLists(session)
     } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || code === 499 || (code >= 500 && code < 600)) {
       const review = { name: template.name, baseline, checked: false }
       session.pending[templateId] = review
       await reconcileClaim(session, templateId, review)
     } else {
-      if (active && staleClaimCodes.has(code)) await fetchAvailable()
+      if (staleClaimCodes.has(code)) await refreshClaimLists(session)
       if (active && isCurrentSession(session)) alert(res?.message || '领取失败')
     }
   } finally {

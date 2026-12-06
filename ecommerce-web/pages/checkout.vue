@@ -180,6 +180,7 @@ const orderNotFound = 40010001
 const checkoutConflict = 40010020
 const checkoutRequestTimeout = 5000
 const confirmedLookupError = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
+const isUncertainCheckoutCode = (code?: number) => code === 408 || code === 499
 
 const pendingCheckout = shallowRef<PendingCheckout | null>(null)
 const canRetryPending = ref(false)
@@ -629,8 +630,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)
-      }).catch((error: Error & { status?: number }): CheckoutResult => {
-        if (error?.status !== 400) throw error
+      }).catch((error: Error & { status?: number; body?: CheckoutResult }): CheckoutResult => {
+        if (error?.status !== 400 || isUncertainCheckoutCode(error.body?.code)) throw error
         return { code: 400, message: error.message }
       })
       if (!isCurrent()) return
@@ -644,7 +645,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
           clearPendingCheckout(key, pending.id)
           return
         }
-      } else if (result.code >= 400 && (result.code < 500 || result.code >= 600)) {
+      } else if (!isUncertainCheckoutCode(result.code) && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
         orderError.value = result.message || '下单失败，请重试'
         if (action === 'submit') {
           clearPendingCheckout(key, pending.id)
