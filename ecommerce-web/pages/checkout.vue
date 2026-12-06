@@ -232,6 +232,8 @@ const addressError = ref('')
 const addressesLoading = ref(false)
 const addressesReady = ref(false)
 let addressRequest = 0
+const addressNotFound = 10010002
+const missingAddressIds = new Set<Address['id']>()
 const emptyAddress = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '' }
 type AddressFields = typeof emptyAddress
 type AddressChange =
@@ -350,6 +352,7 @@ onMounted(() => {
     checkoutWithoutCoupon.value = false
     selectedUserCouponId.value = null
     acceptAvailableItems.value = false
+    missingAddressIds.clear()
     addresses.value = []
     addressesLoading.value = false
     addressesReady.value = false
@@ -373,22 +376,22 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { active = false })
 
-async function loadAddresses(preferredId?: Address['id']) {
+async function loadAddresses(preferredId?: Address['id'], notice = '') {
   const session = checkoutSession
   const request = ++addressRequest
   const isCurrent = () => active && session === checkoutSession && request === addressRequest
   const signal = AbortSignal.timeout(checkoutRequestTimeout)
   addressesLoading.value = true
   addressesReady.value = false
-  addressError.value = ''
+  addressError.value = notice
   try {
     const res = await api.get<{ code: number; message?: string; data?: Address[] }>('/users/addresses', undefined, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error(res?.message || '收货地址加载失败')
-    addresses.value = res.data
+    addresses.value = res.data.filter(address => !missingAddressIds.has(address.id))
     const pending = pendingAddressChange.value
     if (pending) {
-      const result = confirmAddressChange(pending, res.data)
+      const result = confirmAddressChange(pending, addresses.value)
       if (!result) {
         addressesReady.value = true
         addressError.value = '地址操作结果待确认，请重新查询收货地址'
@@ -402,7 +405,8 @@ async function loadAddresses(preferredId?: Address['id']) {
     addressesReady.value = true
   } catch (error) {
     if (!isCurrent()) return
-    addressError.value = signal.aborted ? '收货地址查询超时' : error instanceof Error ? error.message : '收货地址加载失败'
+    const message = signal.aborted ? '收货地址查询超时' : error instanceof Error ? error.message : '收货地址加载失败'
+    addressError.value = notice ? `${notice}。${message}` : message
   } finally {
     if (isCurrent()) addressesLoading.value = false
   }
@@ -443,8 +447,9 @@ function addressFieldsMatch(address: Address, fields: AddressFields) {
 
 function confirmAddressChange(change: AddressChange, latest: Address[]): { preferredId?: Address['id'] } | undefined {
   if (change.kind === 'create') {
-    const created = latest.find(address => !change.existingIds.has(address.id) && addressFieldsMatch(address, change.fields))
-    return created && { preferredId: created.id }
+    const matches = latest.filter(address => !change.existingIds.has(address.id) && addressFieldsMatch(address, change.fields))
+    if (matches.length === 1) return { preferredId: matches[0].id }
+    return
   }
   const address = latest.find(address => address.id === change.id)
   if (!address) return {}
@@ -455,12 +460,18 @@ function confirmAddressChange(change: AddressChange, latest: Address[]): { prefe
 function finishAddressChange(change: AddressChange) {
   pendingAddressChange.value = null
   acceptedAddressId.value = null
-  if (change.kind === 'create' || change.kind === 'edit' || (change.kind === 'delete' && editingAddress.value?.id === change.id)) {
+  if (change.kind === 'create' || change.kind === 'edit') {
     showAddressForm.value = false
   }
-  if (change.kind === 'delete') {
-    addresses.value = addresses.value.filter(address => address.id !== change.id)
-    if (selectedAddrId.value === change.id) selectedAddrId.value = null
+  if (change.kind === 'delete') removeAddress(change.id)
+}
+
+function removeAddress(id: Address['id']) {
+  addresses.value = addresses.value.filter(address => address.id !== id)
+  if (selectedAddrId.value === id) selectedAddrId.value = null
+  if (editingAddress.value?.id === id) {
+    editingAddress.value = null
+    showAddressForm.value = false
   }
 }
 
@@ -478,6 +489,11 @@ async function changeAddress(change: AddressChange, write: (signal: AbortSignal)
     if (response?.code === 200) {
       finishAddressChange(change)
       await loadAddresses(change.kind === 'create' ? response.data?.id : undefined)
+    } else if (response?.code === addressNotFound && change.kind !== 'create') {
+      missingAddressIds.add(change.id)
+      removeAddress(change.id)
+      showAddrList.value = true
+      await loadAddresses(undefined, response.message || '地址不存在')
     } else if (response?.code !== undefined && [400, 422, 10010003].includes(response.code)) {
       addressError.value = response.message || '地址操作失败'
     } else {
