@@ -1,9 +1,12 @@
 <template>
   <div class="max-w-3xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900 mb-8">优惠券中心</h1>
-    <p v-if="claimOutcomeUnknown" role="status" class="mb-4 text-sm text-amber-700">
-      {{ claiming !== null ? '领取结果暂未确认，正在刷新优惠券。' : '领取结果暂未确认，请查看「我的优惠券」。' }}
-    </p>
+    <div v-for="(review, id) in claimSession.pending" :key="id" class="mb-4 text-sm text-amber-700">
+      <p role="status">{{ review.name }} · {{ claimSession.claiming === id ? '领取结果暂未确认，正在刷新优惠券。' : '领取结果待确认' }}</p>
+      <button type="button" :disabled="claimSession.claiming !== null" class="mt-1" @click="checkClaim(id)">查询领取结果</button>
+      <button v-if="review.checked && claimableTemplate(id)" type="button" :disabled="claimSession.claiming !== null"
+        class="mt-1 ml-4" @click="claim(id, true)">结束核对并另领一张</button>
+    </div>
 
     <section class="mb-12">
       <h2 class="text-lg font-semibold text-gray-800 mb-4">可领取优惠券</h2>
@@ -20,9 +23,9 @@
             <div class="text-sm text-gray-400 mt-1">{{ typeLabel(t.type) }} · {{ discountText(t) }}</div>
             <div class="text-xs text-gray-300 mt-1">有效期至 {{ t.endTime?.substring(0,10) }}</div>
           </div>
-          <button :disabled="t.claimLimitReached || claiming !== null" @click="claim(t.id)"
+          <button :disabled="t.claimLimitReached || claimSession.claiming !== null || !!claimSession.pending[String(t.id)]" @click="claim(String(t.id))"
             class="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white text-sm font-medium rounded-lg">
-            {{ t.claimLimitReached ? '已达领取上限' : claiming === t.id ? (claimOutcomeUnknown ? '核对中…' : '领取中…') : '立即领取' }}
+            {{ claimLabel(t) }}
           </button>
         </div>
       </div>
@@ -65,12 +68,21 @@ const availableTotal = ref(0)
 const availableLoading = ref(true)
 const availableError = ref('')
 let availableRequest = 0
-const claiming = ref<string | number | null>(null)
-const claimOutcomeUnknown = ref(false)
-let claimRequest = 0
 const couponRequestTimeout = 5000
 const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
 type ClaimResult = { code?: number; message?: string }
+type ClaimReview = { name: string; baseline: string[]; checked: boolean }
+type ClaimSession = {
+  token: string | null
+  claiming: string | null
+  pending: Record<string, ClaimReview>
+  confirmed: Record<string, boolean>
+}
+const newClaimSession = (token: string | null): ClaimSession => ({ token, claiming: null, pending: {}, confirmed: {} })
+const claimSession = useState('coupon-claims', () => newClaimSession(null))
+let active = true
+onBeforeUnmount(() => { active = false })
+const isCurrentSession = (session: ClaimSession) => session === claimSession.value && session.token === auth.token
 
 const myPage = ref(1)
 const mySize = ref(10)
@@ -93,18 +105,17 @@ watch(() => auth.token, () => {
   myPage.value = 1
   if (import.meta.client) {
     available.value = []
-    claimRequest++
-    claiming.value = null
-    claimOutcomeUnknown.value = false
+    const token = auth.token || null
+    if (claimSession.value.token !== token) claimSession.value = newClaimSession(token)
     void fetchAvailable()
     void fetchMy()
   }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
 
 async function fetchAvailable() {
   const request = ++availableRequest
   const token = auth.token
-  const isCurrent = () => request === availableRequest && token === auth.token
+  const isCurrent = () => active && request === availableRequest && token === auth.token
   const page = availablePage.value
   const size = availableSize.value
   const signal = AbortSignal.timeout(couponRequestTimeout)
@@ -135,56 +146,117 @@ async function fetchMy() {
   const request = ++myRequest
   const token = auth.token
   if (!token) return
+  const isCurrent = () => active && request === myRequest && token === auth.token
   const signal = AbortSignal.timeout(couponRequestTimeout)
   myLoading.value = true
   myError.value = ''
   try {
     const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store', signal })
-    if (request !== myRequest || token !== auth.token) return
+    if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
     myCoupons.value = res.data?.records || []
     myTotal.value = res.data?.total || 0
   } catch (error) {
-    if (request === myRequest && token === auth.token) {
+    if (isCurrent()) {
       myError.value = signal.aborted ? '我的优惠券加载超时' : error instanceof Error ? error.message : '我的优惠券加载失败'
     }
   } finally {
-    if (request === myRequest && token === auth.token) myLoading.value = false
+    if (isCurrent()) myLoading.value = false
   }
 }
 
-async function claim(templateId: string | number) {
-  if (!auth.isLoggedIn) { await navigateTo({ path: '/login', query: { returnTo: route.fullPath } }); return }
-  if (claiming.value !== null || available.value.find(t => t.id === templateId)?.claimLimitReached) return
-  const token = auth.token
-  const request = ++claimRequest
-  const isCurrent = () => request === claimRequest && token === auth.token
-  claiming.value = templateId
-  claimOutcomeUnknown.value = false
+function claimableTemplate(templateId: string) {
+  return available.value.find(template => String(template.id) === templateId && !template.claimLimitReached)
+}
+
+function claimLabel(template: { id: string | number; claimLimitReached?: boolean }) {
+  const id = String(template.id)
+  const session = claimSession.value
+  if (template.claimLimitReached) return '已达领取上限'
+  if (session.claiming === id) return session.pending[id] ? '核对中…' : '领取中…'
+  if (session.pending[id]) return '领取结果待确认'
+  return session.confirmed[id] ? '再领一张' : '立即领取'
+}
+
+async function claimHoldings(templateId: string) {
+  const res = await api.get<{ code: number; data?: { id: string | number; userCouponId: string | number }[] }>(
+    '/coupons/mine/summaries', undefined, { cache: 'no-store', signal: AbortSignal.timeout(couponRequestTimeout) },
+  ).catch(() => null)
+  if (res?.code !== 200 || !Array.isArray(res.data)) return null
+  return res.data.filter(coupon => String(coupon.id) === templateId && coupon.userCouponId != null)
+    .map(coupon => String(coupon.userCouponId))
+}
+
+async function reconcileClaim(session: ClaimSession, templateId: string, review: ClaimReview) {
+  const [holdings] = await Promise.all([
+    claimHoldings(templateId),
+    active ? fetchAvailable() : undefined,
+    active ? fetchMy() : undefined,
+  ])
+  if (!isCurrentSession(session)) return
+  if (holdings?.some(id => !review.baseline.includes(id))) {
+    delete session.pending[templateId]
+    session.confirmed[templateId] = true
+  } else {
+    session.pending[templateId] = { ...review, checked: holdings !== null }
+  }
+}
+
+async function checkClaim(templateId: string) {
+  const session = claimSession.value
+  const review = session.pending[templateId]
+  if (!isCurrentSession(session) || !review || session.claiming !== null) return
+  session.claiming = templateId
   try {
-    const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${templateId}`, undefined, {
+    await reconcileClaim(session, templateId, review)
+  } finally {
+    if (isCurrentSession(session)) session.claiming = null
+  }
+}
+
+async function claim(templateId: string, another = false) {
+  if (!auth.isLoggedIn) { await navigateTo({ path: '/login', query: { returnTo: route.fullPath } }); return }
+  const session = claimSession.value
+  const template = claimableTemplate(templateId)
+  const pending = session.pending[templateId]
+  if (!isCurrentSession(session) || session.claiming !== null || !template) return
+  if (pending && (!another || !pending.checked || !confirm('上次领取仍可能成功。结束核对后，将另外提交一次领取。继续吗？'))) return
+  session.claiming = templateId
+  try {
+    const baseline = await claimHoldings(templateId)
+    if (!isCurrentSession(session) || !active) return
+    if (!baseline) {
+      alert('暂时无法核对已持有的优惠券，请重试')
+      return
+    }
+    delete session.pending[templateId]
+    const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${encodeURIComponent(templateId)}`, undefined, {
       signal: AbortSignal.timeout(couponRequestTimeout),
     })
       .catch((error: { status?: number; body?: ClaimResult } | null) => {
         const status = error?.status
-        if (status === undefined || status < 400 || status >= 500 || status === 408) return
+        if (status === undefined || status < 400 || status >= 500 || status === 408 || status === 499) return
         const code = error?.body?.code
         return { code: typeof code === 'number' && code !== 200 ? code : status, message: error?.body?.message }
       })
-    if (!isCurrent()) return
+    if (!isCurrentSession(session)) return
     const code = res?.code
     if (code === 200) {
-      alert('领取成功')
-    } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || (code >= 500 && code < 600)) {
-      claimOutcomeUnknown.value = true
+      session.confirmed[templateId] = true
+      if (active) {
+        alert('领取成功')
+        await Promise.all([fetchAvailable(), fetchMy()])
+      }
+    } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || code === 499 || (code >= 500 && code < 600)) {
+      const review = { name: template.name, baseline, checked: false }
+      session.pending[templateId] = review
+      await reconcileClaim(session, templateId, review)
     } else {
-      if (staleClaimCodes.has(code)) await fetchAvailable()
-      if (isCurrent()) alert(res?.message || '领取失败')
-      return
+      if (active && staleClaimCodes.has(code)) await fetchAvailable()
+      if (active && isCurrentSession(session)) alert(res?.message || '领取失败')
     }
-    await Promise.all([fetchAvailable(), fetchMy()])
   } finally {
-    if (isCurrent()) claiming.value = null
+    if (isCurrentSession(session)) session.claiming = null
   }
 }
 </script>

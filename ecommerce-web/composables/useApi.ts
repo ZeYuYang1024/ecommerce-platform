@@ -78,15 +78,17 @@ export const useApi = () => {
 
 type OrderStatus = { status: number; statusText: string }
 type Cancellation =
-  | { phase: 'submitting' | 'checking' | 'unconfirmed' }
+  | { phase: 'submitting' }
+  | { phase: 'checking' | 'unconfirmed'; conflict: boolean }
   | { phase: 'rejected'; message: string }
   | { phase: 'confirmed'; status: OrderStatus }
 type CancellationResult = { code: number; message?: string }
 type Cancellations = Record<string, Cancellation | undefined>
+const orderNotPending = 40010002
 
 function isCancellationRejection(code: number | undefined) {
   return code !== undefined && (
-    (code >= 400 && code < 500 && code !== 408 && code !== 499) || [40010001, 40010002, 40010003, 40010007].includes(code)
+    (code >= 400 && code < 500 && code !== 408 && code !== 499) || [40010001, 40010003, 40010007].includes(code)
   )
 }
 
@@ -104,19 +106,22 @@ export function useOrderCancellation() {
   const cancellations = computed(() => session.value.orders)
   const isCurrent = (orders: Cancellations) => !!auth.token && auth.token === session.value.token && orders === cancellations.value
 
-  async function checkCancellation(orderNo: string, automatic = false) {
+  async function checkCancellation(orderNo: string, automatic = false, conflict = false) {
     const orders = cancellations.value
-    if (!isCurrent(orders) || orders[orderNo]?.phase !== (automatic ? 'submitting' : 'unconfirmed')) return
-    orders[orderNo] = { phase: 'checking' }
+    const cancellation = orders[orderNo]
+    if (!isCurrent(orders) || cancellation?.phase !== (automatic ? 'submitting' : 'unconfirmed')) return
+    const statusConflict = conflict || (cancellation.phase === 'unconfirmed' && cancellation.conflict)
+    orders[orderNo] = { phase: 'checking', conflict: statusConflict }
     const result = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
       `/orders/no/${encodeURIComponent(orderNo)}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) },
     ).catch(() => null)
     if (!isCurrent(orders)) return
 
     const latest = result?.code === 200 ? result.data : undefined
-    // A timed-out cancellation can commit after the first lookup sees a pending order.
-    if (latest?.orderNo !== orderNo || ![0, 1, 2, 3, 4, 5].includes(latest.status) || (automatic && latest.status === 0)) {
-      orders[orderNo] = { phase: 'unconfirmed' }
+    // A pending result cannot resolve a status conflict or the first lookup after a timeout.
+    if (latest?.orderNo !== orderNo || ![0, 1, 2, 3, 4, 5].includes(latest.status)
+      || ((automatic || statusConflict) && latest.status === 0)) {
+      orders[orderNo] = { phase: 'unconfirmed', conflict: statusConflict }
     } else if (latest.status === 0) {
       delete orders[orderNo]
     } else {
@@ -132,7 +137,10 @@ export function useOrderCancellation() {
     orders[orderNo] = { phase: 'submitting' }
     const response = await api.put<CancellationResult>(`/orders/${encodeURIComponent(id)}/cancel`, undefined, {
       signal: AbortSignal.timeout(5000),
-    }).catch((error: { status?: number; message?: string }) => ({ code: error?.status, message: error?.message }))
+    }).catch((error: { status?: number; body?: CancellationResult; message?: string }) => ({
+      code: error?.body?.code === orderNotPending ? orderNotPending : error?.status,
+      message: error?.message,
+    }))
     if (!isCurrent(orders)) return false
 
     if (response?.code === 200) {
@@ -142,7 +150,7 @@ export function useOrderCancellation() {
     if (isCancellationRejection(response?.code)) {
       orders[orderNo] = { phase: 'rejected', message: response?.message || '取消订单失败，请重试' }
     } else {
-      await checkCancellation(orderNo, true)
+      await checkCancellation(orderNo, true, response?.code === orderNotPending)
     }
     return false
   }
