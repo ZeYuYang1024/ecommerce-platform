@@ -23,10 +23,10 @@
         <text class="spec-title">商品规格</text>
         <view class="spec-options">
           <button
-            v-for="sku in skus" :key="sku.id"
-            :class="['sku-option', selectedSkuId === sku.id ? 'selected' : '']"
-            @click="selectedSkuId = sku.id"
-          >{{ sku.name }}</button>
+            v-for="option in options" :key="option.id"
+            :class="['sku-option', selectedSkuId === option.id ? 'selected' : '']"
+            @click="selectedSkuId = option.id"
+          >{{ option.label }}</button>
         </view>
       </view>
 
@@ -66,11 +66,12 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { productImages } from '@/utils/image'
 import { recordRecommendationEvents } from '@/utils/recommendation'
+import { skuDisplayName, skuOptions } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import ProductImage from '@/components/ProductImage.vue'
@@ -79,6 +80,7 @@ const auth = useAuthStore()
 const cartStore = useCartStore()
 const product = ref(null)
 const skus = ref([])
+const options = computed(() => skuOptions(skus.value))
 const selectedSkuId = ref(null)
 const selectedSku = computed(() => skus.value.find(sku => sku.id === selectedSkuId.value))
 const pendingAddition = computed(() => selectedSku.value && cartStore.hasPendingAddition(selectedSku.value.id))
@@ -98,11 +100,23 @@ const reviews = ref([])
 const reviewsLoading = ref(false)
 const reviewsError = ref('')
 let productId
+let pageVisit = null
+let sessionVersion = 0
 
-onLoad(options => {
-  productId = options?.id
+onLoad(query => {
+  productId = query?.id
   loadProduct()
 })
+onShow(() => { pageVisit = {} })
+function leaveProduct() { pageVisit = null }
+onHide(leaveProduct)
+onUnload(leaveProduct)
+watch([() => auth.token, () => auth.userInfo], () => {
+  // A visible 401 can open login after the request clears the expired session.
+  if (!auth.isLogin) return
+  sessionVersion++
+  adding.value = false
+}, { flush: 'sync' })
 
 async function loadProduct() {
   if (!productId) {
@@ -153,19 +167,24 @@ function requireSelection() {
 }
 
 async function addCart() {
-  if (adding.value || !canPurchase.value || !requireSelection()) return
+  if (!pageVisit || adding.value || !canPurchase.value || !requireSelection()) return
+  const visit = pageVisit
+  const session = sessionVersion
+  const sku = selectedSku.value
+  const spu = product.value
   adding.value = true
   try {
-    const sku = selectedSku.value
-    const spu = product.value
     const res = await cartStore.addToCart({
-      skuId: sku.id, spuId: spu.id, name: sku.name, image: sku.image || spu.mainImage,
+      skuId: sku.id, spuId: spu.id, name: skuDisplayName(spu, sku), image: sku.image || spu.mainImage,
       price: sku.price, quantity: 1
     })
+    if (visit !== pageVisit || session !== sessionVersion) return
     if (res.code === 401) uni.navigateTo({ url: '/pages/login/index' })
-    else uni.showToast({ title: res.code === 200 ? '已加入购物车' : res.message || '加购失败', icon: res.code === 200 ? 'success' : 'none' })
+    else if (auth.isLogin) {
+      uni.showToast({ title: res.code === 200 ? '已加入购物车' : res.message || '加购失败', icon: res.code === 200 ? 'success' : 'none' })
+    }
   } finally {
-    adding.value = false
+    if (session === sessionVersion) adding.value = false
   }
 }
 

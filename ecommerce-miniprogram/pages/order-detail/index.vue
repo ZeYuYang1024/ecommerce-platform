@@ -8,7 +8,7 @@
     <text v-if="!order">{{ loadError || '订单不存在' }}</text>
     <template v-else>
       <view class="card">
-        <text class="status-text">{{ orderStatuses[order.status] || order.statusText }}</text>
+        <text class="status-text">{{ orderStatusLabel(order.status, order.statusText) }}</text>
         <text class="order-no">订单号 {{ order.orderNo }}</text>
       </view>
       <view class="card">
@@ -73,6 +73,7 @@
 import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { orderStatusLabel } from '@/utils/orderStatus'
 import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 
@@ -99,7 +100,6 @@ const actionError = computed(() => {
   if (pendingAction.value === 'refund') return '暂未确认退款申请结果，请重新查询'
   return actionFailure.value
 })
-const orderStatuses = ['待支付', '已支付', '已发货', '已完成', '已取消', '已退款']
 const refundLabel = computed(() => Number(afterSale.value?.refundableAmount ?? order.value?.totalAmount) < Number(order.value?.totalAmount)
   ? '申请退回剩余金额' : '申请全额退款')
 const afterSaleStatuses = {
@@ -153,7 +153,7 @@ async function load() {
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (version !== orderVersion) return
     order.value = res.code === 200 ? res.data : null
-    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatuses[order.value.status]) {
+    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatusLabel(order.value.status)) {
       pendingAction.value = ''
       if (order.value.status === 0) actionFailure.value = '订单仍待支付，可重新取消'
       else if (order.value.status !== 4) actionFailure.value = '订单状态已更新，当前无法取消'
