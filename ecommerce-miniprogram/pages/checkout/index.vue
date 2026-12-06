@@ -95,6 +95,7 @@ import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, retainCartSnapshots } from '@/utils/checkoutSnapshot'
+import { skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
 import ProductImage from '@/components/ProductImage.vue'
@@ -222,7 +223,7 @@ async function loadItems(session) {
   const sku = res.data?.skus?.find(item => String(item.id) === String(buyNow.skuId))
   if (Number(spu?.status) !== 1 || !sku || sku.price == null) return { code: 404, message: '商品规格已不可用' }
   items.value = [{
-    skuId: sku.id, spuId: spu.id, merchantId: spu.merchantId, name: sku.name,
+    skuId: sku.id, spuId: spu.id, merchantId: spu.merchantId, name: skuDisplayName(spu, sku),
     image: sku.image || spu.mainImage, price: sku.price, quantity: 1
   }]
   return res

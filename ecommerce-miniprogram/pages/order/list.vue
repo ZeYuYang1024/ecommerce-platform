@@ -14,7 +14,7 @@
         <view v-for="o in orders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
           <view class="order-header">
             <text class="order-no">{{ o.orderNo }}</text>
-            <text :class="['status', statusClass(o.status)]">{{ o.status === 5 ? '已退款' : o.statusText }}</text>
+            <text :class="['status', statusClass(o.status)]">{{ orderStatusLabel(o.status, o.statusText) }}</text>
           </view>
           <view v-for="item in o.items" :key="item.id" class="order-item">
             <ProductImage :source="item.image" width="100rpx" height="100rpx" radius="8rpx" />
@@ -54,6 +54,7 @@
 import { ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { orderStatusLabel } from '@/utils/orderStatus'
 import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
+import { skuDisplayName } from '../utils/skuDisplay.js'
 
 const checkout = await readFile(new URL('../pages/checkout/index.vue', import.meta.url), 'utf8')
 const setup = checkout.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
@@ -25,7 +26,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    address, addresses, selectAddress, goAddresses, pendingOrder, retryOriginal, editPending, submitError
+    address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
@@ -38,7 +39,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
-    acceptedCartLines, retainCartSnapshots, request,
+    acceptedCartLines, retainCartSnapshots, skuDisplayName, request,
     uni: {
       getStorageSync: key => storage.get(key),
       setStorageSync: (key, value) => storage.set(key, value),
@@ -69,6 +70,31 @@ function buyNowRequest({ url }) {
   assert.equal(url, '/api/v1/users/addresses')
   return { code: 200, data: [{ id: 'address', receiverName: '买家', receiverPhone: '123', detail: '收货地址' }] }
 }
+
+test('buy-now checkout displays the selected variant when its SKU name is blank', async () => {
+  const page = createCheckout({
+    options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url === '/api/v1/products/42') return {
+        code: 200,
+        data: {
+          spu: { id: '42', name: '衬衫', status: 1 },
+          skus: [
+            { id: 40, name: '', spec: '{"颜色":"红色"}', price: 10 },
+            { id: 41, name: ' ', spec: '{"颜色":"蓝色"}', price: 10 }
+          ]
+        }
+      }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  assert.equal(page.items.value.length, 1)
+  assert.equal(page.items.value[0].skuId, 41)
+  assert.equal(page.items.value[0].name, '衬衫 · 颜色：蓝色')
+})
 
 function deferredResponse() {
   let resolve

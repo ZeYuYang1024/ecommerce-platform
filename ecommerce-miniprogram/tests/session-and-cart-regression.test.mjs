@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { orderStatusLabel } from '../utils/orderStatus.js'
 import * as paymentRequests from '../utils/paymentRequestState.js'
+import { skuDisplayName, skuOptions } from '../utils/skuDisplay.js'
 
 const readSource = path => readFile(new URL(path, import.meta.url), 'utf8')
 const withoutImports = source => source.replace(/^import .+$/gm, '')
@@ -610,22 +612,143 @@ test('live cart session switching ignores a displaced buyer’s delayed cart res
   assert.equal(cart.items.find(item => String(item.skuId) === '1')?.quantity, 2)
 })
 
-async function createProductPage(cart, skuId = '41') {
+async function createProductPage(cart, {
+  skuId = '41',
+  spu = { id: '42', status: 1 },
+  skus = [{ id: skuId, name: '商品', price: 10 }]
+} = {}) {
   const setup = await readPageScript('../pages/product/detail.vue')
   const toasts = []
-  const page = runInNewContext(`${setup}\n({ addCart, pendingAddition })`, {
-    ref, computed, productImages: () => [], recordRecommendationEvents() {},
-    useAuthStore: () => ({ isLogin: true }), useCartStore: () => cart,
+  const navigations = []
+  const lifecycle = {}
+  const auth = { token: 'buyer-a', userInfo: { userId: 'a' }, get isLogin() { return Boolean(this.token) } }
+  let sessionChanged
+  const page = runInNewContext(`${setup}\n;({ options, selectedSkuId, addCart, adding, pendingAddition, buyNow, goCart })`, {
+    ref, computed, skuDisplayName, skuOptions, productImages: () => [], recordRecommendationEvents() {},
+    useAuthStore: () => auth, useCartStore: () => cart,
+    watch(_sources, callback) { sessionChanged = callback },
     onLoad: callback => callback({ id: '42' }),
+    onShow: callback => { lifecycle.show = callback },
+    onHide: callback => { lifecycle.hide = callback },
+    onUnload: callback => { lifecycle.unload = callback },
     async request({ url }) {
       if (url.endsWith('/reviews')) return { code: 200, data: [] }
-      return { code: 200, data: { spu: { id: '42', status: 1 }, skus: [{ id: skuId, name: '商品', price: 10 }] } }
+      return { code: 200, data: { spu, skus } }
     },
-    uni: { showToast: toast => toasts.push(toast) }
+    uni: {
+      showToast: toast => toasts.push(toast),
+      navigateTo: ({ url }) => navigations.push(url),
+      switchTab({ url }) {
+        navigations.push(url)
+        lifecycle.hide()
+      }
+    }
   })
+  lifecycle.show()
   await flush()
-  return { ...page, toasts }
+  return {
+    ...page, ...lifecycle, toasts, navigations,
+    changeSession(token, userId) {
+      auth.token = token
+      auth.userInfo = userId ? { userId } : null
+      sessionChanged()
+    }
+  }
 }
+
+test('product detail distinguishes same-name specifications and purchases the selected SKU ID', async () => {
+  const writes = []
+  const page = await createProductPage({
+    hasPendingAddition: () => false,
+    async addToCart(item) {
+      writes.push(item)
+      return { code: 200 }
+    }
+  }, {
+    spu: { id: '42', name: '衬衫', status: 1 },
+    skus: [
+      { id: '41', name: '标准款', price: 10, spec: '{"颜色":"红色"}' },
+      { id: '42', name: '标准款', price: 10, spec: { 颜色: '蓝色' } },
+      { id: '43', name: ' ', price: 10, spec: '{"颜色":"绿色"}' },
+      { id: '44', name: null, price: 10, spec: '{坏数据' }
+    ]
+  })
+  assert.deepEqual(page.options.value.map(option => option.label), [
+    '标准款 · 颜色：红色', '标准款 · 颜色：蓝色', '颜色：绿色', '规格 44'
+  ])
+  const source = await readSource('../pages/product/detail.vue')
+  assert.match(source, /@click="selectedSkuId = option.id"\s*>\{\{ option.label \}\}/)
+
+  page.selectedSkuId.value = '43'
+  await page.addCart()
+  assert.equal(writes[0].skuId, '43')
+  assert.equal(writes[0].name, '衬衫 · 颜色：绿色')
+  page.buyNow()
+  assert.deepEqual(page.navigations, ['/pages/checkout/index?spuId=42&skuId=43'])
+})
+
+test('SKU labels handle legacy names, duplicate labels and unusable attributes', () => {
+  assert.deepEqual(skuOptions([
+    { id: '1', name: ' 旧款 ', spec: '[]' },
+    { id: '2', name: '旧款', spec: 'null' },
+    { id: '3', spec: '{"尺寸":0,"有帽":false,"空白":" ","对象":{},"空值":null}' },
+    { id: '4', spec: null }
+  ]).map(option => option.label), ['旧款（1）', '旧款（2）', '尺寸：0 · 有帽：false', '规格 4'])
+  assert.equal(skuDisplayName({ name: '同名' }, { name: ' 同名 ', spec: '{}' }), '同名')
+  assert.equal(skuDisplayName({ name: ' ' }, { id: '4', spec: 'null' }), '规格 4')
+})
+
+test('switching to the cart prevents a late add-to-cart 401 from opening login', async () => {
+  const expired = deferredResponse()
+  const page = await createProductPage({
+    hasPendingAddition: () => false,
+    addToCart: () => expired.promise
+  })
+  const adding = page.addCart()
+  page.goCart()
+  page.changeSession('', null)
+  expired.resolve({ code: 401 })
+  await adding
+  assert.deepEqual(page.navigations, ['/pages/cart/index'])
+  assert.deepEqual(page.toasts, [])
+})
+
+test('returning to product detail discards an earlier visit’s delayed success', async () => {
+  const success = deferredResponse()
+  const page = await createProductPage({ hasPendingAddition: () => false, addToCart: () => success.promise })
+  const adding = page.addCart()
+  page.hide()
+  page.show()
+  success.resolve({ code: 200 })
+  await adding
+  assert.deepEqual(page.toasts, [])
+  assert.equal(page.adding.value, false)
+})
+
+test('an addition from a replaced session cannot navigate or unlock the current submission', async () => {
+  const previous = deferredResponse()
+  const current = deferredResponse()
+  const responses = [previous, current]
+  const page = await createProductPage({
+    hasPendingAddition: () => false,
+    addToCart: () => responses.shift().promise
+  })
+  const previousAddition = page.addCart()
+  page.changeSession('', null)
+  page.changeSession('buyer-a', 'a')
+  const currentAddition = page.addCart()
+  previous.resolve({ code: 401 })
+  await previousAddition
+  assert.equal(page.adding.value, true)
+  assert.deepEqual(page.navigations, [])
+  assert.deepEqual(page.toasts, [])
+
+  page.changeSession('', null)
+  current.resolve({ code: 401 })
+  await currentAddition
+  assert.equal(page.adding.value, false)
+  assert.deepEqual(page.navigations, ['/pages/login/index'])
+})
 
 test('retrying a late cart addition replays the same request until it is confirmed', async () => {
   let quantity = 2
@@ -651,7 +774,10 @@ test('retrying a late cart addition replays the same request until it is confirm
     }
     return { code: 200, data: [{ skuId: '41', quantity }] }
   })
-  const page = await createProductPage(cart)
+  const page = await createProductPage(cart, {
+    spu: { id: '42', name: '衬衫', status: 1 },
+    skus: [{ id: '41', price: 10, spec: '{"颜色":"红色"}' }]
+  })
   await page.addCart()
   await cart.fetchCart()
   assert.equal(page.pendingAddition.value, true)
@@ -667,11 +793,13 @@ test('retrying a late cart addition replays the same request until it is confirm
   assert.equal(reopened.toasts.at(-1).title, '已加入购物车')
   assert.equal(cart.items[0].quantity, 3)
   assert.equal(writes.length, 3)
+  assert.equal(writes[0].name, '衬衫 · 颜色：红色')
   assert.match(writes[0].clientRequestId, /^[A-Za-z0-9_-]{1,64}$/)
   assert.deepEqual(writes, [writes[0], writes[0], writes[0]])
 
   await reopened.addCart()
   assert.notEqual(writes[3].clientRequestId, writes[0].clientRequestId)
+  assert.equal(writes[3].name, '商品')
   assert.equal(cart.items[0].quantity, 4)
 })
 
@@ -863,12 +991,12 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
   }
   const session = { initialToken: sessionToken, initialBuyer: login.data.userId, storage }
   const { cart } = await createCartStore(request, session)
-  const page = await createProductPage(cart, '1')
+  const page = await createProductPage(cart, { skuId: '1' })
   await page.addCart()
   assert.equal(page.pendingAddition.value, true)
   assert.equal(page.toasts.at(-1).title, '加购结果待确认，请重试上次加购')
   const { cart: restarted } = await createCartStore(request, session)
-  const reopened = await createProductPage(restarted, '1')
+  const reopened = await createProductPage(restarted, { skuId: '1' })
   assert.equal(reopened.pendingAddition.value, true)
   await reopened.addCart()
   assert.equal(reopened.pendingAddition.value, false)
@@ -901,6 +1029,20 @@ test('order list clears earlier pages if a load-more request expires the session
   assert.equal(page.orders.value.length, 0)
   await page.refreshOrders()
   assert.equal(queries, 2)
+})
+
+test('order list and detail use the same Chinese labels for gateway order statuses', async () => {
+  const [list, detail] = await Promise.all([
+    readSource('../pages/order/list.vue'), readSource('../pages/order-detail/index.vue')
+  ])
+  assert.match(list, /\{\{ orderStatusLabel\(o\.status, o\.statusText\) \}\}/)
+  assert.match(detail, /\{\{ orderStatusLabel\(order\.status, order\.statusText\) \}\}/)
+  const statuses = ['PENDING', 'PAID', 'SHIPPED', 'COMPLETED', 'CANCELLED', 'REFUNDED']
+  assert.deepEqual(statuses.map((status, index) => orderStatusLabel(index, status)), [
+    '待支付', '已支付', '已发货', '已完成', '已取消', '已退款'
+  ])
+  assert.equal(orderStatusLabel('5', 'REFUNDED'), '已退款')
+  assert.equal(orderStatusLabel(6, '新的订单状态'), '新的订单状态')
 })
 
 async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoShow = true } = {}) {
@@ -1225,7 +1367,7 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
     applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale,
     recheckAction, retryMissingOrder: ${retry} })`, {
-    ref, computed, token, request, uni,
+    ref, computed, token, request, uni, orderStatusLabel,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo }) },
     onShow(callback) { show = callback },
