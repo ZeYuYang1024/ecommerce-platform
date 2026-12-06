@@ -122,4 +122,117 @@ test.describe('PC User Member', () => {
     await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
     await expect(page.getByText('43', { exact: true })).toBeVisible()
   })
+
+  test('签到响应丢失后只重试状态查询，确认后刷新积分并忽略旧资料', async ({ page }) => {
+    let writes = 0
+    let statusReads = 0
+    let profileReads = 0
+    let releaseOldProfile!: () => void
+    const oldProfile = new Promise<void>(resolve => { releaseOldProfile = resolve })
+    await page.route('**/api/v1/member/profile', async route => {
+      const initial = ++profileReads === 1
+      if (initial) await oldProfile
+      await route.fulfill({ json: { code: 200, data: { availablePoints: initial ? 37 : 43 } } })
+    })
+    await page.route('**/api/v1/member/check-in/status', route => {
+      if (++statusReads === 2) return route.abort()
+      return route.fulfill({ json: {
+        code: 200, data: { checkedToday: writes > 0, pointsAwardedToday: writes > 0 ? 6 : 0 },
+      } })
+    })
+    await page.route('**/api/v1/member/check-in', route => {
+      writes++
+      return route.abort()
+    })
+
+    await page.goto('/user')
+    const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
+    await checkIn.click()
+    await expect(page.getByText('签到结果待确认，请重试查询签到状态')).toBeVisible()
+    await expect(checkIn).toHaveCount(0)
+    await page.getByRole('button', { name: '重试查询签到状态' }).click()
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await expect(page.getByText('43', { exact: true })).toBeVisible()
+    const lateProfile = page.waitForResponse('**/api/v1/member/profile')
+    releaseOldProfile()
+    await (await lateProfile).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.getByText('43', { exact: true })).toBeVisible()
+    expect(writes).toBe(1)
+    expect(statusReads).toBe(3)
+  })
+
+  test('签到回执不完整时查询到尚未签到，才可重新签到', async ({ page }) => {
+    let writes = 0
+    let reads = 0
+    await page.route('**/api/v1/member/profile', route => route.fulfill({ json: { code: 200, data: { availablePoints: 4 } } }))
+    await page.route('**/api/v1/member/check-in/status', route => {
+      reads++
+      return route.fulfill({ json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } } })
+    })
+    await page.route('**/api/v1/member/check-in', route => {
+      return route.fulfill({ json: ++writes === 1 ? { code: 200 } : {
+        code: 200, data: { checkedToday: true, pointsAwardedToday: 1 },
+      } })
+    })
+
+    await page.goto('/user')
+    const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
+    await checkIn.click()
+    await expect(page.getByText('今日尚未签到，可以重新签到')).toBeVisible()
+    await expect(checkIn).toBeEnabled()
+    expect(reads).toBe(2)
+    expect(writes).toBe(1)
+    await checkIn.click()
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    expect(writes).toBe(2)
+  })
+
+  test('切换账号后，迟到的签到确认不会改变当前账号的状态或积分', async ({ page }) => {
+    let confirmingOldAccount = false
+    let releaseOldStatus!: () => void
+    const oldStatus = new Promise<void>(resolve => { releaseOldStatus = resolve })
+    let profilesForNewAccount = 0
+    const isOldAccount = (authorization?: string) => authorization === 'Bearer mock-token'
+    await page.route('**/api/v1/member/profile', route => {
+      const old = isOldAccount(route.request().headers().authorization)
+      if (!old) profilesForNewAccount++
+      return route.fulfill({ json: { code: 200, data: { availablePoints: old ? 37 : 12 } } })
+    })
+    await page.route('**/api/v1/member/check-in/status', async route => {
+      const old = isOldAccount(route.request().headers().authorization)
+      const checkedToday = old && confirmingOldAccount
+      if (checkedToday) await oldStatus
+      return route.fulfill({ json: { code: 200, data: { checkedToday, pointsAwardedToday: checkedToday ? 6 : 0 } } })
+    })
+    await page.route('**/api/v1/member/check-in', route => {
+      confirmingOldAccount = true
+      return route.fulfill({ status: 503, json: { code: 503 } })
+    })
+
+    await page.goto('/user')
+    const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
+    await expect(checkIn).toBeEnabled()
+    const confirmation = page.waitForRequest('**/api/v1/member/check-in/status')
+    await checkIn.click()
+    await confirmation
+    await expect(page.getByText('正在确认签到结果…')).toBeVisible()
+    await page.evaluate(() => {
+      const app = (document.getElementById('__nuxt') as any).__vue_app__
+      const auth = app.config.globalProperties.$pinia._s.get('auth')
+      auth.token = 'new-token'
+      auth.username = 'new-user'
+    })
+    await expect(page.getByText('12', { exact: true })).toBeVisible()
+    await expect(checkIn).toBeEnabled()
+    const lateStatus = page.waitForResponse(response => response.url().endsWith('/member/check-in/status')
+      && response.request().headers().authorization === 'Bearer mock-token')
+    releaseOldStatus()
+    await (await lateStatus).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(checkIn).toBeEnabled()
+    await expect(page.getByText('今日签到获得 6 积分')).toHaveCount(0)
+    expect(profilesForNewAccount).toBe(1)
+  })
 })

@@ -93,11 +93,11 @@
             <button v-if="cart.loadError" @click="cart.fetchCart" class="text-amber-700">重试</button>
           </p>
           <p v-else-if="!checkedItems.length" class="text-sm text-gray-600">没有可结算的商品 <NuxtLink to="/cart" class="text-amber-700">返回购物车</NuxtLink></p>
-          <label v-if="unavailableItems.length && checkedItems.length" class="flex gap-2 mb-3 text-sm text-amber-800">
+          <label v-if="cartReady && unavailableItems.length && checkedItems.length" class="flex gap-2 mb-3 text-sm text-amber-800">
             <input type="checkbox" v-model="acceptAvailableItems" />
             {{ unavailableItems.length }} 件已选商品无法购买，我要继续结算其余商品
           </label>
-          <div v-for="item in checkedItems" :key="item.skuId" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
+          <div v-for="item in cartReady ? checkedItems : []" :key="item.skuId" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
               <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
             </div>
@@ -113,13 +113,13 @@
       <!-- Summary -->
       <div class="bg-white rounded-2xl border border-gray-100 p-6 h-fit sticky top-20">
         <div class="text-sm text-gray-500 flex justify-between py-2">
-          <span>商品金额</span><span>¥{{ totalPrice }}</span>
+          <span>商品金额</span><span>{{ cartReady ? `¥${totalPrice}` : '—' }}</span>
         </div>
         <div v-if="auth.isLoggedIn" class="py-3 border-t border-gray-100">
           <label for="checkout-coupon" class="block text-sm text-gray-500 mb-2">优惠券</label>
-          <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
+          <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting || !cartReady" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
             <option :value="null">不使用优惠券</option>
-            <option v-for="coupon in applicableCoupons" :key="coupon.userCouponId" :value="coupon.userCouponId">
+            <option v-for="coupon in cartReady ? applicableCoupons : []" :key="coupon.userCouponId" :value="coupon.userCouponId">
               {{ coupon.name }} · {{ couponDiscountText(coupon) }}{{ coupon.merchantId != null ? ' · 店铺券' : '' }}
             </option>
           </select>
@@ -130,19 +130,20 @@
             <button v-if="!checkoutWithoutCoupon" type="button" :disabled="submitting" @click="checkoutWithoutCoupon = true" class="ml-2 text-amber-700">不使用优惠券，继续结算</button>
             <p v-else class="mt-1 text-gray-600" role="status">本次结算不使用优惠券</p>
           </div>
-          <p v-else-if="couponsReady && !applicableCoupons.length" class="mt-2 text-xs text-gray-400">当前订单没有可用优惠券</p>
+          <p v-else-if="couponsReady && cartReady && !applicableCoupons.length" class="mt-2 text-xs text-gray-400">当前订单没有可用优惠券</p>
         </div>
-        <div v-if="couponDiscountCents > 0" class="text-sm text-green-600 flex justify-between py-2">
+        <div v-if="cartReady && couponDiscountCents > 0" class="text-sm text-green-600 flex justify-between py-2">
           <span>优惠券抵扣</span><span>-¥{{ (couponDiscountCents / 100).toFixed(2) }}</span>
         </div>
         <div class="border-t border-gray-100 mt-2 pt-4 flex justify-between">
           <span class="font-medium">商品应付金额</span>
-          <span class="text-xl font-bold text-amber-600">¥{{ amountAfterCoupon }}</span>
+          <span class="text-xl font-bold text-amber-600">{{ cartReady && canSubmitCouponChoice ? `¥${amountAfterCoupon}` : '—' }}</span>
         </div>
         <button @click="submitOrder" :disabled="!canSubmit" class="mt-6 w-full h-12 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 disabled:text-gray-400 text-white font-medium rounded-xl transition-colors">
           {{ submitting ? '处理中…' : !hasAddress ? '请选择收货地址' : canUpdatePending ? '提交修改后的订单' : '提交订单' }}
         </button>
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
+        <p v-if="pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
           <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
@@ -174,20 +175,32 @@ type CheckoutPayload = {
   userCouponId: string | number | null
 }
 type CartLine = CheckoutPayload['items'][number] & { lineId: string; addedCount: string | number }
-type PendingCheckout = { id: string; payload?: CheckoutPayload; signature?: string; cartLines?: CartLine[]; cartSnapshots?: CartSnapshot[] }
+type PendingCheckout = {
+  id: string
+  payload?: CheckoutPayload
+  addressId?: Address['id']
+  signature?: string
+  cartLines?: CartLine[]
+  cartSnapshots?: CartSnapshot[]
+  reviewRequired?: boolean
+}
 type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutPayload> & { orderNo: string; status: number } }
 const orderNotFound = 40010001
 const checkoutConflict = 40010020
+const itemUnavailable = 40010016
+const couponRejections = new Set([70010004, 70010005, 70010006, 70010007, 70010011])
+const couponCartRejections = new Set([70010007, 70010011])
 const checkoutRequestTimeout = 5000
 const confirmedLookupError = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
 const isUncertainCheckoutCode = (code?: number) => code === 408 || code === 499
 
 const pendingCheckout = shallowRef<PendingCheckout | null>(null)
-const canRetryPending = ref(false)
-const canUpdatePending = ref(false)
+const pendingOrderMissing = ref(false)
+const allowPendingCorrection = ref(false)
 const confirmedOrderPath = ref('')
 const legacyCartReview = ref(false)
 let active = true
+let checkoutSession = 0
 const checkoutStorageKey = computed(() => {
   if (!auth.token) return null
   if (auth.username) return `pending-checkout:${auth.username}`
@@ -219,7 +232,6 @@ const addressError = ref('')
 const addressesLoading = ref(false)
 const addressesReady = ref(false)
 let addressRequest = 0
-let addressSession = 0
 const emptyAddress = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '' }
 type AddressFields = typeof emptyAddress
 type AddressChange =
@@ -235,6 +247,7 @@ const newAddr = reactive({ ...emptyAddress })
 const acceptAvailableItems = ref(false)
 const coupons = ref<any[]>([])
 const couponsLoading = ref(false)
+let couponRequest = 0
 const couponsReady = ref(false)
 const couponError = ref('')
 const checkoutWithoutCoupon = ref(false)
@@ -290,13 +303,26 @@ const confirmedAddressOption = computed(() => {
 })
 const addressReadyForOrder = computed(() => addressListReady.value && (!pendingAddressChange.value
   || (acceptedAddressId.value !== null && selectedAddr.value?.id === acceptedAddressId.value && addressIsConfirmed(selectedAddr.value))))
-const savedAddressReadyForOrder = computed(() => {
-  if (!addressReadyForOrder.value || !pendingAddressChange.value) return addressReadyForOrder.value
-  const address = selectedAddr.value
-  const payload = pendingCheckout.value && savedPayload(pendingCheckout.value)
-  return !!address && !!payload && payload.receiverName === address.receiverName
-    && payload.receiverPhone === address.receiverPhone && payload.receiverAddress === fullAddress(address)
+const pendingPayload = computed(() => pendingCheckout.value && savedPayload(pendingCheckout.value))
+const savedAddress = computed(() => {
+  const pending = pendingCheckout.value
+  const payload = pendingPayload.value
+  if (!pending || !payload) return
+  const id = pending.addressId ?? legacyCheckoutSignature(pending)?.[0]
+  return addresses.value.find(address => (id == null || String(address.id) === String(id))
+    && addressIsConfirmed(address) && address.receiverName === payload.receiverName
+    && address.receiverPhone === payload.receiverPhone && fullAddress(address) === payload.receiverAddress)
 })
+const pendingAddressInvalid = computed(() => addressListReady.value && !savedAddress.value)
+const savedAddressReadyForOrder = computed(() => {
+  const address = savedAddress.value
+  return addressListReady.value && !!address
+    && (!pendingAddressChange.value || acceptedAddressId.value === address.id)
+})
+const canRetryPending = computed(() => pendingOrderMissing.value && !!pendingPayload.value
+  && !pendingAddressInvalid.value && !pendingCheckout.value?.reviewRequired)
+const canUpdatePending = computed(() => pendingOrderMissing.value
+  && (pendingAddressInvalid.value || allowPendingCorrection.value || !!pendingCheckout.value?.reviewRequired))
 const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
 
@@ -305,13 +331,14 @@ const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value ||
   && canSubmitCouponChoice.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
-watch(() => auth.token, () => { addressSession++ }, { flush: 'sync' })
+watch(() => auth.token, () => { checkoutSession++ }, { flush: 'sync' })
 onMounted(() => {
   if (auth.isLoggedIn) void cart.fetchCart()
   watch([() => auth.token, checkoutStorageKey], () => {
+    checkoutSession++
     pendingCheckout.value = null
-    canRetryPending.value = false
-    canUpdatePending.value = false
+    pendingOrderMissing.value = false
+    allowPendingCorrection.value = false
     confirmedOrderPath.value = ''
     legacyCartReview.value = false
     submitting.value = false
@@ -322,8 +349,7 @@ onMounted(() => {
     couponError.value = ''
     checkoutWithoutCoupon.value = false
     selectedUserCouponId.value = null
-    addressRequest++
-    addressSession++
+    acceptAvailableItems.value = false
     addresses.value = []
     addressesLoading.value = false
     addressesReady.value = false
@@ -348,10 +374,9 @@ onMounted(() => {
 onBeforeUnmount(() => { active = false })
 
 async function loadAddresses(preferredId?: Address['id']) {
-  const token = auth.token
-  const session = addressSession
+  const session = checkoutSession
   const request = ++addressRequest
-  const isCurrent = () => active && session === addressSession && token === auth.token && request === addressRequest
+  const isCurrent = () => active && session === checkoutSession && request === addressRequest
   const signal = AbortSignal.timeout(checkoutRequestTimeout)
   addressesLoading.value = true
   addressesReady.value = false
@@ -441,8 +466,8 @@ function finishAddressChange(change: AddressChange) {
 
 async function changeAddress(change: AddressChange, write: (signal: AbortSignal) => Promise<AddressResult>) {
   if (!canChangeAddress.value) return
-  const session = addressSession
-  const isCurrent = () => active && session === addressSession
+  const session = checkoutSession
+  const isCurrent = () => active && session === checkoutSession
   savingAddr.value = true
   addressError.value = ''
   try {
@@ -499,25 +524,42 @@ function readPendingCheckout(key: string): PendingCheckout | null {
   }
 }
 
-function savedPayload(pending: PendingCheckout): CheckoutPayload | undefined {
-  if (pending.payload) return pending.payload
+type LegacyCheckoutItem = [skuId: string | number, quantity: number]
+type LegacyCheckoutSignature = [
+  addressId: Address['id'], receiverName: string, receiverPhone: string,
+  province: string, city: string, district: string, detail: string,
+  couponOrItem: CheckoutPayload['userCouponId'] | LegacyCheckoutItem, ...items: LegacyCheckoutItem[]
+]
+
+function legacyCheckoutSignature(pending: PendingCheckout): LegacyCheckoutSignature | undefined {
   if (!pending.signature) return
   try {
-    const [, receiverName, receiverPhone, province, city, district, detail, userCouponId, ...items] = JSON.parse(pending.signature)
-    return {
-      receiverName, receiverPhone, receiverAddress: `${province}${city}${district} ${detail}`, userCouponId,
-      items: items.map(([skuId, quantity]) => ({ skuId, quantity }))
-    }
+    const signature = JSON.parse(pending.signature)
+    if (Array.isArray(signature) && signature.length >= 8) return signature as LegacyCheckoutSignature
   } catch {
     return undefined
+  }
+}
+
+function savedPayload(pending: PendingCheckout): CheckoutPayload | undefined {
+  if (pending.payload) return pending.payload
+  const signature = legacyCheckoutSignature(pending)
+  if (!signature) return
+  const [, receiverName, receiverPhone, province, city, district, detail, couponOrItem, ...rest] = signature
+  const items = Array.isArray(couponOrItem) ? [couponOrItem, ...rest] : rest
+  if (!items.length || !items.every(Array.isArray)) return
+  return {
+    receiverName, receiverPhone, receiverAddress: `${province}${city}${district} ${detail}`,
+    userCouponId: Array.isArray(couponOrItem) ? null : couponOrItem,
+    items: items.map(([skuId, quantity]) => ({ skuId, quantity }))
   }
 }
 
 function clearPendingCheckout(key: string | null, id: string) {
   if (key && readPendingCheckout(key)?.id === id) sessionStorage.removeItem(key)
   pendingCheckout.value = null
-  canRetryPending.value = false
-  canUpdatePending.value = false
+  pendingOrderMissing.value = false
+  allowPendingCorrection.value = false
   confirmedOrderPath.value = ''
   legacyCartReview.value = false
 }
@@ -531,28 +573,29 @@ async function finishLegacyCartReview() {
 }
 
 async function loadCoupons() {
-  if (!auth.isLoggedIn || couponsLoading.value) return
-  const token = auth.token
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 5000)
+  if (!auth.isLoggedIn) return
+  const session = checkoutSession
+  const request = ++couponRequest
+  const isCurrent = () => active && session === checkoutSession && request === couponRequest
+  const signal = AbortSignal.timeout(checkoutRequestTimeout)
   couponsLoading.value = true
   couponsReady.value = false
   couponError.value = ''
+  checkoutWithoutCoupon.value = false
   try {
-    const response: any = await api.get('/coupons/mine/summaries', undefined, { signal: controller.signal })
-    if (token !== auth.token) return
+    const response: any = await api.get('/coupons/mine/summaries', undefined, { cache: 'no-store', signal })
+    if (!isCurrent()) return
     if (response?.code !== 200 || !Array.isArray(response.data)) {
       throw new Error(response?.message || '优惠券加载失败')
     }
     coupons.value = response.data
     couponsReady.value = true
-    checkoutWithoutCoupon.value = false
   } catch (error) {
-    if (token !== auth.token) return
-    couponError.value = controller.signal.aborted ? '优惠券查询超时' : error instanceof Error ? error.message : '优惠券加载失败'
+    if (!isCurrent()) return
+    coupons.value = []
+    couponError.value = signal.aborted ? '优惠券查询超时' : error instanceof Error ? error.message : '优惠券加载失败'
   } finally {
-    clearTimeout(timeout)
-    if (token === auth.token) couponsLoading.value = false
+    if (isCurrent()) couponsLoading.value = false
   }
 }
 
@@ -582,6 +625,7 @@ async function submitOrder() {
   const pending: PendingCheckout = {
     id: previous?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
     payload,
+    addressId: addr.id,
     ...retainCartSnapshots(previous, previous ? savedPayload(previous) : undefined, payload, previous && !previous.cartSnapshots?.length && !previous.cartLines ? [] : currentItems.map(item => ({
       skuId: item.skuId, quantity: item.quantity, lineId: item.lineId ?? '', addedCount: item.addedCount ?? 0
     })))
@@ -607,14 +651,14 @@ function retryPendingCheckout() {
 
 async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
   if (submitting.value) return
-  const token = auth.token
+  const session = checkoutSession
   const key = checkoutStorageKey.value
-  const isSameSession = () => token === auth.token && key === checkoutStorageKey.value
+  const isSameSession = () => session === checkoutSession && key === checkoutStorageKey.value
   const isSameCheckout = () => isSameSession() && pendingCheckout.value === pending
   const isCurrent = () => active && isSameCheckout()
   submitting.value = true
-  canRetryPending.value = false
-  if (action !== 'lookup') canUpdatePending.value = false
+  pendingOrderMissing.value = false
+  if (action !== 'lookup') allowPendingCorrection.value = false
   orderError.value = ''
   try {
     const payload = savedPayload(pending)
@@ -626,32 +670,60 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
     let result = isSubmission ? null : await lookup()
     let matchedSubmission = false
     if (!isCurrent()) return
-    if (isSubmission || (action === 'retry' && result?.code === orderNotFound)) {
+    const replay = action === 'retry' && result?.code === orderNotFound
+    if (replay) {
+      await loadAddresses()
+      if (!isCurrent()) return
+    }
+    if (isSubmission || (replay && savedAddressReadyForOrder.value)) {
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)
       }).catch((error: Error & { status?: number; body?: CheckoutResult }): CheckoutResult => {
-        if (error?.status !== 400 || isUncertainCheckoutCode(error.body?.code)) throw error
+        const code = error.body?.code
+        if (code === itemUnavailable || code === checkoutConflict || (code !== undefined && couponRejections.has(code))) {
+          return { code, message: error.message }
+        }
+        if (error.status !== 400 || isUncertainCheckoutCode(code)) throw error
         return { code: 400, message: error.message }
       })
       if (!isCurrent()) return
-      if (result.code === checkoutConflict) {
+      if (result?.code === checkoutConflict) {
         result = await lookup()
         if (!isCurrent()) return
-      } else if (result.code === 200 && result.data?.orderNo) {
+      } else if (result?.code === 200 && result.data?.orderNo) {
         matchedSubmission = true
         if ([4, 5].includes(Number(result.data.status))) {
           orderError.value = '上次结算的订单已关闭，请重新提交'
           clearPendingCheckout(key, pending.id)
           return
         }
-      } else if (!isUncertainCheckoutCode(result.code) && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
+      } else if (result && !isUncertainCheckoutCode(result.code) && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
         orderError.value = result.message || '下单失败，请重试'
+        const rejectedCoupon = couponRejections.has(result.code)
+        const refreshCart = result.code === itemUnavailable || couponCartRejections.has(result.code)
         if (action === 'submit') {
           clearPendingCheckout(key, pending.id)
         } else {
-          canRetryPending.value = true
-          canUpdatePending.value = true
+          pendingOrderMissing.value = true
+          allowPendingCorrection.value = true
+          if (rejectedCoupon || refreshCart) {
+            pending = { ...pending, reviewRequired: true }
+            pendingCheckout.value = pending
+            if (key) {
+              try {
+                sessionStorage.setItem(key, JSON.stringify(pending))
+              } catch {
+                // The current page still requires confirmation before another submission.
+              }
+            }
+          }
+        }
+        if (rejectedCoupon || refreshCart) {
+          if (rejectedCoupon && String(selectedUserCouponId.value) === String(payload.userCouponId)) selectedUserCouponId.value = null
+          if (refreshCart) acceptAvailableItems.value = false
+          orderError.value += '，请核对商品和优惠券后重新提交'
+          await Promise.all([refreshCart ? cart.fetchCart() : undefined, loadCoupons()])
         }
         return
       }
@@ -660,7 +732,6 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       const orderNo = encodeURIComponent(result.data.orderNo)
       const orderPath = Number(result.data.status) === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
       confirmedOrderPath.value = orderPath
-      canUpdatePending.value = false
       const lines = acceptedCartLines(pending, result.data, matchedSubmission)
       if (!lines && ![4, 5].includes(Number(result.data.status))) {
         legacyCartReview.value = true
@@ -688,8 +759,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
     } else if (confirmedOrderPath.value) {
       orderError.value = confirmedLookupError
     } else if (result?.code === orderNotFound) {
-      canRetryPending.value = Boolean(payload)
-      orderError.value = '暂未查到上次订单，可继续查询或重试上次提交'
+      pendingOrderMissing.value = true
+      orderError.value = pending.reviewRequired ? '暂未查到上次订单，请核对商品和优惠券后提交修改后的订单' : '暂未查到上次订单'
     } else {
       orderError.value = '暂未确认下单结果，请查询上次订单'
     }

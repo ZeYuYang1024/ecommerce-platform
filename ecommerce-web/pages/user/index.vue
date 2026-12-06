@@ -40,7 +40,7 @@
         <p role="alert" class="text-red-600">{{ checkInStatusError }}</p>
         <button type="button" class="mt-2 text-amber-700" @click="fetchCheckInStatus">重试查询签到状态</button>
       </template>
-      <p v-else-if="checkedIn === null" role="status" class="text-gray-500">签到状态查询中…</p>
+      <p v-else-if="checkedIn === null" role="status" class="text-gray-500">{{ confirmingCheckIn ? '正在确认签到结果…' : '签到状态查询中…' }}</p>
       <button
         v-else
         type="button"
@@ -99,10 +99,14 @@ const memberError = ref('')
 const checkedIn = ref<boolean | null>(null)
 const checkInPoints = ref(0)
 const checkingIn = ref(false)
+const confirmingCheckIn = ref(false)
 const checkInStatusError = ref('')
 const checkInError = ref('')
 const alreadyCheckedInCode = 10020003
+const concurrentCheckInCode = 10020007
+const checkInTimeout = 5000
 let memberVersion = 0
+let checkInStatusVersion = 0
 let sessionVersion = 0
 
 const levelIcon = computed(() => {
@@ -125,7 +129,7 @@ async function fetchMember() {
   const version = ++memberVersion
   memberError.value = ''
   try {
-    const res = await api.get<{ code: number; data?: MemberProfile }>('/member/profile')
+    const res = await api.get<{ code: number; data?: MemberProfile }>('/member/profile', undefined, { cache: 'no-store' })
     if (version !== memberVersion) return
     if (res?.code !== 200 || res.data?.availablePoints == null) {
       throw new Error('会员资料加载失败')
@@ -142,38 +146,62 @@ async function fetchMember() {
 async function fetchCheckInStatus() {
   if (!auth.isLoggedIn) return
   const session = sessionVersion
+  const version = ++checkInStatusVersion
+  const isCurrent = () => session === sessionVersion && version === checkInStatusVersion
+  checkedIn.value = null
   checkInStatusError.value = ''
   try {
-    const res = await api.get<{ code: number; data?: CheckInStatus }>('/member/check-in/status', undefined, { cache: 'no-store' })
-    if (session !== sessionVersion) return
-    if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean') {
+    const res = await api.get<{ code: number; data?: CheckInStatus }>('/member/check-in/status', undefined, {
+      cache: 'no-store', signal: AbortSignal.timeout(checkInTimeout),
+    })
+    if (!isCurrent()) return
+    if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean' || !Number.isFinite(res.data.pointsAwardedToday)) {
       throw new Error('签到状态查询失败')
     }
     checkedIn.value = res.data.checkedToday
     checkInPoints.value = res.data.pointsAwardedToday
+    if (confirmingCheckIn.value) {
+      confirmingCheckIn.value = false
+      if (checkedIn.value) void fetchMember()
+      else checkInError.value = '今日尚未签到，可以重新签到'
+    }
   } catch {
-    if (session === sessionVersion) checkInStatusError.value = '签到状态查询失败'
+    if (isCurrent()) {
+      checkInStatusError.value = confirmingCheckIn.value ? '签到结果待确认，请重试查询签到状态' : '签到状态查询失败'
+    }
   }
+}
+
+type CheckInResult = { code?: number; message?: string; data?: CheckInStatus }
+
+function isCheckInRejection(code?: number) {
+  return code !== undefined && code !== alreadyCheckedInCode && code !== concurrentCheckInCode
+    && ((code >= 400 && code < 500 && code !== 408 && code !== 499) || code >= 600)
 }
 
 async function doCheckIn() {
   if (!auth.isLoggedIn || checkedIn.value !== false || checkingIn.value) return
   const session = sessionVersion
+  checkInStatusVersion++
   checkingIn.value = true
   checkInError.value = ''
   try {
-    const data = await api.post<{ code: number; message?: string; data?: CheckInStatus }>('/member/check-in')
+    const result = await api.post<CheckInResult>('/member/check-in', undefined, { signal: AbortSignal.timeout(checkInTimeout) })
+      .catch((error: { status?: number; body?: CheckInResult; message?: string }): CheckInResult => ({
+        code: error.body?.code ?? error.status,
+        message: error.message,
+      }))
     if (session !== sessionVersion) return
-    if (data?.code === 200 || data?.code === alreadyCheckedInCode) {
+    if (result?.code === 200 && result.data?.checkedToday === true && Number.isFinite(result.data.pointsAwardedToday)) {
       checkedIn.value = true
-      checkInPoints.value = data.data?.pointsAwardedToday ?? 0
-      if (data.code === alreadyCheckedInCode) void fetchCheckInStatus()
+      checkInPoints.value = result.data.pointsAwardedToday
       void fetchMember()
+    } else if (isCheckInRejection(result?.code)) {
+      checkInError.value = result?.message || '签到失败，请重试'
     } else {
-      checkInError.value = data?.message || '签到失败，请重试'
+      confirmingCheckIn.value = true
+      await fetchCheckInStatus()
     }
-  } catch (error) {
-    if (session === sessionVersion) checkInError.value = error instanceof Error ? error.message : '签到失败，请重试'
   } finally {
     if (session === sessionVersion) checkingIn.value = false
   }
@@ -188,6 +216,7 @@ onMounted(() => {
     checkedIn.value = null
     checkInPoints.value = 0
     checkingIn.value = false
+    confirmingCheckIn.value = false
     checkInStatusError.value = ''
     checkInError.value = ''
     if (token) {
