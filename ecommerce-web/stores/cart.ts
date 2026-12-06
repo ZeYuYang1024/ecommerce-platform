@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+import { defineStore, skipHydrate } from 'pinia'
 
 type CartAddition =
   | { phase: 'adding' | 'added' }
@@ -12,16 +12,33 @@ type AddItem = {
   price: number | string
   quantity: number
 }
-type AddOperation = {
-  session: number
+type PendingAddition = {
   payload: AddItem & { clientRequestId: string }
-  expectedQuantity: number
+  startedAt: number
 }
+type AddOperation = PendingAddition & { session: number }
 type AddResult = { code: number; message?: string }
 const cartRequestTimeout = 5000
+const addReceiptLifetime = 24 * 60 * 60 * 1000
 
 function isAddRejection(code: number | undefined) {
   return code !== undefined && [400, 422, 35010002, 35010003, 35010004].includes(code)
+}
+
+function buyerAdditionKey(token?: string | null) {
+  try {
+    const claims = token?.split('.')[1]
+    if (!claims) return null
+    const buyerId = JSON.parse(atob(claims.replace(/-/g, '+').replace(/_/g, '/'))).sub
+    return typeof buyerId === 'string' && /^[1-9]\d*$/.test(buyerId) ? `pending-cart-additions:buyer:${buyerId}` : null
+  } catch {
+    return null
+  }
+}
+
+function readPendingAdditions(key: string): Record<string, PendingAddition> {
+  const saved: unknown = JSON.parse(sessionStorage.getItem(key) || '{}')
+  return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved as Record<string, PendingAddition> : {}
 }
 
 export const useCartStore = defineStore('cart', () => {
@@ -32,17 +49,39 @@ export const useCartStore = defineStore('cart', () => {
   const loadError = ref('')
   const mutationError = ref('')
   const pendingMutations = ref(0)
-  const additions = ref<Record<string, CartAddition | undefined>>({})
+  const additions = skipHydrate(ref<Record<string, CartAddition | undefined>>({}))
   const auth = useAuthStore()
   const api = useApi()
   let fetchSequence = 0
   let sessionVersion = 0
+  let sessionRequests = new AbortController()
   let latestRead: Promise<any[] | null> | null = null
   let mutationQueue = Promise.resolve()
+  let additionStorageKey: string | null = null
+
+  function restoreAdditions(token?: string | null) {
+    additionStorageKey = buyerAdditionKey(token)
+    if (!additionStorageKey) return
+    try {
+      for (const [skuId, saved] of Object.entries(readPendingAdditions(additionStorageKey))) {
+        const payload = saved?.payload
+        if (!payload || !/^[1-9]\d*$/.test(skuId) || String(payload.skuId) !== skuId
+          || typeof payload.clientRequestId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(payload.clientRequestId)
+          || !Number.isInteger(payload.quantity) || payload.quantity <= 0 || !Number.isFinite(saved.startedAt)) continue
+        additions.value[skuId] = { phase: 'unconfirmed', operation: { ...saved, session: sessionVersion } }
+      }
+    } catch {
+      // A new request still needs a successful write before it can be sent.
+    }
+  }
+
+  if (import.meta.client) restoreAdditions(auth.token)
 
   watch(() => auth.token, token => {
     fetchSequence++
     sessionVersion++
+    sessionRequests.abort()
+    sessionRequests = new AbortController()
     items.value = []
     ready.value = false
     loading.value = false
@@ -52,8 +91,15 @@ export const useCartStore = defineStore('cart', () => {
     additions.value = {}
     latestRead = null
     mutationQueue = Promise.resolve()
-    if (token && import.meta.client) void fetchCart()
+    if (import.meta.client) {
+      restoreAdditions(token)
+      if (token) void fetchCart()
+    }
   }, { flush: 'sync' })
+
+  function cartRequestSignal() {
+    return AbortSignal.any([sessionRequests.signal, AbortSignal.timeout(cartRequestTimeout)])
+  }
 
   function refreshCart() {
     const sequence = ++fetchSequence
@@ -61,7 +107,7 @@ export const useCartStore = defineStore('cart', () => {
     loading.value = true
     loadError.value = ''
     const read = api.get<{ code: number; data?: any[] }>('/cart', undefined, {
-      cache: 'no-store', signal: AbortSignal.timeout(cartRequestTimeout)
+      cache: 'no-store', signal: cartRequestSignal()
     }).then(res => {
       if (session !== sessionVersion) return null
       if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error('购物车加载失败')
@@ -96,21 +142,45 @@ export const useCartStore = defineStore('cart', () => {
     return session === sessionVersion && result !== null
   }
 
-  function skuQuantity(snapshot: any[], skuId: string) {
-    return Number(snapshot.find(item => String(item.skuId) === skuId)?.quantity ?? 0)
+  function forgetAddition({ payload }: AddOperation) {
+    if (!additionStorageKey) return
+    try {
+      const pending = readPendingAdditions(additionStorageKey)
+      const skuId = String(payload.skuId)
+      if (pending[skuId]?.payload.clientRequestId !== payload.clientRequestId) return
+      delete pending[skuId]
+      sessionStorage.setItem(additionStorageKey, JSON.stringify(pending))
+    } catch {
+      // A retained request will be checked against the same receipt on reload.
+    }
+  }
+
+  async function confirmAddition(operation: AddOperation) {
+    await fetchCart()
+    if (operation.session !== sessionVersion) return
+    forgetAddition(operation)
+    additions.value[String(operation.payload.skuId)] = { phase: 'added' }
   }
 
   async function verifyAddition(operation: AddOperation) {
-    const { session, payload, expectedQuantity } = operation
+    const { session, payload } = operation
     const skuId = String(payload.skuId)
     if (session !== sessionVersion) return
     additions.value[skuId] = { phase: 'checking', operation }
-    const snapshot = await refreshCart()
+    const receipt = await api.get<{ code: number; data?: boolean }>(
+      `/cart/add-requests/${encodeURIComponent(payload.clientRequestId)}`,
+      { skuId, quantity: payload.quantity },
+      { cache: 'no-store', signal: cartRequestSignal() },
+    ).catch(() => null)
     if (session !== sessionVersion) return
-    // A request can still commit after a lookup sees the old quantity.
-    additions.value[skuId] = snapshot && skuQuantity(snapshot, skuId) >= expectedQuantity
-      ? { phase: 'added' }
-      : { phase: 'unconfirmed', operation }
+    if (receipt?.code === 200 && receipt.data === true) {
+      await confirmAddition(operation)
+    } else if (receipt?.code === 200 && receipt.data === false && Date.now() >= operation.startedAt + addReceiptLifetime) {
+      forgetAddition(operation)
+      additions.value[skuId] = { phase: 'failed', message: '上次加购回执已过期，请先核对购物车再重新加购' }
+    } else {
+      additions.value[skuId] = { phase: 'unconfirmed', operation }
+    }
   }
 
   function checkAddition(skuId: string | number) {
@@ -123,7 +193,9 @@ export const useCartStore = defineStore('cart', () => {
   function retryAddition(skuId: string | number) {
     const addition = additions.value[String(skuId)]
     if (!auth.isLoggedIn || addition?.phase !== 'unconfirmed') return
-    return submitAddition(addition.operation)
+    const { operation } = addition
+    if (Date.now() >= operation.startedAt + addReceiptLifetime) return verifyAddition(operation)
+    return submitAddition(operation, true)
   }
 
   async function addItem(item: AddItem) {
@@ -135,28 +207,26 @@ export const useCartStore = defineStore('cart', () => {
     const phase = additions.value[skuId]?.phase
     if (phase === 'adding' || phase === 'checking' || phase === 'unconfirmed') return
 
-    const session = sessionVersion
-    additions.value[skuId] = { phase: 'adding' }
-    const baseline = await refreshCart()
-    if (session !== sessionVersion) return
-    if (!baseline) {
-      additions.value[skuId] = { phase: 'failed', message: '暂时无法读取购物车，请重试' }
+    const clientRequestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
+    const pending = { payload: { ...item, clientRequestId }, startedAt: Date.now() }
+    try {
+      if (!additionStorageKey) throw new Error('缺少买家标识')
+      const saved = readPendingAdditions(additionStorageKey)
+      saved[skuId] = pending
+      sessionStorage.setItem(additionStorageKey, JSON.stringify(saved))
+    } catch {
+      additions.value[skuId] = { phase: 'failed', message: '无法保存本次加购请求，请刷新页面后重试' }
       return
     }
-    const clientRequestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
-    await submitAddition({
-      session,
-      payload: { ...item, clientRequestId },
-      expectedQuantity: skuQuantity(baseline, skuId) + item.quantity,
-    })
+    await submitAddition({ ...pending, session: sessionVersion })
   }
 
-  async function submitAddition(operation: AddOperation) {
+  async function submitAddition(operation: AddOperation, retry = false) {
     const { session, payload } = operation
     const skuId = String(payload.skuId)
     if (session !== sessionVersion) return
     additions.value[skuId] = { phase: 'adding' }
-    const result = await api.post<AddResult | null>('/cart/items', payload, { signal: AbortSignal.timeout(cartRequestTimeout) })
+    const result = await api.post<AddResult | null>('/cart/items', payload, { signal: cartRequestSignal() })
       .catch((error: { status?: number; body?: AddResult; message?: string }) => {
         const code = error?.body?.code
         return { code: isAddRejection(code) ? code : error?.status, message: error?.message }
@@ -164,9 +234,9 @@ export const useCartStore = defineStore('cart', () => {
     if (session !== sessionVersion) return
 
     if (result?.code === 200) {
-      await fetchCart()
-      if (session === sessionVersion) additions.value[skuId] = { phase: 'added' }
-    } else if (isAddRejection(result?.code)) {
+      await confirmAddition(operation)
+    } else if (!retry && isAddRejection(result?.code)) {
+      forgetAddition(operation)
       additions.value[skuId] = { phase: 'failed', message: result?.message || '加入购物车失败' }
     } else {
       await verifyAddition(operation)

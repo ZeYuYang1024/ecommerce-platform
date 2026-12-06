@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test'
 import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_CART_ITEMS, MOCK_PRODUCT_DETAIL, MOCK_PRODUCTS } from './mocks/data'
 
+const buyerToken = (sub: string) => `mock.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`
+const cartStorageKey = 'pending-cart-additions:buyer:71'
+const receiptRoute = '**/api/v1/cart/add-requests/*?*'
+
 test.beforeEach(async ({ page }, testInfo) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
   if (testInfo.tags.includes('@live')) return
@@ -89,7 +93,7 @@ test.describe('PC Product Detail', () => {
 })
 
 test('加购请求未返回时重复点击只发出一次请求', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/recommendations/events', route => route.fulfill({ json: { code: 200 } }))
   let release!: () => void
@@ -107,42 +111,55 @@ test('加购请求未返回时重复点击只发出一次请求', async ({ page,
     button.click()
   })
   await expect(page.getByRole('button', { name: '加入中…' })).toBeDisabled()
+  const saved = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || '{}'), cartStorageKey)
+  expect(saved['101'].payload.clientRequestId).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
   release()
   await expect(page.getByRole('button', { name: '加入购物车' })).toBeEnabled()
   expect(submissions).toBe(1)
 })
 
-test('加购响应丢失后核对已有规格的数量增量', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+test('同一规格的其他加购不会确认本次请求，查到本次回执后才确认', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   const item = MOCK_CART_ITEMS[0]
   let quantity = 2
-  let submissions = 0
+  let clientRequestId: string
+  let committed = false
   await page.route('**/api/v1/cart', route => route.fulfill({
     json: { code: 200, data: [{ ...item, skuId: String(item.skuId), quantity }] },
   }))
   await page.route('**/api/v1/cart/items', route => {
-    submissions++
+    clientRequestId = route.request().postDataJSON().clientRequestId
     quantity++
     return route.abort()
+  })
+  await page.route(receiptRoute, route => {
+    const url = new URL(route.request().url())
+    expect(url.pathname).toBe(`/api/v1/cart/add-requests/${clientRequestId}`)
+    expect(Object.fromEntries(url.searchParams)).toEqual({ skuId: '101', quantity: '1' })
+    return route.fulfill({ json: { code: 200, data: committed } })
   })
   await page.goto('/products/1?sku=101')
   const add = page.getByRole('button', { name: '加入购物车', exact: true })
   await add.click()
+  await expect(page.getByRole('status')).toHaveText('加购结果待确认')
+  await expect(add).toBeDisabled()
+  committed = true
+  quantity = 1
+  await page.getByRole('button', { name: '重新查询加购结果' }).click()
   await expect(page.getByRole('status')).toHaveText('已加入购物车')
   await expect(add).toBeEnabled()
-  await expect(page.getByRole('alert')).toHaveCount(0)
-  expect({ submissions, quantity }).toEqual({ submissions: 1, quantity: 3 })
 })
 
 for (const firstWriteCommitted of [false, true]) {
-  test(`首次加购${firstWriteCommitted ? '已写入但丢失响应' : '未写入'}时使用原请求重放`, async ({ page, baseURL }) => {
-    await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  test(`首次加购${firstWriteCommitted ? '已写入但丢失响应' : '未写入'}时刷新后使用原请求重放`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
     const item = MOCK_CART_ITEMS[0]
     const applied = new Set<string>()
     const submissions: { clientRequestId: string }[] = []
     await page.route('**/api/v1/cart', route => route.fulfill({
-      json: { code: 200, data: [{ ...item, quantity: submissions.length < 2 ? 2 : 2 + applied.size }] },
+      json: { code: 200, data: [{ ...item, quantity: 2 + applied.size }] },
     }))
+    await page.route(receiptRoute, route => route.fulfill({ status: 503 }))
     await page.route('**/api/v1/cart/items', route => {
       const payload = route.request().postDataJSON()
       submissions.push(payload)
@@ -153,6 +170,9 @@ for (const firstWriteCommitted of [false, true]) {
     await page.goto('/products/1?sku=101')
     const add = page.getByRole('button', { name: '加入购物车', exact: true })
     await add.click()
+    await expect(page.getByRole('status')).toHaveText('加购结果待确认')
+    await page.context().addCookies([{ name: 'token', value: `${buyerToken('71')}-renewed`, url: baseURL! }])
+    await page.reload()
     await expect(add).toBeDisabled()
     await page.getByRole('button', { name: '重试上次加购' }).click()
     await expect(page.getByRole('status')).toHaveText('已加入购物车')
@@ -160,6 +180,7 @@ for (const firstWriteCommitted of [false, true]) {
     expect(submissions[0].clientRequestId).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
     expect(submissions).toEqual([submissions[0], submissions[0]])
     expect(applied.size).toBe(1)
+    expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || '{}'), cartStorageKey)).toEqual({})
 
     await add.click()
     await expect(page.getByRole('status')).toHaveText('已加入购物车')
@@ -169,60 +190,70 @@ for (const firstWriteCommitted of [false, true]) {
   })
 }
 
-test('不同规格同时加购时各自使用本次查询的数量', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
-  const firstItem = { ...MOCK_CART_ITEMS[0], quantity: 2 }
-  const secondItem = { ...firstItem, skuId: 102, quantity: 1 }
-  const submissions: number[] = []
-  let reads = 0
-  let releaseFirstBaseline!: () => void
-  const firstBaseline = new Promise<void>(resolve => { releaseFirstBaseline = resolve })
-  await page.route('**/api/v1/cart', async route => {
-    if (++reads === 2) {
-      await firstBaseline
-      return route.fulfill({ json: { code: 200, data: [firstItem] } })
-    }
-    const items = submissions.includes(102) ? [firstItem, secondItem] : [firstItem]
-    return route.fulfill({ json: { code: 200, data: items } })
-  })
+test('加购回执有效期结束后重试只查询回执', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
+  let submissions = 0
+  let lookups = 0
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/cart/items', route => {
-    const skuId = Number(route.request().postDataJSON().skuId)
-    submissions.push(skuId)
-    return skuId === 101 ? route.abort() : route.fulfill({ json: { code: 200 } })
+    submissions++
+    return route.abort()
   })
-  await Promise.all([page.waitForResponse('**/api/v1/cart'), page.goto('/products/1?sku=101')])
+  await page.route(receiptRoute, route => {
+    lookups++
+    return route.fulfill({ json: { code: 200, data: false } })
+  })
+
+  await page.goto('/products/1?sku=101')
+  const add = page.getByRole('button', { name: '加入购物车', exact: true })
+  await add.click()
+  await expect(page.getByRole('status')).toHaveText('加购结果待确认')
+  await page.clock.setFixedTime(new Date(Date.now() + 24 * 60 * 60 * 1000))
+  await page.getByRole('button', { name: '重试上次加购' }).click()
+  await expect(page.getByRole('alert')).toHaveText('上次加购回执已过期，请先核对购物车再重新加购')
+  await expect(add).toBeEnabled()
+  expect({ submissions, lookups }).toEqual({ submissions: 1, lookups: 2 })
+})
+
+test('不同规格并发加购时各自保留请求，确认一个规格后仍可恢复另一个规格', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
+  let releaseFirstAddition!: () => void
+  const firstAddition = new Promise<void>(resolve => { releaseFirstAddition = resolve })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route(receiptRoute, route => route.fulfill({ json: { code: 200, data: false } }))
+  await page.route('**/api/v1/cart/items', async route => {
+    const skuId = Number(route.request().postDataJSON().skuId)
+    if (skuId === 101) {
+      await firstAddition
+      return route.abort()
+    }
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.goto('/products/1?sku=101')
   const add = page.getByRole('button', { name: '加入购物车', exact: true })
   try {
     await add.click()
-    await expect.poll(() => reads).toBe(2)
+    await expect(page.getByRole('button', { name: '加入中…' })).toBeDisabled()
     await page.getByRole('button', { name: /256GB/ }).click()
     await add.click()
     await expect(page.getByRole('status')).toHaveText('已加入购物车')
-    expect(submissions).toEqual([102])
+    const saved = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || '{}'), cartStorageKey)
+    expect(Object.keys(saved)).toEqual(['101'])
   } finally {
-    releaseFirstBaseline()
+    releaseFirstAddition()
   }
-  await page.getByRole('button', { name: /128GB/ }).click()
-  const check = page.getByRole('button', { name: '重新查询加购结果' })
-  await expect(check).toBeVisible()
-  firstItem.quantity++
-  await check.click()
-  await expect(page.getByRole('status')).toHaveText('已加入购物车')
-  expect(submissions).toEqual([102, 101])
+  await page.goto('/products/1?sku=101')
+  await expect(page.getByRole('button', { name: '重新查询加购结果' })).toBeVisible()
 })
 
-test('加购超时且首次核对失败时阻止重复提交，直到查到新增数量', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
-  const item = MOCK_CART_ITEMS[0]
-  let quantity = 2
+test('加购超时且首次核对失败时阻止重复提交，直到取得回执', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   let submissions = 0
-  let failLookup = true
-  await page.route('**/api/v1/cart', route => {
-    if (submissions && failLookup) {
-      failLookup = false
-      return route.fulfill({ status: 503 })
-    }
-    return route.fulfill({ json: { code: 200, data: [{ ...item, quantity }] } })
+  let lookups = 0
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route(receiptRoute, route => {
+    if (++lookups === 1) return route.fulfill({ status: 503 })
+    return route.fulfill({ json: { code: 200, data: lookups === 3 } })
   })
   await page.route('**/api/v1/cart/items', () => { submissions++ })
   await page.goto('/products/1?sku=101')
@@ -232,13 +263,12 @@ test('加购超时且首次核对失败时阻止重复提交，直到查到新�
   await expect(check).toBeVisible({ timeout: 8000 })
   await expect(add).toBeDisabled()
   await expect(page.getByRole('link', { name: '查看购物车' })).toHaveAttribute('href', '/cart')
-  const unchanged = page.waitForResponse('**/api/v1/cart')
+  const unchanged = page.waitForResponse(receiptRoute)
   await check.click()
   await unchanged
   await expect(check).toBeVisible()
   await expect(add).toBeDisabled()
 
-  quantity++
   await check.click()
   await expect(page.getByRole('status')).toHaveText('已加入购物车')
   await expect(add).toBeEnabled()
@@ -246,7 +276,7 @@ test('加购超时且首次核对失败时阻止重复提交，直到查到新�
 })
 
 test('加购明确被拒绝时显示原因并允许重试', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/cart/items', route => route.fulfill({
     json: { code: 35010003, message: '商品规格不可用，请刷新商品详情' },
@@ -260,17 +290,20 @@ test('加购明确被拒绝时显示原因并允许重试', async ({ page, baseU
 })
 
 test('旧会话的加购重放结果不会刷新新账号或保留重放入口', async ({ page, baseURL }) => {
-  await page.context().addCookies([{ name: 'token', value: 'old-token', url: baseURL! }])
+  const oldToken = buyerToken('71')
+  const newToken = buyerToken('72')
+  await page.context().addCookies([{ name: 'token', value: oldToken, url: baseURL! }])
   await page.route('**/api/v1/products?*', route => route.fulfill({ json: { code: 200, data: MOCK_PRODUCTS } }))
   await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/auth/login', route => route.fulfill({
-    json: { code: 200, data: { token: 'new-token', username: '新买家' } },
+    json: { code: 200, data: { token: newToken, username: '新买家' } },
   }))
   let newSessionReads = 0
   await page.route('**/api/v1/cart', route => {
-    if (route.request().headers().authorization === 'Bearer new-token') newSessionReads++
+    if (route.request().headers().authorization === `Bearer ${newToken}`) newSessionReads++
     return route.fulfill({ json: { code: 200, data: [] } })
   })
+  await page.route(receiptRoute, route => route.fulfill({ json: { code: 200, data: false } }))
   let releaseAdd!: () => void
   const delay = new Promise<void>(resolve => { releaseAdd = resolve })
   let submissions = 0
@@ -285,8 +318,10 @@ test('旧会话的加购重放结果不会刷新新账号或保留重放入口',
   await add.click()
   const retry = page.getByRole('button', { name: '重试上次加购' })
   const [oldAdd] = await Promise.all([page.waitForRequest('**/api/v1/cart/items'), retry.click()])
+  const aborted = page.waitForEvent('requestfailed', request => request === oldAdd)
   try {
     await page.getByRole('button', { name: '退出' }).click()
+    await aborted
     await page.getByRole('link', { name: '全部商品', exact: true }).click()
     await page.getByRole('link', { name: /iPhone 15 Pro/ }).click()
     await page.getByRole('button', { name: /128GB/ }).click()
@@ -305,6 +340,8 @@ test('旧会话的加购重放结果不会刷新新账号或保留重放入口',
   expect(newSessionReads).toBe(1)
   expect(submissions).toBe(2)
   await expect(page.getByText('已加入购物车')).toHaveCount(0)
+  const saved = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || '{}'), cartStorageKey)
+  expect(saved['101'].payload.clientRequestId).toBe(oldAdd.postDataJSON().clientRequestId)
 })
 
 test('商品正文和评价可先于慢图展示，失败图片可在站内重新解析', async ({ page }) => {
@@ -407,11 +444,22 @@ test('详情图重新解析后仍无法加载时显示占位图', async ({ page 
   expect(requests).toBe(2)
 })
 
-test('加购真实写入且响应丢失后核对数量，避免重复加入', { tag: '@live' }, async ({ page, baseURL }) => {
+test('加购真实写入且响应丢失后查询回执，接口未部署时保持待确认', { tag: '@live' }, async ({ page, baseURL }) => {
   const { headers } = await registerBuyer(page, baseURL!)
   const cartPath = '/api/v1/cart'
   const itemPath = `${cartPath}/items`
   const skuId = '1'
+  const probePath = `${cartPath}/add-requests/live-receipt-probe`
+  const probe = await page.request.get(probePath, { headers, params: { skuId, quantity: 1 } })
+  const receiptEndpointMissing = probe.status() === 404
+  if (receiptEndpointMissing) {
+    expect(await probe.json()).toMatchObject({
+      code: 404,
+      message: `No static resource ${probePath.slice(1)} for request '${probePath}'.`,
+    })
+  } else {
+    expect(await gatewayData<boolean>(probe)).toBe(false)
+  }
   const skuQuantity = async () => {
     const items = await gatewayData<Array<{ skuId: string; quantity: number }>>(await page.request.get(cartPath, { headers }))
     return items.find(item => String(item.skuId) === skuId)?.quantity
@@ -425,8 +473,8 @@ test('加购真实写入且响应丢失后核对数量，避免重复加入', { 
       await gatewayData(await route.fetch({ maxRetries: 0 }))
       return route.abort()
     })
-    await page.route(`**${cartPath}`, route => {
-      if (submissions && failLookup) {
+    await page.route(receiptRoute, route => {
+      if (failLookup) {
         failLookup = false
         return route.fulfill({ status: 503 })
       }
@@ -439,9 +487,19 @@ test('加购真实写入且响应丢失后核对数量，避免重复加入', { 
     await expect(check).toBeVisible()
     await expect(add).toBeDisabled()
     expect(await skuQuantity()).toBe(3)
+    const lookup = page.waitForResponse(receiptRoute)
     await check.click()
-    await expect(page.getByRole('status')).toHaveText('已加入购物车')
-    await expect(add).toBeEnabled()
+    const receipt = await lookup
+    if (receiptEndpointMissing) {
+      expect(receipt.status()).toBe(404)
+      await expect(check).toBeEnabled()
+      await expect(page.getByRole('status')).toHaveText('加购结果待确认')
+      await expect(add).toBeDisabled()
+    } else {
+      expect(await gatewayData<boolean>(receipt)).toBe(true)
+      await expect(page.getByRole('status')).toHaveText('已加入购物车')
+      await expect(add).toBeEnabled()
+    }
     expect(await skuQuantity()).toBe(3)
     expect(submissions).toBe(1)
   } finally {

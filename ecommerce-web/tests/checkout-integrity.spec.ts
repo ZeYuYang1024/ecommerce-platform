@@ -824,35 +824,46 @@ test('下单校验返回 HTTP 400 后可修正地址并重新提交', async ({ p
   expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)
 })
 
-test('查不到上次订单时只重试原请求 ID 和原订单内容', async ({ page, baseURL }) => {
-  await page.context().addCookies([
-    { name: 'token', value: 'buyer-token', url: baseURL! },
-    { name: 'username', value: 'buyer', url: baseURL! },
-  ])
-  const submissions: unknown[] = []
-  await page.route('**/api/v1/**', route => {
-    const request = route.request()
-    const { pathname } = new URL(request.url())
-    if (pathname.endsWith('/orders') && request.method() === 'POST') {
-      submissions.push(request.postDataJSON())
-      return submissions.length === 1 ? route.abort() :
-        route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RETRIED', status: 0 } } })
-    }
-    if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
-    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
-    return route.fulfill({ json: { code: 200, data } })
-  })
+for (const code of [null, 408, 499]) {
+  test(`下单遇到${code ?? '网络中断'}后刷新并用原请求 ID 和内容重试`, async ({ page, baseURL }) => {
+    await page.context().addCookies([
+      { name: 'token', value: 'buyer-token', url: baseURL! },
+      { name: 'username', value: 'buyer', url: baseURL! },
+    ])
+    const submissions: { clientRequestId: string }[] = []
+    const lookups: string[] = []
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        submissions.push(request.postDataJSON())
+        if (submissions.length === 1) return code ? route.fulfill({ json: { code } }) : route.abort()
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RETRIED', status: 0 } } })
+      }
+      if (pathname.includes('/orders/checkout/')) {
+        lookups.push(pathname)
+        return route.fulfill({ json: { code: 40010001 } })
+      }
+      const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')]
+        : pathname.endsWith('/addresses') ? addresses : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
 
-  await page.goto('/checkout')
-  await page.getByRole('button', { name: '提交订单' }).click()
-  await page.getByRole('button', { name: '查询上次订单' }).click()
-  await page.getByRole('button', { name: '管理地址' }).click()
-  await page.getByRole('radio', { name: '收货人 213800000000', exact: true }).click()
-  await page.getByRole('button', { name: '重试上次提交' }).click()
-  await expect(page).toHaveURL(/\/payment\/ORDER-RETRIED$/)
-  expect(submissions).toHaveLength(2)
-  expect(submissions[1]).toEqual(submissions[0])
-})
+    await page.goto('/checkout')
+    const submit = page.getByRole('button', { name: '提交订单' })
+    await submit.click()
+    await expect(page.getByRole('button', { name: '查询上次订单' })).toBeEnabled()
+    await expect(submit).toBeDisabled()
+    await page.reload()
+    await page.getByRole('button', { name: '管理地址' }).click()
+    await page.getByRole('radio', { name: '收货人 213800000000', exact: true }).click()
+    await page.getByRole('button', { name: '重试上次提交' }).click()
+    await expect(page).toHaveURL(/\/payment\/ORDER-RETRIED$/)
+    expect(submissions).toEqual([submissions[0], submissions[0]])
+    const lookup = `/api/v1/orders/checkout/${submissions[0].clientRequestId}`
+    expect(lookups).toEqual([lookup, lookup])
+  })
+}
 
 test('下单、查询和购物车清理无响应后可继续恢复同一订单', async ({ page, baseURL }) => {
   test.setTimeout(35000)

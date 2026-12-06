@@ -49,6 +49,55 @@ const uncertainClaimResponses: [string, (route: Route) => Promise<void>][] = [
   ['响应缺少业务状态', route => route.fulfill({ json: {} })],
 ]
 
+for (const code of [200, 499]) {
+  test(`离开再返回后收到领券响应 ${code}，当前页面刷新两张列表`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+    const coupon = { id: '14', name: '跨页面领取优惠券', type: 'FLAT', discountAmount: 5 }
+    let releaseClaim!: () => void
+    const delayedClaim = new Promise<void>(resolve => { releaseClaim = resolve })
+    let claimed = false
+    let submissions = 0
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/products?*', route => route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } }))
+    await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+      json: { code: 200, data: { records: [{ ...coupon, claimLimitReached: claimed }], total: 1 } },
+    }))
+    await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+      json: { code: 200, data: { records: claimed ? [{ ...coupon, userCouponId: '29', status: 0 }] : [], total: Number(claimed) } },
+    }))
+    await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({
+      json: { code: 200, data: claimed ? [{ id: '14', userCouponId: '29' }] : [] },
+    }))
+    await page.route('**/api/v1/coupons/claim?templateId=14', async route => {
+      submissions++
+      await delayedClaim
+      claimed = true
+      return route.fulfill({ json: { code } })
+    })
+
+    await page.goto('/coupon')
+    const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
+    const claimRequest = page.waitForRequest('**/api/v1/coupons/claim?templateId=14')
+    try {
+      await page.getByRole('button', { name: '立即领取' }).click()
+      await claimRequest
+      await page.getByRole('link', { name: '全部商品', exact: true }).click()
+      await expect(page).toHaveURL(/\/products$/)
+      await expect(mine).toHaveCount(0)
+      await page.goBack()
+      await expect(mine.getByText('暂无优惠券')).toBeVisible()
+      await expect(page.getByRole('button', { name: '领取中…' })).toBeDisabled()
+    } finally {
+      releaseClaim()
+    }
+    await expect(page.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
+    await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '查询领取结果' })).toHaveCount(0)
+    expect(submissions).toBe(1)
+  })
+}
+
 for (const [description, loseResponse] of uncertainClaimResponses) {
   test(`领取后遇到${description}时刷新两个列表并等待核对结束`, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
