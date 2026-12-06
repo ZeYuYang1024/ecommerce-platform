@@ -117,6 +117,19 @@ test('平台页面通过审核后，新商家可登录并读取商品、订单�
     await expect(dialog).toBeHidden()
     await expect(merchantRow).toHaveCount(0)
 
+    const merchantDetail = (url: URL) => url.pathname === shopPath
+    await page.route(merchantDetail, route => route.fulfill({ status: 503 }), { times: 1 })
+    await page.goto(`/merchants/${merchant.id}`)
+    const detailError = page.getByRole('alert').filter({ hasText: '商家详情加载失败' })
+    await expect(detailError).toBeVisible()
+    const [detailResponse] = await Promise.all([
+      waitForGet(page, merchantDetail),
+      detailError.getByRole('button', { name: '重新加载' }).click(),
+    ])
+    expect(await gatewayData(detailResponse)).toMatchObject({ id: merchant.id, name, status: 1 })
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+    await expect(detailError).toHaveCount(0)
+
     const credentials = { username: `m_${merchant.id}`, password: `merchant_${merchant.id}` }
     await expect.poll(async () => {
       const response = await page.request.post(loginPath, { data: credentials })

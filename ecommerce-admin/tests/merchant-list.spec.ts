@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import type { Route } from '@playwright/test'
+import type { App } from 'vue'
 
 const MOCK_MERCHANTS = [
   { id: 1, name: '测试店铺A', contactName: '张三', contactPhone: '13800138000', status: 0, statusText: '待审核', createdAt: '2026-05-01T10:00:00' },
@@ -166,6 +167,62 @@ test('营业商家关停失败保留弹窗，成功才更新列表', async ({ pa
   await dialog.getByRole('button', { name: '确认关停' }).click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('row', { name: /测试店铺B/ }).getByText('已关停', { exact: true })).toBeVisible()
+})
+
+test('商家详情在 HTTP 和业务失败后可重试', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let requests = 0
+  await page.route('**/api/v1/admin/merchants/1', route => {
+    if (++requests === 1) return route.fulfill({ status: 503, json: { message: '商家详情暂不可用' } })
+    if (requests === 2) return route.fulfill({ json: { code: 500, message: '查询商家详情失败' } })
+    return route.fulfill({ json: { code: 200, data: MOCK_MERCHANTS[0] } })
+  })
+
+  await page.goto('/merchants/1')
+  const error = page.getByRole('alert')
+  const retry = error.getByRole('button', { name: '重新加载' })
+  await expect(error).toContainText('商家详情暂不可用')
+  await expect(page.getByRole('button', { name: '通过审核' })).toHaveCount(0)
+  await retry.click()
+  await expect(error).toContainText('查询商家详情失败')
+  await retry.click()
+  await expect(page.getByRole('heading', { name: '测试店铺A' })).toBeVisible()
+  await expect(error).toHaveCount(0)
+  expect(requests).toBe(3)
+})
+
+test('站内切换商家后只展示当前详情', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const previousUrl = '**/api/v1/admin/merchants/1'
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route(previousUrl, async route => {
+    await pending
+    return route.fulfill({ json: { code: 200, data: MOCK_MERCHANTS[0] } })
+  })
+  await page.route('**/api/v1/admin/merchants/2', route => route.fulfill({ json: { code: 200, data: MOCK_MERCHANTS[1] } }))
+
+  try {
+    const previousRequest = page.waitForRequest(previousUrl)
+    await page.goto('/merchants/1')
+    await previousRequest
+    await page.evaluate(async () => {
+      const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+      await root.__vue_app__.config.globalProperties.$router.push('/merchants/2')
+    })
+    const heading = page.getByRole('heading', { name: '测试店铺B' })
+    await expect(heading).toBeVisible()
+
+    const previousResponse = page.waitForResponse(previousUrl)
+    release()
+    await (await previousResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(heading).toBeVisible()
+    await expect(page.getByRole('heading', { name: '测试店铺A' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '通过审核' })).toHaveCount(0)
+  } finally {
+    release()
+  }
 })
 
 test.describe('商家列表筛选和加载', () => {

@@ -8,7 +8,10 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading" size="small">
+      <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon>
+        <el-button link type="primary" @click="fetchData()">重试</el-button>
+      </el-alert>
+      <el-table v-else :data="tableData" v-loading="loading" size="small">
         <el-table-column prop="id" label="ID" width="180">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.id }}</span>
@@ -45,52 +48,55 @@
       </el-table>
 
       <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchData()"
-              />
-            </div>
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @size-change="page = 1"
+        />
+      </div>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onUnmounted } from 'vue'
 import axios from 'axios'
 import { formatDateTime } from '@/utils/dateTime'
 import { ElMessage } from 'element-plus'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const isMerchantView = localStorage.getItem('type') === 'merchant'
 const reviewsUrl = isMerchantView ? '/api/v1/admin/merchant/reviews' : '/api/v1/admin/reviews'
-
-function handleSizeChange() {
-  page.value = 1
-  fetchData()
-}
+let latestListRequest = 0
 
 async function fetchData(failureMessage = '加载评论列表失败') {
+  const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  tableData.value = []
   try {
     const { data } = await axios.get(reviewsUrl, {
       params: { page: page.value, size: size.value }
     })
+    if (requestId !== latestListRequest) return
     if (data?.code !== 200) throw new Error(data?.message)
     tableData.value = data.data?.records || []
     total.value = Number(data.data?.total) || tableData.value.length
   } catch (error) {
+    if (requestId !== latestListRequest) return
     const reason = error.response?.data?.message || error.message
-    ElMessage.error(reason ? `${failureMessage}：${reason}` : failureMessage)
-  } finally { loading.value = false }
+    loadError.value = reason ? `${failureMessage}：${reason}` : failureMessage
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 async function doDelete(id) {
@@ -105,7 +111,8 @@ async function doDelete(id) {
   await fetchData('删除成功，但刷新评论列表失败')
 }
 
-onMounted(fetchData)
+watch([page, size], () => fetchData(), { immediate: true })
+onUnmounted(() => { latestListRequest++ })
 </script>
 
 <style scoped>

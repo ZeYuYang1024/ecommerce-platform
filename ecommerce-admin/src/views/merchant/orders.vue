@@ -8,10 +8,7 @@
       <div class="toolbar-right">
         <AfterSalesDialog merchant @reviewed="fetchData" />
         <el-select v-model="statusFilter" placeholder="状态" style="width:140px" clearable @change="handleFilterChange">
-          <el-option label="待支付" :value="0" /><el-option label="已支付" :value="1" />
-          <el-option label="已发货" :value="2" /><el-option label="已完成" :value="3" />
-          <el-option label="已取消" :value="4" />
-          <el-option label="已退款" :value="5" />
+          <el-option v-for="status in [0, 1, 2, 3, 4, 5]" :key="status" :label="formatOrderStatus(status)" :value="status" />
         </el-select>
       </div>
     </div>
@@ -30,7 +27,11 @@
             <span v-else>本店商品 ¥{{ row.originalAmount }} · 平台结算</span></template>
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">
-          <template #default="{ row }"><el-tag :type="statusType(row.status)" size="small">{{ row.status === 5 ? '已退款' : row.statusText }}</el-tag></template>
+          <template #default="{ row }">
+            <el-tag v-if="String(row.status).trim() === '1' && row.fulfillmentStatus === 'PENDING_OUTBOUND'" type="warning" size="small">待出库</el-tag>
+            <el-tag v-else-if="row.compensationRefundPending" type="warning" size="small">退款中</el-tag>
+            <el-tag v-else :type="statusType(row.status)" size="small">{{ formatOrderStatus(row.status, row.statusText) }}</el-tag>
+          </template>
         </el-table-column>
         <el-table-column label="收货人" width="140">
           <template #default="{ row }"><span style="font-size:13px">{{ row.receiverName }}</span></template>
@@ -62,6 +63,7 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import axios from 'axios'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatDateTime } from '@/utils/dateTime'
+import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const loading = ref(false)
 const loadError = ref('')

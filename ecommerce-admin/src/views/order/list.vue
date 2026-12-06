@@ -8,12 +8,7 @@
       <div class="toolbar-right">
         <AfterSalesDialog @reviewed="fetchData" />
         <el-select v-model="statusFilter" placeholder="订单状态" style="width:140px" clearable @change="handleFilterChange">
-          <el-option label="待支付" :value="0" />
-          <el-option label="已支付" :value="1" />
-          <el-option label="已发货" :value="2" />
-          <el-option label="已完成" :value="3" />
-          <el-option label="已取消" :value="4" />
-          <el-option label="已退款" :value="5" />
+          <el-option v-for="status in [0, 1, 2, 3, 4, 5]" :key="status" :label="formatOrderStatus(status)" :value="status" />
         </el-select>
       </div>
     </div>
@@ -42,7 +37,8 @@
         <el-table-column label="状态" width="100" align="center">
           <template #default="{ row }">
             <el-tag v-if="isPendingOutbound(row)" type="warning" size="small">待出库</el-tag>
-            <el-tag v-else :type="statusType(row.status)" size="small">{{ row.status === 5 ? '已退款' : row.statusText }}</el-tag>
+            <el-tag v-else-if="row.compensationRefundPending" type="warning" size="small">退款中</el-tag>
+            <el-tag v-else :type="statusType(row.status)" size="small">{{ formatOrderStatus(row.status, row.statusText) }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="收货人" width="140">
@@ -122,6 +118,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
+import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const loading = ref(false)
 const loadError = ref('')
@@ -166,7 +163,7 @@ function statusType(status) {
 }
 
 function isPendingOutbound(row) {
-  return row.status === 1 && (row.fulfillmentStatus === 'PENDING_OUTBOUND' || pendingOutboundOrders.has(row.id))
+  return String(row.status).trim() === '1' && (row.fulfillmentStatus === 'PENDING_OUTBOUND' || pendingOutboundOrders.has(row.id))
 }
 
 function canShip(row) {
