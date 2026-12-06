@@ -32,13 +32,18 @@
 
     <view v-if="auth.isLogin" class="checkin-bar">
       <text v-if="checkInStatus === 'loading'">签到状态加载中…</text>
+      <text v-else-if="checkInStatus === 'confirming'">正在确认签到结果…</text>
+      <template v-else-if="checkInStatus === 'unconfirmed'">
+        <text>签到结果待确认</text>
+        <button class="status-retry" size="mini" @click="fetchCheckInStatus">重试查询签到状态</button>
+      </template>
       <template v-else-if="checkInStatus === 'error'">
         <text>签到状态加载失败</text>
         <button class="status-retry" size="mini" @click="fetchCheckInStatus">重试</button>
       </template>
       <text v-else-if="checkedIn">今日已签到</text>
-      <button v-else class="checkin-action" :disabled="checkingIn" @click="doCheckIn">
-        {{ checkingIn ? '签到中…' : '每日签到领积分' }}
+      <button v-else class="checkin-action" :disabled="checkInStatus === 'submitting'" @click="doCheckIn">
+        {{ checkInStatus === 'submitting' ? '签到中…' : '每日签到领积分' }}
       </button>
     </view>
 
@@ -79,8 +84,9 @@ const member = ref(null)
 const memberStatus = ref('loading')
 const checkInStatus = ref('loading')
 const checkedIn = ref(false)
-const checkingIn = ref(false)
 const alreadyCheckedInCode = 10020003
+const concurrentCheckInCode = 10020007
+const checkInTimeout = 5000
 let checkInStatusVersion = 0
 let memberVersion = 0
 let visible = false
@@ -136,47 +142,57 @@ async function fetchMember() {
 }
 
 async function fetchCheckInStatus() {
-  if (!auth.isLogin) return
+  if (!auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
+  const confirming = checkInStatus.value === 'unconfirmed'
   const version = ++checkInStatusVersion
-  checkInStatus.value = 'loading'
+  checkInStatus.value = confirming ? 'confirming' : 'loading'
   try {
-    const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET' })
+    const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET', timeout: checkInTimeout })
     if (version !== checkInStatusVersion) return
-    if (res.code === 200 && typeof res.data?.checkedToday === 'boolean') {
+    if (res?.code === 200 && typeof res.data?.checkedToday === 'boolean') {
       checkedIn.value = res.data.checkedToday
       checkInStatus.value = 'ready'
+      if (confirming && checkedIn.value) {
+        void fetchMember()
+        uni.showToast({ title: checkInSuccessMessage(res.data.pointsAwardedToday), icon: 'none' })
+      } else if (confirming) {
+        uni.showToast({ title: '今日尚未签到，可以重新签到', icon: 'none' })
+      }
       return
     }
   } catch {
     // Network failures use the same retry state as failed responses.
   }
-  if (version === checkInStatusVersion) checkInStatus.value = 'error'
+  if (version === checkInStatusVersion) checkInStatus.value = confirming ? 'unconfirmed' : 'error'
+}
+
+function checkInSuccessMessage(points) {
+  return Number.isFinite(points) ? `签到成功 +${points}积分` : '今日已签到'
 }
 
 async function doCheckIn() {
-  if (!auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value || checkingIn.value) return
-  const sessionToken = auth.token
-  checkingIn.value = true
-  try {
-    const res = await request({ url: '/api/v1/member/check-in', method: 'POST' })
-    if (sessionToken !== auth.token) return
-    if (res.code === 200 || res.code === alreadyCheckedInCode) {
-      checkInStatusVersion++
-      checkedIn.value = true
-      checkInStatus.value = 'ready'
-      void fetchMember()
-    }
-    if (res.code === 200) {
-      uni.showToast({ title: `签到成功 +${res.data.pointsAwardedToday}积分`, icon: 'none' })
-    } else if (res.code === alreadyCheckedInCode) {
-      uni.showToast({ title: res.message || '今日已签到', icon: 'none' })
-    } else {
-      uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
-    }
-  } catch {
-    if (sessionToken === auth.token) uni.showToast({ title: '签到失败，请重试', icon: 'none' })
-  } finally {
-    if (sessionToken === auth.token) checkingIn.value = false
+  if (!auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
+  const version = ++checkInStatusVersion
+  checkInStatus.value = 'submitting'
+  const res = await request({ url: '/api/v1/member/check-in', method: 'POST', timeout: checkInTimeout })
+    .catch(() => null)
+  if (version !== checkInStatusVersion) return
+
+  const code = res?.code
+  const points = res?.data?.pointsAwardedToday
+  if (code === alreadyCheckedInCode || (code === 200 && res.data?.checkedToday === true && Number.isFinite(points))) {
+    checkedIn.value = true
+    checkInStatus.value = 'ready'
+    void fetchMember()
+    const title = code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到'
+    uni.showToast({ title, icon: 'none' })
+  } else if (Number.isInteger(code) && code >= 400 && (code < 500 || code >= 600) &&
+      code !== 408 && code !== 499 && code !== concurrentCheckInCode) {
+    checkInStatus.value = 'ready'
+    uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
+  } else {
+    checkInStatus.value = 'unconfirmed'
+    await fetchCheckInStatus()
   }
 }
 
@@ -202,7 +218,6 @@ watch(() => auth.token, () => {
   memberStatus.value = 'loading'
   checkInStatus.value = 'loading'
   checkedIn.value = false
-  checkingIn.value = false
   if (visible) refreshMemberPage()
 }, { flush: 'sync' })
 </script>
