@@ -74,31 +74,29 @@ const form = ref({
 let fromCheckout = false
 const editingId = ref(null)
 let defaultCheckboxChanged = false
-let version = 0
 let addressRequest = 0
 let visible = false
-function leavePage() {
-  visible = false
-  version++
-}
-onHide(leavePage)
+let savedAddress = null
+onHide(() => { visible = false })
 onUnload(() => {
-  leavePage()
+  visible = false
   addressRequest++
+  addressMutation.value = null
+  savedAddress = null
 })
 onShow(() => {
   visible = true
-  void fetchAddresses()
+  if (!finishSave()) return fetchAddresses()
 })
 onLoad(options => { fromCheckout = options?.fromCheckout === '1' })
 
 watch(token, () => {
-  version++
   addressRequest++
   addresses.value = []
   loadError.value = ''
   loading.value = false
   addressMutation.value = null
+  savedAddress = null
   resetForm()
   if (visible && token.value) void fetchAddresses()
 }, { flush: 'sync' })
@@ -164,8 +162,7 @@ function syncEditingDefault() {
 }
 
 async function saveAddress() {
-  if (!token.value || addressMutation.value || !validateForm()) return
-  const currentVersion = version
+  if (!visible || !token.value || addressMutation.value || !validateForm()) return
   const id = editingId.value
   const data = { ...form.value }
   if (id && !defaultCheckboxChanged) delete data.isDefault
@@ -174,20 +171,28 @@ async function saveAddress() {
   try {
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
-    if (currentVersion !== version || addressMutation.value !== mutation) return
+    if (addressMutation.value !== mutation) return
     if (res.code !== 200) {
-      uni.showToast({ title: res.message || '保存失败', icon: 'none' })
+      if (visible) uni.showToast({ title: res.message || '保存失败', icon: 'none' })
       return
     }
-    uni.showToast({ title: '保存成功', icon: 'success' })
-    resetForm()
-    if (fromCheckout) {
-      if (!id && res.data?.id != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(res.data.id))
-      uni.navigateBack()
-    } else void fetchAddresses()
+    savedAddress = { newId: id ? null : res.data?.id }
+    if (visible && !finishSave()) void fetchAddresses()
   } finally {
     if (addressMutation.value === mutation) addressMutation.value = null
   }
+}
+
+function finishSave() {
+  if (!savedAddress) return false
+  const { newId } = savedAddress
+  savedAddress = null
+  resetForm()
+  uni.showToast({ title: '保存成功', icon: 'success' })
+  if (!fromCheckout) return false
+  if (newId != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(newId))
+  uni.navigateBack()
+  return true
 }
 
 async function setDefault(item) {
@@ -200,9 +205,11 @@ async function setDefault(item) {
     if (res.code === 200) {
       addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
       syncEditingDefault()
-      uni.showToast({ title: '设置成功', icon: 'success' })
-      void fetchAddresses()
-    } else {
+      if (visible) {
+        uni.showToast({ title: '设置成功', icon: 'success' })
+        void fetchAddresses()
+      }
+    } else if (visible) {
       uni.showToast({ title: res.message || '设置失败', icon: 'none' })
     }
   } finally {
@@ -211,20 +218,22 @@ async function setDefault(item) {
 }
 
 async function removeAddress(item) {
-  if (!token.value || addressMutation.value) return
+  if (!visible || !token.value || addressMutation.value) return
   const mutation = { type: 'delete' }
   addressMutation.value = mutation
   try {
     const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
-    if (!confirm || addressMutation.value !== mutation) return
+    if (!visible || !confirm || addressMutation.value !== mutation) return
     const res = await request({ url: `/api/v1/users/addresses/${item.id}`, method: 'DELETE' })
     if (addressMutation.value !== mutation) return
     if (res.code === 200) {
       if (String(editingId.value) === String(item.id)) resetForm()
       addresses.value = addresses.value.filter(address => String(address.id) !== String(item.id))
-      uni.showToast({ title: '删除成功', icon: 'success' })
-      void fetchAddresses()
-    } else {
+      if (visible) {
+        uni.showToast({ title: '删除成功', icon: 'success' })
+        void fetchAddresses()
+      }
+    } else if (visible) {
       uni.showToast({ title: res.message || '删除失败', icon: 'none' })
     }
   } finally {

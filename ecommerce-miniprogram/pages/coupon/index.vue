@@ -70,6 +70,7 @@ const activeList = computed(() => lists[tab.value])
 const size = 20
 let sessionVersion = 0
 let visible = false
+let ownedFirstPage
 
 function createList() {
   return { rows: [], page: 0, total: 0, loading: false, failure: null, requestId: 0 }
@@ -93,7 +94,8 @@ async function load(kind, page = 1) {
       return
     }
     if (res.code !== 200) throw new Error(res.message || '优惠券加载失败')
-    const rows = res.data?.records || []
+    const rows = res.data?.records
+    if (!Array.isArray(rows)) throw new Error('优惠券加载失败')
     list.rows = page === 1 ? rows : [...list.rows, ...rows]
     list.page = page
     list.total = Number(res.data?.total || 0)
@@ -105,12 +107,23 @@ async function load(kind, page = 1) {
   }
 }
 
-function refreshLists() {
-  return Promise.all([load(0), load(1)])
+function loadOwnedFirstPage(reuseInFlight = true) {
+  const session = sessionVersion
+  if (reuseInFlight && ownedFirstPage?.session === session) return ownedFirstPage.promise
+  const promise = load(1).finally(() => {
+    if (ownedFirstPage?.promise === promise) ownedFirstPage = null
+  })
+  ownedFirstPage = { session, promise }
+  return promise
+}
+
+function refreshLists(reuseOwnedRequest = true) {
+  return Promise.all([load(0), loadOwnedFirstPage(reuseOwnedRequest)])
 }
 
 function retryList() {
   const page = activeList.value.failure?.page
+  if (tab.value === 1 && page === 1) return loadOwnedFirstPage()
   if (page) return load(tab.value, page)
 }
 
@@ -118,17 +131,20 @@ function retryClaimResults() {
   if (claiming.value === null && !checkingClaims.value && pendingClaims.size) return checkClaimResults()
 }
 
+function couponIdsForTemplate(coupons, templateId) {
+  return coupons.filter(coupon => String(coupon.id) === String(templateId) && coupon.userCouponId != null)
+    .map(coupon => String(coupon.userCouponId))
+}
+
 async function checkClaimResults() {
   const session = sessionVersion
   checkingClaims.value = true
   try {
-    const [, ownedCoupons] = await refreshLists()
+    const [, ownedCoupons] = await refreshLists(false)
     if (session !== sessionVersion || !ownedCoupons) return
     let confirmed = false
     for (const [templateId, previousIds] of pendingClaims) {
-      // An existing coupon for this template cannot confirm another claim.
-      if (previousIds && ownedCoupons.some(coupon => coupon.id === templateId &&
-        coupon.userCouponId != null && !previousIds.has(coupon.userCouponId))) {
+      if (couponIdsForTemplate(ownedCoupons, templateId).some(id => !previousIds.has(id))) {
         pendingClaims.delete(templateId)
         confirmed = true
       }
@@ -181,17 +197,22 @@ async function claim(templateId) {
   if (claiming.value !== null || checkingClaims.value || pendingClaims.has(templateId) ||
     lists[0].rows.find(template => template.id === templateId)?.claimLimitReached) return
   const session = sessionVersion
-  const owned = lists[1]
-  const previousIds = owned.page ? new Set(owned.rows.map(coupon => coupon.userCouponId)) : null
   claiming.value = templateId
   try {
-    const res = await request({ url: `/api/v1/coupons/claim?templateId=${templateId}`, method: 'POST' })
+    const ownedCoupons = await loadOwnedFirstPage()
+    if (session !== sessionVersion) return
+    if (!ownedCoupons) {
+      uni.showToast({ title: '我的券加载失败，请重试领取', icon: 'none' })
+      return
+    }
+    const previousIds = new Set(couponIdsForTemplate(ownedCoupons, templateId))
+    const res = await request({ url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`, method: 'POST' })
       .catch(() => ({ code: -1 }))
     if (session !== sessionVersion) return
     if (res.code === 200) {
       uni.showToast({ title: '领取成功', icon: 'success' })
       tab.value = 1
-      await refreshLists()
+      await refreshLists(false)
     } else if (res.code === -1 || res.code === 408 || (res.code >= 500 && res.code < 600)) {
       pendingClaims.set(templateId, previousIds)
       await checkClaimResults()

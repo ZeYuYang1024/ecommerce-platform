@@ -58,7 +58,7 @@
 
       <view class="bottom-bar">
         <button class="cart-link" @click="goCart">购物车</button>
-        <button class="add-button" :disabled="!canPurchase || adding" @click="addCart">{{ pendingAddition ? '核对加购结果' : '加入购物车' }}</button>
+        <button class="add-button" :disabled="!canPurchase || adding" @click="addCart">{{ pendingAddition ? '重试上次加购' : '加入购物车' }}</button>
         <button class="buy-button" :disabled="!canPurchase || adding" @click="buyNow">立即购买</button>
       </view>
     </template>

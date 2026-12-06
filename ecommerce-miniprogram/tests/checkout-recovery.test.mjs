@@ -481,6 +481,8 @@ test('checkout refreshes edits while keeping the selected address and selects a 
   const storage = new Map()
   const selected = { id: 1, receiverName: '买家', receiverPhone: '13800000000', detail: '当前地址', isDefault: 0 }
   const alternate = { ...selected, id: 2, detail: '备用地址', isDefault: 1 }
+  const creation = deferredResponse()
+  let creates = 0
   let addresses = [alternate, selected]
   async function request(options) {
     const { url, method, data } = options
@@ -494,8 +496,10 @@ test('checkout refreshes edits while keeping the selected address and selects a 
     }
     if (method === 'POST') {
       assert.equal(url, '/api/v1/users/addresses')
+      creates++
       const created = { ...data, id: 3 }
       addresses = [...addresses, created]
+      await creation.promise
       return { code: 200, data: created }
     }
     return buyNowRequest(options)
@@ -510,18 +514,21 @@ test('checkout refreshes edits while keeping the selected address and selects a 
     page.goAddresses()
     assert.equal(page.navigations.at(-1), '/pages/address/index?fromCheckout=1')
     const ref = value => ({ value })
-    const addressPage = runInNewContext(`${addressSetup}\n({ form, fetchAddresses, editAddress, saveAddress })`, {
+    const lifecycle = {}
+    const toasts = []
+    const addressPage = runInNewContext(`${addressSetup}\n({ form, editAddress, saveAddress })`, {
       ref, shallowRef: ref, computed: get => ({ get value() { return get() } }),
       token: ref('first-session'), checkoutAddressSelectionKey: () => addressKey, request,
-      watch() {}, onLoad(callback) { callback({ fromCheckout: '1' }) }, onShow() {}, onHide() {}, onUnload() {},
+      watch() {}, onLoad(callback) { callback({ fromCheckout: '1' }) }, onUnload() {},
+      onShow(callback) { lifecycle.show = callback }, onHide(callback) { lifecycle.hide = callback },
       uni: {
-        showToast() {}, pageScrollTo() {},
+        showToast: ({ title }) => toasts.push(title), pageScrollTo() {},
         setStorageSync: (key, value) => storage.set(key, value),
         navigateBack: page.show
       }
     })
-    await addressPage.fetchAddresses()
-    return addressPage
+    await lifecycle.show()
+    return { ...addressPage, ...lifecycle, toasts }
   }
 
   const editor = await openAddressPage()
@@ -535,11 +542,25 @@ test('checkout refreshes edits while keeping the selected address and selects a 
   const creator = await openAddressPage()
   const { receiverName, receiverPhone } = selected
   Object.assign(creator.form.value, { receiverName, receiverPhone, detail: '新增地址' })
-  await creator.saveAddress()
+  const saving = creator.saveAddress()
+  creator.hide()
+  creation.resolve()
+  await saving
+  assert.deepEqual(creator.toasts, [])
+  assert.equal(storage.has(addressKey), false)
+  assert.equal(page.address.value.id, selected.id)
+
+  await creator.show()
   await flush()
+  assert.equal(creator.form.value.detail, '')
+  assert.deepEqual(creator.toasts, ['保存成功'])
   assert.equal(page.address.value.id, 3)
   assert.equal(page.address.value.detail, '新增地址')
   assert.equal(storage.has(addressKey), false)
+  await creator.show()
+  await creator.saveAddress()
+  assert.equal(creates, 1)
+  assert.equal(creator.toasts.filter(title => title === '保存成功').length, 1)
 })
 
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {

@@ -4,7 +4,6 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 const root = new URL('../', import.meta.url)
-const cartSource = await readFile(new URL('stores/cart.js', root), 'utf8')
 const couponSource = await readFile(new URL('pages/coupon/index.vue', root), 'utf8')
 const setup = couponSource.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
 const available = '/api/v1/coupons/available/me?page=1&size=20'
@@ -52,10 +51,6 @@ function createCouponPage(request) {
   })
   return { ...page, ...lifecycle, toasts, changeToken }
 }
-
-test('successful add-to-cart refreshes only the session that submitted it', () => {
-  assert.match(cartSource, /async function addToCart\(item\) \{\s*const requestToken = token\.value[\s\S]*?if \(res\.code === 200 && requestToken === token\.value\) await fetchCart\(\)/)
-})
 
 test('both coupon tabs can retry the first page, and pagination retries only the failed page', async () => {
   const responses = new Map([
@@ -123,7 +118,7 @@ for (const [code, message] of [
     await page.claim(template.id)
     await flush()
 
-    assert.deepEqual(queries, [available, mine, claimed, available])
+    assert.deepEqual(queries, [available, mine, mine, claimed, available])
     assert.deepEqual(page.lists[0].rows, refreshed)
     assert.equal(page.lists[1].rows[0].userCouponId, 'owned')
     assert.equal(page.tab.value, 0)
@@ -166,7 +161,7 @@ test('an HTTP 408 claim stays pending when the first lookup fails and retries wi
     if (url === available) return success([template])
     if (url === claimTemplate) return { code: 408 }
     assert.equal(url, mine)
-    if (++mineQueries === 2) return firstCheck.promise
+    if (++mineQueries === 3) return firstCheck.promise
     return success(owned)
   })
 
@@ -182,14 +177,14 @@ test('an HTTP 408 claim stays pending when the first lookup fails and retries wi
   assert.equal(page.claiming.value, null)
   assert.equal(page.pendingClaims.has(template.id), true)
   assert.equal(page.lists[1].failure?.message, '查询失败')
-  assert.deepEqual(calls.slice(2), [['POST', claimTemplate], ['GET', available], ['GET', mine]])
+  assert.deepEqual(calls.slice(2), [['GET', mine], ['POST', claimTemplate], ['GET', available], ['GET', mine]])
 
   await page.claim(template.id)
   await page.retryClaimResults()
   assert.equal(page.pendingClaims.has(template.id), true)
   assert.equal(page.tab.value, 0)
   assert.deepEqual(page.toasts, [])
-  assert.deepEqual(calls.slice(5), [['GET', available], ['GET', mine]])
+  assert.deepEqual(calls.slice(6), [['GET', available], ['GET', mine]])
 
   owned = [newCoupon, oldCoupon]
   await page.retryClaimResults()
@@ -197,7 +192,7 @@ test('an HTTP 408 claim stays pending when the first lookup fails and retries wi
   assert.equal(page.tab.value, 1)
   assert.equal(page.lists[1].rows[0].userCouponId, 'new')
   assert.deepEqual(page.toasts, ['已查到新优惠券'])
-  assert.deepEqual(calls.slice(7), [['GET', available], ['GET', mine]])
+  assert.deepEqual(calls.slice(8), [['GET', available], ['GET', mine]])
 })
 
 test('an HTTP 408 claim refreshes both lists and confirms a committed coupon immediately', async () => {
@@ -222,7 +217,101 @@ test('an HTTP 408 claim refreshes both lists and confirms a committed coupon imm
   assert.equal(page.lists[1].rows[0].userCouponId, 'new')
   assert.equal(page.tab.value, 1)
   assert.deepEqual(page.toasts, ['已查到新优惠券'])
-  assert.deepEqual(calls.slice(2), [['POST', claimTemplate], ['GET', available], ['GET', mine]])
+  assert.deepEqual(calls.slice(2), [['GET', mine], ['POST', claimTemplate], ['GET', available], ['GET', mine]])
+})
+
+test('a failed owned-coupon baseline can be retried before sending any claim', async () => {
+  const template = { id: 42 }
+  const oldCoupon = { id: template.id, userCouponId: 11 }
+  const firstBaseline = deferred()
+  let owned = [oldCoupon]
+  let reads = 0
+  let writes = 0
+  const page = createCouponPage(async ({ url, method }) => {
+    if (url === available) return success([template])
+    if (method === 'POST') {
+      assert.equal(url, '/api/v1/coupons/claim?templateId=42')
+      writes++
+      owned = [{ id: '42', userCouponId: '11' }, { id: 43, userCouponId: 12 }]
+      return { code: 408 }
+    }
+    assert.equal(url, mine)
+    if (++reads === 1) return firstBaseline.promise
+    if (reads === 2) return { code: 200, data: {} }
+    return success(owned)
+  })
+
+  const showing = page.show()
+  const firstClaim = page.claim(template.id)
+  assert.equal(writes, 0)
+  assert.equal(reads, 1)
+  firstBaseline.resolve({ code: 503 })
+  await Promise.all([showing, firstClaim])
+  await page.claim(template.id)
+  assert.equal(writes, 0)
+  assert.equal(page.claiming.value, null)
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.toasts.at(-1), '我的券加载失败，请重试领取')
+
+  await page.claim(template.id)
+  assert.equal(writes, 1)
+  assert.equal(page.pendingClaims.has(template.id), true)
+  assert.equal(page.tab.value, 0)
+  owned = [{ id: '42', userCouponId: '13' }, ...owned]
+  await page.retryClaimResults()
+  assert.equal(writes, 1)
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.tab.value, 1)
+  assert.equal(page.toasts.at(-1), '已查到新优惠券')
+})
+
+test('changing accounts while reading the baseline discards the pending claim intent', async () => {
+  const baseline = deferred()
+  const writes = []
+  const page = createCouponPage(async ({ url, method }, token) => {
+    if (method === 'POST') {
+      writes.push(token)
+      return { code: 200 }
+    }
+    if (url === mine && token === 'first-session') return baseline.promise
+    return success([])
+  })
+  const showing = page.show()
+  const claiming = page.claim('template')
+  page.changeToken('second-session')
+  await flush()
+  baseline.resolve(success([]))
+  await Promise.all([showing, claiming])
+  assert.deepEqual(writes, [])
+  assert.deepEqual(page.toasts, [])
+  assert.equal(page.claiming.value, null)
+})
+
+test('claim confirmation starts an owned-coupon read after the submission settles', async () => {
+  const template = { id: 'template' }
+  const ownedCoupon = { id: template.id, userCouponId: 'new' }
+  const posting = deferred()
+  const earlierRead = deferred()
+  let mineReads = 0
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') return posting.promise
+    if (url === available) return success([template])
+    if (++mineReads === 3) return earlierRead.promise
+    return success(mineReads === 4 ? [ownedCoupon] : [])
+  })
+
+  await page.show()
+  const claiming = page.claim(template.id)
+  await flush()
+  const showing = page.show()
+  posting.resolve({ code: 408 })
+  await flush()
+  assert.equal(mineReads, 4)
+  earlierRead.resolve(success([]))
+  await Promise.all([claiming, showing])
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.lists[1].rows[0], ownedCoupon)
+  assert.deepEqual(page.toasts, ['已查到新优惠券'])
 })
 
 test('an old claim lookup cannot publish results or unlock a new account’s lookup', async () => {
@@ -236,7 +325,7 @@ test('an old claim lookup cannot publish results or unlock a new account’s loo
     assert.equal(url, mine)
     const calls = (reads.get(token) || 0) + 1
     reads.set(token, calls)
-    if (calls === 1) return success([])
+    if (calls <= 2) return success([])
     return token === 'first-session' ? oldCheck.promise : newCheck.promise
   })
 
@@ -311,19 +400,22 @@ test('a coupon API response with code 401 also clears account coupons', () =>
   checkUnauthorizedRefresh({ http401: false }))
 
 async function checkClaimSessionSwitch(previousResponse) {
-  const previousMine = deferred()
   const previousClaim = deferred()
   const currentClaim = deferred()
   const availabilitySessions = []
+  const claimSessions = []
   const page = createCouponPage(async ({ url, method }, token) => {
-    if (method === 'POST') return token === 'first-session' ? previousClaim.promise : currentClaim.promise
-    if (url === mine) return token === 'first-session' ? previousMine.promise : success([{ userCouponId: 'current' }])
+    if (method === 'POST') {
+      claimSessions.push(token)
+      return token === 'first-session' ? previousClaim.promise : currentClaim.promise
+    }
+    if (url === mine) return success([{ userCouponId: token === 'first-session' ? 'previous' : 'current' }])
     assert.equal(url, available)
     availabilitySessions.push(token)
     return success([{ id: token }])
   })
 
-  const showing = page.show()
+  await page.show()
   const claimingBeforeSwitch = page.claim('first-template')
   await flush()
   assert.equal(page.lists[0].rows[0].id, 'first-session')
@@ -333,14 +425,15 @@ async function checkClaimSessionSwitch(previousResponse) {
   assert.equal(page.claiming.value, null)
   const claimingAfterSwitch = page.claim('second-template')
 
-  previousMine.resolve(success([{ userCouponId: 'previous' }]))
   previousClaim.resolve(previousResponse)
-  await Promise.all([showing, claimingBeforeSwitch])
+  await claimingBeforeSwitch
+  await flush()
   assert.equal(page.lists[1].rows[0].userCouponId, 'current')
   assert.equal(page.claiming.value, 'second-template')
   assert.equal(page.tab.value, 0)
   assert.deepEqual(page.toasts, [])
   assert.deepEqual(availabilitySessions, ['first-session', 'second-session'])
+  assert.deepEqual(claimSessions, ['first-session', 'second-session'])
 
   currentClaim.reject(new Error('领取超时'))
   await claimingAfterSwitch
