@@ -53,14 +53,9 @@ public class CartServiceImpl implements CartService {
     @Override
     public boolean addItem(Long userId, CartItem item, String clientRequestId) {
         String key = cartKey(userId);
-        AddReceipt receipt = null;
-        if (clientRequestId != null) {
-            if (!ADD_REQUEST_ID.matcher(clientRequestId).matches()) {
-                throw new IllegalArgumentException("加购请求标识格式无效");
-            }
-            receipt = new AddReceipt(key + ":add:" + clientRequestId, item.getSkuId() + ":" + item.getQuantity());
-            if (receipt.isReplay(redisTemplate.opsForValue().get(receipt.key()))) return false;
-        }
+        AddReceipt receipt = clientRequestId == null ? null
+                : addReceipt(key, clientRequestId, item.getSkuId(), item.getQuantity());
+        if (receipt != null && receipt.isCommitted(redisTemplate.opsForValue().get(receipt.key()))) return false;
         if (item.getQuantity() == null || item.getQuantity() <= 0) {
             throw new BusinessException(CartErrorCode.INVALID_QUANTITY);
         }
@@ -94,6 +89,25 @@ public class CartServiceImpl implements CartService {
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to serialize cart item", e);
         }
+    }
+
+    @Override
+    public boolean hasAddReceipt(Long userId, String clientRequestId, Long skuId, int quantity) {
+        if (skuId == null || skuId <= 0) {
+            throw new IllegalArgumentException("商品规格标识必须大于0");
+        }
+        if (quantity <= 0) {
+            throw new IllegalArgumentException(CartErrorCode.INVALID_QUANTITY.getMessage());
+        }
+        AddReceipt receipt = addReceipt(cartKey(userId), clientRequestId, skuId, quantity);
+        return receipt.isCommitted(redisTemplate.opsForValue().get(receipt.key()));
+    }
+
+    private AddReceipt addReceipt(String cartKey, String clientRequestId, Long skuId, Integer quantity) {
+        if (clientRequestId == null || !ADD_REQUEST_ID.matcher(clientRequestId).matches()) {
+            throw new IllegalArgumentException("加购请求标识格式无效");
+        }
+        return new AddReceipt(cartKey + ":add:" + clientRequestId, skuId + ":" + quantity);
     }
 
     @Override
@@ -205,7 +219,7 @@ public class CartServiceImpl implements CartService {
 
                         boolean started = false;
                         try {
-                            if (receipt != null && receipt.isReplay(cart.opsForValue().get(receipt.key()))) {
+                            if (receipt != null && receipt.isCommitted(cart.opsForValue().get(receipt.key()))) {
                                 cart.unwatch();
                                 return false;
                             }
@@ -246,7 +260,7 @@ public class CartServiceImpl implements CartService {
     }
 
     private record AddReceipt(String key, String fingerprint) {
-        private boolean isReplay(Object stored) {
+        private boolean isCommitted(Object stored) {
             if (stored == null) return false;
             if (!fingerprint.equals(stored)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "加购请求标识已用于其他商品规格或数量");

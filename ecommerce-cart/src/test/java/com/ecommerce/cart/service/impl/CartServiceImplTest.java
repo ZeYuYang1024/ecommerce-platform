@@ -253,6 +253,46 @@ class CartServiceImplTest {
                     .isInstanceOf(IllegalArgumentException.class);
             verifyNoInteractions(values, products, hashOps);
         }
+
+        @Test
+        void checksOnlyTheBuyersReceiptAndFindsAnAdditionThatCommitsLater() {
+            when(values.get(RECEIPT_KEY)).thenReturn(null, "1:2");
+
+            assertThat(service.hasAddReceipt(1L, "add-1", 1L, 2)).isFalse();
+            assertThat(service.hasAddReceipt(1L, "add-1", 1L, 2)).isTrue();
+            assertThat(service.hasAddReceipt(2L, "add-1", 1L, 2)).isFalse();
+
+            verify(values, times(2)).get(RECEIPT_KEY);
+            verify(values).get("cart:user:2:add:add-1");
+            verifyNoMoreInteractions(values);
+            verifyNoInteractions(products, hashOps);
+            verify(redisTemplate, never()).execute(any(SessionCallback.class));
+        }
+
+        @Test
+        void rejectsReceiptLookupsWithADifferentSkuOrQuantity() {
+            when(values.get(RECEIPT_KEY)).thenReturn("1:2");
+
+            assertThatThrownBy(() -> service.hasAddReceipt(1L, "add-1", 2L, 2))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+            assertThatThrownBy(() -> service.hasAddReceipt(1L, "add-1", 1L, 1))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        }
+
+        @Test
+        void rejectsInvalidReceiptQueriesBeforeReadingRedis() {
+            assertThatThrownBy(() -> service.hasAddReceipt(1L, " ", 1L, 2))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.hasAddReceipt(1L, "add-1", 0L, 2))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.hasAddReceipt(1L, "add-1", 1L, 0))
+                    .isInstanceOf(IllegalArgumentException.class);
+
+            verify(redisTemplate, never()).opsForValue();
+            verifyNoInteractions(values, products, hashOps);
+        }
     }
 
     @Nested
