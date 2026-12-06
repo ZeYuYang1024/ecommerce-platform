@@ -263,6 +263,7 @@ test('从购物车进入结算时等待最新商品，刷新失败后可重试',
   try {
     await checkout.click()
     await expect(page.getByLabel('优惠券')).toBeVisible()
+    await expect(page.getByLabel('优惠券')).toBeDisabled()
     await expect(page.getByText('收货人 1', { exact: true })).toBeVisible()
     await expect(page.getByText('正在加载购物车…')).toBeVisible()
     await expect(submit).toBeDisabled()
@@ -771,7 +772,7 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
       ...cartRow(41, '在售商品'), price: 8.95,
       lineId: 'checkout-line', quantity: postCount ? 2 : 1, addedCount: postCount ? '4' : '3'
     }]
-      : pathname.endsWith('/addresses') ? addresses
+      : pathname.endsWith('/addresses') ? (postCount ? [] : addresses)
       : pathname.endsWith('/coupons/mine/summaries') ? [{
         userCouponId, name: '九折券', status: postCount ? 1 : 0, type: 'DISCOUNT', discountRate: 0.9
       }] : []
@@ -862,6 +863,66 @@ for (const code of [null, 408, 499]) {
     expect(submissions).toEqual([submissions[0], submissions[0]])
     const lookup = `/api/v1/orders/checkout/${submissions[0].clientRequestId}`
     expect(lookups).toEqual([lookup, lookup])
+  })
+}
+
+for (const change of ['删除', '编辑'] as const) {
+  test(`原地址${change}后只能用相同请求 ID 提交核对后的地址`, async ({ page, baseURL }) => {
+    await page.context().addCookies([
+      { name: 'token', value: 'buyer-token', url: baseURL! },
+      { name: 'username', value: 'buyer', url: baseURL! },
+    ])
+    const submissions: { clientRequestId: string; receiverName: string; receiverAddress: string }[] = []
+    const lookups: string[] = []
+    let currentAddresses = addresses.slice(0, 2)
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        submissions.push(request.postDataJSON())
+        if (submissions.length === 1) return route.abort()
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'ADDRESS-CORRECTED', status: 0 } } })
+      }
+      if (pathname.includes('/orders/checkout/')) {
+        lookups.push(pathname)
+        return route.fulfill({ json: { code: 40010001 } })
+      }
+      if (pathname.endsWith('/addresses/1') && request.method() === 'DELETE') {
+        currentAddresses = [addresses[1]]
+        return route.fulfill({ json: { code: 200 } })
+      }
+      const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')]
+        : pathname.endsWith('/addresses') ? currentAddresses : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/checkout')
+    await page.getByRole('button', { name: '提交订单', exact: true }).click()
+    const query = page.getByRole('button', { name: '查询上次订单' })
+    const retry = page.getByRole('button', { name: '重试上次提交' })
+    await query.click()
+    await expect(retry).toBeEnabled()
+
+    if (change === '删除') {
+      await page.getByRole('button', { name: '管理地址' }).click()
+      page.once('dialog', dialog => dialog.accept())
+      await page.getByRole('button', { name: '删除', exact: true }).first().click()
+    } else {
+      currentAddresses = [{ ...addresses[0], detail: '更新门牌号' }, { ...addresses[0], id: 3, isDefault: 0 }]
+      await retry.click()
+    }
+    await expect(page.getByText('上次提交的收货地址已变更或无法确认', { exact: false })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    expect(submissions).toHaveLength(1)
+    await query.click()
+    await page.getByRole('button', { name: '提交修改后的订单' }).click()
+    await expect(page).toHaveURL(/\/payment\/ADDRESS-CORRECTED$/)
+    expect(lookups).toEqual(Array(change === '删除' ? 2 : 3).fill(`/api/v1/orders/checkout/${submissions[0].clientRequestId}`))
+    expect(submissions[1]).toMatchObject({
+      clientRequestId: submissions[0].clientRequestId,
+      receiverName: change === '删除' ? '收货人 2' : '收货人 1',
+      receiverAddress: change === '删除' ? '北京市北京市朝阳区 测试地址 2' : '北京市北京市朝阳区 更新门牌号',
+    })
   })
 }
 
@@ -1080,7 +1141,6 @@ test('修改数量后的订单只使用匹配该订单的购物车快照', async
     { name: 'username', value: 'buyer', url: baseURL! },
   ])
   const requests: { clientRequestId: string; items: { quantity: number }[] }[] = []
-  let quantity = 1
   let cleanup: unknown
   await page.route('**/api/v1/**', route => {
     const request = route.request()
@@ -1094,6 +1154,7 @@ test('修改数量后的订单只使用匹配该订单的购物车快照', async
     }
     if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
     if (pathname.endsWith('/cart-cleanup')) cleanup = request.postDataJSON()
+    const quantity = requests.length >= 2 ? 2 : 1
     const data = pathname.endsWith('/cart') ? [
       { ...cartRow(41, '在售商品'), quantity, lineId: 'original-line', addedCount: quantity - 1 }
     ] : pathname.endsWith('/addresses') ? addresses : []
@@ -1103,12 +1164,186 @@ test('修改数量后的订单只使用匹配该订单的购物车快照', async
   await page.goto('/checkout')
   await page.getByRole('button', { name: '提交订单' }).click()
   await expect(page.getByText('暂未确认下单结果，请查询上次订单')).toBeVisible()
-  quantity = 2
   await page.reload()
   await page.getByRole('button', { name: '重试上次提交' }).click()
+  await expect(page.getByText('请调整购物车数量', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '重试上次提交' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('button', { name: '重试上次提交' })).toHaveCount(0)
+  expect(requests).toHaveLength(2)
   await page.getByRole('button', { name: '提交修改后的订单' }).click()
   await expect(page).toHaveURL(/\/payment\/ORDER-UPDATED$/)
   expect(new Set(requests.map(request => request.clientRequestId)).size).toBe(1)
   expect(requests.at(-1)?.items[0].quantity).toBe(2)
   expect(cleanup).toEqual({ lines: [{ skuId: 41, quantity: 2, lineId: 'original-line', addedCount: 1 }] })
+})
+
+test('商品不可购时刷新购物车及优惠券，确认跳过商品后才可重新下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const submissions: { userCouponId: string | null; items: { skuId: number; quantity: number }[] }[] = []
+  let releaseCart!: () => void
+  const refreshingCart = new Promise<void>(resolve => { releaseCart = resolve })
+  let couponRefreshes = 0
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submissions.push(request.postDataJSON())
+      return route.fulfill({ json: submissions.length === 1
+        ? { code: 40010016, message: '商品不可购买' }
+        : { code: 200, data: { orderNo: 'AVAILABLE-ITEMS', status: 0 } } })
+    }
+    if (pathname.endsWith('/cart')) {
+      if (submissions.length === 1) await refreshingCart
+      const data = [cartRow(41, '可能下架的商品', !submissions.length), cartRow(42, '剩余商品')]
+      return route.fulfill({ json: { code: 200, data } })
+    }
+    if (pathname.endsWith('/coupons/mine/summaries')) {
+      if (submissions.length) couponRefreshes++
+      return route.fulfill({ json: { code: 200, data: [
+        { userCouponId: 'min-spend', name: '满减券', status: 0, type: 'FULL_REDUCTION', minAmount: 40, discountAmount: 5 },
+      ] } })
+    }
+    return route.fulfill({ json: { code: 200, data: pathname.endsWith('/addresses') ? addresses : [] } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByLabel('优惠券').selectOption('min-spend')
+  const total = page.getByText('商品应付金额').locator('..')
+  await expect(total).toHaveText('商品应付金额¥35.00')
+  await page.getByRole('button', { name: '提交订单', exact: true }).click()
+  await expect(page.getByText('商品不可购买', { exact: false })).toBeVisible()
+  await expect(total).toHaveText('商品应付金额—')
+  await expect(page.getByRole('button', { name: '处理中…' })).toBeDisabled()
+  releaseCart()
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await expect(total).toHaveText('商品应付金额¥20.00')
+  await expect(page.getByLabel('优惠券').locator('option:checked')).toHaveText('不使用优惠券')
+  await expect(submit).toBeDisabled()
+  expect(couponRefreshes).toBe(1)
+  expect(submissions).toHaveLength(1)
+  await page.getByRole('checkbox', { name: /继续结算其余商品/ }).check()
+  await submit.click()
+  await expect(page).toHaveURL(/\/payment\/AVAILABLE-ITEMS$/)
+  expect(submissions[1]).toMatchObject({ userCouponId: null, items: [{ skuId: 42, quantity: 1 }] })
+})
+
+for (const [code, message] of [
+  [70010004, '优惠券已过期'],
+  [70010005, '优惠券不可用'],
+  [70010006, '优惠券已使用'],
+  [70010007, '未满足最低订单金额'],
+  [70010011, '订单没有该店铺的商品'],
+] as const) {
+  test(`${message}后重新校验优惠券和应付金额，等待再次提交`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    const couponsSubmitted: (string | null)[] = []
+    let cartRefreshed = false
+    let couponsRefreshed = false
+    const dependsOnCart = code === 70010007 || code === 70010011
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        couponsSubmitted.push(request.postDataJSON().userCouponId)
+        return couponsSubmitted.length === 1
+          ? route.fulfill({ status: code === 70010006 ? 400 : 200, json: { code, message } })
+          : route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON-REVIEWED', status: 0 } } })
+      }
+      if (pathname.endsWith('/cart')) {
+        if (couponsSubmitted.length === 1) cartRefreshed = true
+        const price = cartRefreshed && code === 70010007 ? 8 : 20
+        const merchantId = cartRefreshed && code === 70010011 ? 12 : 11
+        return route.fulfill({ json: { code: 200, data: [{ ...cartRow(41, '在售商品'), merchantId, price }] } })
+      }
+      if (pathname.endsWith('/coupons/mine/summaries')) {
+        if (couponsSubmitted.length === 1) couponsRefreshed = true
+        const status = couponsRefreshed && !dependsOnCart ? 1 : 0
+        return route.fulfill({ json: { code: 200, data: [
+          { userCouponId: 'store-coupon', name: '满减券', status, merchantId: 11, type: 'FULL_REDUCTION', minAmount: 10, discountAmount: 5 },
+        ] } })
+      }
+      return route.fulfill({ json: { code: 200, data: pathname.endsWith('/addresses') ? addresses : [] } })
+    })
+
+    await page.goto('/checkout')
+    const coupon = page.getByLabel('优惠券')
+    const total = page.getByText('商品应付金额').locator('..')
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    await coupon.selectOption('store-coupon')
+    await expect(total).toHaveText('商品应付金额¥15.00')
+    await submit.click()
+    await expect(page.getByText(message, { exact: false })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    await expect(coupon.locator('option')).toHaveCount(1)
+    await expect(total).toHaveText(code === 70010007 ? '商品应付金额¥8.00' : '商品应付金额¥20.00')
+    expect(couponsSubmitted).toEqual(['store-coupon'])
+    expect(couponsRefreshed).toBe(true)
+    expect(cartRefreshed).toBe(dependsOnCart)
+    await submit.click()
+    await expect(page).toHaveURL(/\/payment\/COUPON-REVIEWED$/)
+    expect(couponsSubmitted).toEqual(['store-coupon', null])
+  })
+}
+
+test('切换账号后，迟到的结算优惠券刷新不覆盖当前账号', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-a-token', url: baseURL! },
+    { name: 'username', value: 'buyer-a', url: baseURL! },
+  ])
+  let rejected = false
+  let releaseOldCoupons!: () => void
+  const oldCoupons = new Promise<void>(resolve => { releaseOldCoupons = resolve })
+  const submissions: { token?: string; coupon: string }[] = []
+  await page.route('**/api/v1/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    const token = request.headers().authorization
+    const old = token === 'Bearer buyer-a-token'
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      submissions.push({ token, coupon: request.postDataJSON().userCouponId })
+      if (old) {
+        rejected = true
+        return route.fulfill({ json: { code: 70010004, message: '优惠券已过期' } })
+      }
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'CURRENT-BUYER', status: 0 } } })
+    }
+    if (pathname.endsWith('/coupons/mine/summaries')) {
+      if (old && rejected) await oldCoupons
+      return route.fulfill({ json: { code: 200, data: [
+        { userCouponId: old ? 'coupon-a' : 'coupon-b', name: old ? 'A 的优惠券' : 'B 的优惠券', status: 0, type: 'FLAT', discountAmount: 5 },
+      ] } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(old ? 41 : 42, '在售商品')]
+      : pathname.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const coupon = page.getByLabel('优惠券')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await coupon.selectOption('coupon-a')
+  const refreshing = page.waitForRequest('**/api/v1/coupons/mine/summaries')
+  await submit.click()
+  await refreshing
+  await page.evaluate(() => {
+    const app = (document.getElementById('__nuxt') as any).__vue_app__
+    const auth = app.config.globalProperties.$pinia._s.get('auth')
+    auth.token = 'buyer-b-token'
+    auth.username = 'buyer-b'
+  })
+  await coupon.selectOption('coupon-b')
+  const lateCoupons = page.waitForResponse(response => response.url().endsWith('/coupons/mine/summaries')
+    && response.request().headers().authorization === 'Bearer buyer-a-token')
+  releaseOldCoupons()
+  await (await lateCoupons).finished()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(coupon).toHaveValue('coupon-b')
+  await expect(page.getByText('优惠券已过期', { exact: false })).toHaveCount(0)
+  await submit.click()
+  await expect(page).toHaveURL(/\/payment\/CURRENT-BUYER$/)
+  expect(submissions).toEqual([
+    { token: 'Bearer buyer-a-token', coupon: 'coupon-a' },
+    { token: 'Bearer buyer-b-token', coupon: 'coupon-b' },
+  ])
 })
