@@ -539,6 +539,112 @@ test('新增地址超时且只查到同内容的旧地址时，禁止再次保�
   expect(submissions).toBe(1)
 })
 
+test('新增地址响应丢失后匹配到两条新地址时，只能明确选用已确认地址下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const buyerAddresses = [addresses[0]]
+  let creates = 0
+  const orders: { receiverName: string; receiverAddress: string }[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/addresses') && request.method() === 'POST') {
+      creates++
+      const fields = request.postDataJSON()
+      buyerAddresses.push({ ...fields, id: 2, isDefault: 0 }, { ...fields, id: 3, isDefault: 0 })
+      return route.abort()
+    }
+    if (pathname.endsWith('/orders') && request.method() === 'POST') {
+      orders.push(request.postDataJSON())
+      return route.fulfill({ json: { code: 400, message: '结束测试' } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')]
+      : pathname.endsWith('/addresses') ? buyerAddresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '+ 新建地址' }).click()
+  await page.getByPlaceholder('收货人').fill('同名新收货人')
+  await page.getByPlaceholder('手机号').fill('13800000001')
+  await page.getByPlaceholder(/详细地址/).fill('同一门牌号')
+  await page.getByRole('button', { name: '保存地址' }).click()
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  const newAddresses = page.getByRole('radio', { name: /同名新收货人/ })
+  const recheck = page.getByRole('button', { name: '重试加载收货地址' })
+  await expect(recheck).toBeEnabled()
+  await recheck.click()
+  await expect(page.getByRole('alert')).toHaveText('地址操作结果待确认，请重新查询收货地址')
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('button', { name: '保存地址' })).toBeDisabled()
+  await expect(newAddresses).toHaveCount(2)
+  for (const address of await newAddresses.all()) {
+    await expect(address).toBeDisabled()
+    await expect(address).not.toBeChecked()
+  }
+  expect(orders).toHaveLength(0)
+
+  await page.getByRole('button', { name: '使用已确认地址继续结算' }).click()
+  await submit.click()
+  await expect.poll(() => orders).toMatchObject([{ receiverName: '收货人 1', receiverAddress: '北京市北京市朝阳区 测试地址 1' }])
+  expect(creates).toBe(1)
+})
+
+const missingAddressActions = [
+  { label: '编辑', suffix: '', httpStatus: 200 },
+  { label: '设为默认', suffix: '/default', httpStatus: 404 },
+] as const
+
+for (const { label, suffix, httpStatus } of missingAddressActions) {
+  test(`${label}时地址已不存在，刷新成功前禁止下单`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    let rejected = false
+    let addressReads = 0
+    const orders: { receiverName: string }[] = []
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith(`/addresses/2${suffix}`) && request.method() === 'PUT') {
+        rejected = true
+        return route.fulfill({ status: httpStatus, json: { code: 10010002, message: '地址不存在' } })
+      }
+      if (pathname.endsWith('/addresses')) {
+        addressReads++
+        if (rejected && addressReads === 2) return route.fulfill({ status: 503 })
+        return route.fulfill({ json: { code: 200, data: addresses.slice(0, 2) } })
+      }
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        orders.push(request.postDataJSON())
+        return route.fulfill({ json: { code: 400, message: '结束测试' } })
+      }
+      const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/checkout')
+    const manage = page.getByRole('button', { name: '管理地址' })
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    await expect(submit).toBeEnabled()
+    await manage.click()
+    await page.getByRole('radio', { name: /收货人 2/ }).click()
+    await manage.click()
+    await page.getByRole('button', { name: label, exact: true }).last().click()
+    if (label === '编辑') await page.getByRole('button', { name: '保存地址' }).click()
+
+    await expect(page.getByRole('alert')).toHaveText(/地址不存在.*HTTP 503/)
+    await expect(page.getByRole('radio', { name: /收货人 2/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '保存地址' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '请选择收货地址' })).toBeDisabled()
+    expect(orders).toHaveLength(0)
+    await page.getByRole('button', { name: '重试加载收货地址' }).click()
+    await expect(page.getByRole('radio', { name: /收货人 1/ })).toBeChecked()
+    await expect(page.getByRole('radio', { name: /收货人 2/ })).toHaveCount(0)
+    await submit.click()
+    await expect.poll(() => orders).toMatchObject([{ receiverName: '收货人 1' }])
+    expect(addressReads).toBe(3)
+  })
+}
+
 test('删除地址结果待确认时可明确选用另一条服务端地址继续下单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let addressReads = 0
@@ -673,6 +779,103 @@ test('真实删除响应丢失时重新查询并切换到有效地址', { tag: [
     }
   }
 })
+
+test('真实新增地址回执丢失后有两个匹配项时仍待确认', { tag: ['@live', '@live-web-address-reconcile'] }, async ({ page, baseURL }) => {
+  test.setTimeout(45_000)
+  const { headers } = await registerBuyer(page, baseURL!)
+  const path = '/api/v1/users/addresses'
+  const addressIds: string[] = []
+  let cartSeeded = false
+  let creates = 0
+  try {
+    const existing = await gatewayData<{ id: string }>(await page.request.post(path, {
+      headers, data: { receiverName: '已确认收货人', receiverPhone: '13800000001', detail: '已确认地址' },
+    }))
+    addressIds.push(existing.id)
+    await gatewayData(await page.request.post('/api/v1/cart/items', { headers, data: { skuId: '1', quantity: 1 } }))
+    cartSeeded = true
+    await page.route(`**${path}`, async route => {
+      if (route.request().method() !== 'POST') return route.continue()
+      creates++
+      const written = await gatewayData<{ id: string }>(await route.fetch({ maxRetries: 0 }))
+      addressIds.push(written.id)
+      const duplicate = await gatewayData<{ id: string }>(await page.request.post(path, {
+        headers, data: route.request().postDataJSON(),
+      }))
+      addressIds.push(duplicate.id)
+      return route.abort()
+    })
+
+    await page.goto('/checkout')
+    await page.getByRole('button', { name: '管理地址' }).click()
+    await page.getByRole('button', { name: '+ 新建地址' }).click()
+    await page.getByPlaceholder('收货人').fill('并发新增收货人')
+    await page.getByPlaceholder('手机号').fill('13800000002')
+    await page.getByPlaceholder(/详细地址/).fill('并发新增地址')
+    await page.getByRole('button', { name: '保存地址' }).click()
+    await expect(page.getByRole('alert')).toHaveText('地址操作结果待确认，请重新查询收货地址')
+    const newAddresses = page.getByRole('radio', { name: /并发新增收货人/ })
+    await expect(newAddresses).toHaveCount(2)
+    for (const address of await newAddresses.all()) await expect(address).toBeDisabled()
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    await expect(submit).toBeDisabled()
+    await page.getByRole('button', { name: '使用已确认地址继续结算' }).click()
+    await expect(page.getByText('已确认收货人', { exact: true })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    expect(creates).toBe(1)
+    expect(new Set(addressIds).size).toBe(3)
+  } finally {
+    if (cartSeeded) await gatewayData(await page.request.delete('/api/v1/cart/items/1', { headers }))
+    for (const id of addressIds) await gatewayData(await page.request.delete(`${path}/${id}`, { headers }))
+  }
+})
+
+for (const { label, suffix } of missingAddressActions) {
+  test(`真实地址已被其他页面删除后${label}时提示并刷新`, { tag: ['@live', '@live-web-address-reconcile'] }, async ({ page, baseURL }) => {
+    test.setTimeout(45_000)
+    const { headers } = await registerBuyer(page, baseURL!)
+    const path = '/api/v1/users/addresses'
+    const addressIds: string[] = []
+    let cartSeeded = false
+    let deletedId: string | undefined
+    try {
+      for (const receiverName of ['保留收货人', '待删除收货人']) {
+        const address = await gatewayData<{ id: string }>(await page.request.post(path, {
+          headers, data: { receiverName, receiverPhone: '13800000001', detail: '已删除地址核对测试' },
+        }))
+        addressIds.push(address.id)
+      }
+      await gatewayData(await page.request.post('/api/v1/cart/items', { headers, data: { skuId: '1', quantity: 1 } }))
+      cartSeeded = true
+
+      await page.goto('/checkout')
+      const manage = page.getByRole('button', { name: '管理地址' })
+      const submit = page.getByRole('button', { name: '提交订单', exact: true })
+      await expect(submit).toBeEnabled()
+      await manage.click()
+      await page.getByRole('radio', { name: /待删除收货人/ }).click()
+      await manage.click()
+      const deletedPath = `${path}/${addressIds[1]}`
+      await gatewayData(await page.request.delete(deletedPath, { headers }))
+      deletedId = addressIds[1]
+
+      const rejected = page.waitForResponse(response =>
+        new URL(response.url()).pathname === `${deletedPath}${suffix}` && response.request().method() === 'PUT')
+      await page.getByRole('button', { name: label, exact: true }).last().click()
+      if (label === '编辑') await page.getByRole('button', { name: '保存地址' }).click()
+      expect(await (await rejected).json()).toMatchObject({ code: 10010002, message: '地址不存在' })
+      await expect(page.getByRole('alert')).toHaveText('地址不存在')
+      await expect(page.getByText('待删除收货人', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('radio', { name: /保留收货人/ })).toBeChecked()
+      await expect(submit).toBeEnabled()
+    } finally {
+      if (cartSeeded) await gatewayData(await page.request.delete('/api/v1/cart/items/1', { headers }))
+      for (const id of addressIds.filter(id => id !== deletedId)) {
+        await gatewayData(await page.request.delete(`${path}/${id}`, { headers }))
+      }
+    }
+  })
+}
 
 test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
