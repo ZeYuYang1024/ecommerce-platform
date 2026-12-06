@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 
 test('merchant payments page should use merchant payment endpoint', async ({ page }) => {
   await page.addInitScript(() => {
@@ -69,4 +70,91 @@ test('最新支付状态的记录和总数不会被迟到的响应覆盖', async
   } finally {
     release()
   }
+})
+
+test('商家支付查询失败后移除旧退款入口，重试保留状态与页码', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+    localStorage.setItem('merchantId', '2001')
+    localStorage.setItem('pending-refund:/api/v1/admin/merchant/payment:2001:ORD-SAVED', JSON.stringify({
+      id: 'refund-saved', mode: 'refund', reason: '客户退款', amount: '10',
+    }))
+  })
+  const filtered: Record<string, string>[] = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/merchant/payment?*', async route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    if (!params.status) return route.fulfill({ json: { code: 200, data: { total: 15, records: [
+      { paymentNo: 'PAY-OLD', orderNo: 'ORD-OLD', status: 1 },
+      { paymentNo: 'PAY-SAVED', orderNo: 'ORD-SAVED', status: 3 },
+    ] } } })
+    filtered.push(params)
+    if (filtered.length === 1) {
+      await delayed
+      return route.fulfill({ status: 503, json: { message: '支付筛选暂不可用' } })
+    }
+    if (filtered.length === 3) return route.fulfill({ json: { code: 503, message: '支付第二页暂不可用' } })
+    return route.fulfill({ json: { code: 200, data: { total: 15, records: [
+      { paymentNo: `PAY-REFUNDED-${params.page}`, status: 3 },
+    ] } } })
+  })
+
+  try {
+    await page.goto('/merchant/payments')
+    const refund = page.getByRole('button', { name: '退款', exact: true })
+    const saved = page.getByRole('button', { name: '查看退款', exact: true })
+    await expect(refund).toBeVisible()
+    await expect(saved).toBeVisible()
+    await page.locator('.toolbar-right .el-select').click()
+    await page.getByRole('option', { name: '已退款', exact: true }).click()
+    await expect(page.locator('.el-loading-mask')).toBeVisible()
+    await expect(refund).toHaveCount(0)
+    await expect(saved).toHaveCount(0)
+
+    release()
+    const error = page.getByRole('alert')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(error).toHaveText('支付筛选暂不可用')
+    await expect(page.getByText('PAY-OLD', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('暂无本店支付记录')).toHaveCount(0)
+    await retry.click()
+    await expect(page.getByText('PAY-REFUNDED-1', { exact: true })).toBeVisible()
+
+    await page.locator('.btn-next').click()
+    await expect(error).toHaveText('支付第二页暂不可用')
+    await expect(page.getByText('PAY-REFUNDED-1', { exact: true })).toHaveCount(0)
+    await retry.click()
+    await expect(page.getByText('PAY-REFUNDED-2', { exact: true })).toBeVisible()
+    await expect(error).toHaveCount(0)
+    expect(filtered).toEqual(['1', '1', '2', '2'].map(page => ({ status: '3', page, size: '10' })))
+  } finally {
+    release()
+  }
+})
+
+test('支付筛选失败后按同一条件从真实网关重试 @live', async ({ page }) => {
+  await signInAdmin(page)
+  const refunded = (url: URL) => url.pathname === '/api/v1/admin/payment' && url.searchParams.get('status') === '3'
+  await page.route(refunded, route => route.fulfill({
+    status: 503, json: { message: '支付筛选暂不可用' },
+  }), { times: 1 })
+
+  await page.goto('/payments')
+  await page.locator('.toolbar-right .el-select').click()
+  await page.getByRole('option', { name: '已退款', exact: true }).click()
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('支付筛选暂不可用')
+  await expect(page.getByRole('button', { name: '退款', exact: true })).toHaveCount(0)
+
+  const retried = page.waitForResponse(response => refunded(new URL(response.url())))
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  const response = await retried
+  expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({ status: '3', page: '1', size: '10' })
+  const data = await gatewayData<{ records: { paymentNo: string }[]; total: string | number }>(response)
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('.el-loading-mask')).toBeHidden()
+  await expect(page.locator('.el-table__body tbody tr td:first-child')).toHaveText(data.records.map(row => row.paymentNo))
+  await expect(page.locator('.el-pagination__total')).toContainText(String(data.total))
 })

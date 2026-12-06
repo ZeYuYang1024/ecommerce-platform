@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { MOCK_CATEGORIES_TREE } from './mocks/data'
 
 function makeJwt(payload) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -26,7 +27,7 @@ test.describe('Merchant product follow-ups', () => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: [] })
+        body: JSON.stringify({ code: 200, data: MOCK_CATEGORIES_TREE })
       })
     })
   })
@@ -70,7 +71,7 @@ test.describe('Merchant product follow-ups', () => {
   })
 
   test('merchant create form should submit to merchant endpoint and return to merchant list', async ({ page }) => {
-    let merchantCreateHit = 0
+    const submissions: unknown[] = []
     let platformCreateHit = 0
 
     await page.route('**/api/v1/admin/merchant/products*', async (route) => {
@@ -86,7 +87,7 @@ test.describe('Merchant product follow-ups', () => {
         return
       }
 
-      merchantCreateHit += 1
+      submissions.push(route.request().postDataJSON())
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -111,11 +112,21 @@ test.describe('Merchant product follow-ups', () => {
 
     await page.goto('/merchant/products/create')
     await page.getByPlaceholder('请输入商品名称').fill('商家新商品')
-    await page.getByRole('button', { name: '创建商品' }).click()
+    const save = page.getByRole('button', { name: '创建商品' })
+    await page.locator('.el-form-item').filter({ hasText: '商品分类' }).locator('.el-select__wrapper').click()
+    await page.locator('.el-tree-node__content').first().click()
+    await save.click()
+    await expect(page.locator('.el-message--warning')).toHaveText('请输入 SKU #1 的售价')
+    expect(submissions).toHaveLength(0)
+    await page.getByPlaceholder('售价', { exact: true }).fill('0')
+    await save.click()
 
-    expect(merchantCreateHit).toBeGreaterThan(0)
-    expect(platformCreateHit).toBe(0)
     await expect(page).toHaveURL(/\/merchant\/products$/)
+    expect(submissions).toMatchObject([{
+      spu: { name: '商家新商品', categoryId: 1 },
+      skus: [{ price: '0' }],
+    }])
+    expect(platformCreateHit).toBe(0)
   })
 
   test('商家上架失败时保留当前状态并显示原因', async ({ page }) => {
