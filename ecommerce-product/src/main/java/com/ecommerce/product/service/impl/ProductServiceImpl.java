@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.common.result.ErrorCode;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.product.common.ProductErrorCode;
 import com.ecommerce.product.client.MerchantSalesClient;
@@ -339,20 +340,8 @@ public class ProductServiceImpl implements ProductService {
                 sku.setSpuId(spu.getId());
                 sku.setName(sr.getName());
                 sku.setSpec(sr.getSpec());
-                if (sr.getPrice() != null && !sr.getPrice().isEmpty()) {
-                    try {
-                        sku.setPrice(new java.math.BigDecimal(sr.getPrice()));
-                    } catch (NumberFormatException e) {
-                        throw new BusinessException(ProductErrorCode.INVALID_PRICE_FORMAT);
-                    }
-                }
-                if (sr.getOriginalPrice() != null && !sr.getOriginalPrice().isEmpty()) {
-                    try {
-                        sku.setOriginalPrice(new java.math.BigDecimal(sr.getOriginalPrice()));
-                    } catch (NumberFormatException e) {
-                        throw new BusinessException(ProductErrorCode.INVALID_PRICE_FORMAT);
-                    }
-                }
+                sku.setPrice(parseSalePrice(sr.getPrice()));
+                sku.setOriginalPrice(parsePrice(sr.getOriginalPrice()));
                 sku.setImage(normalizeObjectReference(sr.getImage()));
                 skuMapper.insert(sku);
 
@@ -408,8 +397,8 @@ public class ProductServiceImpl implements ProductService {
                 }
                 sku.setName(request.getName());
                 sku.setSpec(request.getSpec());
-                sku.setPrice(parsePrice(request.getPrice()));
-                sku.setOriginalPrice(parseOptionalPrice(request.getOriginalPrice()));
+                sku.setPrice(parseSalePrice(request.getPrice()));
+                sku.setOriginalPrice(parsePrice(request.getOriginalPrice()));
                 sku.setImage(normalizeObjectReference(request.getImage()));
 
                 if (request.getId() == null) {
@@ -444,9 +433,16 @@ public class ProductServiceImpl implements ProductService {
         }
     }
 
-    private BigDecimal parseOptionalPrice(String value) {
-        return value == null || value.isEmpty() ? null : parsePrice(value);
+    private BigDecimal parseSalePrice(String value) {
+        BigDecimal price = parsePrice(value);
+        if (price != null && price.signum() < 0) {
+            throw new BusinessException(new PriceValidationError(
+                    ProductErrorCode.INVALID_PRICE_FORMAT.getCode(), "SKU 售价不能为负数"));
+        }
+        return price;
     }
+
+    private record PriceValidationError(int getCode, String getMessage) implements ErrorCode {}
 
     @Override
     public SpuVO toSpuVO(Spu spu) {
