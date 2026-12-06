@@ -73,6 +73,7 @@
         <div v-else-if="addition?.phase === 'unconfirmed'" class="mt-4 text-sm text-gray-600">
           <p role="status">加购结果待确认</p>
           <button type="button" class="mt-2 text-amber-700" @click="cart.checkAddition(selectedSku.id)">重新查询加购结果</button>
+          <button type="button" class="ml-4 text-amber-700" @click="cart.retryAddition(selectedSku.id)">重试上次加购</button>
           <NuxtLink to="/cart" class="ml-4 text-amber-700">查看购物车</NuxtLink>
         </div>
         <!-- Add to Cart -->

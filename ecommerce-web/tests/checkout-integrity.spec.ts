@@ -538,6 +538,49 @@ test('新增地址超时且只查到同内容的旧地址时，禁止再次保�
   expect(submissions).toBe(1)
 })
 
+test('删除地址结果待确认时可明确选用另一条服务端地址继续下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let addressReads = 0
+  let deletes = 0
+  let submitted: unknown
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/addresses/1') && request.method() === 'DELETE') {
+      deletes++
+      return route.abort()
+    }
+    if (path.endsWith('/addresses')) addressReads++
+    if (path.endsWith('/orders') && request.method() === 'POST') {
+      submitted = request.postDataJSON()
+      return route.fulfill({ json: { code: 400, message: '测试订单' } })
+    }
+    const data = path.endsWith('/cart') ? [cartRow(41, '在售商品')]
+      : path.endsWith('/addresses') ? addresses.slice(0, 2) : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  page.on('dialog', dialog => dialog.accept())
+
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await expect(submit).toBeEnabled()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '删除', exact: true }).first().click()
+  const continueCheckout = page.getByRole('button', { name: '使用已确认地址继续结算' })
+  await expect(continueCheckout).toBeEnabled()
+  await expect(page.getByRole('radio').first()).toBeDisabled()
+  await expect(submit).toBeDisabled()
+  await continueCheckout.click()
+  await expect(submit).toBeEnabled()
+  await expect(page.getByText('收货人 2', { exact: true })).toBeVisible()
+  const recheck = page.getByRole('button', { name: '重试加载收货地址' })
+  await recheck.click()
+  await expect(recheck).toBeEnabled()
+  await submit.click()
+  await expect.poll(() => submitted).toMatchObject({ receiverName: '收货人 2' })
+  expect({ addressReads, deletes }).toEqual({ addressReads: 3, deletes: 1 })
+})
+
 test('地址编辑明确被拒绝后可以修正，响应丢失时使用查询到的新地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const address = { ...addresses[0] }

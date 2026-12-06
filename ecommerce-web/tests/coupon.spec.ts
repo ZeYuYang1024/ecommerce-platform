@@ -25,6 +25,7 @@ test('signed-in shoppers can claim a public coupon and see it in their personal 
       data: { records: claimed ? [{ ...coupon, userCouponId: '29', status: 0 }] : [], total: Number(claimed) },
     },
   }))
+  await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/coupons/claim?templateId=14', route => {
     claimed = true
     return route.fulfill({ json: { code: 200 } })
@@ -55,6 +56,7 @@ for (const [description, loseResponse] of uncertainClaimResponses) {
     let claims = 0
     let availableReads = 0
     let myReads = 0
+    let holdingsReads = 0
     let releaseMyRefresh!: () => void
     const myRefresh = new Promise<void>(resolve => { releaseMyRefresh = resolve })
     await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
@@ -69,6 +71,12 @@ for (const [description, loseResponse] of uncertainClaimResponses) {
       if (claimed) await myRefresh
       const records = claimed ? [{ ...coupon, userCouponId: '29', status: 0 }] : []
       await route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+    })
+    await page.route('**/api/v1/coupons/mine/summaries', async route => {
+      holdingsReads++
+      const claimed = claims > 0
+      if (claimed) await myRefresh
+      return route.fulfill({ json: { code: 200, data: claimed ? [{ id: '14', userCouponId: '29' }] : [] } })
     })
     await page.route('**/api/v1/coupons/claim?templateId=14', route => {
       claims++
@@ -92,20 +100,21 @@ for (const [description, loseResponse] of uncertainClaimResponses) {
     }
     const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
     await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
-    await expect(page.getByRole('status')).toHaveText('领取结果暂未确认，请查看「我的优惠券」。')
-    await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
-    expect([claims, availableReads, myReads]).toEqual([1, 2, 2])
+    await expect(page.getByRole('status')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '再领一张', exact: true })).toBeEnabled()
+    expect([claims, availableReads, myReads, holdingsReads]).toEqual([1, 2, 2, 2])
     expect(dialogs).toEqual([])
   })
 }
 
-test('领券提交和两个核对请求超时后可以只重试列表', async ({ page, baseURL }) => {
+test('领券提交和列表核对超时后重新查询结果不会再提交领取', async ({ page, baseURL }) => {
   test.setTimeout(25000)
   await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   const coupon = { id: '14', name: '超时测试券', type: 'FLAT', discountAmount: 5 }
   const claimMethods: string[] = []
   const availableMethods: string[] = []
   const mineMethods: string[] = []
+  let holdingsReads = 0
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/coupons/claim?templateId=14', route => {
     claimMethods.push(route.request().method())
@@ -122,6 +131,10 @@ test('领券提交和两个核对请求超时后可以只重试列表', async ({
     const records = mineMethods.length === 3 ? [{ ...coupon, userCouponId: '29', status: 0 }] : []
     return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
   })
+  await page.route('**/api/v1/coupons/mine/summaries', route => {
+    const records = ++holdingsReads === 3 ? [{ id: '14', userCouponId: '29' }] : []
+    return route.fulfill({ json: { code: 200, data: records } })
+  })
 
   await page.goto('/coupon')
   const available = page.locator('section').filter({ has: page.getByRole('heading', { name: '可领取优惠券' }) })
@@ -130,16 +143,71 @@ test('领券提交和两个核对请求超时后可以只重试列表', async ({
   await available.getByRole('button', { name: '立即领取' }).click()
   await expect(available.getByRole('button', { name: '领取中…' })).toBeDisabled()
   await expect(page.getByRole('status')).toContainText('正在刷新优惠券', { timeout: 7000 })
-  await expect(page.getByRole('status')).toHaveText('领取结果暂未确认，请查看「我的优惠券」。', { timeout: 7000 })
+  await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 领取结果待确认`, { timeout: 7000 })
   await expect(available.getByRole('alert')).toHaveText('可领取优惠券加载超时')
   await expect(mine.getByRole('alert')).toHaveText('我的优惠券加载超时')
-  await available.getByRole('button', { name: '重试' }).click()
-  await mine.getByRole('button', { name: '重试' }).click()
+  await page.getByRole('button', { name: '查询领取结果' }).click()
   await expect(available.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
   await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '查询领取结果' })).toHaveCount(0)
   expect(claimMethods).toEqual(['POST'])
   expect(availableMethods).toEqual(['GET', 'GET', 'GET'])
   expect(mineMethods).toEqual(['GET', 'GET', 'GET'])
+})
+
+test('首笔领取未写入时继续核对，只有明确另领才发出第二笔请求', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const coupon = { id: '14', name: '可重复领取券', type: 'FLAT', discountAmount: 5 }
+  const existing = { ...coupon, userCouponId: '28', status: 1 }
+  const anotherTemplate = { ...coupon, id: '15', name: '另一种优惠券', userCouponId: '29', status: 0 }
+  let claims = 0
+  let baselineAvailable = false
+  let requestedBaseline = 0
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+    json: { code: 200, data: { records: [coupon], total: 1 } },
+  }))
+  await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+    json: { code: 200, data: { records: [existing], total: 1 } },
+  }))
+  await page.route('**/api/v1/coupons/mine/summaries', route => {
+    const records = claims > 0 ? [existing, anotherTemplate] : [existing]
+    requestedBaseline++
+    return baselineAvailable ? route.fulfill({ json: { code: 200, data: records } }) : route.fulfill({ status: 503 })
+  })
+  await page.route('**/api/v1/coupons/claim?templateId=14', route => {
+    return ++claims === 1 ? route.abort() : route.fulfill({ json: { code: 200 } })
+  })
+  const dialogs: string[] = []
+  let acceptAnother = false
+  page.on('dialog', dialog => {
+    dialogs.push(dialog.message())
+    return dialog.type() === 'confirm' && !acceptAnother ? dialog.dismiss() : dialog.accept()
+  })
+
+  await page.goto('/coupon')
+  const claim = page.getByRole('button', { name: '立即领取' })
+  await claim.click()
+  await expect(claim).toBeEnabled()
+  expect(claims).toBe(0)
+  await expect.poll(() => dialogs).toEqual(['暂时无法核对已持有的优惠券，请重试'])
+  baselineAvailable = true
+  await claim.click()
+  const query = page.getByRole('button', { name: '查询领取结果' })
+  await expect(query).toBeEnabled()
+  await expect(page.getByRole('button', { name: '领取结果待确认', exact: true })).toBeDisabled()
+  await query.click()
+  await expect(query).toBeEnabled()
+  expect(claims).toBe(1)
+  expect(requestedBaseline).toBe(4)
+
+  const another = page.getByRole('button', { name: '结束核对并另领一张' })
+  await another.click()
+  expect(claims).toBe(1)
+  acceptAnother = true
+  await another.click()
+  await expect(page.getByRole('button', { name: '再领一张', exact: true })).toBeEnabled()
+  expect(claims).toBe(2)
 })
 
 test('切换账号再切回后忽略之前的领券结果', async ({ page, baseURL }) => {
@@ -161,6 +229,7 @@ test('切换账号再切回后忽略之前的领券结果', async ({ page, baseU
     return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
   })
   const claimPath = '**/api/v1/coupons/claim?templateId=14'
+  await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route(claimPath, async route => {
     await oldClaim
     await route.fulfill({ status: 504 })

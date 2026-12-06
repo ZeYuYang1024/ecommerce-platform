@@ -222,12 +222,12 @@ test.describe('PC User Orders', () => {
   })
 
   for (const httpStatus of [200, 409]) {
-    test(`P1: order detail keeps its status when cancellation is rejected (HTTP ${httpStatus})`, async ({ page }) => {
+    test(`订单详情收到取消冲突后只查当前订单（HTTP ${httpStatus}）`, async ({ page }) => {
       const order = MOCK_ORDERS[0]
       let lookups = 0
       await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => {
-        lookups++
-        return route.fulfill({ json: { code: 200, data: order } })
+        const data = ++lookups < 3 ? order : { ...order, status: 1, statusText: '已支付' }
+        return route.fulfill({ json: { code: 200, data } })
       })
       await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
       await page.route(`**/api/v1/orders/${order.id}/cancel`, route => route.fulfill({
@@ -235,11 +235,14 @@ test.describe('PC User Orders', () => {
       }))
       await page.goto(`/user/orders/${order.orderNo}`)
       await page.getByRole('button', { name: '取消订单' }).click()
-      await expect(page.getByRole('alert')).toHaveText('当前订单状态不允许取消')
-      await expect(page.getByText('待支付', { exact: true })).toBeVisible()
-      await expect(page.getByText('已取消', { exact: true })).toHaveCount(0)
-      await expect(page.getByRole('link', { name: '去支付' })).toBeVisible()
-      expect(lookups).toBe(1)
+      await expect(page.getByText('取消结果待确认')).toBeVisible()
+      await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+      await expect(page.getByRole('link', { name: '去支付' })).toHaveCount(0)
+      expect(lookups).toBe(2)
+      await page.getByRole('button', { name: '重新查询订单' }).click()
+      await expect(page.getByText('已支付', { exact: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: '去支付' })).toHaveCount(0)
+      expect(lookups).toBe(3)
     })
   }
 

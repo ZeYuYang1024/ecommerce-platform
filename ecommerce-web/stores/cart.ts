@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 type CartAddition =
   | { phase: 'adding' | 'added' }
   | { phase: 'failed'; message: string }
-  | { phase: 'checking' | 'unconfirmed'; expectedQuantity: number }
+  | { phase: 'checking' | 'unconfirmed'; operation: AddOperation }
 type AddItem = {
   skuId: string | number
   spuId: string | number
@@ -11,6 +11,11 @@ type AddItem = {
   image?: string
   price: number | string
   quantity: number
+}
+type AddOperation = {
+  session: number
+  payload: AddItem & { clientRequestId: string }
+  expectedQuantity: number
 }
 type AddResult = { code: number; message?: string }
 const cartRequestTimeout = 5000
@@ -95,21 +100,30 @@ export const useCartStore = defineStore('cart', () => {
     return Number(snapshot.find(item => String(item.skuId) === skuId)?.quantity ?? 0)
   }
 
-  async function verifyAddition(skuId: string, expectedQuantity: number, session: number) {
-    additions.value[skuId] = { phase: 'checking', expectedQuantity }
+  async function verifyAddition(operation: AddOperation) {
+    const { session, payload, expectedQuantity } = operation
+    const skuId = String(payload.skuId)
+    if (session !== sessionVersion) return
+    additions.value[skuId] = { phase: 'checking', operation }
     const snapshot = await refreshCart()
     if (session !== sessionVersion) return
     // A request can still commit after a lookup sees the old quantity.
     additions.value[skuId] = snapshot && skuQuantity(snapshot, skuId) >= expectedQuantity
       ? { phase: 'added' }
-      : { phase: 'unconfirmed', expectedQuantity }
+      : { phase: 'unconfirmed', operation }
   }
 
   function checkAddition(skuId: string | number) {
     const id = String(skuId)
     const addition = additions.value[id]
     if (!auth.isLoggedIn || addition?.phase !== 'unconfirmed') return
-    return verifyAddition(id, addition.expectedQuantity, sessionVersion)
+    return verifyAddition(addition.operation)
+  }
+
+  function retryAddition(skuId: string | number) {
+    const addition = additions.value[String(skuId)]
+    if (!auth.isLoggedIn || addition?.phase !== 'unconfirmed') return
+    return submitAddition(addition.operation)
   }
 
   async function addItem(item: AddItem) {
@@ -129,8 +143,20 @@ export const useCartStore = defineStore('cart', () => {
       additions.value[skuId] = { phase: 'failed', message: '暂时无法读取购物车，请重试' }
       return
     }
-    const expectedQuantity = skuQuantity(baseline, skuId) + item.quantity
-    const result = await api.post<AddResult | null>('/cart/items', item, { signal: AbortSignal.timeout(cartRequestTimeout) })
+    const clientRequestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
+    await submitAddition({
+      session,
+      payload: { ...item, clientRequestId },
+      expectedQuantity: skuQuantity(baseline, skuId) + item.quantity,
+    })
+  }
+
+  async function submitAddition(operation: AddOperation) {
+    const { session, payload } = operation
+    const skuId = String(payload.skuId)
+    if (session !== sessionVersion) return
+    additions.value[skuId] = { phase: 'adding' }
+    const result = await api.post<AddResult | null>('/cart/items', payload, { signal: AbortSignal.timeout(cartRequestTimeout) })
       .catch((error: { status?: number; body?: AddResult; message?: string }) => {
         const code = error?.body?.code
         return { code: isAddRejection(code) ? code : error?.status, message: error?.message }
@@ -143,7 +169,7 @@ export const useCartStore = defineStore('cart', () => {
     } else if (isAddRejection(result?.code)) {
       additions.value[skuId] = { phase: 'failed', message: result?.message || '加入购物车失败' }
     } else {
-      await verifyAddition(skuId, expectedQuantity, session)
+      await verifyAddition(operation)
     }
   }
 
@@ -199,5 +225,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loading, loadError, mutationError, pendingMutations, additions, fetchCart, addItem, checkAddition, changeQuantity, removeItem, toggleCheck, clearCart }
+  return { items, count, ready, loading, loadError, mutationError, pendingMutations, additions, fetchCart, addItem, checkAddition, retryAddition, changeQuantity, removeItem, toggleCheck, clearCart }
 })

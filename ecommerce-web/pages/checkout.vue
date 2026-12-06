@@ -39,7 +39,7 @@
                 :class="['block p-3 rounded-xl border-2 transition-all',
                   selectedAddr?.id === addr.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200']">
                 <label class="flex gap-2 cursor-pointer">
-                  <input type="radio" :value="addr.id" v-model="selectedAddrId" @change="showAddrList = false" />
+                  <input type="radio" :value="addr.id" v-model="selectedAddrId" :disabled="submitting || !addressIsConfirmed(addr)" @change="showAddrList = false" />
                 <div class="flex justify-between">
                   <div>
                     <span class="font-medium text-sm text-gray-900">{{ addr.receiverName }}</span>
@@ -80,7 +80,8 @@
           </div> <!-- end showAddrList -->
           <div v-if="addressError" class="mt-3 text-sm text-red-600">
             <span role="alert">{{ addressError }}</span>
-            <button v-if="!addressesReady" type="button" :disabled="savingAddr || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
+            <button v-if="!addressesReady || pendingAddressChange" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
+            <button v-if="confirmedAddressOption && !addressReadyForOrder" type="button" :disabled="savingAddr || submitting" @click="useConfirmedAddress" class="ml-2 text-amber-700">使用已确认地址继续结算</button>
           </div>
         </div> <!-- end address section -->
 
@@ -144,7 +145,7 @@
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
-            <button v-if="canRetryPending" type="button" :disabled="submitting || !addressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
+          <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
           <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
           <button v-if="legacyCartReview" type="button" @click="finishLegacyCartReview">已核对购物车</button>
@@ -217,6 +218,7 @@ const addressError = ref('')
 const addressesLoading = ref(false)
 const addressesReady = ref(false)
 let addressRequest = 0
+let addressSession = 0
 const emptyAddress = { receiverName: '', receiverPhone: '', province: '', city: '', district: '', detail: '' }
 type AddressFields = typeof emptyAddress
 type AddressChange =
@@ -225,8 +227,9 @@ type AddressChange =
   | { kind: 'delete' | 'default'; id: Address['id'] }
 type AddressResult = { code: number; message?: string; data?: Address }
 const pendingAddressChange = shallowRef<AddressChange | null>(null)
-const addressReadyForOrder = computed(() => addressesReady.value && !addressesLoading.value && !savingAddr.value)
-const canChangeAddress = computed(() => addressReadyForOrder.value && !submitting.value)
+const acceptedAddressId = ref<Address['id'] | null>(null)
+const addressListReady = computed(() => addressesReady.value && !addressesLoading.value && !savingAddr.value)
+const canChangeAddress = computed(() => addressListReady.value && !pendingAddressChange.value && !submitting.value)
 const newAddr = reactive({ ...emptyAddress })
 const acceptAvailableItems = ref(false)
 const coupons = ref<any[]>([])
@@ -279,6 +282,20 @@ const couponDiscountCents = computed(() => {
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
+const confirmedAddressOption = computed(() => {
+  if (!pendingAddressChange.value || !addressesReady.value) return
+  const confirmed = addresses.value.filter(addressIsConfirmed)
+  return confirmed.find(address => address.id === selectedAddrId.value) ?? defaultAddress(confirmed)
+})
+const addressReadyForOrder = computed(() => addressListReady.value && (!pendingAddressChange.value
+  || (acceptedAddressId.value !== null && selectedAddr.value?.id === acceptedAddressId.value && addressIsConfirmed(selectedAddr.value))))
+const savedAddressReadyForOrder = computed(() => {
+  if (!addressReadyForOrder.value || !pendingAddressChange.value) return addressReadyForOrder.value
+  const address = selectedAddr.value
+  const payload = pendingCheckout.value && savedPayload(pendingCheckout.value)
+  return !!address && !!payload && payload.receiverName === address.receiverName
+    && payload.receiverPhone === address.receiverPhone && payload.receiverAddress === fullAddress(address)
+})
 const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
 
@@ -287,6 +304,7 @@ const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value ||
   && canSubmitCouponChoice.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
+watch(() => auth.token, () => { addressSession++ }, { flush: 'sync' })
 onMounted(() => {
   if (auth.isLoggedIn) void cart.fetchCart()
   watch([() => auth.token, checkoutStorageKey], () => {
@@ -304,11 +322,13 @@ onMounted(() => {
     checkoutWithoutCoupon.value = false
     selectedUserCouponId.value = null
     addressRequest++
+    addressSession++
     addresses.value = []
     addressesLoading.value = false
     addressesReady.value = false
     savingAddr.value = false
     pendingAddressChange.value = null
+    acceptedAddressId.value = null
     editingAddress.value = null
     selectedAddrId.value = null
     showAddrList.value = false
@@ -328,8 +348,9 @@ onBeforeUnmount(() => { active = false })
 
 async function loadAddresses(preferredId?: Address['id']) {
   const token = auth.token
+  const session = addressSession
   const request = ++addressRequest
-  const isCurrent = () => active && token === auth.token && request === addressRequest
+  const isCurrent = () => active && session === addressSession && token === auth.token && request === addressRequest
   const signal = AbortSignal.timeout(checkoutRequestTimeout)
   addressesLoading.value = true
   addressesReady.value = false
@@ -343,15 +364,15 @@ async function loadAddresses(preferredId?: Address['id']) {
     if (pending) {
       const result = confirmAddressChange(pending, res.data)
       if (!result) {
+        addressesReady.value = true
         addressError.value = '地址操作结果待确认，请重新查询收货地址'
         return
       }
-      preferredId = result.preferredId
+      preferredId = acceptedAddressId.value ?? result.preferredId
       finishAddressChange(pending)
     }
     const preferred = addresses.value.find(address => address.id === (preferredId ?? selectedAddrId.value))
-    const fallback = addresses.value.find(address => address.isDefault) || addresses.value[0]
-    selectedAddrId.value = (preferred || fallback)?.id ?? null
+    selectedAddrId.value = (preferred || defaultAddress(addresses.value))?.id ?? null
     addressesReady.value = true
   } catch (error) {
     if (!isCurrent()) return
@@ -359,6 +380,24 @@ async function loadAddresses(preferredId?: Address['id']) {
   } finally {
     if (isCurrent()) addressesLoading.value = false
   }
+}
+
+function defaultAddress(list: Address[]) {
+  return list.find(address => address.isDefault) || list[0]
+}
+
+function addressIsConfirmed(address: Address) {
+  const pending = pendingAddressChange.value
+  if (!pending) return true
+  return pending.kind === 'create' ? pending.existingIds.has(address.id) : pending.id !== address.id
+}
+
+function useConfirmedAddress() {
+  const address = confirmedAddressOption.value
+  if (!address || !addressListReady.value || submitting.value) return
+  selectedAddrId.value = address.id
+  acceptedAddressId.value = address.id
+  showAddrList.value = false
 }
 
 function openAddressForm(address: Address | null = null) {
@@ -389,6 +428,7 @@ function confirmAddressChange(change: AddressChange, latest: Address[]): { prefe
 
 function finishAddressChange(change: AddressChange) {
   pendingAddressChange.value = null
+  acceptedAddressId.value = null
   if (change.kind === 'create' || change.kind === 'edit' || (change.kind === 'delete' && editingAddress.value?.id === change.id)) {
     showAddressForm.value = false
   }
@@ -400,8 +440,8 @@ function finishAddressChange(change: AddressChange) {
 
 async function changeAddress(change: AddressChange, write: (signal: AbortSignal) => Promise<AddressResult>) {
   if (!canChangeAddress.value) return
-  const token = auth.token
-  const isCurrent = () => active && token === auth.token
+  const session = addressSession
+  const isCurrent = () => active && session === addressSession
   savingAddr.value = true
   addressError.value = ''
   try {
@@ -561,7 +601,7 @@ function checkPendingCheckout() {
 }
 
 function retryPendingCheckout() {
-  if (pendingCheckout.value && canRetryPending.value && addressReadyForOrder.value) return resolveCheckout(pendingCheckout.value, 'retry')
+  if (pendingCheckout.value && canRetryPending.value && savedAddressReadyForOrder.value) return resolveCheckout(pendingCheckout.value, 'retry')
 }
 
 async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
