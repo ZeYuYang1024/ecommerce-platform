@@ -96,9 +96,15 @@ test.describe('Product Detail', () => {
     await expect(page.locator('.main-image')).toHaveAttribute('src', /picsum\.photos\/200/)
   })
 
-  test('P2: SKU without original price shows placeholder', async ({ page }) => {
+  test('商品详情区分零元原价与缺省原价', async ({ page }) => {
+    const [firstSku, secondSku] = MOCK_PRODUCT_DETAIL.skus
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({ json: {
+      code: 200, data: { ...MOCK_PRODUCT_DETAIL, skus: [{ ...firstSku, originalPrice: 0 }, secondSku] },
+    } }))
+    await gotoProductDetail(page)
     const skuTable = page.locator('.el-table').first()
-    await expect(skuTable).toContainText('-')
+    await expect(skuTable.locator('.original-price')).toHaveText('¥0')
+    await expect(skuTable.locator('.no-price')).toHaveText('-')
   })
 
   test('P2: SKU spec JSON is rendered', async ({ page }) => {

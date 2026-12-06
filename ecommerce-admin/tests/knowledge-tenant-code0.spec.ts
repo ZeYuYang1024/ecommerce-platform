@@ -24,6 +24,66 @@ test('业务校验失败时保留知识文档草稿', async ({ page }) => {
   await expect(dialog.getByPlaceholder('文档正文内容...')).toHaveValue('已输入内容')
 })
 
+test('商家可在保留文档草稿的同时创建并选中首个分类', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+  })
+  const category = { id: '9007199254740993', name: '售后政策', code: 'after-sales' }
+  const categorySubmissions: unknown[] = []
+  await page.route('**/api/v1/admin/merchant/knowledge/categories', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { code: 0, data: [] } })
+    categorySubmissions.push(route.request().postDataJSON())
+    return route.fulfill({ json: categorySubmissions.length === 1
+      ? { code: 96010, message: '分类创建暂不可用' }
+      : { code: 0, data: category } })
+  })
+  await page.route('**/api/v1/admin/merchant/knowledge/documents*', route => route.fulfill({ json: {
+    code: 0, data: { records: [], total: 0 },
+  } }))
+
+  await page.goto('/merchant/knowledge')
+  await page.getByRole('button', { name: '新建文档' }).click()
+  const dialog = page.getByRole('dialog', { name: '新建文档' })
+  const title = dialog.getByPlaceholder('文档标题')
+  const content = dialog.getByPlaceholder('文档正文内容...')
+  await title.fill('退换货规则')
+  await content.fill('退换货流程说明')
+  await dialog.getByRole('button', { name: '新建分类', exact: true }).click()
+  const name = dialog.getByRole('textbox', { name: '分类名称' })
+  const code = dialog.getByRole('textbox', { name: '分类编码' })
+  const saveCategory = dialog.getByRole('button', { name: '保存分类' })
+
+  await name.fill(` ${category.name} `)
+  await code.fill('   ')
+  await saveCategory.click()
+  await expect(page.getByText('请输入分类名称和编码')).toBeVisible()
+  expect(categorySubmissions).toHaveLength(0)
+
+  await code.fill(` ${category.code} `)
+  await saveCategory.click()
+  await expect(page.getByText('分类创建暂不可用')).toBeVisible()
+  await expect(title).toHaveValue('退换货规则')
+  await expect(content).toHaveValue('退换货流程说明')
+  await expect(name).toHaveValue(` ${category.name} `)
+  await expect(code).toHaveValue(` ${category.code} `)
+
+  await saveCategory.click()
+  await expect(dialog.getByText(category.name, { exact: true })).toBeVisible()
+  await expect(saveCategory).toBeHidden()
+  expect(categorySubmissions).toEqual([
+    { name: category.name, code: category.code },
+    { name: category.name, code: category.code },
+  ])
+
+  const submission = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/documents'))
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await submission).postDataJSON()).toEqual({
+    title: '退换货规则', categoryId: category.id, content: '退换货流程说明', sourceType: 'manual',
+  })
+  await expect(dialog).toBeHidden()
+})
+
 test('商家文档接受 code 0，创建可选择来源，编辑时来源只读', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')

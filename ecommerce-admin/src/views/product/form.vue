@@ -247,10 +247,9 @@ function addSku() {
 function syncSpec(idx) {
   const pairs = form.skus[idx].specPairs
   const obj = {}
-  for (const p of pairs) {
-    if (p.key.trim()) {
-      obj[p.key.trim()] = p.value.trim()
-    }
+  for (const { key, value } of pairs) {
+    const name = key.trim()
+    if (name) obj[name] = typeof value === 'string' ? value.trim() : value
   }
   form.skus[idx].spec = JSON.stringify(obj)
 }
@@ -395,6 +394,8 @@ async function submit() {
   if (!form.skus.length) return ElMessage.warning('商品至少需要一个 SKU')
   const missingPriceIndex = form.skus.findIndex(sku => isEmptyPrice(sku.price))
   if (missingPriceIndex !== -1) return ElMessage.warning(`请输入 SKU #${missingPriceIndex + 1} 的售价`)
+  const negativePriceIndex = form.skus.findIndex(sku => Number(sku.price) < 0)
+  if (negativePriceIndex !== -1) return ElMessage.warning(`SKU #${negativePriceIndex + 1} 的售价不能为负数`)
 
   const version = productVersion
   saving.value = true

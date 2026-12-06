@@ -18,7 +18,7 @@
         <el-table-column prop="name" label="商品名称" min-width="200" />
         <el-table-column label="价格" width="140">
           <template #default="{ row }">
-            <span class="price-text">¥{{ row.minPrice || '--' }}</span>
+            <span class="price-text">¥{{ row.minPrice != null && row.minPrice !== '' ? row.minPrice : '--' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100" align="center">

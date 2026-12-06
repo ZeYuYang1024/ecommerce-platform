@@ -129,6 +129,18 @@ test.describe('Merchant product follow-ups', () => {
     expect(platformCreateHit).toBe(0)
   })
 
+  test('商家商品列表区分零元售价与缺省售价', async ({ page }) => {
+    await page.route('**/api/v1/admin/merchant/products?*', route => route.fulfill({ json: {
+      code: 200, data: { records: [
+        { id: '21', name: '零元商品', status: 0, minPrice: 0 },
+        { id: '22', name: '无报价商品', status: 0, minPrice: null },
+      ], total: 2 },
+    } }))
+    await page.goto('/merchant/products')
+    await expect(page.getByRole('row', { name: /零元商品/ }).locator('.price-text')).toHaveText('¥0')
+    await expect(page.getByRole('row', { name: /无报价商品/ }).locator('.price-text')).toHaveText('¥--')
+  })
+
   test('商家上架失败时保留当前状态并显示原因', async ({ page }) => {
     await page.route('**/api/v1/admin/merchant/products?*', route => route.fulfill({ json: {
       code: 200, data: { records: [{ id: '21', name: '下架商品', status: 0 }], total: 1 }

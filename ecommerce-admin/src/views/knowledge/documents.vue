@@ -67,16 +67,31 @@
     </div>
 
     <el-dialog v-model="showDialog" :title="editing ? '编辑文档' : '新建文档'" width="640px" destroy-on-close
-      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
-      <el-form :model="form" :disabled="saving" label-width="80px">
+      :show-close="!dialogBusy" :close-on-click-modal="!dialogBusy" :close-on-press-escape="!dialogBusy">
+      <el-form :model="form" :disabled="dialogBusy" label-width="80px">
         <el-form-item label="标题">
           <el-input v-model="form.title" placeholder="文档标题" />
         </el-form-item>
         <el-form-item label="分类">
-          <el-select v-model="form.categoryId" placeholder="选择分类" style="width: 100%">
-            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
-          </el-select>
+          <div class="category-controls">
+            <el-select v-model="form.categoryId" placeholder="选择分类">
+              <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
+            </el-select>
+            <el-button v-if="isMerchantView && !showCategoryForm" @click="openCategoryForm">新建分类</el-button>
+          </div>
         </el-form-item>
+        <template v-if="showCategoryForm">
+          <el-form-item label="分类名称">
+            <el-input v-model="categoryForm.name" placeholder="输入分类名称" maxlength="100" />
+          </el-form-item>
+          <el-form-item label="分类编码">
+            <el-input v-model="categoryForm.code" placeholder="输入分类编码" maxlength="50" />
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="savingCategory" @click="saveCategory">保存分类</el-button>
+            <el-button @click="showCategoryForm = false">取消新建分类</el-button>
+          </el-form-item>
+        </template>
         <el-form-item label="内容">
           <el-input v-model="form.content" type="textarea" :rows="10" placeholder="文档正文内容..." />
         </el-form-item>
@@ -96,8 +111,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button :disabled="saving" @click="showDialog = false">取消</el-button>
-        <el-button type="primary" @click="save" :loading="saving">保存</el-button>
+        <el-button :disabled="dialogBusy" @click="showDialog = false">取消</el-button>
+        <el-button type="primary" @click="save" :loading="saving" :disabled="savingCategory">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -132,7 +147,11 @@ const loading = ref(false)
 const loadError = ref('')
 let latestListRequest = 0
 const saving = ref(false)
+const savingCategory = ref(false)
+const dialogBusy = computed(() => saving.value || savingCategory.value)
 const showDialog = ref(false)
+const showCategoryForm = ref(false)
+const categoryForm = ref({ name: '', code: '' })
 const editing = ref(false)
 const page = ref(1)
 const size = ref(20)
@@ -193,16 +212,43 @@ async function fetchCategories() {
   try {
     const { data } = await axios.get(categoryApiBase.value)
     if (isSuccess(data.code)) {
-      categories.value = data.data || []
+      const fetched = data.data || []
+      const fetchedIds = new Set(fetched.map(category => category.id))
+      categories.value = [...fetched, ...categories.value.filter(category => !fetchedIds.has(category.id))]
     }
-  } catch {
-    categories.value = []
+  } catch { /* 已创建的分类仍可用于文档表单 */ }
+}
+
+function openCategoryForm() {
+  categoryForm.value = { name: '', code: '' }
+  showCategoryForm.value = true
+}
+
+async function saveCategory() {
+  if (dialogBusy.value) return
+  const name = categoryForm.value.name.trim()
+  const code = categoryForm.value.code.trim()
+  if (!name || !code) return ElMessage.warning('请输入分类名称和编码')
+
+  savingCategory.value = true
+  try {
+    const { data } = await axios.post(categoryApiBase.value, { name, code })
+    if (!isSuccess(data.code) || data.data?.id == null) throw new Error(data.message)
+    const category = data.data
+    if (!categories.value.some(item => item.id === category.id)) categories.value.push(category)
+    form.value.categoryId = category.id
+    showCategoryForm.value = false
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '分类创建失败')
+  } finally {
+    savingCategory.value = false
   }
 }
 
 function resetForm() {
   form.value = { title: '', categoryId: null, content: '', sourceType: 'manual' }
   editing.value = false
+  showCategoryForm.value = false
 }
 
 function openCreate() {
@@ -211,6 +257,7 @@ function openCreate() {
 }
 
 function openEdit(row) {
+  showCategoryForm.value = false
   form.value = {
     id: row.id,
     title: row.title,
@@ -224,7 +271,7 @@ function openEdit(row) {
 }
 
 async function save() {
-  if (saving.value) return
+  if (dialogBusy.value) return
   saving.value = true
   try {
     const { id, title, categoryId, content, sourceType, status } = form.value
@@ -299,6 +346,12 @@ onUnmounted(() => { latestListRequest++ })
 
 .filter-row {
   margin-bottom: 16px;
+}
+
+.category-controls {
+  display: flex;
+  gap: 12px;
+  width: 100%;
 }
 
 .pagination-row {
