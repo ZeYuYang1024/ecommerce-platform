@@ -20,7 +20,7 @@
 
     <div v-else class="mt-8 space-y-4">
       <div v-for="item in cart.items" :key="item.skuId" class="bg-white rounded-2xl border border-gray-100 p-4 flex items-center gap-4">
-        <input type="checkbox" :checked="item.checked && item.available !== false" :disabled="item.available === false" @click.prevent="cart.toggleCheck(item.skuId)" class="w-5 h-5 accent-amber-500" />
+        <input type="checkbox" :checked="item.checked && item.available !== false" :disabled="item.available === false" @click.prevent="cart.setChecked(item.skuId, !item.checked)" class="w-5 h-5 accent-amber-500" />
         <div class="w-20 h-20 bg-gray-50 rounded-xl overflow-hidden flex-shrink-0">
           <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
         </div>

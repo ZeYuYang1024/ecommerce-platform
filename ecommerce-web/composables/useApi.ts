@@ -33,6 +33,7 @@ export const useApi = () => {
       ...(options.headers as Record<string, string> || {}),
     }
     const requestToken = auth.token
+    const requestSession = auth.sessionVersion
     if (requestToken) {
       headers['Authorization'] = `Bearer ${requestToken}`
     }
@@ -41,7 +42,7 @@ export const useApi = () => {
     const body = parseBody(text)
 
     if (!res.ok) {
-      if (res.status === 401 && requestToken && auth.token === requestToken) {
+      if (res.status === 401 && requestToken && auth.sessionVersion === requestSession) {
         auth.clearSession()
       }
       const error = new Error(typeof body === 'object' && body?.message ? body.message : `HTTP ${res.status}`) as Error & {
@@ -144,7 +145,7 @@ export function useOrderCancellation() {
     if (!isCurrent(orders)) return false
 
     if (response?.code === 200) {
-      orders[orderNo] = { phase: 'confirmed', status: { status: 4, statusText: '已取消' } }
+      orders[orderNo] = { phase: 'confirmed', status: { status: 4, statusText: 'CANCELLED' } }
       return true
     }
     if (isCancellationRejection(response?.code)) {

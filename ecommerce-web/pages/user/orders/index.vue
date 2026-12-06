@@ -25,7 +25,7 @@
           <div class="flex justify-between items-center mb-4">
             <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
             <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
-            <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ order.status === 5 ? '已退款' : order.statusText }}</span>
+            <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
           </div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
             <div class="w-14 h-14 bg-gray-50 rounded-lg overflow-hidden">
@@ -59,6 +59,7 @@
 
 <script setup lang="ts">
 import { useOrderCancellation } from '~/composables/useApi'
+import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const loadedOrders = ref<any[]>([])
 const loading = ref(true)

@@ -48,7 +48,8 @@ const avatar = ref('')
 const saving = ref(false)
 const loading = ref(true)
 const loadError = ref('')
-const saved = ref(false)
+const confirmedFields = ref<{ phone: string; avatar: string } | null>(null)
+const saved = computed(() => confirmedFields.value?.phone === phone.value && confirmedFields.value?.avatar === avatar.value)
 const saveError = ref('')
 let sessionVersion = 0
 
@@ -72,7 +73,7 @@ async function loadProfile() {
 }
 
 onMounted(() => {
-  watch(() => auth.token, token => {
+  watch(() => auth.sessionVersion, () => {
     sessionVersion++
     profile.value = null
     phone.value = ''
@@ -81,8 +82,8 @@ onMounted(() => {
     saving.value = false
     loadError.value = ''
     saveError.value = ''
-    saved.value = false
-    if (token) void loadProfile()
+    confirmedFields.value = null
+    if (auth.isLoggedIn) void loadProfile()
   }, { immediate: true, flush: 'sync' })
 })
 onBeforeUnmount(() => { sessionVersion++ })
@@ -90,17 +91,19 @@ onBeforeUnmount(() => { sessionVersion++ })
 async function save() {
   if (!auth.isLoggedIn || !profile.value || saving.value) return
   const session = sessionVersion
+  const submittedFields = { phone: phone.value, avatar: avatar.value }
   saving.value = true
-  saved.value = false
+  confirmedFields.value = null
   saveError.value = ''
   try {
-    const res = await api.put<{ code: number; message?: string }>('/auth/me', {
-      phone: phone.value,
-      avatar: avatar.value,
-    })
+    const res = await api.put<{ code: number; message?: string; data?: { phone: string | null; avatar: string | null } }>(
+      '/auth/me', submittedFields,
+    )
     if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
-    saved.value = true
+    confirmedFields.value = res.data
+      ? { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
+      : submittedFields
   } catch (error) {
     if (session === sessionVersion) saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
   } finally {

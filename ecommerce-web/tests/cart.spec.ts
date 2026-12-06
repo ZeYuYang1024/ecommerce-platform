@@ -135,6 +135,36 @@ test.describe('PC Cart', () => {
     await expect(page.getByRole('alert')).toHaveText('购物车商品不存在')
   })
 
+  test('购物车显示旧勾选状态时按用户点击的目标设置', async ({ page }) => {
+    const item = { skuId: 11, name: '跨标签页修改的商品', quantity: 1, price: 12, checked: true }
+    const changes: boolean[] = []
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [item] } }))
+    await page.route('**/api/v1/cart/items/11/check', route => {
+      expect(route.request().method()).toBe('PUT')
+      const payload = route.request().postDataJSON() as { checked: boolean } | null
+      item.checked = payload?.checked ?? !item.checked
+      changes.push(item.checked)
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.reload()
+    const checkbox = page.getByRole('checkbox')
+    const checkout = page.getByRole('button', { name: '去结算' })
+    await expect(checkbox).toBeChecked()
+    await expect(checkout).toBeEnabled()
+
+    item.checked = false
+    await checkbox.click()
+    await expect(checkbox).not.toBeChecked()
+    await expect(checkout).toBeDisabled()
+
+    item.checked = true
+    await checkbox.click()
+    await expect(checkbox).toBeChecked()
+    await expect(checkout).toBeEnabled()
+    expect(changes).toEqual([false, true])
+  })
+
   for (const action of ['quantity-adjustment', 'check', 'remove'] as const) {
     test(`${action} 超时后读取服务端结果，队列继续且只写入一次`, async ({ page }) => {
       const item = { skuId: 11, name: '待修改商品', quantity: 1, price: 12, checked: true }
@@ -145,10 +175,10 @@ test.describe('PC Cart', () => {
       let reconciliationReads = 0
       let releaseRead!: () => void
       const waitForRead = new Promise<void>(resolve => { releaseRead = resolve })
-      await page.route(mutationPath, () => {
+      await page.route(mutationPath, route => {
         mutations++
         if (action === 'quantity-adjustment') item.quantity++
-        if (action === 'check') item.checked = false
+        if (action === 'check') item.checked = route.request().postDataJSON().checked
       })
       await page.route(`${path}/12/quantity-adjustment`, route => {
         other.quantity += route.request().postDataJSON().delta

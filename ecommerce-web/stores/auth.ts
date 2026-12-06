@@ -4,16 +4,25 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
   const token = useCookie('token')
   const username = useCookie('username')
+  const sessionVersion = ref(0)
 
   const isLoggedIn = computed(() => !!token.value)
+
+  watch(token, () => { sessionVersion.value++ }, { flush: 'sync' })
+
+  function startSession(data: { token: string; username: string }) {
+    const reusedToken = token.value === data.token
+    token.value = data.token
+    username.value = data.username
+    user.value = data
+    if (reusedToken) sessionVersion.value++
+  }
 
   async function login(form: { username: string; password: string }) {
     const api = useApi()
     const res: any = await api.post('/auth/login', form)
     if (res.code === 200) {
-      token.value = res.data.token
-      username.value = res.data.username
-      user.value = res.data
+      startSession(res.data)
       return true
     }
     return false
@@ -23,9 +32,7 @@ export const useAuthStore = defineStore('auth', () => {
     const api = useApi()
     const res: any = await api.post('/auth/register', form)
     if (res.code === 200) {
-      token.value = res.data.token
-      username.value = res.data.username
-      user.value = res.data
+      startSession(res.data)
       return true
     }
     throw new Error(res.message || '注册失败，请重试')
@@ -42,5 +49,5 @@ export const useAuthStore = defineStore('auth', () => {
     navigateTo('/')
   }
 
-  return { user, token, username, isLoggedIn, login, register, clearSession, logout }
+  return { user, token, username, isLoggedIn, sessionVersion, login, register, clearSession, logout }
 })
