@@ -10,16 +10,18 @@ import com.ecommerce.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.*;
@@ -41,7 +43,7 @@ class CartServiceImplTest {
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
         doAnswer(invocation -> ((SessionCallback) invocation.getArgument(0)).execute(redisTemplate))
                 .when(redisTemplate).execute(any(SessionCallback.class));
-        when(redisTemplate.exec()).thenReturn(new ArrayList<>());
+        when(redisTemplate.exec()).thenReturn(List.of(true));
         products = mock(ProductClient.class);
         service = new CartServiceImpl(redisTemplate, products);
     }
@@ -73,16 +75,16 @@ class CartServiceImplTest {
             service.addItem(1L, item);
             verify(hashOps).put(eq("cart:user:1"), eq("1"), anyString());
             verify(redisTemplate).expire(anyString(), eq(30L), eq(TimeUnit.DAYS));
+            verify(redisTemplate, never()).opsForValue();
         }
 
         @Test
         void shouldIncrementQuantityWhenExisting() throws Exception {
             when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(new BigDecimal("99.00"), 1))));
-            CartItem existing = createItem(1L, new BigDecimal("99.00"), 2);
             when(hashOps.get("cart:user:1", "1"))
                     .thenReturn("{\"skuId\":1,\"spuId\":100,\"name\":\"Test\",\"price\":99.00,\"quantity\":2,\"checked\":true}");
             service.addItem(1L, createItem(1L, new BigDecimal("99.00"), 1));
-            verify(hashOps).put(eq("cart:user:1"), eq("1"), anyString());
+            verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"quantity\":3"));
         }
 
         @Test
@@ -138,13 +140,129 @@ class CartServiceImplTest {
     }
 
     @Nested
+    class AddRequestTests {
+        private static final String CART_KEY = "cart:user:1";
+        private static final String RECEIPT_KEY = "cart:user:1:add:add-1";
+        private ValueOperations<String, Object> values;
+
+        @BeforeEach
+        @SuppressWarnings("unchecked")
+        void setUpReceipts() {
+            values = mock(ValueOperations.class);
+            when(redisTemplate.opsForValue()).thenReturn(values);
+        }
+
+        @Test
+        void writesTheCartAndReceiptTogetherAndReplaysAfterItemDeletion() {
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(BigDecimal.ONE, 1))));
+            when(values.get(RECEIPT_KEY)).thenReturn(null, null, "1:2");
+
+            assertThat(service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1")).isTrue();
+            service.removeItem(1L, 1L);
+            assertThat(service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1")).isFalse();
+
+            InOrder transaction = inOrder(redisTemplate, hashOps, values);
+            transaction.verify(redisTemplate).watch(List.of(CART_KEY, RECEIPT_KEY));
+            transaction.verify(values).get(RECEIPT_KEY);
+            transaction.verify(redisTemplate).multi();
+            transaction.verify(hashOps).put(eq(CART_KEY), eq("1"), contains("\"quantity\":2"));
+            transaction.verify(values).set(RECEIPT_KEY, "1:2", 24L, TimeUnit.HOURS);
+            transaction.verify(redisTemplate).exec();
+            transaction.verify(hashOps).delete(CART_KEY, "1");
+            transaction.verify(values).get(RECEIPT_KEY);
+            verify(hashOps).put(eq(CART_KEY), eq("1"), anyString());
+            verify(redisTemplate).exec();
+            verify(products).getSkus(List.of(1L));
+        }
+
+        @Test
+        void rechecksTheReceiptWhenAConcurrentAdditionWins() {
+            when(values.get(RECEIPT_KEY)).thenReturn(null, null, "1:2");
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(BigDecimal.ONE, 1))));
+            when(redisTemplate.exec()).thenReturn(List.of());
+
+            assertThat(service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1")).isFalse();
+
+            verify(redisTemplate, times(2)).watch(List.of(CART_KEY, RECEIPT_KEY));
+            verify(redisTemplate).exec();
+            verify(redisTemplate).unwatch();
+            verify(hashOps).put(eq(CART_KEY), eq("1"), anyString());
+        }
+
+        @Test
+        void rejectsReusingTheReceiptWithADifferentSkuOrQuantity() {
+            when(values.get(RECEIPT_KEY)).thenReturn("1:2");
+
+            for (CartItem item : List.of(createItem(2L, BigDecimal.ONE, 2), createItem(1L, BigDecimal.ONE, 1))) {
+                assertThatThrownBy(() -> service.addItem(1L, item, "add-1"))
+                        .isInstanceOfSatisfying(ResponseStatusException.class,
+                                failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+            }
+
+            verifyNoInteractions(products, hashOps);
+            verify(redisTemplate, never()).multi();
+        }
+
+        @Test
+        void rejectsAConflictingReceiptWrittenBeforeTheTransaction() {
+            when(values.get(RECEIPT_KEY)).thenReturn(null, "2:2");
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(BigDecimal.ONE, 1))));
+
+            assertThatThrownBy(() -> service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1"))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            failure -> assertThat(failure.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+
+            verify(redisTemplate).unwatch();
+            verify(redisTemplate, never()).multi();
+            verifyNoInteractions(hashOps);
+        }
+
+        @Test
+        void scopesReceiptsToTheBuyer() {
+            when(values.get(RECEIPT_KEY)).thenReturn("1:2");
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(BigDecimal.ONE, 1))));
+
+            assertThat(service.addItem(2L, createItem(1L, BigDecimal.ONE, 1), "add-1")).isTrue();
+            assertThat(service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1")).isFalse();
+
+            verify(values).set("cart:user:2:add:add-1", "1:1", 24L, TimeUnit.HOURS);
+            verify(hashOps).get("cart:user:2", "1");
+            verify(hashOps).put(eq("cart:user:2"), eq("1"), contains("\"quantity\":1"));
+            verifyNoMoreInteractions(hashOps);
+        }
+
+        @Test
+        void discardsTheCartChangeWhenTheReceiptCannotBeQueued() {
+            when(products.getSkus(List.of(1L))).thenReturn(Result.ok(List.of(catalogItem(BigDecimal.ONE, 1))));
+            doThrow(new IllegalStateException("receipt write failed")).doNothing()
+                    .when(values).set(RECEIPT_KEY, "1:2", 24L, TimeUnit.HOURS);
+
+            assertThatThrownBy(() -> service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1"))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("receipt write failed");
+            verify(redisTemplate).discard();
+            verify(redisTemplate, never()).exec();
+
+            assertThat(service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), "add-1")).isTrue();
+            verify(redisTemplate).exec();
+        }
+
+        @Test
+        void rejectsMalformedRequestIdsBeforeReadingTheCart() {
+            assertThatThrownBy(() -> service.addItem(1L, createItem(1L, BigDecimal.ONE, 2), " "))
+                    .isInstanceOf(IllegalArgumentException.class);
+            verifyNoInteractions(values, products, hashOps);
+        }
+    }
+
+    @Nested
     class UpdateQuantityTests {
         @Test
         void adjustsCurrentQuantityAgainWhenTransactionRetries() {
             when(hashOps.get("cart:user:1", "1")).thenReturn(
                     "{\"skuId\":1,\"quantity\":1,\"addedCount\":0}",
                     "{\"skuId\":1,\"quantity\":2,\"addedCount\":1}");
-            when(redisTemplate.exec()).thenReturn(null, new ArrayList<>());
+            when(redisTemplate.exec()).thenReturn(List.of(), List.of(true));
 
             service.adjustQuantity(1L, 1L, 1);
 

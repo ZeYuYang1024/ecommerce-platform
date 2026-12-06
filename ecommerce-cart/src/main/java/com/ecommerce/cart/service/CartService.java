@@ -6,7 +6,12 @@ import com.ecommerce.common.dto.CheckoutCartLine;
 import java.util.List;
 
 public interface CartService {
-    void addItem(Long userId, CartItem item);
+    default void addItem(Long userId, CartItem item) {
+        addItem(userId, item, null);
+    }
+
+    /** Returns whether this call committed the addition. A successful replay returns false. */
+    boolean addItem(Long userId, CartItem item, String clientRequestId);
     void updateQuantity(Long userId, Long skuId, int quantity);
     void adjustQuantity(Long userId, Long skuId, int delta);
     void removeItem(Long userId, Long skuId);

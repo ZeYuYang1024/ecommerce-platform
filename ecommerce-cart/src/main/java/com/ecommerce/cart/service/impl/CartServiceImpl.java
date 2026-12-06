@@ -9,26 +9,32 @@ import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.result.BusinessException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.data.redis.core.RedisOperations;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
-import org.springframework.data.redis.core.RedisOperations;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 @Service
 public class CartServiceImpl implements CartService {
 
     private static final String CART_KEY_PREFIX = "cart:user:";
     private static final long CART_TTL_DAYS = 30;
+    private static final long ADD_REQUEST_TTL_HOURS = 24;
+    private static final Pattern ADD_REQUEST_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final int MAX_TRANSACTION_ATTEMPTS = 5;
 
     private final RedisTemplate<String, Object> redisTemplate;
@@ -45,7 +51,16 @@ public class CartServiceImpl implements CartService {
     }
 
     @Override
-    public void addItem(Long userId, CartItem item) {
+    public boolean addItem(Long userId, CartItem item, String clientRequestId) {
+        String key = cartKey(userId);
+        AddReceipt receipt = null;
+        if (clientRequestId != null) {
+            if (!ADD_REQUEST_ID.matcher(clientRequestId).matches()) {
+                throw new IllegalArgumentException("加购请求标识格式无效");
+            }
+            receipt = new AddReceipt(key + ":add:" + clientRequestId, item.getSkuId() + ":" + item.getQuantity());
+            if (receipt.isReplay(redisTemplate.opsForValue().get(receipt.key()))) return false;
+        }
         if (item.getQuantity() == null || item.getQuantity() <= 0) {
             throw new BusinessException(CartErrorCode.INVALID_QUANTITY);
         }
@@ -58,14 +73,13 @@ public class CartServiceImpl implements CartService {
         if (!isAvailable(snapshot)) throw new BusinessException(CartErrorCode.PRODUCT_UNAVAILABLE);
         applySnapshot(item, snapshot);
         if (missingProduct(item)) throw new BusinessException(CartErrorCode.PRODUCT_UNAVAILABLE);
-        String key = cartKey(userId);
         String field = String.valueOf(item.getSkuId());
 
         if (item.getChecked() == null) item.setChecked(true);
         item.setLineId(UUID.randomUUID().toString());
         item.setAddedCount(0L);
         try {
-            updateCartAtomically(key, field, current -> {
+            return updateCartAtomically(key, field, current -> {
                 if (current == null) return item;
                 current.setQuantity(addQuantity(current.getQuantity(), item.getQuantity()));
                 current.setAddedCount(addedCount(current) + item.getQuantity());
@@ -76,7 +90,7 @@ public class CartServiceImpl implements CartService {
                     current.setPrice(item.getPrice());
                 }
                 return current;
-            });
+            }, receipt);
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to serialize cart item", e);
         }
@@ -171,36 +185,74 @@ public class CartServiceImpl implements CartService {
         }
     }
 
-    private void updateCartAtomically(String key, String field, java.util.function.UnaryOperator<CartItem> update)
+    private void updateCartAtomically(String key, String field, UnaryOperator<CartItem> update)
+            throws JsonProcessingException {
+        updateCartAtomically(key, field, update, null);
+    }
+
+    private boolean updateCartAtomically(String key, String field, UnaryOperator<CartItem> update, AddReceipt receipt)
             throws JsonProcessingException {
         for (int attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt++) {
-            Boolean committed;
+            Boolean applied;
             try {
-                committed = redisTemplate.execute(new SessionCallback<Boolean>() {
-                @Override
-                @SuppressWarnings({"unchecked", "rawtypes"})
-                public Boolean execute(RedisOperations operations) {
-                    operations.watch(key);
-                    Object raw = operations.opsForHash().get(key, field);
-                    CartItem current = deserialize(raw);
-                    CartItem updated = update.apply(current);
-                    String serialized = updated == null ? null : serialize(updated);
-                    operations.multi();
-                    if (updated == null) {
-                        operations.opsForHash().delete(key, field);
-                    } else {
-                        operations.opsForHash().put(key, field, serialized);
-                        operations.expire(key, CART_TTL_DAYS, TimeUnit.DAYS);
+                applied = redisTemplate.execute(new SessionCallback<Boolean>() {
+                    @Override
+                    public <K, V> Boolean execute(RedisOperations<K, V> operations) {
+                        @SuppressWarnings("unchecked")
+                        RedisOperations<String, Object> cart = (RedisOperations<String, Object>) operations;
+                        if (receipt == null) cart.watch(key);
+                        else cart.watch(List.of(key, receipt.key()));
+
+                        boolean started = false;
+                        try {
+                            if (receipt != null && receipt.isReplay(cart.opsForValue().get(receipt.key()))) {
+                                cart.unwatch();
+                                return false;
+                            }
+                            var items = cart.opsForHash();
+                            CartItem updated = update.apply(deserialize(items.get(key, field)));
+                            String serialized = updated == null ? null : serialize(updated);
+                            started = true;
+                            cart.multi();
+                            if (serialized == null) {
+                                items.delete(key, field);
+                            } else {
+                                items.put(key, field, serialized);
+                                cart.expire(key, CART_TTL_DAYS, TimeUnit.DAYS);
+                            }
+                            if (receipt != null) {
+                                cart.opsForValue().set(receipt.key(), receipt.fingerprint(),
+                                        ADD_REQUEST_TTL_HOURS, TimeUnit.HOURS);
+                            }
+                        } catch (RuntimeException failure) {
+                            try {
+                                if (started) cart.discard();
+                                else cart.unwatch();
+                            } catch (RuntimeException cleanupFailure) {
+                                failure.addSuppressed(cleanupFailure);
+                            }
+                            throw failure;
+                        }
+                        // RedisTemplate returns an empty list when a watched key changed.
+                        return cart.exec().isEmpty() ? null : true;
                     }
-                    return operations.exec() != null;
-                }
                 });
             } catch (CartSerializationException e) {
                 throw (JsonProcessingException) e.getCause();
             }
-            if (Boolean.TRUE.equals(committed)) return;
+            if (applied != null) return applied;
         }
         throw new IllegalStateException("Cart changed repeatedly while updating. Retry the request.");
+    }
+
+    private record AddReceipt(String key, String fingerprint) {
+        private boolean isReplay(Object stored) {
+            if (stored == null) return false;
+            if (!fingerprint.equals(stored)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "加购请求标识已用于其他商品规格或数量");
+            }
+            return true;
+        }
     }
 
     private CartItem deserialize(Object raw) {
