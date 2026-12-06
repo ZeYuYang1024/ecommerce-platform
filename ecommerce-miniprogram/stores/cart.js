@@ -1,24 +1,39 @@
 import { ref, computed, watch } from 'vue'
 import { request } from '@/utils/api'
-import { token } from '@/utils/session'
+import { token, userInfo } from '@/utils/session'
 
 const items = ref([])
 const totalCount = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
 const checkedItems = computed(() => items.value.filter(item => item.checked && isPurchasable(item)))
 const checkedAmount = computed(() => checkedItems.value.reduce((sum, item) => sum + item.price * item.quantity, 0))
-const pendingAdditions = ref(new Map())
 const addingSkus = new Set()
 // Cart service keeps add receipts for 24 hours.
 const addReceiptLifetime = 24 * 60 * 60 * 1000
+let buyerStorageKey = token.value ? additionStorageKey(userInfo.value) : ''
+const pendingAdditions = ref(restorePendingAdditions(buyerStorageKey))
 let sessionVersion = 0
 let latestFetch
 
-watch(token, () => {
+function resetCartSession() {
   sessionVersion++
   latestFetch = null
   items.value = []
-  pendingAdditions.value.clear()
   addingSkus.clear()
+}
+
+watch(token, () => {
+  // The token changes before its buyer profile is assigned.
+  buyerStorageKey = ''
+  pendingAdditions.value = {}
+  resetCartSession()
+}, { flush: 'sync' })
+
+watch(userInfo, buyer => {
+  const key = token.value ? additionStorageKey(buyer) : ''
+  if (key === buyerStorageKey) return
+  if (buyerStorageKey) resetCartSession()
+  buyerStorageKey = key
+  pendingAdditions.value = restorePendingAdditions(key)
 }, { flush: 'sync' })
 
 export function isPurchasable(item) {
@@ -48,35 +63,78 @@ function changedSession() {
   return token.value ? { code: 409, message: '登录状态已变化，请重试' } : { code: 401 }
 }
 
+function additionStorageKey(buyer) {
+  return buyer?.userId == null || buyer.userId === '' ? '' : `pending-cart-additions:${buyer.userId}`
+}
+
+function readPendingAdditions(key) {
+  return uni.getStorageSync(key) || {}
+}
+
+function restorePendingAdditions(key) {
+  try {
+    return key ? readPendingAdditions(key) : {}
+  } catch {
+    return {}
+  }
+}
+
+function clearPendingAddition(key, skuId, requestId) {
+  const stored = readPendingAdditions(key)
+  if (stored[skuId]?.data.clientRequestId !== requestId) return
+  const remaining = { ...stored }
+  delete remaining[skuId]
+  if (Object.keys(remaining).length) uni.setStorageSync(key, remaining)
+  else uni.removeStorageSync(key)
+  if (buyerStorageKey === key) pendingAdditions.value = remaining
+}
+
 function hasPendingAddition(skuId) {
-  return pendingAdditions.value.has(String(skuId))
+  return Boolean(pendingAdditions.value[String(skuId)])
 }
 
 async function addToCart(item) {
   if (!token.value) return { code: 401 }
+  const key = buyerStorageKey
+  if (!key) return { code: 409, message: '登录身份尚未确认，请重新登录后重试' }
   const skuId = String(item.skuId)
   if (addingSkus.has(skuId)) return { code: 409, message: '正在处理该商品的加购请求' }
   const session = sessionVersion
   addingSkus.add(skuId)
   try {
-    let pending = pendingAdditions.value.get(skuId)
-    const now = Date.now()
-    if (pending && now - pending.sentAt >= addReceiptLifetime) {
-      pendingAdditions.value.delete(skuId)
-      return { code: 409, message: '加购核对已超时，请先确认购物车数量' }
-    }
-    if (!pending) {
-      const clientRequestId = [now, Math.random(), Math.random()]
-        .map(value => value.toString(36).replace('.', '')).join('-')
-      pending = { data: { ...item, clientRequestId }, sentAt: now }
+    let pending
+    try {
+      const stored = readPendingAdditions(key)
+      pending = stored[skuId]
+      const now = Date.now()
+      if (pending && now - pending.sentAt >= addReceiptLifetime) {
+        clearPendingAddition(key, skuId, pending.data.clientRequestId)
+        return { code: 409, message: '加购核对已超时，请先确认购物车数量' }
+      }
+      if (!pending) {
+        const clientRequestId = [now, Math.random(), Math.random()]
+          .map(value => value.toString(36).replace('.', '')).join('-')
+        pending = { data: { ...item, clientRequestId }, sentAt: now }
+        const updated = { ...stored, [skuId]: pending }
+        uni.setStorageSync(key, updated)
+        pendingAdditions.value = updated
+      }
+    } catch {
+      return { code: 409, message: '无法保存本次加购请求，请重试' }
     }
     const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
+    const uncertain = isUncertain(res) || res.code === 499
+    if (res.code === 200 || (session === sessionVersion && res.code !== 401 && !uncertain)) {
+      try {
+        clearPendingAddition(key, skuId, pending.data.clientRequestId)
+      } catch {
+        // A failed cleanup still leaves the original request available for replay.
+      }
+    }
     if (session !== sessionVersion) return changedSession()
-    if (isUncertain(res)) {
-      pendingAdditions.value.set(skuId, pending)
+    if (uncertain) {
       return { ...res, message: '加购结果待确认，请重试上次加购' }
     }
-    pendingAdditions.value.delete(skuId)
     if (res.code === 200) await fetchCart()
     return session === sessionVersion ? res : changedSession()
   } finally {

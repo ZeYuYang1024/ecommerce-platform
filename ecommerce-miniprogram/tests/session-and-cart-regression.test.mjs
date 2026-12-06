@@ -152,20 +152,16 @@ test('search retries its submitted first page against the local gateway', {
 })
 
 test('cart selection remains correct if the write succeeds and the refresh fails', async () => {
-  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   let getCalls = 0
   let submitted
-  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token: ref('test-token'), watch() {},
-    async request(options) {
-      if (options.method === 'PUT') {
-        submitted = options.data.checked
-        return { code: 200 }
-      }
-      return getCalls++ === 0 ? { code: 200, data: [
-        { skuId: '41', spuId: '42', name: '商品', checked: false, quantity: 1, price: 8 }
-      ] } : { code: 503 }
+  const { cart } = await createCartStore(async options => {
+    if (options.method === 'PUT') {
+      submitted = options.data.checked
+      return { code: 200 }
     }
+    return getCalls++ === 0 ? { code: 200, data: [
+      { skuId: '41', spuId: '42', name: '商品', checked: false, quantity: 1, price: 8 }
+    ] } : { code: 503 }
   })
   await cart.fetchCart()
   const result = await cart.toggleCheck('41')
@@ -176,19 +172,15 @@ test('cart selection remains correct if the write succeeds and the refresh fails
 })
 
 test('cart adjustment follows the server quantity when another device has already added an item', async () => {
-  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   let quantity = 1
-  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token: ref('test-token'), watch() {},
-    async request({ url, method, data }) {
-      if (method) {
-        assert.equal(method, 'POST')
-        assert.equal(url, '/api/v1/cart/items/41/quantity-adjustment')
-        quantity += data.delta
-        return { code: 200 }
-      }
-      return { code: 200, data: [{ skuId: '41', quantity }] }
+  const { cart } = await createCartStore(async ({ url, method, data }) => {
+    if (method) {
+      assert.equal(method, 'POST')
+      assert.equal(url, '/api/v1/cart/items/41/quantity-adjustment')
+      quantity += data.delta
+      return { code: 200 }
     }
+    return { code: 200, data: [{ skuId: '41', quantity }] }
   })
   await cart.fetchCart()
   assert.equal(cart.items[0].quantity, 1)
@@ -223,14 +215,10 @@ test('cart quantity adjustment reconciles an HTTP 408 and preserves a definite r
 })
 
 test('cart quantity reconciliation reports a newer failed refresh instead of a discarded success', async () => {
-  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   const refreshes = []
-  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token: ref('test-token'), watch() {},
-    async request({ method }) {
-      if (method === 'POST') return { code: 200 }
-      return new Promise(resolve => { refreshes.push(resolve) })
-    }
+  const { cart } = await createCartStore(async ({ method }) => {
+    if (method === 'POST') return { code: 200 }
+    return new Promise(resolve => { refreshes.push(resolve) })
   })
   const adjustment = cart.adjustQuantity('41', 1)
   await flush()
@@ -242,20 +230,16 @@ test('cart quantity reconciliation reports a newer failed refresh instead of a d
 })
 
 test('cart deletion reconciles an HTTP 408 and requires refresh if the result remains unknown', async () => {
-  const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   let removed = false
   let refreshFails = true
   let deleteCode = 408
-  const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token: ref('test-token'), watch() {},
-    async request({ method }) {
-      if (method === 'DELETE') {
-        removed = true
-        return { code: deleteCode }
-      }
-      if (removed && refreshFails) return { code: 503 }
-      return { code: 200, data: removed ? [] : [{ skuId: '41', quantity: 1 }] }
+  const { cart } = await createCartStore(async ({ method }) => {
+    if (method === 'DELETE') {
+      removed = true
+      return { code: deleteCode }
     }
+    if (removed && refreshFails) return { code: 503 }
+    return { code: 200, data: removed ? [] : [{ skuId: '41', quantity: 1 }] }
   })
   await cart.fetchCart()
   assert.equal((await cart.removeItem('41')).needsRefresh, true)
@@ -273,24 +257,40 @@ test('cart deletion reconciles an HTTP 408 and requires refresh if the result re
   assert.equal(cart.items.length, 0)
 })
 
-async function createCartStore(request, initialToken = 'session-a', now = Date.now) {
+async function createCartStore(request, {
+  initialToken = 'session-a', initialBuyer = initialToken, now = Date.now, storage = new Map()
+} = {}) {
   const setup = withoutImports(await readSource('../stores/cart.js')).replaceAll('export function', 'function')
   const token = ref(initialToken)
-  let tokenChanged
+  const userInfo = ref(initialBuyer == null ? null : { userId: initialBuyer })
+  const watchers = new Map()
   const cart = runInNewContext(`${setup}\nuseCartStore()`, {
-    ref, computed, token, Date: { now }, request: options => request(options, token.value),
-    watch(_source, callback) { tokenChanged = callback }
+    ref, computed, token, userInfo, Date: { now }, request: options => request(options, token.value),
+    watch(source, callback) { watchers.set(source, callback) },
+    uni: {
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key)
+    }
   })
-  function changeSession(value) {
+  function changeToken(value) {
     if (value === token.value) return
     token.value = value
-    tokenChanged()
+    watchers.get(token)(value)
+  }
+  function confirmBuyer(userId) {
+    userInfo.value = userId == null ? null : { userId }
+    watchers.get(userInfo)(userInfo.value)
+  }
+  function changeSession(value, userId = value) {
+    changeToken(value)
+    confirmBuyer(value ? userId : null)
   }
   return {
-    cart, changeSession,
+    cart, changeSession, changeToken, confirmBuyer,
     replaceSession() {
       changeSession('')
-      changeSession(initialToken)
+      changeSession(initialToken, initialBuyer)
     }
   }
 }
@@ -441,7 +441,7 @@ test('live cart session switching ignores a displaced buyer’s delayed cart res
       await releaseFirstRead.promise
     }
     return result
-  }, firstToken)
+  }, { initialToken: firstToken })
   const page = await createCartPage(cart, firstToken)
   const stale = page.show()
   try {
@@ -527,9 +527,41 @@ test('retrying a late cart addition replays the same request until it is confirm
   assert.equal(cart.items[0].quantity, 4)
 })
 
+test('a restarted mini program replays a committed addition using the request saved before the POST', async () => {
+  const storage = new Map()
+  const firstResponse = deferredResponse()
+  const receipts = new Set()
+  const writes = []
+  let quantity = 0
+  const request = async ({ method, data }) => {
+    if (method !== 'POST') return { code: 200, data: [{ skuId: '41', quantity }] }
+    writes.push(data)
+    const [pending] = storage.values()
+    assert.equal(pending['41'].data.clientRequestId, data.clientRequestId)
+    if (!receipts.has(data.clientRequestId)) {
+      receipts.add(data.clientRequestId)
+      quantity += data.quantity
+    }
+    return writes.length === 1 ? firstResponse.promise : { code: 200 }
+  }
+  const { cart } = await createCartStore(request, { storage, initialBuyer: 'buyer' })
+  const adding = cart.addToCart({ skuId: '41', quantity: 1 })
+  assert.equal(quantity, 1)
+
+  const { cart: restarted } = await createCartStore(request, { storage, initialToken: 'new-token', initialBuyer: 'buyer' })
+  assert.equal(restarted.hasPendingAddition('41'), true)
+  firstResponse.resolve({ code: 408 })
+  await adding
+  assert.equal((await restarted.addToCart({ skuId: '41', quantity: 9 })).code, 200)
+  assert.deepEqual(writes, [writes[0], writes[0]])
+  assert.equal(restarted.items[0].quantity, 1)
+  assert.equal(restarted.hasPendingAddition('41'), false)
+  assert.equal(storage.size, 0)
+})
+
 test('a pending cart addition is isolated by SKU and account', async () => {
   const writes = []
-  const { cart, changeSession } = await createCartStore(async ({ method, data }, session) => {
+  const { cart, changeToken, confirmBuyer, changeSession } = await createCartStore(async ({ method, data }, session) => {
     if (method !== 'POST') return { code: 200, data: [] }
     writes.push([data, session])
     return { code: writes.length === 1 ? -1 : 200 }
@@ -540,26 +572,39 @@ test('a pending cart addition is isolated by SKU and account', async () => {
 
   await cart.addToCart({ skuId: '42', quantity: 2 })
   assert.equal(cart.hasPendingAddition('41'), true)
-  changeSession('session-b')
+  changeToken('session-b')
+  assert.equal(cart.hasPendingAddition('41'), false)
+  assert.equal((await cart.addToCart({ skuId: '41', quantity: 4 })).code, 409)
+  assert.equal(writes.length, 2)
+  confirmBuyer('buyer-b')
   assert.equal(cart.hasPendingAddition('41'), false)
   await cart.addToCart({ skuId: '41', quantity: 3 })
   assert.deepEqual(writes.map(([data, session]) => [data.skuId, data.quantity, session]), [
     ['41', 1, 'session-a'], ['42', 2, 'session-a'], ['41', 3, 'session-b']
   ])
   assert.equal(new Set(writes.map(([data]) => data.clientRequestId)).size, 3)
+  changeSession('session-a-renewed', 'session-a')
+  assert.equal(cart.hasPendingAddition('41'), true)
+  await cart.addToCart({ skuId: '41', quantity: 9 })
+  assert.equal(writes[3][0].clientRequestId, writes[0][0].clientRequestId)
+  assert.equal(writes[3][0].quantity, 1)
 })
 
 test('an expired cart replay asks the buyer to check the quantity before a new addition', async () => {
   let now = 0
   const writes = []
-  const { cart } = await createCartStore(async ({ method, data }) => {
+  const storage = new Map()
+  const request = async ({ method, data }) => {
     if (method !== 'POST') return { code: 200, data: [] }
     writes.push(data)
     return { code: writes.length === 1 ? 408 : 200 }
-  }, 'session-a', () => now)
+  }
+  const options = { now: () => now, storage }
   const item = { skuId: '41', quantity: 1 }
-  await cart.addToCart(item)
+  const first = await createCartStore(request, options)
+  await first.cart.addToCart(item)
   now += 24 * 60 * 60 * 1000
+  const { cart } = await createCartStore(request, options)
   assert.equal((await cart.addToCart(item)).message, '加购核对已超时，请先确认购物车数量')
   assert.equal(writes.length, 1)
   assert.equal(cart.hasPendingAddition('41'), false)
@@ -583,7 +628,7 @@ test('a completed cart addition cannot refresh a replacement session with the sa
   assert.equal(refreshes, 0)
 })
 
-test('a replacement session discards a pending add and its delayed replay', async () => {
+test('a replacement session for the same buyer keeps the pending request after a delayed replay times out', async () => {
   let writes = 0
   const pendingReplay = deferredResponse()
   const { cart, replaceSession } = await createCartStore(async ({ method }) => {
@@ -597,8 +642,37 @@ test('a replacement session discards a pending add and its delayed replay', asyn
   replaceSession()
   pendingReplay.resolve({ code: 408 })
   assert.equal((await adding).code, 409)
-  assert.equal(cart.hasPendingAddition('41'), false)
+  assert.equal(cart.hasPendingAddition('41'), true)
   assert.equal(cart.items.length, 0)
+})
+
+test('a displaced session’s confirmed addition cannot erase a newer request for the same SKU', async () => {
+  const firstResponse = deferredResponse()
+  const newestResponse = deferredResponse()
+  const writes = []
+  const { cart, replaceSession } = await createCartStore(async ({ method, data }) => {
+    if (method !== 'POST') return { code: 200, data: [] }
+    writes.push(data)
+    if (writes.length === 1) return firstResponse.promise
+    if (writes.length === 2) return { code: 200 }
+    return newestResponse.promise
+  })
+  const item = { skuId: '41', quantity: 1 }
+  const first = cart.addToCart(item)
+  replaceSession()
+  assert.equal((await cart.addToCart(item)).code, 200)
+  const newest = cart.addToCart(item)
+  firstResponse.resolve({ code: 200 })
+  assert.equal((await first).code, 409)
+  assert.equal(cart.hasPendingAddition('41'), true)
+  assert.equal((await cart.addToCart(item)).code, 409)
+  assert.equal(writes.length, 3)
+  assert.equal(writes[0].clientRequestId, writes[1].clientRequestId)
+  assert.notEqual(writes[2].clientRequestId, writes[0].clientRequestId)
+  newestResponse.resolve({ code: 408 })
+  await newest
+  replaceSession()
+  assert.equal(cart.hasPendingAddition('41'), true)
 })
 
 test('an HTTP 408 after a live cart addition can be replayed without increasing quantity again', {
@@ -628,7 +702,8 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
 
   const writes = []
   let reads = 0
-  const { cart } = await createCartStore(async options => {
+  const storage = new Map()
+  const request = async options => {
     if (options.method === 'POST') {
       writes.push(options.data)
       const result = await gatewayRequest(options)
@@ -637,18 +712,23 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
     }
     reads++
     return gatewayRequest(options)
-  }, sessionToken)
+  }
+  const session = { initialToken: sessionToken, initialBuyer: login.data.userId, storage }
+  const { cart } = await createCartStore(request, session)
   const page = await createProductPage(cart, '1')
   await page.addCart()
   assert.equal(page.pendingAddition.value, true)
   assert.equal(page.toasts.at(-1).title, '加购结果待确认，请重试上次加购')
-  await page.addCart()
-  assert.equal(page.pendingAddition.value, false)
-  assert.equal(page.toasts.at(-1).title, '已加入购物车')
+  const { cart: restarted } = await createCartStore(request, session)
+  const reopened = await createProductPage(restarted, '1')
+  assert.equal(reopened.pendingAddition.value, true)
+  await reopened.addCart()
+  assert.equal(reopened.pendingAddition.value, false)
+  assert.equal(reopened.toasts.at(-1).title, '已加入购物车')
   assert.equal(writes.length, 2)
   assert.deepEqual(writes[0], writes[1])
   assert.equal(reads, 1)
-  assert.equal(cart.items.find(item => String(item.skuId) === '1')?.quantity, 1)
+  assert.equal(restarted.items.find(item => String(item.skuId) === '1')?.quantity, 1)
 })
 
 test('order list clears earlier pages if a load-more request expires the session', async () => {
@@ -680,7 +760,7 @@ async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoSh
   const lifecycle = {}
   const token = ref('test-token')
   let tokenChanged
-  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, fetchAddresses, editAddress,
+  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, pendingCreation, fetchAddresses, editAddress,
     setDefault, toggleDefault, saveAddress, removeAddress })`, {
     ref, shallowRef: ref, computed, token, request,
     checkoutAddressSelectionKey: () => `checkoutAddressId:${token.value}`,
@@ -813,6 +893,89 @@ test('a new address submits its default checkbox value', async () => {
   assert.deepEqual(submitted, [0, 1])
 })
 
+test('an uncertain first address save recognizes the server-set default address', async () => {
+  const events = []
+  let addresses = []
+  let writes = 0
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return { code: 200, data: addresses }
+    writes++
+    assert.equal(data.isDefault, 0)
+    addresses = [{ ...data, id: 'new-address', isDefault: 1, province: null }]
+    return { code: -1 }
+  }, {
+    fromCheckout: '1',
+    uni: {
+      showToast: ({ title }) => events.push(title),
+      setStorageSync: (...args) => events.push(args),
+      navigateBack: () => events.push('back')
+    }
+  })
+  Object.assign(page.form.value, { receiverName: '买家', receiverPhone: '13800000000', detail: '新地址' })
+  await page.saveAddress()
+  assert.equal(page.pendingCreation.value, null)
+  assert.equal(page.form.value.detail, '')
+  assert.equal(writes, 1)
+  assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
+})
+
+test('a failed or ambiguous address lookup retains the draft and retries with reads only', async () => {
+  const oldAddress = { ...buyerAddress, isDefault: 0 }
+  const firstMatch = { ...oldAddress, id: '42' }
+  const secondMatch = { ...oldAddress, id: '43' }
+  const wrongDefault = { ...oldAddress, id: '44', isDefault: 1 }
+  let readResult = { code: 200, data: [oldAddress] }
+  const events = []
+  let writes = 0
+  const page = await createAddressPage(async ({ method }) => {
+    if (!method) return readResult
+    writes++
+    readResult = { code: 503, message: '暂时无法加载地址' }
+    return { code: 408 }
+  }, { uni: { showToast: ({ title }) => events.push(title) } })
+  Object.assign(page.form.value, { receiverName: oldAddress.receiverName, receiverPhone: oldAddress.receiverPhone, detail: oldAddress.detail })
+  await page.saveAddress()
+  assert.equal(page.loadError.value, '暂时无法加载地址')
+  assert.ok(page.pendingCreation.value)
+
+  for (const matches of [[], [firstMatch, secondMatch]]) {
+    readResult = { code: 200, data: [oldAddress, wrongDefault, ...matches] }
+    await page.saveAddress()
+    assert.ok(page.pendingCreation.value)
+    assert.equal(page.form.value.detail, oldAddress.detail)
+    assert.deepEqual(events, [])
+  }
+
+  readResult = { code: 200, data: [oldAddress, wrongDefault, secondMatch] }
+  await page.saveAddress()
+  assert.equal(page.pendingCreation.value, null)
+  assert.equal(page.form.value.detail, '')
+  assert.equal(writes, 1)
+  assert.deepEqual(events, ['保存成功'])
+})
+
+test('an address creation waits for a successful baseline lookup before writing', async () => {
+  let queryFails = false
+  let writes = 0
+  const page = await createAddressPage(async ({ method }) => {
+    if (!method) return queryFails ? { code: 503 } : { code: 200, data: [] }
+    writes++
+    return { code: 200, data: { id: 'new-address' } }
+  })
+  Object.assign(page.form.value, { receiverName: '买家', receiverPhone: '13800000000', detail: '新地址' })
+
+  queryFails = true
+  await page.saveAddress()
+  assert.equal(page.loadError.value, '获取地址失败')
+  assert.equal(page.form.value.detail, '新地址')
+  assert.equal(writes, 0)
+
+  queryFails = false
+  await page.saveAddress()
+  assert.equal(writes, 1)
+  assert.equal(page.form.value.detail, '')
+})
+
 for (const leave of ['change account', 'unload']) {
   test(`a hidden address save is discarded after ${leave}`, async () => {
     const response = deferredResponse()
@@ -829,6 +992,7 @@ for (const leave of ['change account', 'unload']) {
     const { receiverName, receiverPhone, detail } = buyerAddress
     Object.assign(page.form.value, { receiverName, receiverPhone, detail })
     const saving = page.saveAddress()
+    await flush()
     page.hide()
     if (leave === 'unload') page.unload()
     response.resolve({ code: 200, data: { id: 'new-address' } })
