@@ -14,6 +14,118 @@ const readPageScript = async path => withoutImports(
   (await readSource(path)).match(/<script setup>([\s\S]+?)<\/script>/)[1]
 )
 
+async function createLoginFlow(request) {
+  const sessionScript = withoutImports(await readSource('../utils/session.js')).replace(/^export /gm, '')
+  const authScript = withoutImports(await readSource('../stores/auth.js')).replace(/^export /gm, '')
+  const setup = await readPageScript('../pages/login/index.vue')
+  const storage = new Map()
+  const session = runInNewContext(`${sessionScript}\n;({ token, userInfo, saveSession, clearSession })`, {
+    shallowRef: ref,
+    uni: {
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key)
+    }
+  })
+  const useAuthStore = runInNewContext(`${authScript}\nuseAuthStore`, { ...session, request })
+  return {
+    auth: useAuthStore(), storage,
+    page(name) {
+      let unload
+      const actions = []
+      const page = runInNewContext(`${setup}\n;({ username, password, doLogin, loading })`, {
+        ref, useAuthStore,
+        onUnload(callback) { unload = callback },
+        getCurrentPages: () => [{}, {}],
+        uni: {
+          showToast: ({ title }) => actions.push(title),
+          navigateBack: () => actions.push('navigateBack')
+        }
+      })
+      page.username.value = name
+      page.password.value = 'password'
+      return { ...page, actions, unload: () => unload() }
+    }
+  }
+}
+
+const loginSuccess = username => ({ code: 200, data: { token: `token-${username}`, username, userId: username } })
+
+test('logging out invalidates an in-flight login even when there is no saved token', async () => {
+  const response = deferredResponse()
+  const { auth, storage, page } = await createLoginFlow(() => response.promise)
+  const login = page('buyer-a')
+  const attempt = login.doLogin()
+  auth.logout()
+  response.resolve(loginSuccess('buyer-a'))
+  await attempt
+
+  assert.equal(auth.isLogin, false)
+  assert.equal(auth.userInfo, null)
+  assert.equal(storage.size, 0)
+  assert.deepEqual(login.actions, [])
+  assert.equal(login.loading.value, false)
+})
+
+test('a superseded login cannot overwrite the current session or navigate', async () => {
+  const oldResponse = deferredResponse()
+  const currentResponse = deferredResponse()
+  const { auth, storage, page } = await createLoginFlow(({ data, auth }) => {
+    assert.equal(auth, false)
+    return data.username === 'buyer-a' ? oldResponse.promise : currentResponse.promise
+  })
+  const oldPage = page('buyer-a')
+  const newPage = page('buyer-b')
+  const oldAttempt = oldPage.doLogin()
+  const currentAttempt = newPage.doLogin()
+  currentResponse.resolve(loginSuccess('buyer-b'))
+  await currentAttempt
+  oldResponse.resolve(loginSuccess('buyer-a'))
+  await oldAttempt
+
+  assert.equal(auth.token, 'token-buyer-b')
+  assert.equal(auth.userInfo.username, 'buyer-b')
+  assert.equal(storage.get('token'), 'token-buyer-b')
+  assert.equal(storage.get('userInfo').username, 'buyer-b')
+  assert.deepEqual(oldPage.actions, [])
+  assert.deepEqual(newPage.actions, ['navigateBack'])
+})
+
+test('unloading the login page drops its pending response', async () => {
+  const response = deferredResponse()
+  const { auth, storage, page } = await createLoginFlow(() => response.promise)
+  const login = page('buyer-a')
+  const attempt = login.doLogin()
+  login.unload()
+  response.resolve(loginSuccess('buyer-a'))
+  await attempt
+
+  assert.equal(auth.isLogin, false)
+  assert.equal(storage.size, 0)
+  assert.deepEqual(login.actions, [])
+})
+
+test('unloading a displaced login page leaves the newer login in flight', async () => {
+  const oldResponse = deferredResponse()
+  const currentResponse = deferredResponse()
+  const { auth, page } = await createLoginFlow(({ data }) => {
+    return data.username === 'buyer-a' ? oldResponse.promise : currentResponse.promise
+  })
+  const oldPage = page('buyer-a')
+  const newPage = page('buyer-b')
+  const oldAttempt = oldPage.doLogin()
+  const currentAttempt = newPage.doLogin()
+  oldPage.unload()
+  oldResponse.resolve({ code: 401, message: '旧页面登录失败' })
+  await oldAttempt
+  currentResponse.resolve(loginSuccess('buyer-b'))
+  await currentAttempt
+
+  assert.equal(auth.token, 'token-buyer-b')
+  assert.deepEqual(oldPage.actions, [])
+  assert.deepEqual(newPage.actions, ['navigateBack'])
+})
+
 async function createSearchPage(request) {
   const source = await readSource('../pages/search/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
@@ -189,7 +301,7 @@ test('cart adjustment follows the server quantity when another device has alread
   assert.equal(cart.items[0].quantity, 3)
 })
 
-test('cart quantity adjustment reconciles an HTTP 408 and preserves a definite rejection', async () => {
+test('cart quantity adjustment reconciles a committed HTTP 499 and preserves a definite rejection', async () => {
   let quantity = 1
   let rejected = false
   const calls = []
@@ -198,7 +310,7 @@ test('cart quantity adjustment reconciles an HTTP 408 and preserves a definite r
     if (method === 'GET') return { code: 200, data: [{ skuId: '41', quantity }] }
     if (rejected) return { code: 409, message: '库存不足' }
     quantity += data.delta
-    return { code: 408 }
+    return { code: 499 }
   })
 
   await cart.fetchCart()
@@ -316,6 +428,42 @@ async function createCartPage(cart, initialToken = 'session-a') {
       return tokenChanged()
     }
   }
+}
+
+for (const [method, mutate, expectedQuantity] of [
+  ['POST', cart => cart.adjustQuantity('41', 1), 2],
+  ['DELETE', cart => cart.removeItem('41'), 0]
+]) {
+  test(`cart ${method} reconciles a late HTTP 499 write through refresh without sending it twice`, async () => {
+    const calls = []
+    let quantity = 1
+    let lookupFails = false
+    const { cart } = await createCartStore(async ({ method: requestedMethod = 'GET' }) => {
+      calls.push(requestedMethod)
+      if (requestedMethod === method) {
+        lookupFails = true
+        return { code: 499 }
+      }
+      assert.equal(requestedMethod, 'GET')
+      if (lookupFails) return { code: 503 }
+      return { code: 200, data: quantity ? [{ skuId: '41', quantity }] : [] }
+    })
+    const page = await createCartPage(cart)
+
+    await page.show()
+    await page.update(() => mutate(cart))
+    assert.equal(page.needsRefresh.value, true)
+    assert.equal(cart.items[0].quantity, 1)
+    await page.update(() => mutate(cart))
+    assert.deepEqual(calls, ['GET', method, 'GET'])
+
+    quantity = expectedQuantity
+    lookupFails = false
+    await page.loadCart()
+    assert.equal(page.needsRefresh.value, false)
+    assert.equal(cart.items[0]?.quantity ?? 0, expectedQuantity)
+    assert.deepEqual(calls, ['GET', method, 'GET', 'GET'])
+  })
 }
 
 test('an earlier cart load cannot set an error or end the latest load', async () => {
@@ -1209,12 +1357,12 @@ test('rejected cancellation reports the error and reloads the current order', as
   assert.equal(page.cancelling.value, false)
 })
 
-test('uncertain cancellation clears the error when a detail lookup confirms cancellation', async () => {
+test('HTTP 499 cancellation clears the error when a detail lookup confirms cancellation', async () => {
   let cancelled = false
   const page = await createOrderDetailPage(async ({ url, method }) => {
     if (method === 'PUT') {
       cancelled = true
-      return { code: -1, message: '网络开小差了，请重试' }
+      return { code: 499 }
     }
     if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
     assert.equal(url, '/api/v1/orders/no/ORDER-1')
@@ -1228,7 +1376,7 @@ test('uncertain cancellation clears the error when a detail lookup confirms canc
   assert.equal(page.cancelling.value, false)
 })
 
-test('uncertain cancellation blocks repeat writes and payment until a lookup allows a manual retry', async () => {
+test('HTTP 499 cancellation blocks repeat writes and payment until a lookup allows a manual retry', async () => {
   const failedRecheck = deferredResponse()
   const details = [
     { code: 200, data: pendingOrderDetail },
@@ -1239,7 +1387,7 @@ test('uncertain cancellation blocks repeat writes and payment until a lookup all
   const navigations = []
   let writes = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
-    if (method === 'PUT') return { code: ++writes === 1 ? 504 : 200, message: '网关超时' }
+    if (method === 'PUT') return { code: ++writes === 1 ? 499 : 200, message: '请求已取消' }
     if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
     return details.shift()
   }, { uni: { navigateTo: options => navigations.push(options.url) } })
@@ -1351,7 +1499,7 @@ test('a rejected refund submission preserves the business reason even if the sta
   assert.equal(page.actionError.value, '订单当前不可申请售后')
 })
 
-test('refund recheck uses the after-sale endpoint even when order detail is unavailable', async () => {
+test('HTTP 499 refund recheck uses the after-sale endpoint even when order detail is unavailable', async () => {
   const delayedRecheck = deferredResponse()
   const lookups = [
     { code: 200, data: { canApply: true } },
@@ -1365,7 +1513,7 @@ test('refund recheck uses the after-sale endpoint even when order detail is unav
       ? { code: 200, data: { ...pendingOrderDetail, status: 1 } } : { code: 503 }
     if (method === 'POST') {
       writes++
-      return { code: 503 }
+      return { code: 499 }
     }
     return lookups.shift()
   })

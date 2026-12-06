@@ -186,7 +186,7 @@ async function pay() {
       applyPaymentStatus('paid')
     } else if (result.code === paymentOrderNotPayableCode) {
       reloadAfterPayment = true
-    } else if (result.code === -1 || result.code === 408 || (result.code >= 500 && result.code < 600) ||
+    } else if (result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600) ||
       result.code === paymentAlreadyPaidCode) {
       const status = await checkPayment()
       if (!isCurrentPaymentRequest(requestState, requestId)) return
