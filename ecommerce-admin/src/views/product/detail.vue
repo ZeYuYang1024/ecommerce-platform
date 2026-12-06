@@ -96,7 +96,7 @@
         </el-table-column>
         <el-table-column label="原价" width="140">
           <template #default="{ row }">
-            <span v-if="row.originalPrice" class="original-price">¥{{ row.originalPrice }}</span>
+            <span v-if="row.originalPrice != null && row.originalPrice !== ''" class="original-price">¥{{ row.originalPrice }}</span>
             <span v-else class="no-price">-</span>
           </template>
         </el-table-column>

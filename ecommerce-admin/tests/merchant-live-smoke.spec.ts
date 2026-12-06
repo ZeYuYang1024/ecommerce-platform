@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { APIRequestContext, Page, Response } from '@playwright/test'
+import type { APIRequestContext, APIResponse, Page, Response } from '@playwright/test'
 import { adminSession, gatewayData } from './liveGateway'
 
 const loginPath = '/api/v1/auth/admin/login'
@@ -80,6 +80,13 @@ function waitForGet(page: Page, matches: (url: URL) => boolean) {
   return page.waitForResponse(response => response.request().method() === 'GET' && matches(new URL(response.url())))
 }
 
+async function knowledgeData<T>(response: APIResponse | Response) {
+  expect(response.ok(), `知识库接口返回 HTTP ${response.status()}`).toBeTruthy()
+  const body = await response.json()
+  expect(body.code, body.message).toBe(0)
+  return body.data as T
+}
+
 test('merchant live smoke recovers dashboard statistics and shows products, inventory and shop', async ({ page }) => {
   test.setTimeout(60000)
 
@@ -144,4 +151,59 @@ test('merchant live smoke recovers dashboard statistics and shows products, inve
   await gatewayData(shopResponse)
   await expect(page.getByRole('heading', { name: shopName, exact: true })).toBeVisible()
   await expect(shopError).toHaveCount(0)
+})
+
+test('商家可通过真实网关在文档表单中创建分类并保存文档 @live', async ({ page }) => {
+  test.setTimeout(60000)
+
+  const { username, password } = await prepareMerchant(page.request)
+  const session = await gatewayData<{ token: string; type: string; merchantId: string }>(
+    await page.request.post(loginPath, { data: { username, password } }),
+  )
+  await page.addInitScript(({ token, type, merchantId, username }) => {
+    localStorage.setItem('token', token)
+    localStorage.setItem('type', type)
+    localStorage.setItem('merchantId', merchantId)
+    localStorage.setItem('username', username)
+  }, { ...session, username })
+
+  const categoryPath = '/api/v1/admin/merchant/knowledge/categories'
+  const documentPath = '/api/v1/admin/merchant/knowledge/documents'
+  const headers = { Authorization: `Bearer ${session.token}` }
+  const suffix = `${Date.now()}-${process.pid}`
+  const category = { name: `测试分类 ${suffix}`, code: `pw-${suffix}` }
+  const title = `测试文档 ${suffix}`
+  const content = '工作台知识库分类与文档创建回归。'
+  const postResponse = (path: string) => page.waitForResponse(response => (
+    response.request().method() === 'POST' && new URL(response.url()).pathname === path
+  ))
+  let categoryId: string | undefined
+  let documentId: string | undefined
+  try {
+    await page.goto('/merchant/knowledge')
+    await page.getByRole('button', { name: '新建文档' }).click()
+    const dialog = page.getByRole('dialog', { name: '新建文档' })
+    await dialog.getByPlaceholder('文档标题').fill(title)
+    await dialog.getByPlaceholder('文档正文内容...').fill(content)
+    await dialog.getByRole('button', { name: '新建分类', exact: true }).click()
+    await dialog.getByRole('textbox', { name: '分类名称' }).fill(category.name)
+    await dialog.getByRole('textbox', { name: '分类编码' }).fill(category.code)
+    const categoryResponse = postResponse(categoryPath)
+    await dialog.getByRole('button', { name: '保存分类' }).click()
+    const createdCategory = await knowledgeData<{ id: string }>(await categoryResponse)
+    categoryId = createdCategory.id
+    expect(createdCategory).toMatchObject(category)
+    await expect(dialog.getByText(category.name, { exact: true })).toBeVisible()
+
+    const documentResponse = postResponse(documentPath)
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    const document = await knowledgeData<{ id: string }>(await documentResponse)
+    documentId = document.id
+    expect(document).toMatchObject({ title, content, categoryId })
+    await expect(dialog).toBeHidden()
+    await expect(page.getByRole('row', { name: new RegExp(title) })).toContainText(category.name)
+  } finally {
+    if (documentId) await knowledgeData(await page.request.delete(`${documentPath}/${documentId}`, { headers }))
+    if (categoryId) await knowledgeData(await page.request.delete(`${categoryPath}/${categoryId}`, { headers }))
+  }
 })

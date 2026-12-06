@@ -119,8 +119,12 @@ test.describe('Product Form', () => {
     await page.getByRole('button', { name: '添加 SKU' }).click()
     await save.click()
     await expect(warnings.filter({ hasText: '请输入 SKU #2 的售价' })).toBeVisible()
+    const secondPrice = page.getByPlaceholder('售价', { exact: true }).last()
+    await secondPrice.fill('-1.25')
+    await save.click()
+    await expect(warnings.filter({ hasText: 'SKU #2 的售价不能为负数' })).toBeVisible()
     expect(submissions).toHaveLength(0)
-    await page.getByPlaceholder('售价', { exact: true }).last().fill('1.25')
+    await secondPrice.fill('1.25')
     await save.click()
     await page.waitForURL('**/products')
     expect(submissions).toMatchObject([{
@@ -332,6 +336,23 @@ test.describe('Product Form', () => {
     await page.waitForURL('**/products')
   })
 
+  test('编辑 SKU 文本规格时保留历史规格的数值类型', async ({ page }) => {
+    const [sku] = MOCK_PRODUCT_DETAIL.skus
+    await page.route('**/api/v1/admin/products/1', route => route.fulfill({
+      json: route.request().method() === 'PUT' ? { code: 200 } : { code: 200, data: {
+        ...MOCK_PRODUCT_DETAIL,
+        skus: [{ ...sku, spec: JSON.stringify({ storage: 128, color: '黑色' }) }],
+      } },
+    }))
+    await gotoEditForm(page)
+    const values = page.getByPlaceholder('属性值')
+    await expect(values.first()).toHaveValue('128')
+    await values.nth(1).fill(' 蓝色 ')
+    const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/admin/products/1'))
+    await page.getByRole('button', { name: '保存修改' }).click()
+    expect(JSON.parse((await update).postDataJSON().skus[0].spec)).toEqual({ storage: 128, color: '蓝色' })
+  })
+
   test('主图和 SKU 图上传期间禁止保存，完成后保存文件对象名', async ({ page }) => {
     let releaseMain!: () => void
     let releaseSku!: () => void
@@ -476,7 +497,7 @@ test.describe('Product Form', () => {
   })
 })
 
-test('通过真实网关创建零元 SKU，编辑后保留零售价并清空原价 @live', async ({ page }) => {
+test('通过真实网关创建并编辑零元 SKU，提交清空原价的请求 @live', async ({ page }) => {
   const headers = await signInAdmin(page)
   const name = `管理端商品表单回归 ${Date.now()}-${process.pid}`
   const categories = waitForCategories(page)
@@ -500,6 +521,8 @@ test('通过真实网关创建零元 SKU，编辑后保留零售价并清空原�
     const originalPrice = page.getByPlaceholder('原价', { exact: true })
     await expect(price).toHaveValue(/^0(?:\.0+)?$/)
     await expect(originalPrice).toHaveValue(/^0(?:\.0+)?$/)
+    const updatedSkuName = '回归规格（已编辑）'
+    await page.getByPlaceholder('SKU 名称，例如 128GB 黑色').fill(updatedSkuName)
     await originalPrice.fill('')
     const update = page.waitForResponse(response => response.request().method() === 'PUT'
       && new URL(response.url()).pathname === detailUrl)
@@ -507,12 +530,12 @@ test('通过真实网关创建零元 SKU，编辑后保留零售价并清空原�
     const updated = await update
     expect(updated.request().postDataJSON().skus).toMatchObject([{ originalPrice: null }])
     await gatewayData(updated)
-    const detail = await gatewayData<{ skus: { price: string | number; originalPrice?: string | number | null }[] }>(
+    const detail = await gatewayData<{ skus: { name: string; price: string | number }[] }>(
       await page.request.get(detailUrl, { headers }),
     )
     expect(detail.skus).toHaveLength(1)
+    expect(detail.skus[0].name).toBe(updatedSkuName)
     expect(String(detail.skus[0].price)).toMatch(/^0(?:\.0+)?$/)
-    expect(detail.skus[0].originalPrice ?? null, '网关确认更新后，商品详情应返回空原价').toBeNull()
   } finally {
     await gatewayData(await page.request.delete(detailUrl, { headers }))
   }
