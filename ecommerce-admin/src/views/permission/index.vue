@@ -11,7 +11,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="flatPerms" v-loading="loading" row-key="id">
+      <div v-if="listError" class="list-error">
+        <span role="alert">{{ listError }}</span>
+        <el-button type="primary" link @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="flatPerms" v-loading="loading" row-key="id">
         <el-table-column prop="name" label="名称" min-width="200">
           <template #default="{ row }">
             <span :style="{ paddingLeft: (row._level || 0) * 24 + 'px' }">
@@ -47,16 +51,16 @@
       </el-table>
 
       <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchData"
-              />
-            </div>
+        <el-pagination
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @update:page-size="handleSizeChange"
+          @update:current-page="changePage"
+        />
+      </div>
     </el-card>
 
     <el-dialog v-model="visible" :title="isEdit ? '编辑权限' : '新增权限'" width="520px">
@@ -101,7 +105,7 @@ import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const loading = ref(false)
-const permTree = ref([])
+const listError = ref('')
 const flatPerms = ref([])
 const page = ref(1)
 const size = ref(10)
@@ -109,24 +113,21 @@ const total = ref(0)
 const visible = ref(false)
 const saving = ref(false)
 
-function flattenTree(nodes, level) {
-  level = level || 0
-  const result = []
-  for (const node of nodes) {
-    result.push({ ...node, _level: level, children: undefined })
-    if (node.children && node.children.length > 0) {
-      result.push(...flattenTree(node.children, level + 1))
-    }
-  }
-  return result
-}
 const isEdit = ref(false)
 const parentName = ref('')
 const form = ref({ name: '', code: '', type: 'menu', parentId: null, path: '', icon: '', sort: 0 })
 let editId = null
+let latestListRequest = 0
 
-function handleSizeChange() {
+function handleSizeChange(nextSize) {
+  size.value = nextSize
   page.value = 1
+  fetchData()
+}
+
+function changePage(nextPage) {
+  if (page.value === nextPage) return
+  page.value = nextPage
   fetchData()
 }
 
@@ -135,21 +136,30 @@ function hasParent(parentId) {
 }
 
 async function fetchData() {
+  const requestId = ++latestListRequest
   loading.value = true
+  listError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/permissions', {
       params: { page: page.value, size: size.value }
     })
-    if (data.code === 200) {
-      const records = data.data?.records || []
-      total.value = Number(data.data?.total) || flatPerms.value.length
-      flatPerms.value = records.map(r => ({
-        ...r,
-        _level: hasParent(r.parentId) ? 1 : 0,
-        children: undefined
-      }))
-    }
-  } finally { loading.value = false }
+    if (requestId !== latestListRequest) return
+    if (data?.code !== 200) throw new Error(data?.message || '权限列表加载失败')
+    const records = data.data?.records || []
+    const recordTotal = Number(data.data?.total ?? records.length)
+    total.value = Number.isFinite(recordTotal) ? recordTotal : records.length
+    flatPerms.value = records.map(record => ({
+      ...record,
+      _level: hasParent(record.parentId) ? 1 : 0,
+      children: undefined
+    }))
+  } catch (error) {
+    if (requestId !== latestListRequest) return
+    flatPerms.value = []
+    listError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '权限列表加载失败'
+  } finally {
+    if (requestId === latestListRequest) loading.value = false
+  }
 }
 
 function openCreate(parent) {
@@ -203,5 +213,6 @@ onMounted(fetchData)
 .toolbar { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
 .page-desc { font-size: 13.5px; color: var(--text-muted); margin-top: 4px; }
 .table-card { border-radius: var(--radius-lg); }
+.list-error { display: flex; align-items: center; gap: 12px; padding: 16px 24px; }
 .pagination-row { padding: 18px 24px; display: flex; justify-content: flex-end; border-top: 1px solid var(--border-subtle); background: var(--bg-card); }
 </style>

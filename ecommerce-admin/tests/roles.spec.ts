@@ -390,3 +390,78 @@ test('分页权限正确显示根级和子级，编辑时可以保留或清空�
   await edit('订单中心')
   await expect(icon).toHaveValue('')
 })
+
+test('权限列表忽略迟到的响应，加载失败后按原页码和每页条数重试', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const listUrl = '**/api/v1/admin/permissions?*'
+  let releaseSecond!: () => void
+  const pendingSecond = new Promise<void>(resolve => { releaseSecond = resolve })
+  const pageThreeQueries: Record<string, string>[] = []
+  await page.route(listUrl, async route => {
+    const params = new URL(route.request().url()).searchParams
+    const number = params.get('page')
+    if (number === '2') await pendingSecond
+    if (number === '3') {
+      pageThreeQueries.push(Object.fromEntries(params))
+      if (pageThreeQueries.length === 1) {
+        return route.fulfill({ json: { code: 503, message: '权限查询暂不可用' } })
+      }
+      if (pageThreeQueries.length === 2) return route.fulfill({ status: 503 })
+    }
+    return route.fulfill({
+      json: { code: 200, data: { records: [{ id: number, name: `权限-${number}` }], total: '61' } },
+    })
+  })
+
+  try {
+    await page.goto('/permissions')
+    await expect(page.getByRole('cell', { name: '权限-1' })).toBeVisible()
+    await page.locator('.el-pagination__sizes .el-select').click()
+    await page.getByRole('option', { name: '20条/页' }).click()
+    const pager = page.locator('.el-pager')
+    const secondRequested = page.waitForRequest(request =>
+      new URL(request.url()).searchParams.get('page') === '2')
+    await pager.getByText('2', { exact: true }).click()
+    await secondRequested
+    await pager.getByText('3', { exact: true }).click()
+    const error = page.getByRole('alert')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(error).toHaveText('权限查询暂不可用')
+    await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+
+    await retry.click()
+    await expect(error).toHaveText('权限列表加载失败')
+    await retry.click()
+    const currentPermission = page.getByRole('cell', { name: '权限-3' })
+    await expect(currentPermission).toBeVisible()
+    const lateResponse = page.waitForResponse(response =>
+      new URL(response.url()).searchParams.get('page') === '2')
+    releaseSecond()
+    await (await lateResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(currentPermission).toBeVisible()
+    await expect(page.getByRole('cell', { name: '权限-2' })).toHaveCount(0)
+    await expect(error).toHaveCount(0)
+    expect(pageThreeQueries).toEqual(Array(3).fill({ page: '3', size: '20' }))
+  } finally {
+    releaseSecond()
+  }
+})
+
+test('权限列表空结果显示服务端返回的零条记录', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions?*', route => {
+    const size = new URL(route.request().url()).searchParams.get('size')
+    const data = size === '20'
+      ? { records: [], total: '0' }
+      : { records: [{ id: '1', name: '旧权限' }], total: '1' }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/permissions')
+  await expect(page.getByRole('cell', { name: '旧权限' })).toBeVisible()
+  await page.locator('.el-pagination__sizes .el-select').click()
+  await page.getByRole('option', { name: '20条/页' }).click()
+  await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+  await expect(page.locator('.el-pagination__total')).toContainText('0')
+})

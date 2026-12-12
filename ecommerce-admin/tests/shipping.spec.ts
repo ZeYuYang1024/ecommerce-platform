@@ -481,6 +481,74 @@ test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) 
   expect(requests[1]).toEqual([{ ...requests[0][1], trackingNo: 'TRACK-102-FIXED' }])
 })
 
+test('移除批量发货文件后撤销文件预览并保留手动草稿', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  await page.route('**/api/v1/admin/logistics/shipping/batch', route => route.fulfill({
+    json: { code: 200, data: [{ id: '21', orderId: '303', shippingStatus: 1 }] },
+  }))
+
+  await page.goto('/logistics/batch')
+  const draft = page.getByPlaceholder(/^每行一条/)
+  const parse = page.getByRole('button', { name: '解析数据' })
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  const fileTab = page.getByRole('tab', { name: '上传文件' })
+  const manualTab = page.getByRole('tab', { name: '手动输入' })
+  const fileEntry = page.locator('.el-upload-list__item').filter({ hasText: 'orders.csv' })
+  const fileText = '202,5,TRACK-FILE,150'
+  const upload = async () => {
+    await fileTab.click()
+    await page.locator('input[type="file"]').setInputFiles({
+      name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from(fileText),
+    })
+    await expect(draft).toBeVisible()
+    await expect(draft).toHaveValue(fileText)
+  }
+  const remove = async () => {
+    await fileTab.click()
+    await fileEntry.press('Delete')
+    await expect(fileEntry).toHaveCount(0)
+    await manualTab.click()
+  }
+
+  await draft.fill('101,5,TRACK-DRAFT,100')
+  await page.getByText('批量选择发货方式', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await upload()
+  await parse.click()
+  const fileOrder = page.getByRole('cell', { name: '202', exact: true })
+  await expect(fileOrder).toBeVisible()
+  await remove()
+  await expect(draft).toHaveValue('101,5,TRACK-DRAFT,100')
+  await expect(submit).toHaveCount(0)
+  await parse.click()
+  await expect(page.getByRole('cell', { name: '101', exact: true })).toBeVisible()
+  await expect(fileOrder).toHaveCount(0)
+
+  await upload()
+  await parse.click()
+  await expect(fileOrder).toBeVisible()
+  const independentDraft = '303,5,TRACK-MANUAL,200'
+  await draft.fill(independentDraft)
+  await parse.click()
+  await remove()
+  await expect(draft).toHaveValue(independentDraft)
+  await expect(page.getByRole('cell', { name: '303', exact: true })).toBeVisible()
+  await expect(fileOrder).toHaveCount(0)
+  const submitted = page.waitForRequest(request => request.method() === 'POST'
+    && request.url().endsWith('/logistics/shipping/batch'))
+  await submit.click()
+  expect((await submitted).postDataJSON().items).toEqual([
+    { orderId: '303', providerId: '5', warehouseId: null, trackingNo: 'TRACK-MANUAL',
+      packageWeight: 200, clientRequestId: expect.any(String) },
+  ])
+})
+
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   let created: any

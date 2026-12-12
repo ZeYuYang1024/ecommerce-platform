@@ -55,7 +55,7 @@
           </el-table-column>
           <el-table-column label="金额" width="120" align="right">
             <template #default="{ row }">
-              <span>¥{{ row.amount || '-' }}</span>
+              <span>¥{{ row.amount ?? '-' }}</span>
             </template>
           </el-table-column>
           <el-table-column label="匹配结果" width="140" align="center">
@@ -100,7 +100,7 @@ const detailUrl = computed(() => (
 
 function matchTag(status) {
   if (status === 'MATCHED') return 'success'
-  if (status === 'ORDER_ONLY' || status === 'PAYMENT_ONLY') return 'danger'
+  if (status === 'ORDER_ONLY' || status === 'PAYMENT_ONLY' || status === 'REFUND_ONLY') return 'danger'
   return 'warning'
 }
 
@@ -109,6 +109,7 @@ function matchText(status) {
     MATCHED: '匹配',
     ORDER_ONLY: '仅有订单',
     PAYMENT_ONLY: '仅有支付',
+    REFUND_ONLY: '仅有退款',
     AMOUNT_MISMATCH: '金额不符',
     STATUS_MISMATCH: '状态不符',
     PROCESSING: '同步中',

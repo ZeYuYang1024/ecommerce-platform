@@ -70,7 +70,10 @@ test('merchant reconciliation detail should stay on merchant route', async ({ pa
             unmatchedCount: 0,
             status: 1,
             statusText: '已完成',
-            details: [],
+            details: [
+              { recordType: 'REFUND', orderNo: 'ORD-REFUND', amount: 0, matchStatus: 'REFUND_ONLY' },
+              { recordType: 'ORDER', orderNo: 'ORD-NO-AMOUNT', amount: null, matchStatus: 'ORDER_ONLY' },
+            ],
           },
         }),
       })
@@ -118,6 +121,11 @@ test('merchant reconciliation detail should stay on merchant route', async ({ pa
 
   await expect(page).toHaveURL(/\/merchant\/reconciliation\/1$/)
   await expect(page.locator('.summary-card')).toBeVisible()
+  const refundRow = page.getByRole('row').filter({ hasText: 'ORD-REFUND' })
+  await expect(refundRow.getByRole('cell', { name: '¥0', exact: true })).toBeVisible()
+  await expect(refundRow.getByRole('cell', { name: '仅有退款' })).toBeVisible()
+  const noAmountRow = page.getByRole('row').filter({ hasText: 'ORD-NO-AMOUNT' })
+  await expect(noAmountRow.getByRole('cell', { name: '¥-', exact: true })).toBeVisible()
 })
 
 test('merchant reconciliation detail should show an explicit unavailable state when detail is forbidden', async ({ page }) => {

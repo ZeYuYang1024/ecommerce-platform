@@ -59,9 +59,6 @@
             <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="form.remark" type="textarea" placeholder="盘点备注" />
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button :disabled="creating" @click="dialogVisible = false">取消</el-button>
@@ -140,7 +137,7 @@ let submittedFilters = { ...query }
 
 const dialogVisible = ref(false)
 const creating = ref(false)
-const form = reactive({ warehouseId: null, remark: '' })
+const form = reactive({ warehouseId: null })
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -180,16 +177,22 @@ function changePage(page) {
 
 const fetchData = async () => {
   const version = ++listRequestVersion
+  const requestedPage = currentPage.value
   loading.value = true
   loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/checks', {
-      params: { page: currentPage.value, size: pageSize.value, ...submittedFilters }
+      params: { page: requestedPage, size: pageSize.value, ...submittedFilters }
     })
     if (version !== listRequestVersion) return
     if (data?.code !== 200) throw new Error(data?.message || '盘点单加载失败')
-    tableData.value = data.data.records || []
     total.value = Number(data.data.total) || 0
+    const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (requestedPage > lastPage) {
+      tableData.value = []
+      return changePage(lastPage)
+    }
+    tableData.value = data.data.records || []
   } catch (error) {
     if (version !== listRequestVersion) return
     tableData.value = []
@@ -209,7 +212,7 @@ const fetchWarehouseOptions = async () => {
 }
 
 const showCreateDialog = () => {
-  Object.assign(form, { warehouseId: null, remark: '' })
+  form.warehouseId = null
   dialogVisible.value = true
 }
 
