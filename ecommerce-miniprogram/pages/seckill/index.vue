@@ -23,7 +23,7 @@
       <view v-if="loading" class="empty">加载中…</view>
       <view v-else-if="loadError" class="empty">
         <text>{{ loadError }}</text>
-        <button v-if="!targetUnavailable" size="mini" @click="loadSessions">重试</button>
+        <button v-if="!targetUnavailable" size="mini" @click="loadSessions()">重试</button>
       </view>
       <view v-else-if="!sessions.length" class="empty">{{ activeOnly ? '暂无进行中的秒杀活动' : '暂无秒杀活动' }}</view>
       <view v-for="s in sessions" :key="s.id" class="session">
@@ -89,13 +89,13 @@ const pendingRequests = ref({})
 const retryableRequests = ref({})
 const recoveryMessage = ref('')
 const now = ref(Date.now())
-const emptyRefreshInterval = 15000
+const sessionRefreshInterval = 15000
 const sessionPageSize = 10
 const itemPageSize = 20
 let loadVersion = 0
 let pageVersion = 0
 let countdownTimer
-let nextEmptyRefresh = 0
+let refreshingSessions = false
 let sessionsCheckedAt = 0
 let visible = false
 
@@ -140,11 +140,12 @@ watch(() => auth.token, () => {
 
 function tick() {
   now.value = Date.now()
-  if (!auth.isLogin || loading.value || loadError.value || submittingItemId.value !== null) return
+  if (!visible || !auth.isLogin || loading.value || refreshingSessions || loadError.value || submittingItemId.value !== null) return
   const sessionChanged = sessions.value.some(session =>
     sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
-  const checkForNewSessions = activeOnly.value && !target.value && !sessions.value.length && now.value >= nextEmptyRefresh
-  if (sessionChanged || checkForNewSessions) void loadSessions()
+  const refreshActiveList = activeOnly.value && !target.value
+  const checkForNewSessions = refreshActiveList && now.value - sessionsCheckedAt >= sessionRefreshInterval
+  if (sessionChanged || checkForNewSessions) void loadSessions({ background: refreshActiveList })
 }
 
 function browseSessions(onlyActive) {
@@ -162,16 +163,18 @@ function changeSessionPage(delta) {
   void loadSessions()
 }
 
-async function loadSessions() {
-  const version = ++loadVersion
+async function loadSessions({ background = false, page = sessionPage.value } = {}) {
+  const version = background ? loadVersion : ++loadVersion
   sessionsCheckedAt = Date.now()
-  nextEmptyRefresh = sessionsCheckedAt + emptyRefreshInterval
-  loading.value = true
-  loadError.value = ''
-  targetUnavailable.value = false
-  sessions.value = []
-  itemsBySession.value = {}
-  itemPages.value = {}
+  refreshingSessions = background
+  if (!background) {
+    loading.value = true
+    loadError.value = ''
+    targetUnavailable.value = false
+    sessions.value = []
+    itemsBySession.value = {}
+    itemPages.value = {}
+  }
   try {
     if (!auth.isLogin) return
     if (target.value) {
@@ -191,22 +194,35 @@ async function loadSessions() {
     }
 
     const result = await request({
-      url: `/api/v1/seckill/sessions?page=${sessionPage.value}&size=${sessionPageSize}&activeOnly=${activeOnly.value}`
+      url: `/api/v1/seckill/sessions?page=${page}&size=${sessionPageSize}&activeOnly=${activeOnly.value}`
     })
-    if (version !== loadVersion) return
+    if (version !== loadVersion || (background && submittingItemId.value !== null)) return
     if (result.code !== 200) throw new Error(result.message || '秒杀场次加载失败')
     const records = result.data?.records || []
-    sessionPages.value = Math.ceil(Number(result.data?.total || 0) / sessionPageSize)
-    if (sessionPage.value > Math.max(1, sessionPages.value)) {
-      sessionPage.value = Math.max(1, sessionPages.value)
-      return loadSessions()
+    const pages = Math.ceil(Number(result.data?.total || 0) / sessionPageSize)
+    const lastPage = Math.max(1, pages)
+    if (page > lastPage) return await loadSessions({ background, page: lastPage })
+    sessionPage.value = page
+    sessionPages.value = pages
+    if (background) {
+      const sessionIds = new Set(records.map(session => String(session.id)))
+      for (const id of Object.keys(itemPages.value)) {
+        if (sessionIds.has(id)) continue
+        delete itemPages.value[id]
+        delete itemsBySession.value[id]
+      }
     }
     sessions.value = records
-    for (const session of records) void loadItems(session.id)
+    for (const session of records) {
+      if (!itemPages.value[session.id]) void loadItems(session.id)
+    }
   } catch (error) {
-    if (version === loadVersion) loadError.value = error.message || '秒杀场次加载失败'
+    if (!background && version === loadVersion) loadError.value = error.message || '秒杀场次加载失败'
   } finally {
-    if (version === loadVersion) loading.value = false
+    if (version === loadVersion) {
+      refreshingSessions = false
+      loading.value = false
+    }
   }
 }
 
@@ -218,20 +234,21 @@ async function loadItems(sessionId) {
   const page = state.page + 1
   state.loading = true
   state.error = ''
+  const isCurrent = () => version === loadVersion && itemPages.value[sessionId] === state
   try {
     const result = await request({
       url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}`
     })
-    if (version !== loadVersion) return
+    if (!isCurrent()) return
     if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
     const records = result.data?.records || []
     itemsBySession.value[sessionId] = [...(itemsBySession.value[sessionId] || []), ...records]
     state.page = page
     state.hasMore = page * itemPageSize < Number(result.data?.total || 0)
   } catch (error) {
-    if (version === loadVersion) state.error = error.message || '秒杀商品加载失败'
+    if (isCurrent()) state.error = error.message || '秒杀商品加载失败'
   } finally {
-    if (version === loadVersion) state.loading = false
+    if (isCurrent()) state.loading = false
   }
 }
 

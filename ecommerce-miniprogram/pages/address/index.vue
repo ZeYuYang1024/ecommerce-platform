@@ -213,10 +213,9 @@ async function saveAddress() {
 function confirmPendingCreation() {
   if (!pendingCreation.value) return
   const { existingIds, data } = pendingCreation.value
-  const isDefault = existingIds.size === 0 ? 1 : data.isDefault
   const fields = ['receiverName', 'receiverPhone', 'province', 'city', 'district', 'detail']
   const matches = addresses.value.filter(item => item.id != null && !existingIds.has(String(item.id))
-    && Number(item.isDefault) === isDefault && fields.every(field => (item[field] ?? '') === (data[field] ?? '')))
+    && fields.every(field => (item[field] ?? '') === (data[field] ?? '')))
   if (matches.length !== 1) return
   pendingCreation.value = null
   savedAddress = { newId: matches[0].id }
