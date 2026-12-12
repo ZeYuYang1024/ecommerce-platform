@@ -100,6 +100,37 @@ test('recovers an out-of-range storefront catalog page through the gateway', { t
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(filters)
 })
 
+test('normalizes storefront category links through the gateway', { tag: '@live-storefront-category-query' }, async ({ page }) => {
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
+  const category = page.getByRole('combobox', { name: '商品分类' })
+  const seededProduct = page.getByRole('link', { name: /海尔双开门冰箱 BCD-500/ })
+  const filters = { keyword: 'BCD-500', size: '20' }
+  const searchFilters = { ...filters, sort: 'price_asc' }
+
+  for (const { path, endpoint, query, requestFilters } of [
+    { path: '/products', endpoint: /\/api\/v1\/products\?/, query: { ...filters, categoryId: '9223372036854775808' }, requestFilters: filters },
+    { path: '/search', endpoint: /\/api\/v1\/search\?/, query: { ...searchFilters, categoryId: 'invalid' }, requestFilters: searchFilters },
+  ]) {
+    const pending = page.waitForResponse(endpoint)
+    await page.goto(path + '?' + new URLSearchParams(query))
+    const response = await pending
+    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({ ...requestFilters, page: '1' })
+    await gatewayData(response)
+    await expect(category).toHaveValue('')
+    await expect(seededProduct).toBeVisible()
+  }
+
+  const pending = page.waitForResponse(/\/api\/v1\/search\?/)
+  await page.goto('/search?' + new URLSearchParams({ ...searchFilters, categoryId: '0001' }))
+  const response = await pending
+  const { categoryIds, ...params } = Object.fromEntries(new URL(response.url()).searchParams)
+  expect(params).toEqual({ ...searchFilters, page: '1' })
+  expect(categoryIds?.split(',')).toEqual(expect.arrayContaining(['1', '11']))
+  await gatewayData(response)
+  await expect(category).toHaveValue('1')
+  await expect(seededProduct).toBeVisible()
+})
+
 test('retries the order list through the gateway after a temporary failure', { tag: '@live-order-list-retry' }, async ({ page, baseURL }) => {
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
   const { headers } = await registerBuyer(page, baseURL!)
@@ -121,6 +152,41 @@ test('retries the order list through the gateway after a temporary failure', { t
   expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual(expectedQuery)
   expect(await response.request().headerValue('authorization')).toBe(headers.Authorization)
   const orders = await gatewayData<{ records: unknown[]; total: number }>(response)
+  expect(orders.records).toEqual([])
+  expect(Number(orders.total)).toBe(0)
+  await expect(page.getByText('暂无订单')).toBeVisible()
+  await expect(page.getByRole('alert')).toBeHidden()
+})
+
+test('retries a timed-out order list through the gateway', { tag: '@live-order-list-timeout' }, async ({ page, baseURL }) => {
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
+  const { headers } = await registerBuyer(page, baseURL!)
+  const listPath = /\/api\/v1\/orders\?.*$/
+  const expectedQuery = { page: '1', size: '10' }
+  let releaseRequest!: () => void
+  const pendingRequest = new Promise<void>(resolve => { releaseRequest = resolve })
+  await page.route(listPath, async route => {
+    await pendingRequest
+    await route.abort()
+  }, { times: 1 })
+
+  try {
+    const firstRequest = page.waitForRequest(listPath)
+    await page.goto('/user/orders')
+    expect(Object.fromEntries(new URL((await firstRequest).url()).searchParams)).toEqual(expectedQuery)
+    await expect(page.getByRole('status')).toHaveText('正在加载订单…')
+    await expect(page.getByRole('alert')).toHaveText('订单加载超时，请重试', { timeout: 8000 })
+    await expect(page.getByText('暂无订单')).toBeHidden()
+  } finally {
+    releaseRequest()
+  }
+
+  const pendingRetry = page.waitForResponse(listPath)
+  await page.getByRole('button', { name: '重试加载订单' }).click()
+  const response = await pendingRetry
+  expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual(expectedQuery)
+  expect(await response.request().headerValue('authorization')).toBe(headers.Authorization)
+  const orders = await gatewayData<{ records: unknown[]; total: number | string }>(response)
   expect(orders.records).toEqual([])
   expect(Number(orders.total)).toBe(0)
   await expect(page.getByText('暂无订单')).toBeVisible()

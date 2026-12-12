@@ -116,6 +116,43 @@ test.describe('PC User Orders', () => {
     ])
   })
 
+  test('订单分页请求超时后按原页码和页大小重试', async ({ page }) => {
+    const queries: Record<string, string>[] = []
+    let releaseTimedOutResponse!: () => void
+    const pendingResponse = new Promise<void>(resolve => { releaseTimedOutResponse = resolve })
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, async route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(params)
+      const timedOutRequest = queries.length === 3
+      if (timedOutRequest) await pendingResponse
+      const orderNo = timedOutRequest ? 'TIMED-OUT-ORDER' : `PAGE-${params.page}-SIZE-${params.size}`
+      const order = { ...MOCK_ORDERS[0], orderNo, items: [] }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: 21 } } })
+    })
+
+    try {
+      await page.goto('/user/orders')
+      await expect(page.getByText('PAGE-1-SIZE-10')).toBeVisible()
+      await page.getByRole('combobox').selectOption('20')
+      await expect(page.getByText('PAGE-1-SIZE-20')).toBeVisible()
+      await page.getByRole('button', { name: '2', exact: true }).click()
+      await expect(page.getByRole('status')).toHaveText('正在加载订单…')
+      await expect(page.getByRole('alert')).toHaveText('订单加载超时，请重试', { timeout: 8000 })
+      await expect(page.getByText('暂无订单')).toBeHidden()
+      await page.getByRole('button', { name: '重试加载订单' }).click()
+      await expect(page.getByText('PAGE-2-SIZE-20')).toBeVisible()
+    } finally {
+      releaseTimedOutResponse()
+    }
+    expect(queries).toEqual([
+      { page: '1', size: '10' },
+      { page: '1', size: '20' },
+      { page: '2', size: '20' },
+      { page: '2', size: '20' },
+    ])
+    await expect(page.getByRole('alert')).toBeHidden()
+  })
+
   for (const remainingTotal of [21, 0]) {
     test(`订单越界页返回总数 ${remainingTotal} 时恢复分页`, async ({ page }) => {
       const queries: Record<string, string>[] = []

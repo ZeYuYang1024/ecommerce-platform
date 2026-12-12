@@ -108,10 +108,11 @@ async function fetchOrders(): Promise<void> {
   const requestedPage = page.value
   const pageSize = size.value
   const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
+  const signal = AbortSignal.timeout(5000)
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize })
+    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
     const records = res.data?.records || []
@@ -125,7 +126,8 @@ async function fetchOrders(): Promise<void> {
     total.value = orderTotal
   } catch (error) {
     if (isCurrent()) {
-      loadError.value = error instanceof Error ? error.message : '订单加载失败，请重试'
+      loadError.value = signal.aborted ? '订单加载超时，请重试' :
+        error instanceof Error ? error.message : '订单加载失败，请重试'
     }
   } finally {
     if (isCurrent()) loading.value = false
