@@ -190,6 +190,38 @@ test.describe('PC User Member', () => {
     expect(writes).toBe(2)
   })
 
+  test('积分明细超时后重试当前页并忽略迟到的明细', async ({ page }) => {
+    const requests: [string | null, string | null][] = []
+    let deliverLateResponse!: () => Promise<void>
+    await page.route('**/api/v1/member/points/transactions?*', async route => {
+      const params = new URL(route.request().url()).searchParams
+      requests.push([params.get('page'), params.get('size')])
+      function respond(remark: string) {
+        return route.fulfill({ json: { code: 200, data: {
+          records: [{ id: remark, direction: 'EARN', amount: 5, balanceAfter: 5, remark }], total: 35,
+        } } })
+      }
+      if (requests.length === 2) {
+        deliverLateResponse = () => respond('迟到的积分记录')
+        return
+      }
+      await respond(requests.length === 1 ? '第一页积分记录' : '第二页积分记录')
+    })
+
+    await page.goto('/user/points')
+    await expect(page.getByText('第一页积分记录')).toBeVisible()
+    await page.getByRole('button', { name: '2', exact: true }).click()
+    await expect(page.getByRole('status')).toHaveText('积分明细加载中…')
+    await expect(page.getByRole('alert')).toHaveText('积分明细加载超时', { timeout: 7000 })
+    await page.getByRole('button', { name: '重新加载' }).click()
+    await expect(page.getByText('第二页积分记录')).toBeVisible()
+    await deliverLateResponse()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.getByText('第二页积分记录')).toBeVisible()
+    await expect(page.getByText('迟到的积分记录')).toHaveCount(0)
+    expect(requests).toEqual([['1', '20'], ['2', '20'], ['2', '20']])
+  })
+
   test('切换账号后，迟到的签到确认不会改变当前账号的状态或积分', async ({ page }) => {
     let confirmingOldAccount = false
     let releaseOldStatus!: () => void

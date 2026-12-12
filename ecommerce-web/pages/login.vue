@@ -25,8 +25,16 @@ const ready = ref(false)
 const loading = ref(false)
 const error = ref('')
 const form = reactive({ username: '', password: '' })
+let submission: AbortController | undefined
 
 onMounted(() => { ready.value = true })
+onBeforeUnmount(() => submission?.abort())
+watch(router.currentRoute, () => {
+  submission?.abort()
+  submission = undefined
+  loading.value = false
+  error.value = ''
+}, { flush: 'sync' })
 
 async function doLogin() {
   if (loading.value) return
@@ -34,13 +42,18 @@ async function doLogin() {
     error.value = '请输入用户名和密码'
     return
   }
+  const destination = authDestination(router.currentRoute.value.query)
+  const request = auth.beginAuthRequest()
+  submission = request
   error.value = ''
   loading.value = true
   try {
-    const ok = await auth.login(form)
-    if (ok) await router.push(authDestination(route.query))
-    else error.value = '登录失败，请检查用户名和密码'
+    const result = await auth.login(form, request)
+    if (request.signal.aborted) return
+    if (result && result.sessionVersion === auth.sessionVersion) await router.push(destination)
+    else if (result === false) error.value = '登录失败，请检查用户名和密码'
   } catch (failure) {
+    if (request.signal.aborted) return
     const response = failure as { status?: number; body?: { message?: string } } | null
     const status = response?.status
     const message = response?.body?.message
@@ -52,7 +65,7 @@ async function doLogin() {
       error.value = typeof message === 'string' && message.trim() ? message : '登录失败，请检查用户名和密码'
     }
   } finally {
-    loading.value = false
+    if (!request.signal.aborted) loading.value = false
   }
 }
 </script>

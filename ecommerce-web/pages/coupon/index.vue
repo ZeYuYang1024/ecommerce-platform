@@ -2,10 +2,17 @@
   <div class="max-w-3xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900 mb-8">优惠券中心</h1>
     <div v-for="(review, id) in claimSession.pending" :key="id" class="mb-4 text-sm text-amber-700">
-      <p role="status">{{ review.name }} · {{ claimSession.claiming === id ? '领取结果暂未确认，正在刷新优惠券。' : '领取结果待确认' }}</p>
+      <p role="status">
+        {{ review.name }} ·
+        <template v-if="claimSession.claiming === id">领取结果暂未确认，正在刷新优惠券。</template>
+        <template v-else-if="review.foundNewCoupon">已查到新券，本次领取结果待确认</template>
+        <template v-else>领取结果待确认</template>
+      </p>
       <button type="button" :disabled="claimSession.claiming !== null" class="mt-1" @click="checkClaim(id)">查询领取结果</button>
       <button v-if="review.checked && claimableTemplate(id)" type="button" :disabled="claimSession.claiming !== null"
         class="mt-1 ml-4" @click="claim(id, true)">结束核对并另领一张</button>
+      <button v-else-if="review.checked" type="button" :disabled="claimSession.claiming !== null"
+        class="mt-1 ml-4" @click="finishCheck(id)">结束核对</button>
     </div>
 
     <section class="mb-12">
@@ -71,7 +78,7 @@ let availableRequest = 0
 const couponRequestTimeout = 5000
 const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
 type ClaimResult = { code?: number; message?: string }
-type ClaimReview = { name: string; baseline: string[]; checked: boolean }
+type ClaimReview = { name: string; baseline: string[]; checked: boolean; foundNewCoupon: boolean }
 type ClaimSession = {
   token: string | null
   claiming: string | null
@@ -207,11 +214,10 @@ async function reconcileClaim(session: ClaimSession, templateId: string, review:
   ])
   if (!isCurrentSession(session)) return
   if (!active) refreshClaimLists(session)
-  if (holdings?.some(id => !review.baseline.includes(id))) {
-    delete session.pending[templateId]
-    session.confirmed[templateId] = true
-  } else {
-    session.pending[templateId] = { ...review, checked: holdings !== null }
+  session.pending[templateId] = {
+    ...review,
+    checked: holdings !== null,
+    foundNewCoupon: holdings?.some(id => !review.baseline.includes(id)) ?? review.foundNewCoupon,
   }
 }
 
@@ -224,6 +230,13 @@ async function checkClaim(templateId: string) {
     await reconcileClaim(session, templateId, review)
   } finally {
     if (isCurrentSession(session)) session.claiming = null
+  }
+}
+
+function finishCheck(templateId: string) {
+  const session = claimSession.value
+  if (isCurrentSession(session) && session.claiming === null && session.pending[templateId]?.checked) {
+    delete session.pending[templateId]
   }
 }
 
@@ -259,7 +272,7 @@ async function claim(templateId: string, another = false) {
       if (active) alert('领取成功')
       await refreshClaimLists(session)
     } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || code === 499 || (code >= 500 && code < 600)) {
-      const review = { name: template.name, baseline, checked: false }
+      const review = { name: template.name, baseline, checked: false, foundNewCoupon: false }
       session.pending[templateId] = review
       await reconcileClaim(session, templateId, review)
     } else {

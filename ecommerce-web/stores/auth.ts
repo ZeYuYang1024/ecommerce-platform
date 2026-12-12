@@ -1,10 +1,14 @@
 import { defineStore } from 'pinia'
 
+type Credentials = { username: string; password: string }
+type AuthResponse = { code: number; message?: string; data: { token: string; username: string } }
+
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
   const token = useCookie('token')
   const username = useCookie('username')
   const sessionVersion = ref(0)
+  let authRequest: AbortController | undefined
 
   const isLoggedIn = computed(() => !!token.value)
 
@@ -18,24 +22,31 @@ export const useAuthStore = defineStore('auth', () => {
     if (reusedToken) sessionVersion.value++
   }
 
-  async function login(form: { username: string; password: string }) {
-    const api = useApi()
-    const res: any = await api.post('/auth/login', form)
-    if (res.code === 200) {
-      startSession(res.data)
-      return true
-    }
-    return false
+  function beginAuthRequest() {
+    authRequest?.abort()
+    authRequest = new AbortController()
+    return authRequest
   }
 
-  async function register(form: { username: string; password: string }) {
-    const api = useApi()
-    const res: any = await api.post('/auth/register', form)
-    if (res.code === 200) {
-      startSession(res.data)
-      return true
+  async function authenticate(action: 'login' | 'register', form: Credentials, request: AbortController) {
+    if (request !== authRequest || request.signal.aborted) return
+    const version = sessionVersion.value
+    const response = await useApi().post<AuthResponse>(`/auth/${action}`, form, { signal: request.signal })
+    if (request !== authRequest || request.signal.aborted || sessionVersion.value !== version) return
+    if (response?.code !== 200) {
+      if (action === 'register') throw new Error(response?.message || '注册失败，请重试')
+      return false
     }
-    throw new Error(res.message || '注册失败，请重试')
+    startSession(response.data)
+    return { sessionVersion: version + 1 }
+  }
+
+  function login(form: Credentials, request: AbortController) {
+    return authenticate('login', form, request)
+  }
+
+  function register(form: Credentials, request: AbortController) {
+    return authenticate('register', form, request)
   }
 
   function clearSession() {
@@ -49,5 +60,5 @@ export const useAuthStore = defineStore('auth', () => {
     navigateTo('/')
   }
 
-  return { user, token, username, isLoggedIn, sessionVersion, login, register, clearSession, logout }
+  return { user, token, username, isLoggedIn, sessionVersion, beginAuthRequest, login, register, clearSession, logout }
 })

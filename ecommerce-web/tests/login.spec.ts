@@ -4,6 +4,7 @@ import { authDestination, authDestinationQuery } from '../utils/authDestination'
 test.describe('PC Login', () => {
 
   test.beforeEach(async ({ page }) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await page.route('**/api/v1/auth/login', async (route, req) => {
       const body = JSON.parse(req.postData() || '{}')
       if (body.username === 'testuser' && body.password === '123456') {
@@ -120,6 +121,69 @@ async function register(page: Page) {
   await page.getByPlaceholder('用户名（3-32位）').fill('newbuyer')
   await page.getByPlaceholder('密码（6-32位）').fill('test-password')
   await page.getByRole('button', { name: '注 册' }).click()
+}
+
+for (const { first, next, link, submitNext } of [
+  { first: 'login', next: 'register', link: '立即注册', submitNext: true },
+  { first: 'register', next: 'login', link: '去登录', submitNext: true },
+  { first: 'register', next: 'login', link: '去登录', submitNext: false },
+] as const) {
+  const title = submitNext
+    ? `离开 ${first} 后的迟到响应保留 ${next} 建立的会话和回跳地址`
+    : '离开注册页后，迟到响应无法建立会话或发起回跳'
+  test(title, async ({ page }) => {
+    const staleEndpoint = `/api/v1/auth/${first}`
+    // Deliver the delayed response even if the page has already aborted the request.
+    await page.addInitScript(endpoint => {
+      const fetchResponse = window.fetch.bind(window)
+      window.fetch = (input, options) => fetchResponse(input,
+        String(input) === endpoint ? { ...options, signal: undefined } : options)
+    }, staleEndpoint)
+    await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
+    let releaseOldResponse!: () => void
+    const oldResponse = new Promise<void>(resolve => { releaseOldResponse = resolve })
+    await page.route(`**${staleEndpoint}`, async route => {
+      await oldResponse
+      return route.fulfill({ json: { code: 200, data: { token: 'old-token', username: 'old-buyer' } } })
+    })
+    const currentUsername = next === 'register' ? 'newbuyer' : 'current-buyer'
+    await page.route(`**/api/v1/auth/${next}`, route => route.fulfill({
+      json: { code: 200, data: { token: 'current-token', username: currentUsername } },
+    }))
+    async function login(username: string) {
+      await page.getByPlaceholder('用户名', { exact: true }).fill(username)
+      await page.getByPlaceholder('密码', { exact: true }).fill('test-password')
+      await page.getByRole('button', { name: '登录', exact: true }).click()
+    }
+
+    const destination = '/user/points?source=profile'
+    await page.goto(`/${first}?returnTo=${encodeURIComponent(destination)}`)
+    const pendingRequest = page.waitForRequest(`**${staleEndpoint}`)
+    const lateResponse = page.waitForResponse(`**${staleEndpoint}`)
+    let expectedUrl: string
+    try {
+      if (first === 'register') await register(page)
+      else await login('old-buyer')
+      await pendingRequest
+      await page.getByRole('link', { name: link }).click()
+      await expect(page).toHaveURL(url => url.pathname === `/${next}` && url.searchParams.get('returnTo') === destination)
+      expectedUrl = page.url()
+      if (submitNext) {
+        if (next === 'register') await register(page)
+        else await login(currentUsername)
+        expectedUrl = new URL(destination, page.url()).href
+        await expect(page).toHaveURL(expectedUrl)
+      }
+    } finally {
+      releaseOldResponse()
+    }
+    await (await lateResponse).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const cookies = await page.context().cookies()
+    expect(cookies.find(cookie => cookie.name === 'token')?.value).toBe(submitNext ? 'current-token' : undefined)
+    expect(cookies.find(cookie => cookie.name === 'username')?.value).toBe(submitNext ? currentUsername : undefined)
+    await expect(page).toHaveURL(expectedUrl)
+  })
 }
 
 const protectedPages = [
