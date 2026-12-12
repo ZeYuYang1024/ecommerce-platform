@@ -13,7 +13,7 @@
     <el-card shadow="never" class="table-card">
       <div v-if="listError" class="list-error">
         <span role="alert">{{ listError }}</span>
-        <el-button type="primary" link @click="fetchData">重试</el-button>
+        <el-button type="primary" link @click="refreshPermissions">重试</el-button>
       </div>
       <el-table v-else :data="flatPerms" v-loading="loading" row-key="id">
         <el-table-column prop="name" label="名称" min-width="200">
@@ -100,13 +100,19 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const loading = ref(false)
 const listError = ref('')
-const flatPerms = ref([])
+const permissions = ref([])
+const permissionHierarchy = shallowRef(new Map())
+const flatPerms = computed(() => permissions.value.map(record => ({
+  ...record,
+  _level: permissionHierarchy.value.get(String(record.id))?.depth ?? (hasParent(record.parentId) ? 1 : 0),
+  children: undefined
+})))
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
@@ -114,10 +120,16 @@ const visible = ref(false)
 const saving = ref(false)
 
 const isEdit = ref(false)
-const parentName = ref('')
 const form = ref({ name: '', code: '', type: 'menu', parentId: null, path: '', icon: '', sort: 0 })
+const parentName = computed(() => {
+  if (!hasParent(form.value.parentId)) return '根权限'
+  const parentId = String(form.value.parentId)
+  const parentOnPage = permissions.value.find(record => String(record.id) === parentId)
+  return parentOnPage?.name ?? permissionHierarchy.value.get(parentId)?.name ?? '--'
+})
 let editId = null
 let latestListRequest = 0
+let latestTreeRequest = 0
 
 function handleSizeChange(nextSize) {
   size.value = nextSize
@@ -135,6 +147,31 @@ function hasParent(parentId) {
   return parentId != null && parentId !== 0 && parentId !== '0'
 }
 
+function refreshPermissions() {
+  fetchPermissionHierarchy()
+  fetchData()
+}
+
+async function fetchPermissionHierarchy() {
+  const requestId = ++latestTreeRequest
+  try {
+    const { data } = await axios.get('/api/v1/admin/permissions')
+    if (requestId !== latestTreeRequest || data?.code !== 200 || !Array.isArray(data.data)) return
+
+    const hierarchy = new Map()
+    function indexNodes(nodes, depth) {
+      for (const node of nodes) {
+        hierarchy.set(String(node.id), { name: node.name, depth })
+        if (node.children?.length) indexNodes(node.children, depth + 1)
+      }
+    }
+    indexNodes(data.data, 0)
+    permissionHierarchy.value = hierarchy
+  } catch {
+    // Keep the paginated list usable when the tree request fails.
+  }
+}
+
 async function fetchData() {
   const requestId = ++latestListRequest
   loading.value = true
@@ -148,14 +185,10 @@ async function fetchData() {
     const records = data.data?.records || []
     const recordTotal = Number(data.data?.total ?? records.length)
     total.value = Number.isFinite(recordTotal) ? recordTotal : records.length
-    flatPerms.value = records.map(record => ({
-      ...record,
-      _level: hasParent(record.parentId) ? 1 : 0,
-      children: undefined
-    }))
+    permissions.value = records
   } catch (error) {
     if (requestId !== latestListRequest) return
-    flatPerms.value = []
+    permissions.value = []
     listError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '权限列表加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
@@ -164,14 +197,12 @@ async function fetchData() {
 
 function openCreate(parent) {
   isEdit.value = false; editId = null
-  parentName.value = parent ? parent.name : '根权限'
   form.value = { name: '', code: '', type: 'menu', parentId: parent ? parent.id : null, path: '', icon: '', sort: 0 }
   visible.value = true
 }
 
 function openEdit(row) {
   isEdit.value = true; editId = row.id
-  parentName.value = hasParent(row.parentId) ? '--' : '根权限'
   form.value = { name: row.name, code: row.code, type: row.type || 'menu', parentId: row.parentId, path: row.path || '', icon: row.icon || '', sort: row.sort || 0 }
   visible.value = true
 }
@@ -187,7 +218,7 @@ async function save() {
     if (data?.code !== 200) throw new Error(data?.message || '保存权限失败')
     ElMessage.success(isEdit.value ? '更新成功' : '创建成功')
     visible.value = false
-    fetchData()
+    refreshPermissions()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '保存权限失败')
   } finally {
@@ -200,13 +231,13 @@ async function doDelete(id) {
     const { data } = await axios.delete(`/api/v1/admin/permissions/${id}`)
     if (data?.code !== 200) throw new Error(data?.message || '删除权限失败')
     ElMessage.success('删除成功')
-    fetchData()
+    refreshPermissions()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '删除权限失败')
   }
 }
 
-onMounted(fetchData)
+onMounted(refreshPermissions)
 </script>
 
 <style scoped>

@@ -80,7 +80,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 
@@ -118,20 +118,26 @@ function matchText(status) {
   return map[status] || status
 }
 
-onMounted(async () => {
+watch(detailUrl, async (url, _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  rec.value = null
+  errorMessage.value = ''
+  loading.value = true
   try {
-    const { data } = await axios.get(detailUrl.value)
+    const { data } = await axios.get(url)
+    if (!active) return
     if (data.code === 200 && data.data) {
       rec.value = data.data
     } else {
       errorMessage.value = data.message || '对账记录不存在'
     }
   } catch (error) {
-    errorMessage.value = error.response?.data?.message || '加载对账详情失败'
+    if (active) errorMessage.value = error.response?.data?.message || '加载对账详情失败'
   } finally {
-    loading.value = false
+    if (active) loading.value = false
   }
-})
+}, { immediate: true })
 </script>
 
 <style scoped>

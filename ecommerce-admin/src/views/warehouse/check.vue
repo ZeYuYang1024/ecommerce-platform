@@ -108,8 +108,8 @@
         <el-form-item label="系统数量">
           <span>{{ recordForm.systemQty }}</span>
         </el-form-item>
-        <el-form-item label="实盘数量" required>
-          <el-input-number v-model="recordForm.actualQty" :min="0" />
+        <el-form-item label="实盘数量" :error="recordError" required>
+          <el-input v-model="recordForm.actualQty" inputmode="numeric" @input="recordError = ''" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -149,6 +149,8 @@ let detailRequestVersion = 0
 
 const recordVisible = ref(false)
 const recording = ref(false)
+const recordError = ref('')
+const maxActualQty = 2_147_483_647
 const recordForm = reactive({ checkId: null, itemId: null, skuId: '', skuName: '', bin: '', systemQty: 0, actualQty: 0 })
 
 function binLabel(row) {
@@ -264,6 +266,7 @@ async function loadDetail(checkId) {
 
 const showRecordDialog = (row) => {
   if (detailLoading.value || recording.value) return
+  recordError.value = ''
   Object.assign(recordForm, {
     checkId: currentCheckId.value,
     itemId: row.id,
@@ -278,7 +281,13 @@ const showRecordDialog = (row) => {
 
 const submitRecord = async () => {
   if (recording.value) return
-  const { checkId, itemId, actualQty } = recordForm
+  const { checkId, itemId } = recordForm
+  const quantityInput = String(recordForm.actualQty ?? '').trim()
+  const actualQty = Number(quantityInput)
+  if (!/^\d+$/.test(quantityInput) || actualQty > maxActualQty) {
+    recordError.value = `请输入 0 至 ${maxActualQty} 的整数`
+    return
+  }
   recording.value = true
   try {
     const response = await axios.put(`/api/v1/admin/warehouse/checks/${checkId}/items/${itemId}`, null, {
