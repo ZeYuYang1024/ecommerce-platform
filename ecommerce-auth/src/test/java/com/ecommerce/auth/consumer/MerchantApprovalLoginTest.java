@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.ecommerce.auth.dto.request.LoginRequest;
+import com.ecommerce.auth.entity.AdminUser;
 import com.ecommerce.auth.mapper.AdminUserMapper;
 import com.ecommerce.auth.mapper.AdminUserRoleMapper;
 import com.ecommerce.auth.mapper.PermissionMapper;
@@ -18,8 +19,11 @@ import com.ecommerce.common.util.JwtUtils;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.h2.jdbcx.JdbcDataSource;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.util.DigestUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 
@@ -28,8 +32,10 @@ import static org.assertj.core.api.InstanceOfAssertFactories.list;
 
 class MerchantApprovalLoginTest {
 
-    @Test
-    void approvalGrantsStorePermissionsAndRedeliveryKeepsOneAccountAndRole() throws SQLException {
+    @ParameterizedTest(name = "legacy account already exists: {0}")
+    @ValueSource(booleans = {false, true})
+    void approvalGrantsStorePermissionsAndRedeliveryKeepsOneAccountAndRole(boolean legacyAccountExists)
+            throws SQLException {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL("jdbc:h2:mem:merchant_approval;MODE=MySQL");
         MybatisConfiguration configuration = new MybatisConfiguration();
@@ -47,6 +53,17 @@ class MerchantApprovalLoginTest {
             seedMerchantRole(session.getConnection());
             var admins = session.getMapper(AdminUserMapper.class);
             var bindings = session.getMapper(AdminUserRoleMapper.class);
+            if (legacyAccountExists) {
+                var legacyAccount = new AdminUser();
+                legacyAccount.setId(42L);
+                legacyAccount.setUsername("m_2001");
+                legacyAccount.setPassword(DigestUtils.md5DigestAsHex("merchant_2001".getBytes(StandardCharsets.UTF_8)));
+                legacyAccount.setMerchantId(2001L);
+                legacyAccount.setType("merchant");
+                legacyAccount.setStatus(1);
+                admins.insert(legacyAccount);
+                session.commit();
+            }
             var provisioning = new MerchantAccountProvisioningService(admins, bindings, session.getMapper(RoleMapper.class));
             var consumer = new MerchantApprovedConsumer(provisioning);
             var event = new MerchantApprovedMessage(2001L, "Test merchant");
@@ -63,6 +80,9 @@ class MerchantApprovalLoginTest {
 
             assertThat(login.getType()).isEqualTo("merchant");
             assertThat(login.getMerchantId()).isEqualTo(2001L);
+            if (legacyAccountExists) {
+                assertThat(login.getUserId()).isEqualTo(42L);
+            }
             assertThat(JwtUtils.parse(login.getToken()).get("permissions"))
                     .asInstanceOf(list(String.class))
                     .containsExactlyInAnyOrder("merchants", "orders", "products");
