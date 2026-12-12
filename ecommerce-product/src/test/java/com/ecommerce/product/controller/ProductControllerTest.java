@@ -113,27 +113,38 @@ class ProductControllerTest {
         }
 
         @Test
-        void batchQuerySkus_shouldReturnImageAndMerchantDataForInternalConsumers() {
+        void batchQuerySkus_shouldReturnSpecsForSameNamedSkusAndKeepImageAndMerchantData() {
             Sku sku = new Sku();
             sku.setId(100L);
             sku.setSpuId(1L);
             sku.setName("SKU1");
+            sku.setSpec("{\"color\":\"red\"}");
             sku.setPrice(new BigDecimal("99.00"));
             sku.setImage("sku-1.jpg");
+
+            Sku otherSku = new Sku();
+            otherSku.setId(101L);
+            otherSku.setSpuId(1L);
+            otherSku.setName("SKU1");
+            otherSku.setSpec("{\"color\":\"blue\"}");
 
             Spu spu = new Spu();
             spu.setId(1L);
             spu.setName("Test SPU");
             spu.setMerchantId(2001L);
 
-            when(productService.getSkusByIds(List.of(100L))).thenReturn(List.of(sku));
+            List<Long> skuIds = List.of(100L, 101L);
+            when(productService.getSkusByIds(skuIds)).thenReturn(List.of(sku, otherSku));
             when(productService.getSpusByIds(List.of(1L))).thenReturn(List.of(spu));
 
-            Result<List<SkuBatchVO>> result = controller.batchQuerySkus(List.of(100L));
+            Result<List<SkuBatchVO>> result = controller.batchQuerySkus(skuIds);
 
             assertThat(result.getCode()).isEqualTo(200);
-            assertThat(result.getData()).hasSize(1);
-            assertThat(result.getData().get(0).getSkuId()).isEqualTo(100L);
+            assertThat(result.getData())
+                    .extracting(SkuBatchVO::getSkuId, SkuBatchVO::getSkuName, SkuBatchVO::getSpec)
+                    .containsExactly(
+                            tuple(100L, "SKU1", "{\"color\":\"red\"}"),
+                            tuple(101L, "SKU1", "{\"color\":\"blue\"}"));
             assertThat(result.getData().get(0).getSpuId()).isEqualTo(1L);
             assertThat(result.getData().get(0).getSpuName()).isEqualTo("Test SPU");
             assertThat(result.getData().get(0).getImage()).isEqualTo("sku-1.jpg");
