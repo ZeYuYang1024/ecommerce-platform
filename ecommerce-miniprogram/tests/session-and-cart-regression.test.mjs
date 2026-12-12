@@ -200,15 +200,53 @@ test('search retries the submitted keyword before accepting a new draft', async 
 })
 
 async function createCategoryPage(request) {
-  const setup = await readPageScript('../pages/category/index.vue')
+  const source = await readSource('../pages/category/index.vue')
+  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+  const retry = source.match(/<button class="retry" @click="(\w+)">重试<\/button>/)[1]
+  const storage = new Map()
   let show
-  const page = runInNewContext(`${setup}\n;({ products, loadError, loadMoreError, selectCat, loadMore, retryMore })`, {
+  const page = runInNewContext(`${setup}\n;({ products, activeId, categoryError, loadError, loadMoreError, selectCat, loadMore,
+    retryMore, retry: ${retry} })`, {
     ref, computed, request,
     onShow(callback) { show = callback },
-    uni: { getStorageSync() {} }
+    uni: { getStorageSync: key => storage.get(key), removeStorageSync: key => storage.delete(key) }
   })
-  return { ...page, show }
+  return { ...page, show, storage }
 }
+
+test('a category tab refreshes its cached tree and retains the home target for retry', async () => {
+  const queries = []
+  let treeQueries = 0
+  const page = await createCategoryPage(async ({ url }) => {
+    if (url === '/api/v1/categories') {
+      treeQueries++
+      if (treeQueries === 2) return { code: 503, message: '分类暂不可用' }
+      return { code: 200, data: [{ id: 10, children: treeQueries === 1 ? [] : [{ id: 20 }] }] }
+    }
+    const params = new URL(url, 'http://ecommerce.test').searchParams
+    const categoryId = params.get('categoryId')
+    queries.push(categoryId)
+    return { code: 200, data: { records: [{ id: `${categoryId}-1` }], total: 1 } }
+  })
+  await page.show()
+  page.storage.set('browseCategoryId', '20')
+  await page.show()
+
+  assert.equal(treeQueries, 2)
+  assert.equal(page.categoryError.value, '分类暂不可用')
+  assert.equal(page.storage.get('browseCategoryId'), '20')
+  assert.equal(page.activeId.value, '10')
+  assert.equal(page.products.value[0].id, '10-1')
+  assert.deepEqual(queries, ['10'])
+
+  await page.retry()
+  assert.equal(treeQueries, 3)
+  assert.equal(page.categoryError.value, '')
+  assert.equal(page.storage.has('browseCategoryId'), false)
+  assert.equal(page.activeId.value, '20')
+  assert.equal(page.products.value[0].id, '20-1')
+  assert.deepEqual(queries, ['10', '20'])
+})
 
 test('returning to the same category preserves loaded products and retries the failed page once', async () => {
   const queries = []
@@ -237,6 +275,12 @@ test('returning to the same category preserves loaded products and retries the f
   assert.deepEqual(queries, [['10', '1'], ['10', '2'], ['10', '2']])
   assert.deepEqual(productIds(), ['1', '2'])
   assert.equal(page.loadMoreError.value, '')
+
+  page.storage.set('browseCategoryId', '10')
+  await page.show()
+  assert.equal(page.storage.has('browseCategoryId'), false)
+  assert.deepEqual(queries, [['10', '1'], ['10', '2'], ['10', '2']])
+  assert.deepEqual(productIds(), ['1', '2'])
 
   await page.loadMore()
   assert.deepEqual(queries.at(-1), ['10', '3'])
@@ -2364,7 +2408,8 @@ async function createSeckillPage({ auth, options, now, request, uni = {} }) {
   const watchers = []
   const page = runInNewContext(
     `${setup}\n({ sessions, sessionPage, sessionPages, loading, loadError, itemsBySession, itemPages, loadItems,
-      changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick, progress })`,
+      changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick,
+      progress, purchaseLabel, canPurchase })`,
     {
       ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
@@ -2504,8 +2549,93 @@ test('seckill discovers newly active sessions while preserving pagination and lo
   assert.equal(page.itemsBySession.value['11'][0].id, '30')
   assert.deepEqual(itemQueries.filter(url => url.includes('sessionId=10&')), [
     '/api/v1/seckill/items?sessionId=10&page=1&size=20',
-    '/api/v1/seckill/items?sessionId=10&page=2&size=20'
+    '/api/v1/seckill/items?sessionId=10&page=2&size=20',
+    '/api/v1/seckill/items?sessionId=10&page=1&size=20'
   ])
+})
+
+test('seckill refreshes stock on loaded pages and keeps their cards and pagination intact', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 3600000).toISOString()
+  }
+  const itemQueries = []
+  let poll = 0
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
+    async request({ url }) {
+      if (url.includes('/sessions?')) return { code: 200, data: { records: [session], total: 1 } }
+      const itemPage = new URL(url, 'http://ecommerce.test').searchParams.get('page')
+      itemQueries.push(itemPage)
+      if (poll === 1 && itemPage === '1') return { code: 503 }
+      const records = [{ id: itemPage, stockCount: poll ? 4 : 2, remainingCount: poll ? 1 : 0 }]
+      if (poll) records.unshift({ id: 'new-item', stockCount: 8, remainingCount: 8 })
+      return { code: 200, data: { records, total: 41 } }
+    }
+  })
+  page.show()
+  await flush()
+  await page.loadItems('10')
+  const cards = page.itemsBySession.value['10']
+  const [first, second] = cards
+  assert.equal(page.purchaseLabel(session, second), '已售罄')
+
+  poll++
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(first.remainingCount, 0)
+  assert.equal(second.remainingCount, 1)
+  assert.equal(page.purchaseLabel(session, second), '立即秒杀')
+  assert.equal(page.canPurchase(session, second, currentTime), true)
+  assert.equal(page.progress(second), '75%')
+
+  poll++
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(first.remainingCount, 1)
+  assert.equal(page.itemsBySession.value['10'], cards)
+  assert.equal(page.itemPages.value['10'].page, 2)
+  assert.equal(page.itemPages.value['10'].hasMore, true)
+  assert.equal(page.itemPages.value['10'].error, '')
+  assert.deepEqual(itemQueries, ['1', '2', '1', '2', '1', '2'])
+})
+
+test('seckill ignores a late stock refresh after switching buyers', async () => {
+  let currentTime = Date.now()
+  const auth = { token: 'session-a', isLogin: true }
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 3600000).toISOString()
+  }
+  const oldStock = deferredResponse()
+  let itemQueries = 0
+  const page = await createSeckillPage({
+    auth, now: () => currentTime,
+    async request({ url }) {
+      if (url.includes('/sessions?')) return { code: 200, data: { records: [session], total: 1 } }
+      if (++itemQueries === 2) return oldStock.promise
+      return { code: 200, data: { records: [{ id: '20', remainingCount: auth.token === 'session-a' ? 0 : 2 }], total: 1 } }
+    }
+  })
+  page.show()
+  await flush()
+  const oldItem = page.itemsBySession.value['10'][0]
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(itemQueries, 2)
+
+  auth.token = 'session-b'
+  page.changeSession()
+  await flush()
+  oldStock.resolve({ code: 200, data: { records: [{ id: '20', remainingCount: 1 }], total: 1 } })
+  await flush()
+  assert.equal(itemQueries, 3)
+  assert.equal(oldItem.remainingCount, 0)
+  assert.equal(page.itemsBySession.value['10'][0].remainingCount, 2)
 })
 
 test('a failed seckill refresh leaves the visible list intact and stops polling outside active sessions', async () => {
