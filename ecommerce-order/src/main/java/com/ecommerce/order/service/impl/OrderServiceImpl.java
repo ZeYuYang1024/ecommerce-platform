@@ -52,6 +52,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -68,12 +72,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.StringJoiner;
 import java.time.ZoneId;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
 public class OrderServiceImpl implements OrderService {
+
+    private static final int ITEM_NAME_MAX_LENGTH = 256;
+    private static final String ITEM_NAME_SEPARATOR = " · ";
+    private static final JsonMapper SKU_SPEC_MAPPER = JsonMapper.builder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     private final OrderMapper orderMapper;
     private final OrderItemMapper itemMapper;
@@ -190,7 +202,7 @@ public class OrderServiceImpl implements OrderService {
                 item.setSpuId(sku.getSpuId());
                 item.setMerchantId(sku.getMerchantId());
                 item.setMerchantScopeRecorded(true);
-                item.setName(sku.getSkuName());
+                item.setName(snapshotItemName(sku));
                 item.setImage(sku.getImage());
                 BigDecimal price = sku.getPrice();
                 item.setPrice(price);
@@ -846,6 +858,59 @@ public class OrderServiceImpl implements OrderService {
             throw new BusinessException(OrderErrorCode.ORDER_ITEMS_EMPTY);
         }
         return skuMap;
+    }
+
+    private String snapshotItemName(SkuBatchVO sku) {
+        String skuName = Objects.toString(sku.getSkuName(), "").strip();
+        String spuName = Objects.toString(sku.getSpuName(), "").strip();
+        String spec = formatSkuSpec(sku.getSpec());
+        String name;
+        if (spec.isEmpty() && !skuName.isEmpty()) {
+            name = skuName;
+        } else {
+            String variant = spec.isEmpty() ? "规格 " + sku.getSkuId() : spec;
+            name = Stream.of(spuName, skuName, variant)
+                    .filter(part -> !part.isEmpty())
+                    .distinct()
+                    .collect(Collectors.joining(ITEM_NAME_SEPARATOR));
+        }
+
+        if (name.codePointCount(0, name.length()) <= ITEM_NAME_MAX_LENGTH) {
+            return name;
+        }
+        // Keep the SKU identifiable if distinct specs share the part that fits in the column.
+        String suffix = "…（SKU " + sku.getSkuId() + "）";
+        int end = name.offsetByCodePoints(0, ITEM_NAME_MAX_LENGTH - suffix.length());
+        return name.substring(0, end) + suffix;
+    }
+
+    private String formatSkuSpec(String spec) {
+        if (spec == null || spec.isBlank()) {
+            return "";
+        }
+        JsonNode attributes;
+        try {
+            attributes = SKU_SPEC_MAPPER.readTree(spec);
+        } catch (JacksonException invalidSpec) {
+            return "";
+        }
+        if (!attributes.isObject()) {
+            return "";
+        }
+
+        StringJoiner labels = new StringJoiner(ITEM_NAME_SEPARATOR);
+        for (Map.Entry<String, JsonNode> attribute : attributes.properties()) {
+            String key = attribute.getKey().strip();
+            JsonNode value = attribute.getValue();
+            if (key.isEmpty() || !(value.isString() || value.isNumber() || value.isBoolean())) {
+                continue;
+            }
+            String text = value.isString() ? value.stringValue().strip() : value.toString();
+            if (!text.isEmpty()) {
+                labels.add(key + "：" + text);
+            }
+        }
+        return labels.toString();
     }
 
     private void validateStatusTransition(Integer currentStatus, Integer targetStatus) {

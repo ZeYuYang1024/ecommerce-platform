@@ -34,6 +34,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -260,6 +264,92 @@ class OrderServiceImplTest {
         }
 
         @Test
+        void shouldPersistDistinctVariantNamesAndReuseThemOnCheckoutReplay() {
+            SkuBatchVO red = buildSku(1L, 99L, "标准款", "red.png", "129.00");
+            red.setSpuName(" 衬衫 ");
+            red.setSpec("{\" 颜色 \":\" 红色 \",\"尺码\":0,\"有帽\":false,\"空白\":\" \",\"对象\":{},\"空值\":null}");
+            SkuBatchVO blue = buildSku(2L, 99L, "标准款", "blue.png", "129.00");
+            blue.setSpuName("衬衫");
+            blue.setSpec("{\"颜色\":\"蓝色\"}");
+            SkuBatchVO green = buildSku(3L, 99L, " ", "green.png", "129.00");
+            green.setSpuName("衬衫");
+            green.setSpec("{\"颜色\":\"绿色\"}");
+            when(productSpuClient.batchQuerySkus(List.of(1L, 2L, 3L)))
+                    .thenReturn(Result.ok(List.of(red, blue, green)));
+            CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "0.01"),
+                    buildRequestItem(2L, 1, "0.01"), buildRequestItem(3L, 1, "0.01")));
+            request.setClientRequestId("variant-checkout");
+
+            service.createOrder(1L, request);
+
+            ArgumentCaptor<Order> savedOrder = ArgumentCaptor.forClass(Order.class);
+            verify(orderMapper).insert(savedOrder.capture());
+            ArgumentCaptor<OrderItem> savedItems = ArgumentCaptor.forClass(OrderItem.class);
+            verify(itemMapper, times(3)).insert(savedItems.capture());
+            List<String> expectedNames = List.of("衬衫 · 标准款 · 颜色：红色 · 尺码：0 · 有帽：false",
+                    "衬衫 · 标准款 · 颜色：蓝色", "衬衫 · 颜色：绿色");
+            assertThat(savedItems.getAllValues()).extracting(OrderItem::getName).containsExactlyElementsOf(expectedNames);
+
+            when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(savedOrder.getValue());
+            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(savedItems.getAllValues());
+            red.setSpec("{\"颜色\":\"紫色\"}");
+
+            OrderVO replay = service.createOrder(1L, request);
+
+            assertThat(replay.getItems()).extracting(OrderVO.OrderItemVO::getName).containsExactlyElementsOf(expectedNames);
+            verify(productSpuClient, times(1)).batchQuerySkus(anyList());
+            verify(orderMapper, times(1)).insert(any(Order.class));
+            verify(itemMapper, times(3)).insert(any(OrderItem.class));
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" ", "{坏数据", "{}", "[]", "null", "{\"颜色\":\"红色\"} true"})
+        void shouldFallBackToTrustedNamesWhenSpecsAreUnavailable(String spec) {
+            SkuBatchVO named = buildSku(1L, 99L, "标准款", "image.png", "129.00");
+            named.setSpuName("衬衫");
+            named.setSpec(spec);
+            SkuBatchVO unnamed = buildSku(2L, 99L, " ", "image.png", "129.00");
+            unnamed.setSpuName("衬衫");
+            unnamed.setSpec(spec);
+            SkuBatchVO withoutNames = buildSku(3L, 100L, null, "image.png", "129.00");
+            withoutNames.setSpec(spec);
+            when(productSpuClient.batchQuerySkus(List.of(1L, 2L, 3L)))
+                    .thenReturn(Result.ok(List.of(named, unnamed, withoutNames)));
+
+            service.createOrder(1L, buildRequest(List.of(buildRequestItem(1L, 1, "0.01"),
+                    buildRequestItem(2L, 1, "0.01"), buildRequestItem(3L, 1, "0.01"))));
+
+            ArgumentCaptor<OrderItem> savedItems = ArgumentCaptor.forClass(OrderItem.class);
+            verify(itemMapper, times(3)).insert(savedItems.capture());
+            assertThat(savedItems.getAllValues()).extracting(OrderItem::getName)
+                    .containsExactly("标准款", "衬衫 · 规格 2", "规格 3");
+        }
+
+        @Test
+        void shouldBoundLongVariantNamesAndKeepSamePrefixSkusDistinct() {
+            String commonPrefix = "🧵".repeat(260);
+            SkuBatchVO red = buildSku(1L, 99L, "标准款", "red.png", "129.00");
+            red.setSpec("{\"款式\":\"" + commonPrefix + "红色\"}");
+            SkuBatchVO blue = buildSku(2L, 99L, "标准款", "blue.png", "129.00");
+            blue.setSpec("{\"款式\":\"" + commonPrefix + "蓝色\"}");
+            when(productSpuClient.batchQuerySkus(List.of(1L, 2L))).thenReturn(Result.ok(List.of(red, blue)));
+
+            service.createOrder(1L, buildRequest(List.of(buildRequestItem(1L, 1, "0.01"),
+                    buildRequestItem(2L, 1, "0.01"))));
+
+            ArgumentCaptor<OrderItem> savedItems = ArgumentCaptor.forClass(OrderItem.class);
+            verify(itemMapper, times(2)).insert(savedItems.capture());
+            assertThat(savedItems.getAllValues()).allSatisfy(item -> {
+                String name = item.getName();
+                assertThat(name).startsWith("标准款 · 款式：🧵").endsWith("…（SKU " + item.getSkuId() + "）");
+                assertThat(name.codePointCount(0, name.length())).isEqualTo(256);
+                assertThat(name.codePoints().anyMatch(value -> value >= Character.MIN_SURROGATE
+                        && value <= Character.MAX_SURROGATE)).isFalse();
+            });
+        }
+
+        @Test
         void shouldFailOrderCreationWhenOutboxEnqueueFails() {
             when(orderMapper.insert(any(Order.class))).thenReturn(1);
             when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
@@ -341,7 +431,10 @@ class OrderServiceImplTest {
         @Test
         void shouldGetOrderWithItems() {
             when(orderMapper.selectById(1L)).thenReturn(order);
-            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(Collections.emptyList());
+            OrderItem historicalItem = new OrderItem();
+            historicalItem.setOrderId(1L);
+            historicalItem.setName(" 旧订单名称 ");
+            when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(historicalItem));
             when(logisticsClient.getFulfillmentSummary(List.of(1L)))
                     .thenReturn(Result.ok(List.of(buildFulfillmentSummary(1L, "WAITING_SHIP", "待发货"))));
 
@@ -351,6 +444,8 @@ class OrderServiceImplTest {
             assertThat(vo.getStatusText()).isNotBlank();
             assertThat(vo.getFulfillmentStatus()).isEqualTo("WAITING_SHIP");
             assertThat(vo.getFulfillmentStatusText()).isEqualTo("待发货");
+            assertThat(vo.getItems()).extracting(OrderVO.OrderItemVO::getName).containsExactly(" 旧订单名称 ");
+            verify(productSpuClient, never()).batchQuerySkus(anyList());
         }
 
         @Test
