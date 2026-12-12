@@ -1,15 +1,58 @@
 import { randomUUID } from 'node:crypto'
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 import { MOCK_CATEGORIES_TREE, MOCK_CATEGORIES_ALL } from './mocks/data'
+
+async function mockAdminSession(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('username', 'admin')
+  })
+}
+
+for (const { kind, failure, categories } of [
+  { kind: 'HTTP', failure: { status: 503, json: { message: '服务暂不可用' } }, categories: MOCK_CATEGORIES_TREE },
+  { kind: '业务', failure: { json: { code: 500, message: '服务暂不可用' } }, categories: [] },
+]) {
+  test(`首次读取遇到${kind}错误后可重试加载分类`, async ({ page }) => {
+    await mockAdminSession(page)
+    let releaseFailure!: () => void
+    const pendingFailure = new Promise<void>(resolve => { releaseFailure = resolve })
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 200, data: categories },
+    }))
+    await page.route('**/api/v1/categories', async route => {
+      await pendingFailure
+      await route.fulfill(failure)
+    }, { times: 1 })
+
+    try {
+      await page.goto('/categories')
+      const empty = page.getByText('暂无分类', { exact: true })
+      await expect(page.getByRole('status').filter({ hasText: '分类列表加载中' })).toBeVisible()
+      await expect(empty).toBeHidden()
+
+      releaseFailure()
+      const alert = page.getByRole('alert').filter({ hasText: '分类列表加载失败' })
+      await expect(alert).toContainText('服务暂不可用')
+      await expect(empty).toBeHidden()
+      await page.getByRole('button', { name: '重试加载分类' }).click()
+      await expect(alert).toBeHidden()
+      if (categories.length > 0) {
+        await expect(page.locator('.tree-label').filter({ hasText: '智能手机' })).toBeVisible()
+      } else {
+        await expect(empty).toBeVisible()
+      }
+    } finally {
+      releaseFailure()
+    }
+  })
+}
 
 test.describe('Category Management', () => {
 
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => {
-      localStorage.setItem('token', 'mock-token')
-      localStorage.setItem('username', 'admin')
-    })
+    await mockAdminSession(page)
 
     // 后台查询接口只返回根分类。
     await page.route('**/api/v1/admin/categories', async (route) => {
@@ -131,6 +174,31 @@ test.describe('Category Management', () => {
     }
   })
 
+  test('保存成功后刷新失败，重试仅读取分类树', async ({ page }) => {
+    const name = '已保存的分类'
+    let posts = 0
+    await page.route('**/api/v1/admin/categories', route => {
+      if (route.request().method() !== 'POST') return route.fallback()
+      posts++
+      return route.fulfill({ json: { code: 200, data: { id: 99 } } })
+    })
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 200, data: [{ id: 99, name, level: 1 }, ...MOCK_CATEGORIES_TREE] },
+    }))
+    await page.route('**/api/v1/categories', route => route.fulfill({ status: 503 }), { times: 1 })
+
+    await page.getByRole('button', { name: '新增分类' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByPlaceholder('请输入分类名称').fill(name)
+    await dialog.getByRole('button', { name: '保存' }).click()
+
+    await expect(dialog).toBeHidden()
+    await expect(page.getByRole('alert')).toContainText('分类已保存，但分类列表刷新失败')
+    await page.getByRole('button', { name: '重试加载分类' }).click()
+    await expect(page.locator('.tree-label').filter({ hasText: name })).toBeVisible()
+    expect(posts).toBe(1)
+  })
+
   test('can select a second-level parent and reports rejected creation', async ({ page }) => {
     await page.route('**/api/v1/admin/categories', route => {
       if (route.request().method() !== 'POST') return route.fallback()
@@ -217,6 +285,35 @@ test.describe('Category Management', () => {
     await child.getByRole('button', { name: '删除' }).click()
     await page.getByRole('button', { name: '确定' }).click()
     await expect(child).toHaveCount(0)
+  })
+
+  test('删除成功后刷新失败，重试仅读取分类树', async ({ page }) => {
+    let deletes = 0
+    await page.route('**/api/v1/admin/categories/3', route => {
+      if (route.request().method() !== 'DELETE') return route.fallback()
+      deletes++
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 200, data: MOCK_CATEGORIES_TREE.map(category => ({
+        ...category,
+        children: category.children.filter(child => child.id !== 3),
+      })) },
+    }))
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 500, message: '分类服务暂不可用' },
+    }), { times: 1 })
+
+    const child = page.locator('.tree-node').filter({ hasText: '智能手机' })
+    await child.getByRole('button', { name: '删除' }).click()
+    await page.getByRole('button', { name: '确定' }).click()
+
+    await expect(page.getByRole('alert')).toContainText('分类已删除，但分类列表刷新失败')
+    await expect(child).toBeHidden()
+    await page.getByRole('button', { name: '重试加载分类' }).click()
+    await expect(page.locator('.tree-label').filter({ hasText: '手机数码' })).toBeVisible()
+    await expect(child).toHaveCount(0)
+    expect(deletes).toBe(1)
   })
 
   test('keeps categories visible and reports a rejected deletion', async ({ page }) => {

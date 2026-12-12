@@ -5,12 +5,20 @@
         <span class="section-label">分类管理</span>
         <p class="page-desc">管理商品的分类层级</p>
       </div>
-      <el-button type="primary" @click="showDialog(null)">
+      <el-button type="primary" :disabled="loading || !!loadError" @click="showDialog(null)">
         <el-icon style="margin-right:6px"><Plus /></el-icon> 新增分类
       </el-button>
     </div>
 
-    <el-card v-if="categories.length > 0" shadow="never">
+    <el-card v-if="loading" shadow="never" role="status">分类列表加载中…</el-card>
+    <el-card v-else-if="loadError" shadow="never">
+      <div class="list-error">
+        <span role="alert">{{ loadError }}</span>
+        <el-button type="primary" link @click="fetchData()">重试加载分类</el-button>
+      </div>
+    </el-card>
+
+    <el-card v-if="categories.length > 0" v-show="!loading && !loadError" shadow="never">
       <el-tree
         :data="paginatedCategories"
         :props="{ children: 'children', label: 'name' }"
@@ -50,7 +58,7 @@
         />
       </div>
     </el-card>
-    <el-empty v-else description="暂无分类" />
+    <el-empty v-else-if="!loading && !loadError" description="暂无分类" />
 
     <el-dialog :title="dialogTitle" v-model="dialogVisible" width="520px"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
@@ -88,12 +96,15 @@ import { ElMessage, ElTreeSelect } from 'element-plus'
 import axios from 'axios'
 
 const categories = ref([])
+const loading = ref(true)
+const loadError = ref('')
 const page = ref(1)
 const size = ref(10)
 const dialogVisible = ref(false)
 const saving = ref(false)
 const editingId = ref(null)
 const form = reactive({ name: '', parentId: null, sort: 0 })
+let latestRequestId = 0
 
 const dialogTitle = computed(() => {
   if (editingId.value) return '编辑分类'
@@ -111,14 +122,24 @@ function handleSizeChange() {
   page.value = 1
 }
 
-async function fetchData() {
+async function fetchData(successMessage = '') {
+  const requestId = ++latestRequestId
+  loading.value = true
   try {
     const { data } = await axios.get('/api/v1/categories')
+    if (requestId !== latestRequestId) return
     if (data?.code !== 200) throw new Error(data?.message)
+    if (!Array.isArray(data.data)) throw new Error('分类列表数据格式有误')
     categories.value = data.data
     if (page.value > 1 && paginatedCategories.value.length === 0) page.value -= 1
+    loadError.value = ''
   } catch (error) {
-    ElMessage.error(error.response?.data?.message || error.message || '加载分类失败')
+    if (requestId !== latestRequestId) return
+    const message = successMessage ? `${successMessage}，但分类列表刷新失败` : '分类列表加载失败'
+    const detail = error.response?.data?.message || error.message
+    loadError.value = detail ? `${message}（${detail}）` : message
+  } finally {
+    if (requestId === latestRequestId) loading.value = false
   }
 }
 
@@ -150,7 +171,7 @@ async function submit() {
       ? await axios.put(`/api/v1/admin/categories/${editingId.value}`, payload)
       : await axios.post('/api/v1/admin/categories', payload)
     if (data?.code !== 200) throw new Error(data?.message)
-    await fetchData()
+    await fetchData('分类已保存')
     dialogVisible.value = false
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '保存分类失败')
@@ -167,7 +188,7 @@ async function handleDelete(id) {
     ElMessage.error(error.response?.data?.message || error.message || '删除分类失败')
     return
   }
-  await fetchData()
+  await fetchData('分类已删除')
 }
 
 onMounted(fetchData)
@@ -184,6 +205,15 @@ onMounted(fetchData)
   font-size: 13.5px;
   color: var(--text-muted);
   margin-top: 4px;
+}
+
+.list-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 24px;
 }
 
 .tree-node {
