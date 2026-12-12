@@ -256,6 +256,7 @@ public class ProductController {
             SkuBatchVO vo = new SkuBatchVO();
             vo.setSkuId(sku.getId());
             vo.setSkuName(sku.getName());
+            vo.setSpec(sku.getSpec());
             vo.setSpuId(sku.getSpuId());
             vo.setPrice(sku.getPrice());
             vo.setImage(sku.getImage());
