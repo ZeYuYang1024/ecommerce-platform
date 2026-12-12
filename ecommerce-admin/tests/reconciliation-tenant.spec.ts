@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import type { App } from 'vue'
 
 test('merchant reconciliation page should use merchant reconciliation endpoint', async ({ page }) => {
   await page.addInitScript(() => {
@@ -162,6 +163,61 @@ test('merchant reconciliation detail should show an explicit unavailable state w
   await expect(page).toHaveURL(/\/merchant\/reconciliation\/99$/)
   await expect(page.locator('.detail-empty')).toContainText('对账记录不存在')
   await expect(page.locator('.summary-card')).toHaveCount(0)
+})
+
+test('切换对账详情时清除旧批次并忽略迟到的响应', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'super_admin')
+  })
+  const previousUrl = '**/api/v1/admin/reconciliation/202'
+  const currentUrl = '**/api/v1/admin/merchant/reconciliation/202'
+  let releasePrevious!: () => void
+  const previousPending = new Promise<void>(resolve => { releasePrevious = resolve })
+  let releaseCurrent!: () => void
+  const currentPending = new Promise<void>(resolve => { releaseCurrent = resolve })
+  await page.route('**/api/v1/admin/reconciliation/101', route => route.fulfill({
+    json: { code: 200, data: { batchNo: '平台批次-101' } },
+  }))
+  await page.route(previousUrl, async route => {
+    await previousPending
+    await route.fulfill({ json: { code: 200, data: { batchNo: '平台批次-202' } } })
+  })
+  await page.route(currentUrl, async route => {
+    await currentPending
+    await route.fulfill({ json: { code: 200, data: { batchNo: '商家批次-202' } } })
+  })
+
+  const navigate = (path: string) => page.evaluate(async to => {
+    const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+    await root.__vue_app__.config.globalProperties.$router.push(to)
+  }, path)
+
+  try {
+    await page.goto('/reconciliation/101')
+    await expect(page.locator('.summary-card')).toContainText('平台批次-101')
+    const previousRequest = page.waitForRequest(previousUrl)
+    await navigate('/reconciliation/202')
+    await previousRequest
+    await expect(page.locator('.summary-card')).toHaveCount(0)
+    await expect(page.locator('.detail-empty')).toHaveCount(0)
+
+    const currentRequest = page.waitForRequest(currentUrl)
+    await navigate('/merchant/reconciliation/202')
+    await currentRequest
+    releaseCurrent()
+    await expect(page.locator('.summary-card')).toContainText('商家批次-202')
+
+    const lateResponse = page.waitForResponse(previousUrl)
+    releasePrevious()
+    await (await lateResponse).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.locator('.summary-card')).toContainText('商家批次-202')
+    await expect(page.getByText('平台批次-202')).toHaveCount(0)
+  } finally {
+    releasePrevious()
+    releaseCurrent()
+  }
 })
 
 test('商家对账列表显示请求错误，按原页码和每页条数重试', async ({ page }) => {

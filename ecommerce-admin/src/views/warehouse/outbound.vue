@@ -22,7 +22,11 @@
         </el-form-item>
       </el-form>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column type="expand">
           <template #default="{ row }">
             <el-table :data="row.items || []" size="small">
@@ -60,7 +64,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+      <el-pagination v-if="!loadError && total > pageSize" :current-page="currentPage" :page-size="pageSize"
         :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
   </div>
@@ -72,6 +76,7 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -89,12 +94,13 @@ const fetchData = async () => {
   const version = ++requestVersion
   const requestedPage = currentPage.value
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/outbounds', {
       params: { page: requestedPage, size: pageSize.value, ...filters.value }
     })
     if (version !== requestVersion) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || '出库单查询失败')
     total.value = Number(data.data.total) || 0
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
     if (requestedPage > lastPage) {
@@ -103,11 +109,9 @@ const fetchData = async () => {
     }
     tableData.value = data.data.records || []
   } catch (error) {
-    if (version === requestVersion) {
-      tableData.value = []
-      total.value = 0
-      ElMessage.error(error.response?.data?.message || error.message || '出库单查询失败')
-    }
+    if (version !== requestVersion) return
+    tableData.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '出库单查询失败'
   } finally {
     if (version === requestVersion) loading.value = false
   }

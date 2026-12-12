@@ -28,7 +28,7 @@ test('编辑库位只能改名称和容量，库区按 ID 显示名称', async (
   await expect.poll(() => update).toEqual({ binName: '新库位名', capacity: 10 })
 })
 
-test('同一 SKU 的盘点行和录入弹窗均标明各自库位', async ({ page }) => {
+test('同一 SKU 按库位录入实盘数量，并保留无效输入供修正', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
   await page.route('**/api/v1/admin/warehouse/checks?*', route => route.fulfill({ json: { code: 200, data: {
@@ -38,13 +38,39 @@ test('同一 SKU 的盘点行和录入弹窗均标明各自库位', async ({ pag
     { id: '31', skuId: '88', systemQty: 3, binId: '41', binCode: 'A-01' },
     { id: '32', skuId: '88', systemQty: 3, binId: '42', binCode: 'A-02' }
   ] } } }))
+  const writes: { item: string; quantity: string | null }[] = []
+  await page.route('**/api/v1/admin/warehouse/checks/21/items/*', route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    writes.push({ item: pathname.split('/').pop()!, quantity: searchParams.get('actualQty') })
+    return route.fulfill({ json: { code: 200 } })
+  })
   await page.goto('/warehouse/check')
   await page.getByRole('button', { name: '查看明细' }).click()
   const first = page.getByRole('row').filter({ hasText: 'A-01' })
   const second = page.getByRole('row').filter({ hasText: 'A-02' })
   await expect(first).toBeVisible()
   await second.getByRole('button', { name: /录入/ }).click()
-  await expect(page.getByRole('dialog', { name: '录入实盘数量' }).getByText('A-02')).toBeVisible()
+  const dialog = page.getByRole('dialog', { name: '录入实盘数量' })
+  await expect(dialog.getByText('A-02')).toBeVisible()
+  const quantity = dialog.getByLabel('实盘数量')
+  const confirm = dialog.getByRole('button', { name: '确认', exact: true })
+  for (const invalid of ['2.5', '-1', '2147483648', '']) {
+    await quantity.fill(invalid)
+    await confirm.click()
+    await expect(dialog.getByText('请输入 0 至 2147483647 的整数')).toBeVisible()
+    await expect(quantity).toHaveValue(invalid)
+    expect(writes).toEqual([])
+  }
+
+  await quantity.fill('0')
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+  await first.getByRole('button', { name: /录入/ }).click()
+  await expect(dialog.getByText('A-01')).toBeVisible()
+  await quantity.fill('2147483647')
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toEqual([{ item: '32', quantity: '0' }, { item: '31', quantity: '2147483647' }])
 })
 
 test.beforeEach(async ({ page }) => {
@@ -356,6 +382,59 @@ test('入库单翻页、重试和收货后刷新均使用已提交筛选', async
     page: '1', size: '20', warehouseId: '2', status: '1',
   })
   await expect(page.getByRole('cell', { name: 'IN-2-1' })).toBeVisible()
+})
+
+test('出库列表处理业务和 HTTP 失败，按已提交筛选与当前页重试', async ({ page }) => {
+  const warehouses = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: warehouses } },
+  }))
+  const pageTwoQueries: Record<string, string>[] = []
+  await page.route('**/api/v1/admin/warehouse/outbounds?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const number = params.get('page')
+    const warehouse = params.get('warehouseId')
+    if (number === '2') {
+      pageTwoQueries.push(Object.fromEntries(params))
+      if (pageTwoQueries.length === 1) {
+        return route.fulfill({ json: { code: 503, message: '出库查询暂不可用' } })
+      }
+      if (pageTwoQueries.length === 2) return route.fulfill({ status: 503 })
+    }
+    const records = warehouse ? [{ id: number, outboundNo: `OUT-${warehouse}-${number}`, status: 0 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: warehouse ? '21' : '0' } } })
+  })
+
+  await page.goto('/warehouse/outbound')
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await page.getByRole('option', { name: '甲仓' }).click()
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '待拣货' }).click()
+  const search = page.getByRole('button', { name: '查询', exact: true })
+  await search.click()
+  await expect(page.getByRole('cell', { name: 'OUT-1-1' })).toBeVisible()
+  const pager = page.locator('.el-pager')
+  await pager.getByText('2', { exact: true }).click()
+
+  const error = page.getByRole('alert')
+  await expect(error).toHaveText('出库查询暂不可用')
+  await expect(page.getByRole('cell', { name: 'OUT-1-1' })).toHaveCount(0)
+  await expect(page.getByText('暂无数据', { exact: true })).toHaveCount(0)
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await page.getByRole('option', { name: '乙仓' }).click()
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '拣货中' }).click()
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await retry.click()
+  await expect(error).toHaveText('出库单查询失败')
+  await retry.click()
+  await expect(page.getByRole('cell', { name: 'OUT-1-2' })).toBeVisible()
+  await expect(pager.locator('.is-active')).toHaveText('2')
+  await expect(error).toHaveCount(0)
+  expect(pageTwoQueries).toEqual(Array(3).fill({ page: '2', size: '20', warehouseId: '1', status: '0' }))
+
+  await search.click()
+  await expect(page.getByRole('cell', { name: 'OUT-2-1' })).toBeVisible()
 })
 
 for (const { endpoint, path, numberField, status, nextStatus, action, label } of [

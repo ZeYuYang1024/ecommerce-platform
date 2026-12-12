@@ -339,6 +339,9 @@ test('分页权限正确显示根级和子级，编辑时可以保留或清空�
     { id: '3', name: '商品管理', code: 'products', type: 'api', parentId: 0 },
     { id: '4', name: '用户管理', code: 'users', type: 'api', parentId: null },
   ]
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({
+    json: { code: 200, data: [{ ...root, children: [child] }, ...records.slice(2)] },
+  }))
   await page.route('**/api/v1/admin/permissions?*', route => route.fulfill({
     json: { code: 200, data: { records, total: '4' } },
   }))
@@ -358,7 +361,7 @@ test('分页权限正确显示根级和子级，编辑时可以保留或清空�
   const save = async (id: string) => {
     const saved = page.waitForRequest(request => request.method() === 'PUT'
       && new URL(request.url()).pathname === `/api/v1/admin/permissions/${id}`)
-    const refreshed = page.waitForResponse(response => response.request().method() === 'GET'
+    const refreshed = page.waitForResponse(response => new URL(response.url()).searchParams.has('page')
       && new URL(response.url()).pathname === '/api/v1/admin/permissions')
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     const payload = (await saved).postDataJSON()
@@ -391,8 +394,43 @@ test('分页权限正确显示根级和子级，编辑时可以保留或清空�
   await expect(icon).toHaveValue('')
 })
 
+test('权限列表使用完整权限树显示跨页祖先的层级和父级名称', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const root = { id: '1987654321098765431', name: '订单管理', parentId: '0', type: 'api' }
+  const parent = { id: '1987654321098765432', name: '查看订单', parentId: root.id, type: 'api' }
+  const leaf = { id: '1987654321098765433', name: '查看明细', parentId: parent.id, type: 'api' }
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({
+    json: { code: 200, data: [{ ...root, children: [{ ...parent, children: [leaf] }] }] },
+  }))
+  await page.route('**/api/v1/admin/permissions?*', route => {
+    const { searchParams } = new URL(route.request().url())
+    const records = searchParams.get('page') === '2' ? [leaf] : [root, parent]
+    return route.fulfill({ json: { code: 200, data: { records, total: '11' } } })
+  })
+  await page.route(`**/api/v1/admin/permissions/${leaf.id}`, route => route.fulfill({ json: { code: 200 } }))
+
+  await page.goto('/permissions')
+  await expect(page.getByRole('cell', { name: root.name, exact: true }).locator('span')).toHaveCSS('padding-left', '0px')
+  await expect(page.getByRole('cell', { name: `└ ${parent.name}`, exact: true }).locator('span')).toHaveCSS('padding-left', '24px')
+  await page.locator('.el-pager').getByText('2', { exact: true }).click()
+  const leafCell = page.getByRole('cell', { name: `└ ${leaf.name}`, exact: true })
+  await expect(leafCell.locator('span')).toHaveCSS('padding-left', '48px')
+  await expect(page.getByRole('cell', { name: `└ ${parent.name}`, exact: true })).toHaveCount(0)
+  await expect(page.locator('.el-pagination__total')).toContainText('11')
+
+  await page.getByRole('row').filter({ has: leafCell }).getByRole('button', { name: '编辑' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑权限' })
+  await expect(dialog.getByPlaceholder('根权限')).toHaveValue(parent.name)
+  const saved = page.waitForRequest(request => request.method() === 'PUT'
+    && new URL(request.url()).pathname === `/api/v1/admin/permissions/${leaf.id}`)
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await saved).postDataJSON()).toMatchObject({ parentId: parent.id })
+  await expect(dialog).toBeHidden()
+})
+
 test('权限列表忽略迟到的响应，加载失败后按原页码和每页条数重试', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({ json: { code: 200, data: [] } }))
   const listUrl = '**/api/v1/admin/permissions?*'
   let releaseSecond!: () => void
   const pendingSecond = new Promise<void>(resolve => { releaseSecond = resolve })
@@ -450,6 +488,7 @@ test('权限列表忽略迟到的响应，加载失败后按原页码和每页�
 
 test('权限列表空结果显示服务端返回的零条记录', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/permissions', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/admin/permissions?*', route => {
     const size = new URL(route.request().url()).searchParams.get('size')
     const data = size === '20'
