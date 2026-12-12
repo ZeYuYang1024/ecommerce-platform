@@ -94,6 +94,7 @@ const sessionPageSize = 10
 const itemPageSize = 20
 let loadVersion = 0
 let pageVersion = 0
+let stockVersion = 0
 let countdownTimer
 let refreshingSessions = false
 let sessionsCheckedAt = 0
@@ -144,8 +145,9 @@ function tick() {
   const sessionChanged = sessions.value.some(session =>
     sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
   const refreshActiveList = activeOnly.value && !target.value
-  const checkForNewSessions = refreshActiveList && now.value - sessionsCheckedAt >= sessionRefreshInterval
-  if (sessionChanged || checkForNewSessions) void loadSessions({ background: refreshActiveList })
+  const refreshActiveTarget = target.value && sessions.value.some(session => sessionPhase(session, now.value) === 'active')
+  const refreshDue = (refreshActiveList || refreshActiveTarget) && now.value - sessionsCheckedAt >= sessionRefreshInterval
+  if (sessionChanged || refreshDue) void loadSessions({ background: refreshActiveList || Boolean(target.value) })
 }
 
 function browseSessions(onlyActive) {
@@ -163,10 +165,13 @@ function changeSessionPage(delta) {
   void loadSessions()
 }
 
-async function loadSessions({ background = false, page = sessionPage.value } = {}) {
-  const version = background ? loadVersion : ++loadVersion
+async function loadSessions({ background = false, page = sessionPage.value, soldOut = false } = {}) {
+  const detail = target.value
+  const version = background && !detail ? loadVersion : ++loadVersion
   const buyerVersion = pageVersion
-  const canApplyRefresh = () => version === loadVersion && buyerVersion === pageVersion && submittingItemId.value === null
+  const stockCheck = stockVersion
+  const canApplyRefresh = () => version === loadVersion && buyerVersion === pageVersion && stockCheck === stockVersion
+    && (soldOut || submittingItemId.value === null)
   sessionsCheckedAt = Date.now()
   refreshingSessions = background
   if (!background) {
@@ -179,18 +184,21 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
   }
   try {
     if (!auth.isLogin) return
-    if (target.value) {
-      const { sessionId, itemId } = target.value
-      const result = await request({
-        url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`
-      })
-      if (version !== loadVersion) return
+    if (detail) {
+      const result = await requestItemDetail(detail.sessionId, detail.itemId)
+      if (background ? !canApplyRefresh() : version !== loadVersion) return
       if (result.code !== 200 || !result.data?.session || !result.data?.item) {
-        targetUnavailable.value = [95010001, 95010002].includes(result.code)
-        throw new Error(result.message || '秒杀商品加载失败')
+        const unavailable = [95010001, 95010002].includes(result.code)
+        if (!background || unavailable) {
+          targetUnavailable.value = unavailable
+          loadError.value = result.message || '秒杀商品加载失败'
+          sessions.value = []
+          itemsBySession.value = {}
+        }
+        return
       }
       const { session, item } = result.data
-      itemsBySession.value[session.id] = [item]
+      itemsBySession.value[session.id] = [soldOut ? { ...item, remainingCount: 0 } : item]
       sessions.value = [session]
       return
     }
@@ -230,6 +238,13 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
       loading.value = false
     }
   }
+}
+
+function requestItemDetail(sessionId, itemId) {
+  return request({
+    url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`,
+    timeout: 8000
+  })
 }
 
 function requestItemPage(sessionId, page) {
@@ -358,15 +373,39 @@ function readRequestStatus(id, itemId) {
   return request({ url: `/api/v1/seckill/order-requests/${encodeURIComponent(id)}?itemId=${encodeURIComponent(itemId)}` })
 }
 
+async function recheckSoldOutItem(itemId, isCurrent) {
+  const session = sessions.value.find(({ id }) =>
+    itemsBySession.value[id]?.some(item => String(item.id) === String(itemId)))
+  if (!session) return
+  const item = itemsBySession.value[session.id].find(item => String(item.id) === String(itemId))
+  item.remainingCount = 0
+  stockVersion++
+  // A detail read can lag the stock reservation that rejected this order.
+  if (target.value) return loadSessions({ background: true, soldOut: true })
+
+  const version = loadVersion
+  const result = await requestItemDetail(session.id, itemId).catch(() => null)
+  if (isCurrent() && version === loadVersion && result?.code === 200) {
+    item.stockCount = result.data?.item?.stockCount ?? item.stockCount
+  }
+}
+
 async function submitPending(key, pending, payload, token, version) {
   const result = await request({ url: '/api/v1/seckill/order', method: 'POST', data: { ...payload, clientRequestId: pending.id } })
   const stored = uni.getStorageSync(key)
   if (result.code !== 200 || !result.data) {
+    const soldOut = result.code === 95010003
+    const message = result.message || (soldOut ? '秒杀库存不足' : '秒杀提交结果未确认，请查询原请求')
     const rejected = [400, 95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)
     if (rejected && stored?.id === pending.id && !stored.orderNo) {
       uni.removeStorageSync(key)
+      const isCurrent = () => auth.token === token && pageVersion === version
+      if (soldOut && visible && isCurrent()) {
+        recoveryMessage.value = message
+        await recheckSoldOutItem(payload.itemId, isCurrent)
+      }
     }
-    throw new Error(result.message || '秒杀提交结果未确认，请查询原请求')
+    throw new Error(message)
   }
   const orderNo = String(result.data)
   if (stored?.id === pending.id && !stored.orderNo) {
