@@ -136,9 +136,16 @@ test('平台页面通过审核后，新商家可登录并读取商品、订单�
     await page.getByPlaceholder('请输入密码').fill(credentials.password)
     const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === loginPath)
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    expect(await gatewayData(await loginResponse)).toMatchObject({
+    const { token, ...identity } = await gatewayData<{
+      token: string; type: string; username: string; merchantId: string
+    }>(await loginResponse)
+    expect(identity).toMatchObject({
       type: 'merchant', username: credentials.username, merchantId: merchant.id,
     })
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    expect(claims.permissions, '审核开通的商家令牌应包含工作台权限').toEqual(
+      expect.arrayContaining(['products', 'orders', 'merchants']),
+    )
     await expect(page).toHaveURL(/\/merchant\/dashboard$/)
 
     const sidebar = page.getByRole('navigation')
