@@ -116,6 +116,44 @@ test.describe('PC User Orders', () => {
     ])
   })
 
+  for (const remainingTotal of [21, 0]) {
+    test(`订单越界页返回总数 ${remainingTotal} 时恢复分页`, async ({ page }) => {
+      const queries: Record<string, string>[] = []
+      let total = 61
+      await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
+        const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+        queries.push(params)
+        const order = { ...MOCK_ORDERS[0], orderNo: `PAGE-${params.page}-SIZE-${params.size}`, items: [] }
+        const records = (Number(params.page) - 1) * Number(params.size) < total ? [order] : []
+        return route.fulfill({ json: { code: 200, data: { records, total } } })
+      })
+
+      await page.goto('/user/orders')
+      await expect(page.getByText('PAGE-1-SIZE-10')).toBeVisible()
+      await page.getByRole('combobox').selectOption('20')
+      await expect(page.getByText('PAGE-1-SIZE-20')).toBeVisible()
+      total = remainingTotal
+      await page.getByRole('button', { name: '4', exact: true }).click()
+
+      if (remainingTotal > 0) {
+        await expect(page.getByText('PAGE-2-SIZE-20')).toBeVisible()
+        await expect(page.getByText('共 21 条')).toBeVisible()
+        await expect(page.getByRole('combobox')).toHaveValue('20')
+        await expect(page.getByRole('button', { name: '>', exact: true })).toBeDisabled()
+        await expect(page.getByText('暂无订单')).toHaveCount(0)
+      } else {
+        await expect(page.getByText('暂无订单')).toBeVisible()
+        await expect(page.getByRole('combobox')).toHaveCount(0)
+      }
+      expect(queries).toEqual([
+        { page: '1', size: '10' },
+        { page: '1', size: '20' },
+        { page: '4', size: '20' },
+        ...(remainingTotal > 0 ? [{ page: '2', size: '20' }] : []),
+      ])
+    })
+  }
+
   test('订单列表收到 401 后提示登录并保留返回地址', async ({ page }) => {
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => route.fulfill({ status: 401, json: { message: '会话过期' } }))
     await page.goto('/user/orders?from=profile')
@@ -126,30 +164,45 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('暂无订单')).toHaveCount(0)
   })
 
-  test('an earlier account order response cannot replace the current account orders', async ({ page, baseURL }) => {
+  test('切换账号后旧账号的越界响应不会修改当前分页', async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'account-a', url: baseURL! }])
-    let releaseOldResponse: (() => Promise<void>) | undefined
-    let oldResponseStarted = false
-    await page.unroute(/\/api\/v1\/orders(?:\?.*)?$/)
-    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
-      if (route.request().headers().authorization === 'Bearer account-a' && !oldResponseStarted) {
-        oldResponseStarted = true
-        return new Promise<void>(resolve => {
-          releaseOldResponse = async () => {
-            await route.fulfill({ json: { code: 200, data: { records: [{ ...MOCK_ORDERS[0], orderNo: 'ACCOUNT-A-ORDER' }], total: 1 } } })
-            resolve()
-          }
-        })
+    let releaseOldResponse!: () => void
+    const holdOldResponse = new Promise<void>(resolve => { releaseOldResponse = resolve })
+    const accountBQueries: Record<string, string>[] = []
+    const orderListPath = /\/api\/v1\/orders(?:\?.*)?$/
+    const isOldPage = (url: string) => orderListPath.test(url) && new URL(url).searchParams.get('page') === '4'
+    await page.route(orderListPath, async route => {
+      const request = route.request()
+      const accountA = request.headers().authorization === 'Bearer account-a'
+      if (accountA && isOldPage(request.url())) {
+        await holdOldResponse
+        return route.fulfill({ json: { code: 200, data: { records: [], total: 21 } } })
       }
-      return route.fulfill({ json: { code: 200, data: { records: [{ ...MOCK_ORDERS[0], orderNo: 'ACCOUNT-B-ORDER' }], total: 1 } } })
+      if (!accountA) accountBQueries.push(Object.fromEntries(new URL(request.url()).searchParams))
+      const order = { ...MOCK_ORDERS[0], orderNo: accountA ? 'ACCOUNT-A-ORDER' : 'ACCOUNT-B-ORDER', items: [] }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: accountA ? 61 : 1 } } })
     })
     await page.goto('/user/orders')
-    await expect.poll(() => oldResponseStarted).toBe(true)
-    await page.context().addCookies([{ name: 'token', value: 'account-b', url: baseURL! }])
-    await page.reload()
-    await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
-    await releaseOldResponse!()
+    await expect(page.getByText('ACCOUNT-A-ORDER')).toBeVisible()
+    const oldRequest = page.waitForRequest(request => isOldPage(request.url()))
+    const oldResponse = page.waitForResponse(response => isOldPage(response.url()))
+    try {
+      await page.getByRole('button', { name: '4', exact: true }).click()
+      await oldRequest
+      await page.evaluate(() => {
+        const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+        auth.token = 'account-b'
+      })
+      await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
+    } finally {
+      releaseOldResponse()
+    }
+    await oldResponse
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await expect(page.getByText('ACCOUNT-A-ORDER')).toHaveCount(0)
+    await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
+    await expect(page.getByRole('button', { name: '<', exact: true })).toBeDisabled()
+    expect(accountBQueries).toEqual([{ page: '1', size: '10' }])
   })
 
   test('P1: pending order shows cancel button', async ({ page }) => {

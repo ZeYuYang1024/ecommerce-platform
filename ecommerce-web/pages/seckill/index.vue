@@ -2,8 +2,8 @@
   <div class="max-w-7xl mx-auto px-4 py-8">
     <h1 class="text-2xl font-bold text-gray-900 mb-8">限时秒杀</h1>
 
-    <div v-if="Object.keys(pendingRequests).length" class="mb-6 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
-      <div v-for="(pending, itemId) in pendingRequests" :key="itemId" class="flex flex-wrap items-center gap-3">
+    <div v-if="Object.keys(unconfirmedRequests).length" class="mb-6 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+      <div v-for="(pending, itemId) in unconfirmedRequests" :key="itemId" class="flex flex-wrap items-center gap-3">
         <span>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</span>
         <button type="button" class="text-amber-700" :disabled="submittingItemId !== null"
           @click="recoverRequest(String(itemId))">查询提交结果</button>
@@ -109,6 +109,9 @@ const actionMessage = ref('')
 const needsAddress = ref(false)
 const pendingOrders = ref<Record<string, string>>({})
 const pendingRequests = ref<Record<string, PendingRequest>>({})
+const unconfirmedRequests = computed(() => Object.fromEntries(
+  Object.entries(pendingRequests.value).filter(([itemId]) => !pendingOrders.value[itemId])
+))
 const retryableRequests = ref<Record<string, boolean>>({})
 const accountKey = computed(() => {
   if (!auth.token) return null
@@ -260,6 +263,15 @@ function savePendingOrder(key: string, itemId: string, orderNo: string) {
   pendingOrders.value = orders
 }
 
+function removePendingOrder(key: string, itemId: string, orderNo: string) {
+  const orders = readPendingOrders(key)
+  if (orders[itemId] === orderNo) {
+    delete orders[itemId]
+    sessionStorage.setItem(key, JSON.stringify(orders))
+  }
+  return orders
+}
+
 function requestPrefix(owner: string) { return `seckill-request:${owner}:` }
 
 function readPendingRequest(key: string): PendingRequest | null {
@@ -279,7 +291,7 @@ function refreshPendingRequests() {
       const key = sessionStorage.key(index)
       if (!key?.startsWith(prefix)) continue
       const itemId = key.slice(prefix.length)
-      if (!/^\d+$/.test(itemId) || pendingOrders.value[itemId]) continue
+      if (!/^\d+$/.test(itemId)) continue
       const pending = readPendingRequest(key)
       if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
     }
@@ -345,8 +357,6 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
   }
   const orderNo = String(response.data)
   savePendingOrder(pendingKey, itemId, orderNo)
-  sessionStorage.removeItem(storageKey)
-  refreshPendingRequests()
   await lookupOrder(itemId, orderNo, owner, action)
 }
 
@@ -355,6 +365,7 @@ async function recoverRequest(itemId: string, retry = false) {
   const owner = accountKey.value
   if (!pending || !owner || submittingItemId.value !== null) return
   const action = startOrderAction(itemId)
+  const pendingKey = `seckill-orders:${owner}`
   retryableRequests.value[itemId] = false
   try {
     const response = await api.get<RequestStatus>(`/seckill/order-requests/${encodeURIComponent(pending.id)}`, { itemId }, {
@@ -368,14 +379,14 @@ async function recoverRequest(itemId: string, retry = false) {
     )
     if (!isCurrentOrderAction(action)) return
     if (status.reserved || (order?.code === 200 && order.data?.orderNo === status.orderNo)) {
-      savePendingOrder(`seckill-orders:${owner}`, itemId, status.orderNo)
-      refreshPendingRequests()
+      savePendingOrder(pendingKey, itemId, status.orderNo)
       await lookupOrder(itemId, status.orderNo, owner, action)
       return
     }
     if (order?.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
+    pendingOrders.value = removePendingOrder(pendingKey, itemId, status.orderNo)
     const payload = originalPayload(itemId, pending)
-    if (!status.canRetry || !payload) {
+    if (status.canRetry !== true || !payload) {
       actionMessage.value = '暂未查到订单，当前无法重试原请求。'
     } else if (retry) {
       await submitRequest(owner, pending, payload, action)
@@ -385,7 +396,12 @@ async function recoverRequest(itemId: string, retry = false) {
     }
   } catch (error) {
     if (isCurrentOrderAction(action)) {
-      actionMessage.value = error instanceof Error && error.name !== 'TimeoutError' ? error.message : '查询失败，请重试'
+      const acceptedOrder = pendingOrders.value[itemId]
+      if (acceptedOrder) {
+        await lookupOrder(itemId, acceptedOrder, owner, action)
+      } else {
+        actionMessage.value = error instanceof Error && error.name !== 'TimeoutError' ? error.message : '查询失败，请重试'
+      }
     }
   } finally {
     finishOrderAction(action)
@@ -449,6 +465,7 @@ async function placeOrder(item: SeckillItem, session: Session) {
 async function resumeOrder(itemId: string, orderNo: string) {
   const owner = accountKey.value
   if (!owner || submittingItemId.value !== null) return
+  if (pendingRequests.value[itemId]) return recoverRequest(itemId)
   const action = startOrderAction(itemId)
   try {
     await lookupOrder(itemId, orderNo, owner, action)
@@ -474,13 +491,12 @@ async function lookupOrder(itemId: string, orderNo: string, owner: string, actio
         const failure = await router.push(`/payment/${encodedOrderNo}`)
         if (failure || router.currentRoute.value.params.orderNo !== orderNo) break
         if (auth.token !== token || accountKey.value !== owner) return
-        const orders = readPendingOrders(key)
-        if (orders[itemId] === orderNo) {
-          delete orders[itemId]
-          sessionStorage.setItem(key, JSON.stringify(orders))
-        }
+        const orders = removePendingOrder(key, itemId, orderNo)
         if (pending && sessionStorage.getItem(requestKey) === pending) sessionStorage.removeItem(requestKey)
-        if (isCurrentOrderAction(action)) pendingOrders.value = orders
+        if (isCurrentOrderAction(action)) {
+          pendingOrders.value = orders
+          refreshPendingRequests()
+        }
         return
       }
       await new Promise(resolve => setTimeout(resolve, 500))

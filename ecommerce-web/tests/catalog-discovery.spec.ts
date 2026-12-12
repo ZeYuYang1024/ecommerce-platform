@@ -518,6 +518,78 @@ test('秒杀提交返回 503 后，售罄时仍可查询已受理的原请求', 
   expect(posts).toBe(1)
 })
 
+test('秒杀预留撤销后仍可查询原请求，并按服务端状态重试原载荷', async ({ page, baseURL }) => {
+  test.setTimeout(25000)
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const orderNo = 'SK-ROLLED-BACK'
+  const submissions: { clientRequestId: string }[] = []
+  const statusQueries: { id: string; itemId: string | null }[] = []
+  let reserved = true
+  let canRetry = false
+  let orderLookupCode = 40010001
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname: path, searchParams } = new URL(request.url())
+    if (path.endsWith('/seckill/order')) {
+      submissions.push(request.postDataJSON())
+      return submissions.length === 1
+        ? route.fulfill({ status: 503, json: { message: '暂时无法确认提交结果' } })
+        : route.fulfill({ json: { code: 200, data: orderNo } })
+    }
+    if (path.includes('/seckill/order-requests/')) {
+      statusQueries.push({ id: path.split('/').at(-1)!, itemId: searchParams.get('itemId') })
+      return route.fulfill({ json: { code: 200, data: { orderNo, reserved, canRetry } } })
+    }
+    if (path.endsWith(`/orders/no/${orderNo}`)) return route.fulfill({ json: submissions.length === 1
+      ? { code: orderLookupCode }
+      : { code: 200, data: { orderNo, status: 0, totalAmount: 5, items: [] } }
+    })
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '秒杀商品', remainingCount: 1 }] }
+      : path.endsWith('/users/addresses') ? [{ receiverName: '原收货人', receiverPhone: '12345678', detail: '原地址' }]
+      : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '立即秒杀' }).click()
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText('暂时无法确认提交结果')
+  const query = page.getByRole('button', { name: '查询提交结果' }).first()
+  const retry = page.getByRole('button', { name: '重试原请求' })
+  await query.click()
+  await expect(alert).toHaveText('秒杀订单已受理，请继续查询订单。', { timeout: 10000 })
+  await expect(retry).toHaveCount(0)
+
+  reserved = false
+  await page.reload()
+  await page.getByRole('button', { name: '继续查询订单' }).click()
+  await expect(alert).toHaveText('暂未查到订单，当前无法重试原请求。', { timeout: 8000 })
+  await expect(page.getByText(`秒杀已受理，订单号 ${orderNo}`)).toHaveCount(0)
+  await expect(retry).toHaveCount(0)
+
+  canRetry = true
+  orderLookupCode = 500
+  await query.click()
+  await expect(alert).toHaveText('暂时无法确认秒杀订单')
+  await expect(retry).toHaveCount(0)
+
+  orderLookupCode = 40010001
+  await query.click()
+  await expect(retry).toBeVisible()
+  expect(submissions).toHaveLength(1)
+  await retry.click()
+  await expect(page).toHaveURL(`/payment/${orderNo}`)
+  expect(submissions).toEqual([submissions[0], submissions[0]])
+  expect(statusQueries).toEqual(Array(5).fill({ id: submissions[0].clientRequestId, itemId: '42' }))
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('seckill-request:name:buyer:42'))).toBeNull()
+})
+
 test('没有受理记录时只在用户确认后重试同一秒杀请求', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'mock-token', url: baseURL! },
