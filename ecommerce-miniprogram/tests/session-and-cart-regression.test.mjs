@@ -1081,6 +1081,22 @@ test('order list and detail use the same Chinese labels for gateway order status
   assert.equal(orderStatusLabel(6, '新的订单状态'), '新的订单状态')
 })
 
+test('order list and detail display saved variants and fall back to the SKU ID for blank legacy names', async () => {
+  const sources = await Promise.all([
+    readSource('../pages/order/list.vue'), readSource('../pages/order-detail/index.vue')
+  ])
+  for (const source of sources) {
+    const nameExpression = source.match(/<text(?: class="item-name")?>\{\{ (item\.name.*?) \}\}<\/text>/)?.[1]
+    assert.ok(nameExpression)
+    const label = item => runInNewContext(nameExpression, { item })
+    assert.equal(label({ id: '8', skuId: '42', name: '衬衫 · 颜色：蓝色' }), '衬衫 · 颜色：蓝色')
+    assert.equal(label({ id: '9', skuId: '43', name: '衬衫 · 颜色：红色' }), '衬衫 · 颜色：红色')
+    for (const name of ['', '  ', null, undefined]) {
+      assert.equal(label({ id: '8', skuId: '9007199254740993', name }), 'SKU 9007199254740993')
+    }
+  }
+})
+
 async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoShow = true } = {}) {
   const setup = await readPageScript('../pages/address/index.vue')
   const lifecycle = {}
@@ -1245,11 +1261,37 @@ test('an uncertain first address save recognizes the server-set default address'
   assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
 })
 
+test('an uncertain address save recovers after another session changes the default', async () => {
+  const events = []
+  let addresses = [buyerAddress]
+  let writes = 0
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return { code: 200, data: addresses }
+    writes++
+    assert.equal(data.isDefault, 1)
+    addresses = [buyerAddress, { ...data, id: 'new-address', isDefault: 0 }]
+    return { code: 408 }
+  }, {
+    fromCheckout: '1',
+    uni: {
+      showToast: ({ title }) => events.push(title),
+      setStorageSync: (...args) => events.push(args),
+      navigateBack: () => events.push('back')
+    }
+  })
+  Object.assign(page.form.value, { receiverName: '买家', receiverPhone: '13800000000', detail: '新地址' })
+  page.toggleDefault()
+  await page.saveAddress()
+  assert.equal(page.pendingCreation.value, null)
+  assert.equal(writes, 1)
+  assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
+})
+
 test('a failed or ambiguous address lookup retains the draft and retries with reads only', async () => {
   const oldAddress = { ...buyerAddress, isDefault: 0 }
   const firstMatch = { ...oldAddress, id: '42' }
-  const secondMatch = { ...oldAddress, id: '43' }
-  const wrongDefault = { ...oldAddress, id: '44', isDefault: 1 }
+  const secondMatch = { ...oldAddress, id: '43', isDefault: 1 }
+  const differentAddress = { ...oldAddress, id: '44', detail: '其他地址' }
   let readResult = { code: 200, data: [oldAddress] }
   const events = []
   let writes = 0
@@ -1265,14 +1307,14 @@ test('a failed or ambiguous address lookup retains the draft and retries with re
   assert.ok(page.pendingCreation.value)
 
   for (const matches of [[], [firstMatch, secondMatch]]) {
-    readResult = { code: 200, data: [oldAddress, wrongDefault, ...matches] }
+    readResult = { code: 200, data: [oldAddress, differentAddress, ...matches] }
     await page.saveAddress()
     assert.ok(page.pendingCreation.value)
     assert.equal(page.form.value.detail, oldAddress.detail)
     assert.deepEqual(events, [])
   }
 
-  readResult = { code: 200, data: [oldAddress, wrongDefault, secondMatch] }
+  readResult = { code: 200, data: [oldAddress, differentAddress, secondMatch] }
   await page.saveAddress()
   assert.equal(page.pendingCreation.value, null)
   assert.equal(page.form.value.detail, '')
@@ -2321,7 +2363,8 @@ async function createSeckillPage({ auth, options, now, request, uni = {} }) {
   const lifecycle = {}
   const watchers = []
   const page = runInNewContext(
-    `${setup}\n({ sessions, loading, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick, progress })`,
+    `${setup}\n({ sessions, sessionPage, sessionPages, loading, loadError, itemsBySession, itemPages, loadItems,
+      changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick, progress })`,
     {
       ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
@@ -2367,10 +2410,12 @@ test('seckill refreshes an expired session after a purchase delayed the countdow
     endTime: new Date(currentTime + 1000).toISOString()
   }
   let sessionQueries = 0
+  const oldItems = deferredResponse()
   const page = await createSeckillPage({
     auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
     async request({ url }) {
-      if (url.includes('/sessions?') && ++sessionQueries === 1) {
+      if (url.includes('/items?')) return oldItems.promise
+      if (++sessionQueries === 1) {
         return { code: 200, data: { records: [session], total: 1 } }
       }
       return { code: 200, data: { records: [], total: 0 } }
@@ -2389,6 +2434,126 @@ test('seckill refreshes an expired session after a purchase delayed the countdow
   await flush()
   assert.equal(sessionQueries, 2)
   assert.equal(page.sessions.value.length, 0)
+  oldItems.resolve({ code: 200, data: { records: [{ id: '20' }], total: 1 } })
+  await flush()
+  assert.equal(page.itemsBySession.value['10'], undefined)
+  assert.equal(page.itemPages.value['10'], undefined)
+})
+
+test('seckill discovers newly active sessions while preserving pagination and loaded items', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 3600000).toISOString()
+  }
+  const newSession = { ...session, id: '11', startTime: new Date(currentTime + 15000).toISOString() }
+  const sessionQueries = []
+  const itemQueries = []
+  const refresh = deferredResponse()
+  const nextItems = deferredResponse()
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
+    async request({ url }) {
+      if (url.includes('/sessions?')) {
+        sessionQueries.push(url)
+        if (sessionQueries.length === 1) return { code: 200, data: { records: [{ ...session, id: '9' }], total: 11 } }
+        if (sessionQueries.length === 2) return { code: 200, data: { records: [session], total: 11 } }
+        return refresh.promise
+      }
+      itemQueries.push(url)
+      if (url.includes('sessionId=10&page=2')) return nextItems.promise
+      const retained = url.includes('sessionId=10&')
+      return { code: 200, data: { records: [{ id: retained ? '20' : '30' }], total: retained ? 41 : 1 } }
+    }
+  })
+  page.show()
+  await flush()
+  page.changeSessionPage(1)
+  await flush()
+  const loadingItems = page.loadItems('10')
+  currentTime += 14999
+  page.tick()
+  assert.equal(sessionQueries.length, 2)
+
+  currentTime++
+  page.submittingItemId.value = '20'
+  page.tick()
+  assert.equal(sessionQueries.length, 2)
+  assert.equal(page.submittingItemId.value, '20')
+  page.submittingItemId.value = null
+
+  page.tick()
+  page.tick()
+  assert.equal(sessionQueries.length, 3)
+  assert.equal(sessionQueries[2], '/api/v1/seckill/sessions?page=2&size=10&activeOnly=true')
+  assert.equal(page.loading.value, false)
+  assert.equal(page.sessions.value[0].id, '10')
+  assert.equal(page.itemsBySession.value['10'][0].id, '20')
+  refresh.resolve({ code: 200, data: { records: [session, newSession], total: 12 } })
+  await flush()
+  assert.equal(page.itemPages.value['10'].loading, true)
+  nextItems.resolve({ code: 200, data: { records: [{ id: '21' }], total: 41 } })
+  await loadingItems
+
+  assert.equal(page.sessionPage.value, 2)
+  assert.equal(page.sessionPages.value, 2)
+  assert.deepEqual(Array.from(page.sessions.value, record => record.id), ['10', '11'])
+  assert.deepEqual(Array.from(page.itemsBySession.value['10'], record => record.id), ['20', '21'])
+  assert.equal(page.itemPages.value['10'].page, 2)
+  assert.equal(page.itemPages.value['10'].hasMore, true)
+  assert.equal(page.itemsBySession.value['11'][0].id, '30')
+  assert.deepEqual(itemQueries.filter(url => url.includes('sessionId=10&')), [
+    '/api/v1/seckill/items?sessionId=10&page=1&size=20',
+    '/api/v1/seckill/items?sessionId=10&page=2&size=20'
+  ])
+})
+
+test('a failed seckill refresh leaves the visible list intact and stops polling outside active sessions', async () => {
+  let currentTime = Date.now()
+  const activeSession = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 3600000).toISOString()
+  }
+  const sessionQueries = []
+  const pendingRefresh = deferredResponse()
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
+    async request({ url }) {
+      if (url.includes('/items?')) return { code: 200, data: { records: [{ id: '20' }], total: 1 } }
+      sessionQueries.push(url)
+      if (sessionQueries.length === 2) return { code: 503 }
+      if (sessionQueries.length === 3) return pendingRefresh.promise
+      return { code: 200, data: { records: [activeSession], total: 1 } }
+    }
+  })
+  page.show()
+  await flush()
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.sessions.value[0].id, '10')
+  assert.equal(page.itemsBySession.value['10'][0].id, '20')
+  page.tick()
+  assert.equal(sessionQueries.length, 2)
+
+  currentTime += 15000
+  page.tick()
+  page.browseSessions(false)
+  pendingRefresh.resolve({ code: 200, data: { records: [], total: 0 } })
+  await flush()
+  assert.equal(page.sessions.value[0].id, '10')
+  currentTime += 15000
+  page.tick()
+  assert.equal(sessionQueries.length, 4)
+  assert.ok(sessionQueries[3].endsWith('activeOnly=false'))
+
+  page.browseSessions(true)
+  await flush()
+  page.hide()
+  currentTime += 15000
+  page.tick()
+  assert.equal(sessionQueries.length, 5)
 })
 
 async function createSeckillPurchasePage(request) {

@@ -19,7 +19,7 @@
           <view v-for="item in o.items" :key="item.id" class="order-item">
             <ProductImage :source="item.image" width="100rpx" height="100rpx" radius="8rpx" />
             <view class="item-info">
-              <text class="item-name">{{ item.name }}</text>
+              <text class="item-name">{{ item.name?.trim() || (item.skuId == null ? '商品规格' : 'SKU ' + item.skuId) }}</text>
               <text>¥{{ item.price }} × {{ item.quantity }}</text>
             </view>
           </view>
@@ -159,7 +159,7 @@ function goDetail(orderNo) { uni.navigateTo({ url: `/pages/order-detail/index?or
 .status { font-size: 24rpx; }
 .status.amber { color: #F59E0B; } .status.green { color: #10B981; } .status.blue { color: #3B82F6; } .status.gray { color: #9CA3AF; } .status.red { color: #EF4444; }
 .order-item { display: flex; gap: 12rpx; padding: 12rpx 0; border-top: 1px solid #F3F4F6; }
-.item-info { flex: 1; font-size: 24rpx; }
+.item-info { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 24rpx; }
 .item-name { font-size: 26rpx; display: block; margin-bottom: 4rpx; }
 .order-footer { display: flex; justify-content: space-between; padding-top: 12rpx; border-top: 1px solid #F3F4F6; font-size: 26rpx; }
 .amount { font-weight: bold; }

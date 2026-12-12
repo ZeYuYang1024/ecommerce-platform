@@ -21,7 +21,7 @@
         <view v-for="item in order.items" :key="item.id" class="item-row">
           <ProductImage :source="item.image" width="80rpx" height="80rpx" radius="8rpx" />
           <view class="item-info">
-            <text>{{ item.name }}</text>
+            <text>{{ item.name?.trim() || (item.skuId == null ? '商品规格' : 'SKU ' + item.skuId) }}</text>
             <text class="text-muted">¥{{ item.price }} × {{ item.quantity }}</text>
           </view>
           <text class="item-total">¥{{ item.totalPrice }}</text>
@@ -284,7 +284,7 @@ function viewLogistics() {
 .order-no { font-size: 24rpx; color: #9CA3AF; }
 .label { font-size: 28rpx; font-weight: 600; display: block; margin-bottom: 12rpx; }
 .item-row { display: flex; gap: 12rpx; padding: 12rpx 0; border-top: 1px solid #F3F4F6; align-items: center; }
-.item-info { flex: 1; font-size: 26rpx; }
+.item-info { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 26rpx; }
 .item-total { font-size: 26rpx; font-weight: 500; }
 .total-row { display: flex; justify-content: space-between; padding-top: 16rpx; border-top: 1px solid #F3F4F6; font-size: 30rpx; font-weight: bold; margin-top: 8rpx; }
 .amount { color: #EF4444; }

@@ -531,7 +531,7 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
 })
 
-test('checkout keeps the selected address after edits and selects a new address after recovering a timed-out save', async () => {
+test('checkout keeps the selected address after edits and selects a new address whose default changed during a timed-out save', async () => {
   const source = await readFile(new URL('../pages/address/index.vue', import.meta.url), 'utf8')
   const addressSetup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const storage = new Map()
@@ -553,9 +553,10 @@ test('checkout keeps the selected address after edits and selects a new address 
     }
     if (method === 'POST') {
       assert.equal(url, '/api/v1/users/addresses')
+      assert.equal(data.isDefault, 1)
       creates++
       const created = { ...data, id: 3 }
-      addresses = [...addresses, created]
+      addresses = [...addresses.map(item => ({ ...item, isDefault: 0 })), created]
       posted.resolve()
       await creation.promise
       return { code: 408 }
@@ -599,10 +600,11 @@ test('checkout keeps the selected address after edits and selects a new address 
 
   const creator = await openAddressPage()
   const { receiverName, receiverPhone } = selected
-  Object.assign(creator.form.value, { receiverName, receiverPhone, detail: '新增地址' })
+  Object.assign(creator.form.value, { receiverName, receiverPhone, detail: '新增地址', isDefault: 1 })
   const saving = creator.saveAddress()
   await posted.promise
   creator.hide()
+  addresses = addresses.map(item => ({ ...item, isDefault: Number(item.id === alternate.id) }))
   creation.resolve()
   await saving
   assert.deepEqual(creator.toasts, [])
@@ -615,6 +617,7 @@ test('checkout keeps the selected address after edits and selects a new address 
   assert.deepEqual(creator.toasts, ['保存成功'])
   assert.equal(page.address.value.id, 3)
   assert.equal(page.address.value.detail, '新增地址')
+  assert.equal(page.address.value.isDefault, 0)
   assert.equal(storage.has(addressKey), false)
   await creator.show()
   await creator.saveAddress()
