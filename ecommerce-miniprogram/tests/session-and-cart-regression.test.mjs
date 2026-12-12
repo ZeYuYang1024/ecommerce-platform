@@ -1640,6 +1640,45 @@ test('HTTP 499 cancellation clears the error when a detail lookup confirms cance
   assert.equal(page.cancelling.value, false)
 })
 
+for (const [status, outcome] of [[0, 'still awaiting payment'], [4, 'cancelled']]) {
+  test(`HTTP 499 cancellation stays pending after automatic lookups until a manual recheck finds the order ${outcome}`, async () => {
+    const detailStatuses = [0, 0, 0, status]
+    const navigations = []
+    let writes = 0
+    const page = await createOrderDetailPage(async ({ url, method }) => {
+      if (method === 'PUT') {
+        writes++
+        return { code: writes === 1 ? 499 : 200 }
+      }
+      if (url.endsWith('/after-sale')) return { code: 200, data: { canApply: false } }
+      return { code: 200, data: { ...pendingOrderDetail, status: detailStatuses.shift() } }
+    }, { uni: { navigateTo: options => navigations.push(options.url) } })
+
+    await page.load()
+    await page.cancel()
+    assert.equal(page.order.value.status, 0)
+    assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+    page.pay()
+    await page.cancel()
+    assert.equal(writes, 1)
+    assert.deepEqual(navigations, [])
+
+    page.show()
+    await flush()
+    assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+
+    await page.retryMissingOrder()
+    assert.equal(page.order.value.status, status)
+    assert.equal(page.actionError.value, status === 0 ? '订单仍待支付，可重新取消' : '')
+    assert.equal(writes, 1)
+    assert.equal(detailStatuses.length, 0)
+    page.pay()
+    await page.cancel()
+    assert.deepEqual(navigations, status === 0 ? ['/pages/payment/index?orderNo=ORDER-1'] : [])
+    assert.equal(writes, status === 0 ? 2 : 1)
+  })
+}
+
 test('HTTP 499 cancellation blocks repeat writes and payment until a lookup allows a manual retry', async () => {
   const failedRecheck = deferredResponse()
   const details = [

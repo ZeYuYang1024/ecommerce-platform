@@ -140,7 +140,7 @@ function resetOrder() {
   cancelling.value = false
 }
 
-async function load() {
+async function load({ allowCancellationRetry = false } = {}) {
   if (!token.value) return
   const version = ++orderVersion
   afterSaleVersion++
@@ -153,10 +153,12 @@ async function load() {
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (version !== orderVersion) return
     order.value = res.code === 200 ? res.data : null
-    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatusLabel(order.value.status)) {
+    const status = order.value?.status
+    if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatusLabel(status) &&
+      (status !== 0 || allowCancellationRetry)) {
       pendingAction.value = ''
-      if (order.value.status === 0) actionFailure.value = '订单仍待支付，可重新取消'
-      else if (order.value.status !== 4) actionFailure.value = '订单状态已更新，当前无法取消'
+      if (status === 0) actionFailure.value = '订单仍待支付，可重新取消'
+      else if (status !== 4) actionFailure.value = '订单状态已更新，当前无法取消'
     }
     if (order.value) void loadAfterSale()
     else loadError.value = res.message || '订单加载失败'
@@ -203,7 +205,7 @@ async function refreshOrderStatus() {
 
 function recheckAction() {
   if (recheckDisabled.value) return
-  return pendingAction.value === 'refund' ? loadAfterSale() : load()
+  return pendingAction.value === 'refund' ? loadAfterSale() : load({ allowCancellationRetry: true })
 }
 
 function isUncertain(result) {
