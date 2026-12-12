@@ -63,10 +63,11 @@ const size = ref(20)
 const total = ref(0)
 const loading = ref(true)
 const loadError = ref('')
+const transactionsTimeout = 5000
 let request: AbortController | undefined
 
 onMounted(() => {
-  watch(() => auth.token, () => {
+  watch(() => auth.sessionVersion, () => {
     records.value = []
     total.value = 0
     page.value = 1
@@ -83,17 +84,24 @@ async function fetchTransactions() {
 
   const controller = new AbortController()
   request = controller
+  const timeout = AbortSignal.timeout(transactionsTimeout)
+  const signal = AbortSignal.any([controller.signal, timeout])
   try {
     const response = await api.get<TransactionsResponse>('/member/points/transactions',
-      { page: page.value, size: size.value }, { signal: controller.signal })
-    if (controller.signal.aborted) return
+      { page: page.value, size: size.value }, { signal })
+    signal.throwIfAborted()
     if (response.code !== 200 || !response.data) throw new Error(response.message || '积分明细加载失败')
     records.value = response.data.records || []
     total.value = Number(response.data.total) || 0
   } catch (error) {
-    if (!controller.signal.aborted) loadError.value = error instanceof Error ? error.message : '积分明细加载失败'
+    if (!controller.signal.aborted) {
+      loadError.value = timeout.aborted ? '积分明细加载超时' : error instanceof Error ? error.message : '积分明细加载失败'
+    }
   } finally {
-    if (!controller.signal.aborted) loading.value = false
+    if (!controller.signal.aborted) {
+      request = undefined
+      loading.value = false
+    }
   }
 }
 

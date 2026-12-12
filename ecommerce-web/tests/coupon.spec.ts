@@ -93,7 +93,12 @@ for (const code of [200, 499]) {
     }
     await expect(page.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
     await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: '查询领取结果' })).toHaveCount(0)
+    if (code === 200) {
+      await expect(page.getByRole('button', { name: '查询领取结果' })).toHaveCount(0)
+    } else {
+      await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 已查到新券，本次领取结果待确认`)
+      await expect(page.getByRole('button', { name: '结束核对', exact: true })).toBeEnabled()
+    }
     expect(submissions).toBe(1)
   })
 }
@@ -149,8 +154,9 @@ for (const [description, loseResponse] of uncertainClaimResponses) {
     }
     const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
     await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
-    await expect(page.getByRole('status')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: '再领一张', exact: true })).toBeEnabled()
+    await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 已查到新券，本次领取结果待确认`)
+    await expect(page.getByRole('button', { name: '领取结果待确认', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: '结束核对并另领一张' })).toBeEnabled()
     expect([claims, availableReads, myReads, holdingsReads]).toEqual([1, 2, 2, 2])
     expect(dialogs).toEqual([])
   })
@@ -198,10 +204,57 @@ test('领券提交和列表核对超时后重新查询结果不会再提交领�
   await page.getByRole('button', { name: '查询领取结果' }).click()
   await expect(available.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
   await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
+  await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 已查到新券，本次领取结果待确认`)
+  await page.getByRole('button', { name: '结束核对', exact: true }).click()
   await expect(page.getByRole('button', { name: '查询领取结果' })).toHaveCount(0)
   expect(claimMethods).toEqual(['POST'])
   expect(availableMethods).toEqual(['GET', 'GET', 'GET'])
   expect(mineMethods).toEqual(['GET', 'GET', 'GET'])
+})
+
+test('另一标签页领取同模板时，本页超时的请求仍待确认', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'token', value: 'shared-buyer', url: baseURL! }])
+  const coupon = { id: '14', name: '双标签页优惠券', type: 'FLAT', discountAmount: 5 }
+  const otherTab = await context.newPage()
+  let claimedInOtherTab = false
+  let originalSubmissions = 0
+  await context.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await context.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+    json: { code: 200, data: { records: [coupon], total: 1 } },
+  }))
+  await context.route('**/api/v1/coupons/mine?*', route => {
+    const records = claimedInOtherTab ? [{ ...coupon, userCouponId: '29', status: 0 }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await context.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({
+    json: { code: 200, data: claimedInOtherTab ? [{ id: '14', userCouponId: '29' }] : [] },
+  }))
+
+  const claimPath = '**/api/v1/coupons/claim?templateId=14'
+  let returnTimeout!: () => Promise<void>
+  await page.route(claimPath, route => {
+    originalSubmissions++
+    returnTimeout = () => route.fulfill({ status: 504, json: { code: 504 } })
+  })
+  await otherTab.route(claimPath, route => {
+    claimedInOtherTab = true
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await Promise.all([page.goto('/coupon'), otherTab.goto('/coupon')])
+  await page.getByRole('button', { name: '立即领取' }).click()
+  await expect.poll(() => originalSubmissions).toBe(1)
+  await otherTab.getByRole('button', { name: '立即领取' }).click()
+  await expect(otherTab.getByRole('button', { name: '再领一张' })).toBeEnabled()
+  await returnTimeout()
+
+  await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 已查到新券，本次领取结果待确认`)
+  const mine = page.locator('section').filter({ has: page.getByRole('heading', { name: '我的优惠券' }) })
+  await expect(mine.getByText(coupon.name)).toBeVisible()
+  await expect(page.getByRole('button', { name: '领取结果待确认', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: '查询领取结果' }).click()
+  await expect(page.getByRole('status')).toHaveText(`${coupon.name} · 已查到新券，本次领取结果待确认`)
+  expect(originalSubmissions).toBe(1)
 })
 
 test('首笔领取未写入时继续核对，只有明确另领才发出第二笔请求', async ({ page, baseURL }) => {
