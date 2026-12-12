@@ -165,6 +165,8 @@ function changeSessionPage(delta) {
 
 async function loadSessions({ background = false, page = sessionPage.value } = {}) {
   const version = background ? loadVersion : ++loadVersion
+  const buyerVersion = pageVersion
+  const canApplyRefresh = () => version === loadVersion && buyerVersion === pageVersion && submittingItemId.value === null
   sessionsCheckedAt = Date.now()
   refreshingSessions = background
   if (!background) {
@@ -196,7 +198,7 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
     const result = await request({
       url: `/api/v1/seckill/sessions?page=${page}&size=${sessionPageSize}&activeOnly=${activeOnly.value}`
     })
-    if (version !== loadVersion || (background && submittingItemId.value !== null)) return
+    if (background ? !canApplyRefresh() : version !== loadVersion) return
     if (result.code !== 200) throw new Error(result.message || '秒杀场次加载失败')
     const records = result.data?.records || []
     const pages = Math.ceil(Number(result.data?.total || 0) / sessionPageSize)
@@ -213,9 +215,13 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
       }
     }
     sessions.value = records
+    const stockRefreshes = []
     for (const session of records) {
-      if (!itemPages.value[session.id]) void loadItems(session.id)
+      const state = itemPages.value[session.id]
+      if (!state) void loadItems(session.id)
+      else if (background && state.page > 0) stockRefreshes.push(refreshItemStock(session.id, state, canApplyRefresh))
     }
+    if (background) await Promise.all(stockRefreshes)
   } catch (error) {
     if (!background && version === loadVersion) loadError.value = error.message || '秒杀场次加载失败'
   } finally {
@@ -224,6 +230,25 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
       loading.value = false
     }
   }
+}
+
+function requestItemPage(sessionId, page) {
+  return request({ url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}` })
+}
+
+async function refreshItemStock(sessionId, state, canApplyRefresh) {
+  const loadedItems = new Map(itemsBySession.value[sessionId].map(item => [String(item.id), item]))
+  await Promise.all(Array.from({ length: state.page }, async (_, index) => {
+    const result = await requestItemPage(sessionId, index + 1).catch(() => null)
+    if (result?.code !== 200 || !canApplyRefresh() || itemPages.value[sessionId] !== state) return
+
+    for (const fresh of result.data?.records || []) {
+      const item = loadedItems.get(String(fresh.id))
+      if (!item) continue
+      item.stockCount = fresh.stockCount ?? item.stockCount
+      item.remainingCount = fresh.remainingCount ?? item.remainingCount
+    }
+  }))
 }
 
 async function loadItems(sessionId) {
@@ -236,9 +261,7 @@ async function loadItems(sessionId) {
   state.error = ''
   const isCurrent = () => version === loadVersion && itemPages.value[sessionId] === state
   try {
-    const result = await request({
-      url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}`
-    })
+    const result = await requestItemPage(sessionId, page)
     if (!isCurrent()) return
     if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
     const records = result.data?.records || []

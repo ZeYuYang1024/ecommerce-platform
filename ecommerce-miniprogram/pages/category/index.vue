@@ -15,10 +15,10 @@
           <text class="text-price">¥{{ p.minPrice ?? p.price ?? "—" }}</text>
         </view>
       </view>
-      <view v-if="loading" class="empty">加载中…</view>
-      <view v-else-if="loadError" class="empty">
-        <text>{{ loadError }}</text>
-        <button class="retry" @click="retryInitialLoad">重试</button>
+      <view v-if="loadingCategories || loading" class="empty">加载中…</view>
+      <view v-else-if="categoryError || loadError" class="empty">
+        <text>{{ categoryError || loadError }}</text>
+        <button class="retry" @click="loadCategories">重试</button>
       </view>
       <view v-else-if="!products.length" class="empty">暂无商品</view>
       <view v-if="loadingMore" class="load-tip">加载中...</view>
@@ -43,8 +43,10 @@ const activeId = ref(null)
 const page = ref(0)
 const size = 20
 const total = ref(0)
+const loadingCategories = ref(false)
 const loading = ref(false)
 const loadingMore = ref(false)
+const categoryError = ref('')
 const loadError = ref('')
 const loadMoreError = ref('')
 const noMore = computed(() => products.value.length >= total.value)
@@ -59,23 +61,27 @@ function flattenCategories(nodes, depth = 0) {
 }
 
 async function loadCategories() {
-  if (!categories.value.length) {
-    if (loading.value) return
-    loading.value = true
-    loadError.value = ''
-    const res = await request({ url: '/api/v1/categories' })
-    loading.value = false
-    if (res.code !== 200) {
-      loadError.value = res.message || '分类加载失败'
+  if (loadingCategories.value) return
+  if (!categories.value.length || categoryError.value || uni.getStorageSync('browseCategoryId')) {
+    loadingCategories.value = true
+    categoryError.value = ''
+    try {
+      const res = await request({ url: '/api/v1/categories' })
+      if (res.code !== 200) throw new Error(res.message || '分类加载失败')
+      categories.value = flattenCategories(res.data || [])
+    } catch (error) {
+      categoryError.value = error.message || '分类加载失败'
       return
+    } finally {
+      loadingCategories.value = false
     }
-    categories.value = flattenCategories(res.data || [])
   }
   const selectedId = uni.getStorageSync('browseCategoryId')
   if (selectedId) uni.removeStorageSync('browseCategoryId')
-  const selected = categories.value.find(item => String(item.id) === String(selectedId))
-  const id = selected?.id ?? activeId.value ?? categories.value[0]?.id
-  if (id != null && (id !== activeId.value || loadError.value)) await selectCat(id)
+  const selected = categories.value.find(item => item.id === String(selectedId))
+  const active = categories.value.find(item => item.id === activeId.value)
+  const id = selected?.id ?? active?.id ?? categories.value[0]?.id ?? null
+  if (id !== activeId.value || loadError.value) await selectCat(id)
 }
 
 async function selectCat(id) {
@@ -86,8 +92,9 @@ async function selectCat(id) {
   total.value = 0
   loadError.value = ''
   loadMoreError.value = ''
-  loading.value = true
+  loading.value = id != null
   loadingMore.value = false
+  if (id == null) return
   await loadPage(1, version)
   if (version === requestVersion) loading.value = false
 }
@@ -112,11 +119,6 @@ async function loadMore() {
   loadingMore.value = true
   await loadPage(page.value + 1, version)
   if (version === requestVersion) loadingMore.value = false
-}
-
-function retryInitialLoad() {
-  if (activeId.value == null) return loadCategories()
-  return selectCat(activeId.value)
 }
 
 function retryMore() {
