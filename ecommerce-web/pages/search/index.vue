@@ -59,10 +59,12 @@ const maxSearchResults = 10_000
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
-const keyword = ref(queryText(route.query.keyword))
+const submittedKeyword = computed(() => queryText(route.query.keyword))
 const submittedCategory = computed(() => queryText(route.query.categoryId))
+const submittedSort = computed(() => queryText(route.query.sort))
+const keyword = ref(submittedKeyword.value)
 const categoryId = ref(submittedCategory.value)
-const sort = ref(queryText(route.query.sort))
+const sort = ref(submittedSort.value)
 const categoryOptions = ref<CategoryOption[]>([])
 const categoriesLoading = ref(false)
 const categoryError = ref('')
@@ -81,12 +83,20 @@ function queryText(value: unknown) {
 }
 
 onMounted(() => {
-  watch(() => [route.query.keyword, route.query.categoryId, route.query.sort, route.query.page, route.query.size], () => {
-    keyword.value = queryText(route.query.keyword)
-    categoryId.value = submittedCategory.value
-    sort.value = queryText(route.query.sort)
-    const requestedPage = Number(queryText(route.query.page))
-    const requestedSize = Number(queryText(route.query.size))
+  watch([
+    submittedKeyword,
+    submittedCategory,
+    submittedSort,
+    () => route.query.page,
+    () => route.query.size,
+  ], ([queryKeyword, queryCategory, querySort, queryPage, querySize], [previousKeyword, previousCategory, previousSort]) => {
+    if (queryKeyword !== previousKeyword || queryCategory !== previousCategory || querySort !== previousSort) {
+      keyword.value = queryKeyword
+      categoryId.value = queryCategory
+      sort.value = querySort
+    }
+    const requestedPage = Number(queryText(queryPage))
+    const requestedSize = Number(queryText(querySize))
     size.value = [10, 12, 20, 50, 100].includes(requestedSize) ? requestedSize : 12
     const maxPage = Math.ceil(maxSearchResults / size.value)
     const validPage = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
@@ -147,8 +157,7 @@ async function fetchData() {
   searchError.value = ''
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
-    const submittedKeyword = queryText(route.query.keyword)
-    if (submittedKeyword) params.set('keyword', submittedKeyword)
+    if (submittedKeyword.value) params.set('keyword', submittedKeyword.value)
     const selectedCategoryId = submittedCategory.value
     if (selectedCategoryId) {
       const categoriesReady = await loadCategories()
@@ -157,8 +166,7 @@ async function fetchData() {
       if (selected && selected.scope.length > 1) params.set('categoryIds', selected.scope.join(','))
       else params.set('categoryId', selectedCategoryId)
     }
-    const submittedSort = queryText(route.query.sort)
-    if (submittedSort) params.set('sort', submittedSort)
+    if (submittedSort.value) params.set('sort', submittedSort.value)
     const res: any = await api.get(`/search?${params}`)
     if (version !== searchRequestVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
@@ -175,11 +183,12 @@ async function fetchData() {
 
 function search() {
   page.value = 1
-  return updateSearchUrl(keyword.value.trim(), categoryId.value, sort.value)
+  keyword.value = keyword.value.trim()
+  return updateSearchUrl(keyword.value, categoryId.value, sort.value)
 }
 
 function changePage() {
-  return updateSearchUrl(queryText(route.query.keyword), submittedCategory.value, queryText(route.query.sort))
+  return updateSearchUrl(submittedKeyword.value, submittedCategory.value, submittedSort.value)
 }
 
 function updateSearchUrl(queryKeyword: string, queryCategory: string, querySort: string) {

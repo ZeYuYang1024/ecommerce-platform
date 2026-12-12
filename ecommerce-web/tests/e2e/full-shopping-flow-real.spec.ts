@@ -67,8 +67,13 @@ test('reads available stock from the configured inventory service', async () => 
 test('recovers an out-of-range search page with the real catalog', async ({ page }) => {
   await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, route => route.abort())
   await page.goto('/search?keyword=BCD-500&categoryId=11&sort=price_asc&page=2&size=20')
-  await page.getByRole('link', { name: '返回第 1 页' }).click()
+  const recover = page.getByRole('link', { name: '返回第 1 页' })
+  await expect(recover).toBeVisible()
+  const keyword = page.getByPlaceholder('搜索商品...')
+  await keyword.fill('尚未提交')
+  await recover.click()
   await expect(page.getByRole('link', { name: /海尔双开门冰箱 BCD-500/ })).toBeVisible()
+  await expect(keyword).toHaveValue('尚未提交')
   expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
     keyword: 'BCD-500', categoryId: '11', sort: 'price_asc', size: '20',
   })
