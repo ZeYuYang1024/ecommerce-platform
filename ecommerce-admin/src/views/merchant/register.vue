@@ -7,7 +7,7 @@
       <h1>商家入驻</h1>
       <p class="subtitle">填写信息，提交审核后即可开店</p>
 
-      <el-form ref="formRef" :model="form" :rules="rules" label-position="top" class="register-form">
+      <el-form v-if="!submitted" ref="formRef" :model="form" :rules="rules" :disabled="submitting" label-position="top" class="register-form">
         <el-form-item label="店铺名称" prop="name">
           <el-input v-model="form.name" placeholder="您的店铺叫什么？" size="large" maxlength="128" show-word-limit />
         </el-form-item>
@@ -29,7 +29,7 @@
         </el-button>
       </el-form>
 
-      <div v-if="submitted" class="success-box">
+      <div v-else class="success-box">
         <el-result icon="success" title="申请已提交" sub-title="请耐心等待平台审核，审核通过后即可登录管理店铺">
           <template #extra>
             <el-button type="primary" @click="$router.push('/login')">去登录</el-button>
@@ -63,10 +63,11 @@ const rules = {
 }
 
 async function submit() {
-  const valid = await formRef.value.validate().catch(() => false)
-  if (!valid) return
+  if (submitting.value || submitted.value || !formRef.value) return
   submitting.value = true
   try {
+    const valid = await formRef.value.validate().catch(() => false)
+    if (!valid) return
     const { data } = await axios.post('/api/v1/merchants/register', form)
     if (data.code === 200) {
       submitted.value = true
