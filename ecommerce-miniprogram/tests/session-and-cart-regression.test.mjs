@@ -2487,6 +2487,167 @@ test('seckill defers a protected deep link until login and drops an older sessio
   assert.equal(page.loading.value, false)
 })
 
+test('seckill refreshes a visible active item deep link every 15 seconds', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime + 1000).toISOString(),
+    endTime: new Date(currentTime + 49000).toISOString()
+  }
+  const queries = []
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true },
+    options: { sessionId: '10', itemId: '20' },
+    now: () => currentTime,
+    async request({ url }) {
+      queries.push(url)
+      if (queries.length === 3) return { code: 503 }
+      const remainingCount = queries.length < 4 ? 3 : 0
+      return { code: 200, data: { session, item: { id: '20', stockCount: 3, remainingCount } } }
+    }
+  })
+  const card = () => page.itemsBySession.value['10'][0]
+  page.show()
+  await flush()
+  page.tick()
+  assert.equal(queries.length, 1)
+  assert.equal(page.purchaseLabel(session, card()), '未开始')
+
+  currentTime += 1000
+  page.tick()
+  await flush()
+  assert.equal(queries.length, 2)
+  assert.equal(page.purchaseLabel(session, card()), '立即秒杀')
+  currentTime += 14999
+  page.tick()
+  assert.equal(queries.length, 2)
+  currentTime++
+  page.tick()
+  await flush()
+  assert.equal(queries.length, 3)
+  assert.equal(card().remainingCount, 3)
+  assert.equal(page.loadError.value, '')
+
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(card().remainingCount, 0)
+  assert.equal(page.purchaseLabel(session, card()), '已售罄')
+  currentTime += 19000
+  page.tick()
+  await flush()
+  assert.equal(page.purchaseLabel(session, card()), '已结束')
+  currentTime += 15000
+  page.tick()
+  assert.deepEqual(queries, Array(5).fill('/api/v1/seckill/sessions/10/items/20'))
+})
+
+test('a sold-out seckill deep link blocks a second POST until a later stock refresh', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 60000).toISOString()
+  }
+  const storage = new Map()
+  const recheck = deferredResponse()
+  const queries = []
+  let detailReads = 0
+  const detail = remainingCount => ({
+    code: 200, data: { session, item: { id: '20', stockCount: 3, remainingCount } }
+  })
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true, userInfo: { userId: 41 } },
+    options: { sessionId: '10', itemId: '20' },
+    now: () => currentTime,
+    uni: {
+      getStorageInfoSync: () => ({ keys: [...storage.keys()] }),
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key)
+    },
+    async request({ url }) {
+      queries.push(url)
+      if (url.endsWith('/items/20')) {
+        if (++detailReads === 2) return recheck.promise
+        return detail(detailReads === 1 ? 3 : 2)
+      }
+      if (url === '/api/v1/users/addresses') return {
+        code: 200, data: [{ id: 'address', receiverName: '买家', receiverPhone: '13800000000', detail: '测试地址' }]
+      }
+      assert.equal(url, '/api/v1/seckill/order')
+      return { code: 95010003, message: '秒杀库存不足' }
+    }
+  })
+  const card = () => page.itemsBySession.value['10'][0]
+  page.show()
+  await flush()
+  const buying = page.placeOrder(card(), session)
+  await flush()
+  assert.equal(detailReads, 2)
+  assert.equal(card().remainingCount, 0)
+  assert.equal(storage.size, 0)
+  assert.equal(page.recoveryMessage.value, '秒杀库存不足')
+  recheck.resolve(detail(3))
+  await buying
+  assert.equal(page.purchaseLabel(session, card()), '已售罄')
+  await page.placeOrder(card(), session)
+  assert.deepEqual(queries, [
+    '/api/v1/seckill/sessions/10/items/20', '/api/v1/users/addresses',
+    '/api/v1/seckill/order', '/api/v1/seckill/sessions/10/items/20'
+  ])
+
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(card().remainingCount, 2)
+  assert.equal(page.purchaseLabel(session, card()), '立即秒杀')
+})
+
+test('seckill ignores in-flight detail stock refreshes after switching buyers or leaving the page', async () => {
+  let currentTime = Date.now()
+  const auth = { token: 'session-a', isLogin: true }
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 60000).toISOString()
+  }
+  const detail = remainingCount => ({
+    code: 200, data: { session, item: { id: '20', remainingCount } }
+  })
+  const buyerRefresh = deferredResponse()
+  const hiddenRefresh = deferredResponse()
+  let queries = 0
+  const page = await createSeckillPage({
+    auth, options: { sessionId: '10', itemId: '20' }, now: () => currentTime,
+    async request() {
+      if (++queries === 2) return buyerRefresh.promise
+      if (queries === 4) return hiddenRefresh.promise
+      return detail(auth.token === 'session-a' ? 1 : 2)
+    }
+  })
+  const card = () => page.itemsBySession.value['10'][0]
+  page.show()
+  await flush()
+  currentTime += 15000
+  page.tick()
+  assert.equal(queries, 2)
+  auth.token = 'session-b'
+  page.changeSession()
+  await flush()
+  buyerRefresh.resolve(detail(0))
+  await flush()
+  assert.equal(card().remainingCount, 2)
+
+  currentTime += 15000
+  page.tick()
+  assert.equal(queries, 4)
+  page.hide()
+  hiddenRefresh.resolve(detail(0))
+  await flush()
+  assert.equal(card().remainingCount, 2)
+  currentTime += 15000
+  page.tick()
+  assert.equal(queries, 4)
+})
+
 test('seckill refreshes an expired session after a purchase delayed the countdown refresh', async () => {
   let currentTime = Date.now()
   const session = {

@@ -70,7 +70,7 @@
           <text v-if="couponLoading" class="hint">正在加载优惠券…</text>
           <view v-else-if="couponError">
             <text class="submit-error">{{ couponError }}</text>
-            <button class="secondary" :disabled="submitting" @click="loadCoupons">重试优惠券查询</button>
+            <button class="secondary" :disabled="submitting" @click="loadCoupons()">重试优惠券查询</button>
             <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="checkoutWithoutCoupon = true">不使用优惠券，继续结算</button>
             <text v-else class="hint">本次结算不使用优惠券</text>
           </view>
@@ -126,6 +126,7 @@ const couponsReady = ref(false)
 const couponLoading = ref(false)
 const couponError = ref('')
 const checkoutWithoutCoupon = ref(false)
+const couponRejectionCodes = new Set([70010004, 70010005, 70010006, 70010007, 70010011])
 const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedCouponId = ref(null)
 const couponOptions = computed(() => [
@@ -168,6 +169,7 @@ const retryOriginal = ref(false)
 const editPending = ref(false)
 let pageVersion = 0
 let sessionVersion = 0
+let couponLoadVersion = 0
 let visible = false
 let buyNow
 
@@ -274,15 +276,17 @@ async function loadCheckout() {
   }
 }
 
-async function loadCoupons() {
-  if (!auth.isLogin || couponLoading.value) return
+async function loadCoupons({ refresh = false } = {}) {
+  if (!auth.isLogin || (couponLoading.value && !refresh)) return
   const session = sessionVersion
+  const version = ++couponLoadVersion
+  const isCurrent = () => session === sessionVersion && version === couponLoadVersion
   couponLoading.value = true
   couponsReady.value = false
   couponError.value = ''
   try {
     const res = await request({ url: '/api/v1/coupons/mine/summaries', timeout: 8000 })
-    if (session !== sessionVersion) return
+    if (!isCurrent()) return
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
       couponsReady.value = true
@@ -291,9 +295,9 @@ async function loadCoupons() {
       couponError.value = res.message || '优惠券加载失败'
     }
   } catch {
-    if (session === sessionVersion) couponError.value = '优惠券加载失败'
+    if (isCurrent()) couponError.value = '优惠券加载失败'
   } finally {
-    if (session === sessionVersion) couponLoading.value = false
+    if (isCurrent()) couponLoading.value = false
   }
 }
 
@@ -332,6 +336,7 @@ function captureCheckoutSession(key) {
 function ownsCheckoutRecord(key, order) {
   const saved = uni.getStorageSync(key)
   return saved?.id && saved.id === order?.id && saved.revision === order.revision && saved.orderNo === order.orderNo
+    && (!saved.couponRejection || saved.couponRejection === order.couponRejection)
     && Boolean(saved.cartLines?.length) === Boolean(order.cartLines?.length)
 }
 
@@ -526,6 +531,7 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
 
 async function resolveOrder(order, action) {
   if (submitting.value || !auth.isLogin) return
+  if (action === 'retry' && order.couponRejection) return
   const version = pageVersion
   const key = checkoutStorageKey()
   const currentSession = captureCheckoutSession(key)
@@ -551,12 +557,27 @@ async function resolveOrder(order, action) {
         posted = res.code === 200 && Boolean(res.data?.orderNo)
         if (!posted && res.code !== 408 && res.code !== 499 && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
           submitError.value = res.message || '下单失败，请重试'
+          const couponRejected = couponRejectionCodes.has(res.code)
           if (action === 'submit') {
             uni.removeStorageSync(key)
             pendingOrder.value = null
           } else {
-            retryOriginal.value = true
             editPending.value = true
+            retryOriginal.value = !couponRejected
+            if (couponRejected) {
+              const rejectedOrder = { ...order, couponRejection: submitError.value }
+              pendingOrder.value = rejectedOrder
+              try {
+                uni.setStorageSync(key, rejectedOrder)
+              } catch {
+                // Keep requiring a corrected submission on this page.
+              }
+            }
+          }
+          if (couponRejected) {
+            if (String(selectedCouponId.value) === String(payload?.userCouponId)) selectedCouponId.value = null
+            checkoutWithoutCoupon.value = false
+            void loadCoupons({ refresh: true })
           }
           return
         }
@@ -577,9 +598,11 @@ async function resolveOrder(order, action) {
       return
     }
     if (res?.code === 40010001) {
-      retryOriginal.value = Boolean(payload)
-      editPending.value ||= !payload
-      submitError.value = payload ? '暂未查到上次订单，可继续查询或重试上次提交' : '暂未查到上次订单，可使用原请求提交当前订单'
+      retryOriginal.value = Boolean(payload) && !order.couponRejection
+      editPending.value ||= !payload || Boolean(order.couponRejection)
+      submitError.value = order.couponRejection || (payload
+        ? '暂未查到上次订单，可继续查询或重试上次提交'
+        : '暂未查到上次订单，可使用原请求提交当前订单')
     } else {
       submitError.value = '暂未确认下单结果，请查询上次订单'
     }
