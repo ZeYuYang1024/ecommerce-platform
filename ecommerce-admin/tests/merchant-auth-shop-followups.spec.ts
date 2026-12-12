@@ -42,17 +42,16 @@ test.describe('Merchant auth and shop follow-ups', () => {
     }
     for (const field of Object.keys(draft) as (keyof typeof draft)[]) await fields[field].fill(draft[field])
 
-    const clickTwice = () => submit.evaluate((button: HTMLButtonElement) => {
-      button.click()
-      button.click()
-    })
-    await clickTwice()
+    await fields.logo.press('Enter')
     await expect(page.getByText('入驻申请暂不可用', { exact: true })).toBeVisible()
     await expect(submit).toBeEnabled()
     for (const field of Object.keys(draft) as (keyof typeof draft)[]) await expect(fields[field]).toHaveValue(draft[field])
     expect(submissions).toEqual([draft])
 
-    await clickTwice()
+    await submit.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
     await expect(page.getByText('申请已提交', { exact: true })).toBeVisible()
     await expect(submit).toHaveCount(0)
     await expect(fields.name).toHaveCount(0)

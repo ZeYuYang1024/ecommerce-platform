@@ -7,7 +7,8 @@
       <h1>商家入驻</h1>
       <p class="subtitle">填写信息，提交审核后即可开店</p>
 
-      <el-form v-if="!submitted" ref="formRef" :model="form" :rules="rules" :disabled="submitting" label-position="top" class="register-form">
+      <el-form v-if="!submitted" ref="formRef" :model="form" :rules="rules" :disabled="submitting"
+        label-position="top" class="register-form" @submit.prevent="submit">
         <el-form-item label="店铺名称" prop="name">
           <el-input v-model="form.name" placeholder="您的店铺叫什么？" size="large" maxlength="128" show-word-limit />
         </el-form-item>
@@ -24,7 +25,7 @@
           <el-input v-model="form.logo" placeholder="店铺 Logo 图片链接" size="large" />
         </el-form-item>
 
-        <el-button type="primary" size="large" class="submit-btn" @click="submit" :loading="submitting">
+        <el-button type="primary" native-type="submit" size="large" class="submit-btn" :loading="submitting">
           {{ submitting ? '提交中...' : '提交入驻申请' }}
         </el-button>
       </el-form>
