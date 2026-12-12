@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, APIResponse, Page, Response } from '@playwright/test'
-import { adminSession, gatewayData, signInAdmin } from './liveGateway'
+import { gatewayData, prepareMerchant, signInAdmin } from './liveGateway'
 
 const loginPath = '/api/v1/auth/admin/login'
 const merchantsPath = '/api/v1/admin/merchants'
@@ -16,33 +16,6 @@ type Merchant = { id: string; name: string; status: number }
 type Product = { id: string; name: string }
 type PageTotal = { total: string | number }
 type ResultPage<T> = PageTotal & { records: T[] }
-
-async function prepareMerchant(request: APIRequestContext) {
-  const admin = await adminSession(request)
-  const headers = { Authorization: `Bearer ${admin.token}` }
-  const size = 100
-  let merchant: Merchant | undefined
-  for (let page = 1; !merchant; page++) {
-    const result = await gatewayData<ResultPage<Merchant>>(
-      await request.get(merchantsPath, { headers, params: { page, size } }),
-    )
-    merchant = result.records.find(record => record.name === shopName)
-    if (page * size >= Number(result.total)) break
-  }
-
-  merchant ??= await gatewayData<Merchant>(await request.post('/api/v1/merchants/register', {
-    data: { name: shopName, contactName: 'Playwright', contactPhone: '13800000000', businessLicense: 'playwright-test' },
-  }))
-  expect([0, 1]).toContain(merchant.status)
-
-  if (merchant.status === 0) {
-    await gatewayData(await request.put(`${merchantsPath}/${merchant.id}/audit`, { headers, data: { action: 1 } }))
-  }
-  const { username } = await gatewayData<{ username: string }>(
-    await request.post('/api/v1/admin/merchant-account', { headers, data: { merchantId: merchant.id } }),
-  )
-  return { username, password: `merchant_${merchant.id}`, merchantId: merchant.id }
-}
 
 async function prepareInventory(request: APIRequestContext, token: string) {
   const headers = { Authorization: `Bearer ${token}` }
@@ -173,7 +146,7 @@ test('平台页面通过审核后，新商家可登录并读取商品、订单�
 test('merchant live smoke recovers dashboard statistics and shows products, inventory and shop', async ({ page }) => {
   test.setTimeout(60000)
 
-  const { username, password, merchantId } = await prepareMerchant(page.request)
+  const { username, password, merchantId } = await prepareMerchant(page.request, shopName)
   const listedProducts = statRequest(productsPath, '1')
   const allOrders = statRequest(ordersPath, null)
   const pendingOrders = statRequest(ordersPath, '0')
@@ -239,7 +212,7 @@ test('merchant live smoke recovers dashboard statistics and shows products, inve
 test('商家可通过真实网关在文档表单中创建分类并保存文档 @live', async ({ page }) => {
   test.setTimeout(60000)
 
-  const { username, password } = await prepareMerchant(page.request)
+  const { username, password } = await prepareMerchant(page.request, shopName)
   const session = await gatewayData<{ token: string; type: string; merchantId: string }>(
     await page.request.post(loginPath, { data: { username, password } }),
   )

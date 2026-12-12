@@ -129,7 +129,7 @@ test('merchant reconciliation detail should stay on merchant route', async ({ pa
   await expect(noAmountRow.getByRole('cell', { name: '¥-', exact: true })).toBeVisible()
 })
 
-test('merchant reconciliation detail should show an explicit unavailable state when detail is forbidden', async ({ page }) => {
+test('商家对账详情收到网关 403 时显示权限提示', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
     localStorage.setItem('type', 'merchant')
@@ -140,14 +140,7 @@ test('merchant reconciliation detail should show an explicit unavailable state w
     const url = route.request().url()
 
     if (url.includes('/api/v1/admin/merchant/reconciliation/99')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          code: 50010006,
-          message: '对账记录不存在',
-        }),
-      })
+      await route.fulfill({ status: 403 })
       return
     }
 
@@ -161,7 +154,7 @@ test('merchant reconciliation detail should show an explicit unavailable state w
   await page.goto('/merchant/reconciliation/99')
 
   await expect(page).toHaveURL(/\/merchant\/reconciliation\/99$/)
-  await expect(page.locator('.detail-empty')).toContainText('对账记录不存在')
+  await expect(page.locator('.detail-empty')).toContainText('当前账号没有查看对账详情的权限')
   await expect(page.locator('.summary-card')).toHaveCount(0)
 })
 

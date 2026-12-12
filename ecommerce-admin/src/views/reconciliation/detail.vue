@@ -40,7 +40,7 @@
         <el-table :data="rec.details">
           <el-table-column label="类型" width="100">
             <template #default="{ row }">
-              <el-tag :type="row.recordType === 'ORDER' ? '' : 'success'" size="small">{{ row.recordType }}</el-tag>
+              <el-tag :type="row.recordType === 'ORDER' ? 'primary' : 'success'" size="small">{{ row.recordType }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="订单号" width="200">
@@ -133,7 +133,9 @@ watch(detailUrl, async (url, _, onCleanup) => {
       errorMessage.value = data.message || '对账记录不存在'
     }
   } catch (error) {
-    if (active) errorMessage.value = error.response?.data?.message || '加载对账详情失败'
+    if (!active) return
+    const { status, data } = error.response ?? {}
+    errorMessage.value = data?.message || (status === 403 ? '当前账号没有查看对账详情的权限' : '加载对账详情失败')
   } finally {
     if (active) loading.value = false
   }
