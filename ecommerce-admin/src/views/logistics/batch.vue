@@ -9,7 +9,7 @@
             placeholder="每行一条：订单ID,物流公司ID,运单号,重量(克)&#10;例如：&#10;1001,1,SF1234567890,1500&#10;1002,2,YT9876543210,2000" />
         </el-tab-pane>
         <el-tab-pane label="上传文件" name="file">
-          <el-upload :auto-upload="false" :on-change="handleFileChange" :limit="1" accept=".csv,.txt"
+          <el-upload :auto-upload="false" :on-change="handleFileChange" :on-remove="handleFileRemove" :limit="1" accept=".csv,.txt"
             drag>
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽文件到此处或点击上传</div>
@@ -32,7 +32,7 @@
         </el-select>
         <el-button type="primary" :loading="parsing" @click="parseInput">解析数据</el-button>
       </div>
-      <div v-if="parseErrors.length && parsedSource === rawText" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
+      <div v-if="parseErrors.length && isCurrentPreview" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
         <p>请修正以下行后重新解析</p>
         <ul>
           <li v-for="error in parseErrors" :key="error">{{ error }}</li>
@@ -40,7 +40,7 @@
       </div>
     </el-card>
 
-    <el-card v-if="parsedItems.length > 0 && parsedSource === rawText" v-loading="submitting" style="margin-top: 16px;">
+    <el-card v-if="parsedItems.length > 0 && isCurrentPreview" v-loading="submitting" style="margin-top: 16px;">
       <template #header>
         <span>预览数据</span>
         <span style="margin-left: 8px; color: #909399; font-size: 13px;">共 {{ parsedItems.length }} 条</span>
@@ -105,24 +105,36 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage, ElUpload } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
 import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
-const rawText = ref('')
+const manualText = ref('')
+const importedText = ref(null)
+const rawText = computed({
+  get: () => importedText.value?.text ?? manualText.value,
+  set: text => {
+    manualText.value = text
+    importedText.value = null
+  }
+})
 const defaultProviderId = ref(null)
 const defaultRoute = ref(null)
 const warehouses = ref([])
 const parsedItems = ref([])
-const parsedSource = ref('')
+const parsedSource = ref(null)
+const currentFileUid = computed(() => importedText.value?.uid ?? null)
+const isCurrentPreview = computed(() => parsedSource.value?.text === rawText.value
+  && parsedSource.value.fileUid === currentFileUid.value)
 const parseErrors = ref([])
 const parsing = ref(false)
 const providers = ref([])
 const results = ref(null)
 const submitting = ref(false)
+let selectedFileUid = null
 
 const loadProviders = async () => {
   if (providers.value.length > 0) return
@@ -144,23 +156,36 @@ const loadWarehouses = async () => {
 }
 
 const handleFileChange = (file) => {
+  selectedFileUid = file.uid
   const reader = new FileReader()
-  reader.onload = (e) => {
-    rawText.value = e.target.result
+  reader.onload = () => {
+    if (selectedFileUid !== file.uid) return
+    importedText.value = { uid: file.uid, text: reader.result }
     inputMode.value = 'manual'
   }
   reader.readAsText(file.raw)
 }
 
+const handleFileRemove = (file) => {
+  if (selectedFileUid === file.uid) selectedFileUid = null
+  if (currentFileUid.value === file.uid) importedText.value = null
+  if (parsedSource.value?.fileUid === file.uid) {
+    parsedSource.value = null
+    parsedItems.value = []
+    parseErrors.value = []
+  }
+}
+
 const parseInput = async () => {
   if (parsing.value || submitting.value) return
+  const source = { text: rawText.value, fileUid: currentFileUid.value }
   parsing.value = true
   try {
     await loadProviders()
-    const source = rawText.value
+    if (source.text !== rawText.value || source.fileUid !== currentFileUid.value) return
     const items = []
     const errors = []
-    source.split('\n').forEach((line, index) => {
+    source.text.split('\n').forEach((line, index) => {
       if (!line.trim()) return
       const parts = line.split(/[,\t]/).map(field => field.trim())
       const [orderId, providerIdInput, trackingNo, weight] = parts
@@ -203,7 +228,7 @@ function validWeight(weight) {
 }
 
 const submitBatch = async () => {
-  if (submitting.value || parsing.value || parsedSource.value !== rawText.value) return
+  if (submitting.value || parsing.value || !isCurrentPreview.value) return
   if (parsedItems.value.length === 0) {
     ElMessage.warning('没有可提交的数据')
     return
@@ -245,7 +270,7 @@ const submitBatch = async () => {
           })
         }
       })
-      parsedItems.value = failedItems
+      if (parsedItems.value === submittedItems) parsedItems.value = failedItems
       results.value = {
         dispatchedCount,
         pendingCount,

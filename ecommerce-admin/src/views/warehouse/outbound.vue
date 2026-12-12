@@ -87,15 +87,21 @@ const outboundStatusTag = (status) => {
 
 const fetchData = async () => {
   const version = ++requestVersion
+  const requestedPage = currentPage.value
   loading.value = true
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/outbounds', {
-      params: { page: currentPage.value, size: pageSize.value, ...filters.value }
+      params: { page: requestedPage, size: pageSize.value, ...filters.value }
     })
     if (version !== requestVersion) return
     if (data.code !== 200) throw new Error(data.message)
-    tableData.value = data.data.records || []
     total.value = Number(data.data.total) || 0
+    const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (requestedPage > lastPage) {
+      tableData.value = []
+      return changePage(lastPage)
+    }
+    tableData.value = data.data.records || []
   } catch (error) {
     if (version === requestVersion) {
       tableData.value = []
