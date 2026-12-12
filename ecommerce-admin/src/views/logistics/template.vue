@@ -8,7 +8,11 @@
         </div>
       </template>
       <el-alert title="运费模板和包邮条件尚未用于商城结算" type="info" :closable="false" class="template-notice" />
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="templateName" label="模板名称" width="150" />
         <el-table-column prop="calcTypeText" label="计费方式" width="100" />
@@ -84,6 +88,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -111,12 +116,13 @@ const fetchData = async () => {
   const requestId = ++latestListRequest
   const requestedPage = currentPage.value
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/templates', {
       params: { page: requestedPage, size: pageSize.value }
     })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || '运费模板加载失败')
     total.value = Number(data.data.total) || 0
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
     if (requestedPage > lastPage) {
@@ -126,7 +132,9 @@ const fetchData = async () => {
     }
     tableData.value = data.data.records || []
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '运费模板加载失败')
+    if (requestId !== latestListRequest) return
+    tableData.value = []
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '运费模板加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }

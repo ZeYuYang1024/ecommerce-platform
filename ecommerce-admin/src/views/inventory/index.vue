@@ -7,7 +7,12 @@
 
     <div class="toolbar">
       <div class="toolbar-left">
-        <el-input v-model="skuIdFilter" placeholder="SKU ID" style="width:200px" size="large" clearable @keyup.enter="search" />
+        <div>
+          <el-input v-model="skuIdFilter" placeholder="SKU ID" inputmode="numeric" style="width:200px" size="large"
+            clearable :aria-invalid="Boolean(skuError)" :aria-describedby="skuError ? 'sku-id-error' : undefined"
+            @update:model-value="skuError = ''" @keyup.enter="search" />
+          <div v-if="skuError" id="sku-id-error" role="alert" class="sku-error">{{ skuError }}</div>
+        </div>
         <el-select v-model="stockStatus" placeholder="库存状态" style="width:160px" size="large" clearable @change="search">
           <el-option label="缺货" :value="0" />
           <el-option label="低库存" :value="1" />
@@ -21,8 +26,12 @@
       </div>
     </div>
 
-    <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading">
+    <el-card v-if="!invalidSkuQuery" shadow="never" class="table-card">
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column label="SKU ID" width="200">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.skuId }}</span>
@@ -71,7 +80,7 @@
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadError" class="pagination-row">
         <el-pagination
           :current-page="criteria.page"
           :page-size="criteria.size"
@@ -109,6 +118,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
+import { isPositiveLongId } from '@/utils/ids'
 
 const route = useRoute()
 const router = useRouter()
@@ -124,10 +134,13 @@ const emptyDescription = computed(() => (isMerchantView.value
   : '暂无库存记录'))
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const total = ref(0)
 const pageSizes = [10, 20, 50, 100]
 const skuIdFilter = ref('')
+const skuError = ref('')
+const invalidSkuMessage = '请输入有效的 SKU ID'
 const stockStatus = ref(null)
 const criteria = computed(() => {
   const skuId = queryValue(route.query.skuId)
@@ -140,6 +153,7 @@ const criteria = computed(() => {
     size: pageSizes.includes(size) ? size : pageSizes[0]
   }
 })
+const invalidSkuQuery = computed(() => !!criteria.value.skuId && !isPositiveLongId(criteria.value.skuId))
 let latestInventoryRequest = 0
 
 const updateVisible = ref(false)
@@ -184,11 +198,18 @@ async function fetchData() {
   const requestId = ++latestInventoryRequest
   const requestedRoute = route.name
   const params = criteria.value
+  loadError.value = ''
+  if (invalidSkuQuery.value) {
+    loading.value = false
+    tableData.value = []
+    total.value = 0
+    return
+  }
   loading.value = true
   try {
     const { data } = await axios.get(inventoryUrl.value, { params })
     if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || '库存加载失败')
     const records = data.data?.records || []
     const recordTotal = Number(data.data?.total ?? records.length)
     const lastPage = Math.max(1, Math.ceil(recordTotal / params.size))
@@ -202,15 +223,21 @@ async function fetchData() {
     if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
     tableData.value = []
     total.value = 0
-    ElMessage.error(error.message || '库存加载失败')
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '库存加载失败'
   } finally {
     if (requestId === latestInventoryRequest) loading.value = false
   }
 }
 
 function search() {
+  const skuId = skuIdFilter.value.trim()
+  if (skuId && !isPositiveLongId(skuId)) {
+    skuError.value = invalidSkuMessage
+    return
+  }
+  skuError.value = ''
   const location = inventoryLocation({
-    skuId: skuIdFilter.value.trim() || undefined,
+    skuId: skuId || undefined,
     stockStatus: [0, 1, 2].includes(stockStatus.value) ? stockStatus.value : undefined,
     page: 1,
     size: criteria.value.size
@@ -243,6 +270,7 @@ async function doUpdate() {
 watch([() => route.name, () => route.query], ([name]) => {
   if (name !== 'Inventory' && name !== 'MerchantInventory') return
   skuIdFilter.value = criteria.value.skuId ?? ''
+  skuError.value = invalidSkuQuery.value ? invalidSkuMessage : ''
   stockStatus.value = criteria.value.stockStatus ?? null
   void fetchData()
 }, { immediate: true })
@@ -264,7 +292,8 @@ watch([() => route.name, () => route.query], ([name]) => {
   align-items: center;
   margin-bottom: 20px;
 }
-.toolbar-left { display: flex; gap: 12px; }
+.toolbar-left { display: flex; align-items: flex-start; gap: 12px; }
+.sku-error { font-size: 12px; color: var(--el-color-danger); margin-top: 4px; }
 .table-card { border-radius: var(--radius-lg); }
 
 .id-text { font-size: 12px; color: var(--text-muted); }

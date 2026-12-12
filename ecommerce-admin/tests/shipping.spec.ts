@@ -583,19 +583,106 @@ for (const { path, endpoint, nameField, label } of [
   { path: '/logistics/providers', endpoint: 'providers', nameField: 'providerName', label: '物流公司' },
   { path: '/logistics/template', endpoint: 'templates', nameField: 'templateName', label: '运费模板' },
 ]) {
-  test(`${label}总数为字符串时可翻页`, async ({ page }) => {
+  const listUrl = (url: URL) => url.pathname === `/api/v1/admin/logistics/${endpoint}`
+
+  test(`${label}总数为字符串时可翻页，加载失败后按原页重试`, async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
-    await page.route(`**/api/v1/admin/logistics/${endpoint}?*`, route => {
-      const pageNumber = new URL(route.request().url()).searchParams.get('page')
+    const queries: Record<string, string>[] = []
+    await page.route(listUrl, route => {
+      const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(query)
+      if (queries.length === 2) return route.fulfill({ json: { code: 503, message: `${label}查询暂不可用` } })
+      if (queries.length === 3) return route.fulfill({ status: 503 })
       return route.fulfill({
-        json: { code: 200, data: { records: [{ [nameField]: `${label}-${pageNumber}` }], total: '21' } },
+        json: { code: 200, data: { records: [{ [nameField]: `${label}-${query.page}` }], total: '21' } },
       })
     })
 
     await page.goto(path)
-    await expect(page.getByRole('cell', { name: `${label}-1`, exact: true })).toBeVisible()
+    const oldCell = page.getByRole('cell', { name: `${label}-1`, exact: true })
+    await expect(oldCell).toBeVisible()
     await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    const alert = page.getByRole('alert').filter({ hasText: /加载失败|查询暂不可用/ })
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(alert).toHaveText(`${label}查询暂不可用`)
+    await expect(oldCell).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '删除', exact: true })).toHaveCount(0)
+    await retry.click()
+    await expect(alert).toHaveText(`${label}加载失败`)
+    await retry.click()
     await expect(page.getByRole('cell', { name: `${label}-2`, exact: true })).toBeVisible()
+    await expect(alert).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '编辑', exact: true })).toBeVisible()
+    const secondPage = { page: '2', size: '20' }
+    expect(queries).toEqual([{ ...secondPage, page: '1' }, secondPage, secondPage, secondPage])
+  })
+
+  test(`${label}迟到的越界页响应不会覆盖当前页错误`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+    let releaseSecond!: () => void
+    const pendingSecond = new Promise<void>(resolve => { releaseSecond = resolve })
+    const queries: string[] = []
+    await page.route(listUrl, async route => {
+      const { page: pageNumber } = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(pageNumber)
+      if (pageNumber === '2') {
+        await pendingSecond
+        return route.fulfill({ json: { code: 200, data: { records: [], total: '20' } } })
+      }
+      if (pageNumber === '3') return route.fulfill({ status: 503 })
+      return route.fulfill({ json: { code: 200, data: { records: [{ [nameField]: `${label}-1` }], total: '41' } } })
+    })
+
+    const secondPage = (url: string) => listUrl(new URL(url)) && new URL(url).searchParams.get('page') === '2'
+    try {
+      await page.goto(path)
+      await expect(page.getByRole('cell', { name: `${label}-1`, exact: true })).toBeVisible()
+      const pager = page.locator('.el-pager')
+      const request = page.waitForRequest(request => secondPage(request.url()))
+      await pager.getByText('2', { exact: true }).click()
+      await request
+      await pager.getByText('3', { exact: true }).click()
+      const alert = page.getByRole('alert').filter({ hasText: '加载失败' })
+      await expect(alert).toHaveText(`${label}加载失败`)
+
+      const response = page.waitForResponse(response => secondPage(response.url()))
+      releaseSecond()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(alert).toHaveText(`${label}加载失败`)
+      await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+      expect(queries).toEqual(['1', '2', '3'])
+    } finally {
+      releaseSecond()
+    }
+  })
+
+  test(`${label}加载失败后从真实网关重试`, {
+    tag: ['@live', '@live-admin-list-retry'],
+  }, async ({ page }) => {
+    const headers = await signInAdmin(page)
+    const permission = await page.request.get(`/api/v1/admin/logistics/${endpoint}?page=1&size=20`, { headers })
+    test.skip(permission.status() === 403, `当前网关测试账号缺少${label}列表权限`)
+    await page.route(listUrl, route => route.fulfill({ status: 503 }), { times: 1 })
+    const failedResponse = page.waitForResponse(response => listUrl(new URL(response.url())))
+    await page.goto(path)
+    const alert = page.getByRole('alert').filter({ hasText: '加载失败' })
+    await expect(alert).toHaveText(`${label}加载失败`)
+
+    const response = page.waitForResponse(response => listUrl(new URL(response.url())))
+    await page.getByRole('button', { name: '重试', exact: true }).click()
+    const listing = await response
+    expect(listing.url()).toBe((await failedResponse).url())
+    const data = await gatewayData<{ records: Record<string, string>[] }>(listing)
+    await expect(alert).toHaveCount(0)
+    const rows = page.locator('.el-table__body tbody tr')
+    await expect(rows).toHaveCount(data.records.length)
+    if (data.records.length) {
+      await expect(rows.first()).toContainText(data.records[0][nameField])
+    } else {
+      await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+    }
   })
 }
 
