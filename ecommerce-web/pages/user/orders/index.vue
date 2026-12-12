@@ -14,12 +14,13 @@
       <button type="button" class="mt-2 text-amber-700" @click="fetchOrders">重试加载订单</button>
     </div>
 
-    <div v-else-if="orders.length === 0" class="mt-8 text-center py-16 text-gray-400">
+    <div v-else-if="orders.length === 0 && total === 0" class="mt-8 text-center py-16 text-gray-400">
       暂无订单
       <NuxtLink to="/" class="text-amber-600">去逛逛 →</NuxtLink>
     </div>
 
     <div v-else class="mt-8 space-y-4">
+      <p v-if="orders.length === 0" class="py-16 text-center text-gray-400">当前页暂无订单</p>
       <article v-for="{ order, cancellation, pendingStatus } in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
         <NuxtLink :to="`/user/orders/${order.orderNo}`" class="block">
           <div class="flex justify-between items-center mb-4">
@@ -100,19 +101,28 @@ function orderQuantity(order: { items?: { quantity?: string | number }[] }) {
   return (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)
 }
 
-async function fetchOrders() {
+async function fetchOrders(): Promise<void> {
   if (!auth.isLoggedIn) return
   const requestId = ++latestOrderRequest
   const token = auth.token
+  const requestedPage = page.value
+  const pageSize = size.value
   const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await api.get('/orders', { page: page.value, size: size.value })
+    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
-    loadedOrders.value = res.data?.records || []
-    total.value = res.data?.total || 0
+    const records = res.data?.records || []
+    const orderTotal = Number(res.data?.total || 0)
+    const lastPage = Math.max(1, Math.ceil(orderTotal / pageSize))
+    if (records.length === 0 && requestedPage > lastPage) {
+      page.value = lastPage
+      if (orderTotal > 0) return fetchOrders()
+    }
+    loadedOrders.value = records
+    total.value = orderTotal
   } catch (error) {
     if (isCurrent()) {
       loadError.value = error instanceof Error ? error.message : '订单加载失败，请重试'
