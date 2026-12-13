@@ -92,6 +92,63 @@ test('个人资料加载失败显示错误并可重试', async ({ page, baseURL 
   expect(attempts).toBe(2)
 })
 
+test('个人资料加载超时后可重试', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let attempts = 0
+  await page.route('**/api/v1/auth/me', route => {
+    if (++attempts === 1) return // Hold the first request until the browser cancels it.
+    return route.fulfill({ json: { code: 200, data: { username: '账号 A' } } })
+  })
+  await page.goto('/user/settings')
+  await expect(page.getByText('加载中...', { exact: true })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('加载超时', { timeout: 8000 })
+  await page.getByRole('button', { name: '重试' }).click()
+  await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
+  expect(attempts).toBe(2)
+})
+
+test('离开账号设置页立即取消未完成的资料读取', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.route('**/api/v1/auth/me', () => {})
+  await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+  const pending = page.waitForRequest('**/api/v1/auth/me')
+  await page.goto('/user/settings')
+  const load = await pending
+  const cancelled = page.waitForEvent('requestfailed', { predicate: req => req === load, timeout: 3000 })
+  await page.evaluate(() => (document.getElementById('__nuxt') as any).__vue_app__
+    .config.globalProperties.$router.push('/categories'))
+  await cancelled
+  await expect(page).toHaveURL(/\/categories$/)
+})
+
+test('个人资料保存超时保留最新草稿，提示核对且不自动重试', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  let saves = 0
+  await page.route('**/api/v1/auth/me', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { code: 200, data: { username: '账号 A' } } })
+    if (++saves === 1) return
+    return route.fulfill({ json: { code: 200, data: route.request().postDataJSON() } })
+  })
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  const avatar = page.getByPlaceholder('输入头像链接')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await phone.fill('13900000000')
+  await save.click()
+  await expect(page.getByRole('button', { name: '保存中...' })).toBeDisabled()
+  await avatar.fill('/draft.png')
+  await expect(page.getByRole('alert')).toContainText(/保存超时.*核对/, { timeout: 8000 })
+  await expect(phone).toHaveValue('13900000000')
+  await expect(avatar).toHaveValue('/draft.png')
+  await expect(page.getByText('保存成功')).toHaveCount(0)
+  await expect(save).toBeEnabled()
+  expect(saves).toBe(1)
+  await save.click()
+  await expect(page.getByText('保存成功')).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(saves).toBe(2)
+})
+
 test('保存资料收到 401 后立即清空旧资料和表单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
   await page.route('**/api/v1/auth/me', route => route.request().method() === 'PUT'
@@ -106,7 +163,13 @@ test('保存资料收到 401 后立即清空旧资料和表单', async ({ page, 
   await expect(page.getByPlaceholder('输入手机号')).toHaveCount(0)
 })
 
-test('切回相同令牌后仅当前会话的 401 清除登录', async ({ page, baseURL }) => {
+test('个人资料切回相同令牌后仅当前会话的 401 清除登录', async ({ page, baseURL }) => {
+  // Simulate a transport that still delivers the old 401 after cancellation.
+  await page.addInitScript(() => {
+    const originalFetch = window.fetch
+    window.fetch = (input, init) => originalFetch(input,
+      init?.method === 'PUT' && String(input).endsWith('/auth/me') ? { ...init, signal: null } : init)
+  })
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   let saves = 0
   let releaseOldSave!: () => void
@@ -192,18 +255,10 @@ test('个人资料保存成功仅在当前草稿与确认值一致时显示', as
   await expect(saved).toHaveCount(0)
 })
 
-test('切换账号后旧资料保存响应不影响当前表单', async ({ page, baseURL }) => {
+test('切换账号取消旧资料保存且不影响当前表单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
-  let finishSave: (() => Promise<void>) | undefined
   await page.route('**/api/v1/auth/me', route => {
-    if (route.request().method() === 'PUT') {
-      return new Promise<void>(resolve => {
-        finishSave = async () => {
-          await route.fulfill({ json: { code: 200 } })
-          resolve()
-        }
-      })
-    }
+    if (route.request().method() === 'PUT') return
     const isBuyerA = route.request().headers().authorization === 'Bearer buyer-a'
     return route.fulfill({ json: { code: 200, data: {
       username: isBuyerA ? '原账号' : '新账号',
@@ -212,16 +267,16 @@ test('切换账号后旧资料保存响应不影响当前表单', async ({ page,
   })
   await page.goto('/user/settings')
   await expect(page.getByRole('heading', { name: '原账号' })).toBeVisible()
+  const pending = page.waitForRequest(req => req.url().endsWith('/auth/me') && req.method() === 'PUT')
   await page.getByRole('button', { name: '保存', exact: true }).click()
-  await expect.poll(() => Boolean(finishSave)).toBe(true)
+  const oldSave = await pending
+  const cancelled = page.waitForEvent('requestfailed', { predicate: req => req === oldSave, timeout: 3000 })
   await page.evaluate(() => {
     const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
     auth.token = 'buyer-b'
   })
   await expect(page.getByRole('heading', { name: '新账号' })).toBeVisible()
-  const response = page.waitForResponse(res => res.url().endsWith('/auth/me') && res.request().method() === 'PUT')
-  await finishSave!()
-  await (await response).finished()
+  await cancelled
   await expect(page.getByPlaceholder('输入手机号')).toHaveValue('13700000000')
   await expect(page.getByText('保存成功')).toHaveCount(0)
 })

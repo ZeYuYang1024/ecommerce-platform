@@ -52,21 +52,31 @@ const confirmedFields = ref<{ phone: string; avatar: string } | null>(null)
 const saved = computed(() => confirmedFields.value?.phone === phone.value && confirmedFields.value?.avatar === avatar.value)
 const saveError = ref('')
 let sessionVersion = 0
+let sessionRequests = new AbortController()
+
+function profileSignal() {
+  return AbortSignal.any([sessionRequests.signal, AbortSignal.timeout(5000)])
+}
 
 async function loadProfile() {
   if (!auth.isLoggedIn) return
   const session = sessionVersion
+  const signal = profileSignal()
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await api.get('/auth/me')
+    const res: any = await api.get('/auth/me', undefined, { signal })
+    signal.throwIfAborted()
     if (session !== sessionVersion) return
     if (res.code !== 200 || !res.data) throw new Error(res.message || '个人资料加载失败，请重试')
     profile.value = res.data
     phone.value = res.data.phone || ''
     avatar.value = res.data.avatar || ''
   } catch (error) {
-    if (session === sessionVersion) loadError.value = error instanceof Error ? error.message : '网络错误，请重试'
+    if (session !== sessionVersion) return
+    loadError.value = signal.aborted
+      ? '个人资料加载超时，请重试'
+      : error instanceof Error ? error.message : '网络错误，请重试'
   } finally {
     if (session === sessionVersion) loading.value = false
   }
@@ -75,6 +85,8 @@ async function loadProfile() {
 onMounted(() => {
   watch(() => auth.sessionVersion, () => {
     sessionVersion++
+    sessionRequests.abort()
+    sessionRequests = new AbortController()
     profile.value = null
     phone.value = ''
     avatar.value = ''
@@ -86,26 +98,34 @@ onMounted(() => {
     if (auth.isLoggedIn) void loadProfile()
   }, { immediate: true, flush: 'sync' })
 })
-onBeforeUnmount(() => { sessionVersion++ })
+onBeforeUnmount(() => {
+  sessionVersion++
+  sessionRequests.abort()
+})
 
 async function save() {
   if (!auth.isLoggedIn || !profile.value || saving.value) return
   const session = sessionVersion
+  const signal = profileSignal()
   const submittedFields = { phone: phone.value, avatar: avatar.value }
   saving.value = true
   confirmedFields.value = null
   saveError.value = ''
   try {
     const res = await api.put<{ code: number; message?: string; data?: { phone: string | null; avatar: string | null } }>(
-      '/auth/me', submittedFields,
+      '/auth/me', submittedFields, { signal },
     )
+    signal.throwIfAborted()
     if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
     confirmedFields.value = res.data
       ? { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
       : submittedFields
   } catch (error) {
-    if (session === sessionVersion) saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
+    if (session !== sessionVersion) return
+    saveError.value = signal.aborted
+      ? '保存超时，请先核对个人资料是否已更新，再决定是否重新保存'
+      : error instanceof Error ? error.message : '保存失败，请重试'
   } finally {
     if (session === sessionVersion) saving.value = false
   }
