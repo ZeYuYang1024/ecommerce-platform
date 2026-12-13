@@ -93,6 +93,24 @@ function hasPendingAddition(skuId) {
   return Boolean(pendingAdditions.value[String(skuId)])
 }
 
+function replayError(key, skuId, pending, receipt) {
+  // A previous session can finish its POST while the receipt lookup is in flight.
+  const { clientRequestId } = pending.data
+  try {
+    if (readPendingAdditions(key)[skuId]?.data.clientRequestId !== clientRequestId) {
+      return '加购记录已变化，请查看购物车'
+    }
+    if (Date.now() - pending.sentAt >= addReceiptLifetime) {
+      clearPendingAddition(key, skuId, clientRequestId)
+      return '加购核对已超时，请先确认购物车数量'
+    }
+  } catch {
+    return '无法核对加购记录，请查看购物车'
+  }
+  // Older cart services can accept the same request ID twice.
+  if (receipt?.code !== 200 || receipt.data !== false) return '加购结果待确认，请查看购物车'
+}
+
 async function addToCart(item) {
   if (!token.value) return { code: 401 }
   const key = buyerStorageKey
@@ -103,15 +121,13 @@ async function addToCart(item) {
   addingSkus.add(skuId)
   try {
     let pending
+    let retry
     try {
       const stored = readPendingAdditions(key)
       pending = stored[skuId]
-      const now = Date.now()
-      if (pending && now - pending.sentAt >= addReceiptLifetime) {
-        clearPendingAddition(key, skuId, pending.data.clientRequestId)
-        return { code: 409, message: '加购核对已超时，请先确认购物车数量' }
-      }
-      if (!pending) {
+      retry = Boolean(pending)
+      if (!retry) {
+        const now = Date.now()
         const clientRequestId = [now, Math.random(), Math.random()]
           .map(value => value.toString(36).replace('.', '')).join('-')
         pending = { data: { ...item, clientRequestId }, sentAt: now }
@@ -122,7 +138,24 @@ async function addToCart(item) {
     } catch {
       return { code: 409, message: '无法保存本次加购请求，请重试' }
     }
-    const res = await request({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
+    let confirmed = false
+    if (retry) {
+      const { clientRequestId, quantity } = pending.data
+      const receipt = await request({
+        url: `/api/v1/cart/add-requests/${encodeURIComponent(clientRequestId)}`
+          + `?skuId=${encodeURIComponent(skuId)}&quantity=${encodeURIComponent(quantity)}`,
+        timeout: 5000
+      })
+      if (session !== sessionVersion) return changedSession()
+      if (receipt?.code === 401) return receipt
+      confirmed = receipt?.code === 200 && receipt.data === true
+      if (!confirmed) {
+        const message = replayError(key, skuId, pending, receipt)
+        if (message) return { code: 409, message }
+      }
+    }
+    const res = confirmed ? { code: 200 }
+      : await request({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
     const uncertain = isUncertain(res)
     if (res.code === 200 || (session === sessionVersion && res.code !== 401 && !uncertain)) {
       try {

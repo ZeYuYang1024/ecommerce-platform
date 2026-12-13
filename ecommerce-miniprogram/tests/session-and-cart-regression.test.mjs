@@ -909,6 +909,10 @@ test('retrying a late cart addition replays the same request until it is confirm
       commit(data)
       return { code: 200 }
     }
+    if (url.startsWith('/api/v1/cart/add-requests/')) {
+      assert.equal(url, `/api/v1/cart/add-requests/${writes[0].clientRequestId}?skuId=41&quantity=1`)
+      return { code: 200, data: receipts.has(writes[0].clientRequestId) }
+    }
     return { code: 200, data: [{ skuId: '41', quantity }] }
   })
   const page = await createProductPage(cart, {
@@ -929,24 +933,28 @@ test('retrying a late cart addition replays the same request until it is confirm
   assert.equal(page.pendingAddition.value, false)
   assert.equal(reopened.toasts.at(-1).title, '已加入购物车')
   assert.equal(cart.items[0].quantity, 3)
-  assert.equal(writes.length, 3)
+  assert.equal(writes.length, 2)
   assert.equal(writes[0].name, '衬衫 · 颜色：红色')
   assert.match(writes[0].clientRequestId, /^[A-Za-z0-9_-]{1,64}$/)
-  assert.deepEqual(writes, [writes[0], writes[0], writes[0]])
+  assert.deepEqual(writes[1], writes[0])
 
   await reopened.addCart()
-  assert.notEqual(writes[3].clientRequestId, writes[0].clientRequestId)
-  assert.equal(writes[3].name, '商品')
+  assert.notEqual(writes[2].clientRequestId, writes[0].clientRequestId)
+  assert.equal(writes[2].name, '商品')
   assert.equal(cart.items[0].quantity, 4)
 })
 
-test('a restarted mini program replays a committed addition using the request saved before the POST', async () => {
+test('a restarted mini program confirms a committed addition using the request saved before the POST', async () => {
   const storage = new Map()
   const firstResponse = deferredResponse()
   const receipts = new Set()
   const writes = []
   let quantity = 0
-  const request = async ({ method, data }) => {
+  const request = async ({ url, method, data }) => {
+    if (url.startsWith('/api/v1/cart/add-requests/')) {
+      assert.equal(url, `/api/v1/cart/add-requests/${writes[0].clientRequestId}?skuId=41&quantity=1`)
+      return { code: 200, data: receipts.has(writes[0].clientRequestId) }
+    }
     if (method !== 'POST') return { code: 200, data: [{ skuId: '41', quantity }] }
     writes.push(data)
     const [pending] = storage.values()
@@ -966,7 +974,7 @@ test('a restarted mini program replays a committed addition using the request sa
   firstResponse.resolve({ code: 408 })
   await adding
   assert.equal((await restarted.addToCart({ skuId: '41', quantity: 9 })).code, 200)
-  assert.deepEqual(writes, [writes[0], writes[0]])
+  assert.equal(writes.length, 1)
   assert.equal(restarted.items[0].quantity, 1)
   assert.equal(restarted.hasPendingAddition('41'), false)
   assert.equal(storage.size, 0)
@@ -974,7 +982,8 @@ test('a restarted mini program replays a committed addition using the request sa
 
 test('a pending cart addition is isolated by SKU and account', async () => {
   const writes = []
-  const { cart, changeToken, confirmBuyer, changeSession } = await createCartStore(async ({ method, data }, session) => {
+  const { cart, changeToken, confirmBuyer, changeSession } = await createCartStore(async ({ url, method, data }, session) => {
+    if (url.startsWith('/api/v1/cart/add-requests/')) return { code: 200, data: false }
     if (method !== 'POST') return { code: 200, data: [] }
     writes.push([data, session])
     return { code: writes.length === 1 ? -1 : 200 }
@@ -1007,7 +1016,8 @@ test('an expired cart replay asks the buyer to check the quantity before a new a
   let now = 0
   const writes = []
   const storage = new Map()
-  const request = async ({ method, data }) => {
+  const request = async ({ url, method, data }) => {
+    if (url.startsWith('/api/v1/cart/add-requests/')) return { code: 200, data: false }
     if (method !== 'POST') return { code: 200, data: [] }
     writes.push(data)
     return { code: writes.length === 1 ? 408 : 200 }
@@ -1044,7 +1054,8 @@ test('a completed cart addition cannot refresh a replacement session with the sa
 test('a replacement session for the same buyer keeps the pending request after a delayed replay times out', async () => {
   let writes = 0
   const pendingReplay = deferredResponse()
-  const { cart, replaceSession } = await createCartStore(async ({ method }) => {
+  const { cart, replaceSession } = await createCartStore(async ({ url, method }) => {
+    if (url.startsWith('/api/v1/cart/add-requests/')) return { code: 200, data: false }
     if (method === 'POST') return ++writes === 1 ? { code: 408 } : pendingReplay.promise
     return { code: 200, data: [] }
   })
@@ -1063,7 +1074,8 @@ test('a displaced session’s confirmed addition cannot erase a newer request fo
   const firstResponse = deferredResponse()
   const newestResponse = deferredResponse()
   const writes = []
-  const { cart, replaceSession } = await createCartStore(async ({ method, data }) => {
+  const { cart, replaceSession } = await createCartStore(async ({ url, method, data }) => {
+    if (url.startsWith('/api/v1/cart/add-requests/')) return { code: 200, data: false }
     if (method !== 'POST') return { code: 200, data: [] }
     writes.push(data)
     if (writes.length === 1) return firstResponse.promise
@@ -1088,7 +1100,72 @@ test('a displaced session’s confirmed addition cannot erase a newer request fo
   assert.equal(cart.hasPendingAddition('41'), true)
 })
 
-test('an HTTP 408 after a live cart addition can be replayed without increasing quantity again', {
+test('a failed or malformed receipt lookup cannot trigger another cart write', async () => {
+  const responses = [{ code: 404 }, { code: 503 }, { code: -1 }, { code: 200, data: 'false' }]
+  const item = { skuId: '41', quantity: 1 }
+  let now = 0
+  let lookups = 0
+  let writes = 0
+  const { cart } = await createCartStore(async ({ method, url }) => {
+    if (method === 'POST') {
+      writes++
+      return { code: 408 }
+    }
+    assert.match(url, /^\/api\/v1\/cart\/add-requests\//)
+    return responses[lookups++] ?? { code: 404 }
+  }, { now: () => now })
+  await cart.addToCart(item)
+  for (let i = 0; i < responses.length; i++) {
+    assert.equal((await cart.addToCart(item)).message, '加购结果待确认，请查看购物车')
+    assert.equal(cart.hasPendingAddition('41'), true)
+  }
+  assert.equal(lookups, responses.length)
+  now += 24 * 60 * 60 * 1000
+  assert.equal((await cart.addToCart(item)).message, '加购核对已超时，请先确认购物车数量')
+  assert.equal(cart.hasPendingAddition('41'), false)
+  assert.equal(writes, 1)
+})
+
+test('a delayed negative receipt cannot replay a request already confirmed by the old session', async () => {
+  const post = deferredResponse()
+  const lookup = deferredResponse()
+  let writes = 0
+  const { cart, replaceSession } = await createCartStore(async ({ method }) => {
+    if (method !== 'POST') return lookup.promise
+    writes++
+    return post.promise
+  })
+  const item = { skuId: '41', quantity: 1 }
+  const first = cart.addToCart(item)
+  replaceSession()
+  const retry = cart.addToCart(item)
+  post.resolve({ code: 200 })
+  await first
+  lookup.resolve({ code: 200, data: false })
+  assert.equal((await retry).code, 409)
+  assert.equal(cart.hasPendingAddition('41'), false)
+  assert.equal(writes, 1)
+})
+
+test('a negative receipt arriving after a session switch cannot trigger a replay', async () => {
+  const lookup = deferredResponse()
+  let writes = 0
+  const { cart, replaceSession } = await createCartStore(async ({ method }) => {
+    if (method !== 'POST') return lookup.promise
+    writes++
+    return { code: 408 }
+  })
+  const item = { skuId: '41', quantity: 1 }
+  await cart.addToCart(item)
+  const retry = cart.addToCart(item)
+  replaceSession()
+  lookup.resolve({ code: 200, data: false })
+  assert.equal((await retry).code, 409)
+  assert.equal(cart.hasPendingAddition('41'), true)
+  assert.equal(writes, 1)
+})
+
+test('an HTTP 408 after a live cart addition checks the receipt without increasing quantity again', {
   skip: process.env.MINIPROGRAM_GATEWAY_TESTS !== '1' && 'Set MINIPROGRAM_GATEWAY_TESTS=1 to use the shared local gateway',
   timeout: 30000
 }, async t => {
@@ -1114,7 +1191,7 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
   })
 
   const writes = []
-  let reads = 0
+  const receipts = []
   const storage = new Map()
   const request = async options => {
     if (options.method === 'POST') {
@@ -1123,7 +1200,19 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
       assert.equal(result.code, 200, result.message)
       return writes.length === 1 ? { code: 408 } : result
     }
-    reads++
+    if (options.url.startsWith('/api/v1/cart/add-requests/')) {
+      const path = `/api/v1/cart/add-requests/${writes[0].clientRequestId}`
+      assert.equal(options.url, `${path}?skuId=1&quantity=1`)
+      const receipt = await gatewayRequest(options)
+      if (receipt.code === 404) {
+        assert.equal(receipt.message, `No static resource ${path.slice(1)} for request '${path}'.`)
+      } else {
+        assert.equal(receipt.code, 200, receipt.message)
+        assert.equal(receipt.data, true)
+      }
+      receipts.push(receipt)
+      return receipt
+    }
     return gatewayRequest(options)
   }
   const session = { initialToken: sessionToken, initialBuyer: login.data.userId, storage }
@@ -1136,11 +1225,16 @@ test('an HTTP 408 after a live cart addition can be replayed without increasing 
   const reopened = await createProductPage(restarted, { skuId: '1' })
   assert.equal(reopened.pendingAddition.value, true)
   await reopened.addCart()
-  assert.equal(reopened.pendingAddition.value, false)
-  assert.equal(reopened.toasts.at(-1).title, '已加入购物车')
-  assert.equal(writes.length, 2)
-  assert.deepEqual(writes[0], writes[1])
-  assert.equal(reads, 1)
+  assert.equal(writes.length, 1)
+  assert.equal(receipts.length, 1)
+  if (receipts[0].code === 404) {
+    assert.equal(reopened.pendingAddition.value, true)
+    assert.equal(reopened.toasts.at(-1).title, '加购结果待确认，请查看购物车')
+    await restarted.fetchCart()
+  } else {
+    assert.equal(reopened.pendingAddition.value, false)
+    assert.equal(reopened.toasts.at(-1).title, '已加入购物车')
+  }
   assert.equal(restarted.items.find(item => String(item.skuId) === '1')?.quantity, 1)
 })
 

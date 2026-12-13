@@ -164,7 +164,7 @@ export const useCartStore = defineStore('cart', () => {
     additions.value[String(operation.payload.skuId)] = { phase: 'added' }
   }
 
-  async function verifyAddition(operation: AddOperation) {
+  async function verifyAddition(operation: AddOperation, retry = false) {
     const { session, payload } = operation
     const skuId = String(payload.skuId)
     if (session !== sessionVersion) return
@@ -177,9 +177,12 @@ export const useCartStore = defineStore('cart', () => {
     if (session !== sessionVersion) return
     if (receipt?.code === 200 && receipt.data === true) {
       await confirmAddition(operation)
-    } else if (receipt?.code === 200 && receipt.data === false && Date.now() >= operation.startedAt + addReceiptLifetime) {
+    } else if (Date.now() >= operation.startedAt + addReceiptLifetime) {
       forgetAddition(operation)
       additions.value[skuId] = { phase: 'failed', message: '上次加购回执已过期，请先核对购物车再重新加购' }
+    } else if (retry && receipt?.code === 200 && receipt.data === false) {
+      // A missing receipt endpoint can also mean the server cannot deduplicate POSTs.
+      await submitAddition(operation, true)
     } else {
       additions.value[skuId] = { phase: 'unconfirmed', operation }
     }
@@ -195,9 +198,7 @@ export const useCartStore = defineStore('cart', () => {
   function retryAddition(skuId: string | number) {
     const addition = additions.value[String(skuId)]
     if (!auth.isLoggedIn || addition?.phase !== 'unconfirmed') return
-    const { operation } = addition
-    if (Date.now() >= operation.startedAt + addReceiptLifetime) return verifyAddition(operation)
-    return submitAddition(operation, true)
+    return verifyAddition(addition.operation, true)
   }
 
   async function addItem(item: AddItem) {

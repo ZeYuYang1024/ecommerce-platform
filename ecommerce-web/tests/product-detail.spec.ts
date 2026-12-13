@@ -186,7 +186,7 @@ test('同一规格的其他加购不会确认本次请求，查到本次回执�
 })
 
 for (const firstWriteCommitted of [false, true]) {
-  test(`首次加购${firstWriteCommitted ? '已写入但丢失响应' : '未写入'}时刷新后使用原请求重放`, async ({ page, baseURL }) => {
+  test(`首次加购${firstWriteCommitted ? '已写入但丢失响应' : '未写入'}时刷新后先查回执，仅未写入时重放原请求`, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
     const item = MOCK_CART_ITEMS[0]
     const applied = new Set<string>()
@@ -194,7 +194,13 @@ for (const firstWriteCommitted of [false, true]) {
     await page.route('**/api/v1/cart', route => route.fulfill({
       json: { code: 200, data: [{ ...item, quantity: 2 + applied.size }] },
     }))
-    await page.route(receiptRoute, route => route.fulfill({ status: 503 }))
+    let receiptAvailable = false
+    await page.route(receiptRoute, route => {
+      if (!receiptAvailable) return route.fulfill({ status: 503 })
+      const id = new URL(route.request().url()).pathname.split('/').at(-1)!
+      expect(id).toBe(submissions[0].clientRequestId)
+      return route.fulfill({ json: { code: 200, data: applied.has(id) } })
+    })
     await page.route('**/api/v1/cart/items', route => {
       const payload = route.request().postDataJSON()
       submissions.push(payload)
@@ -209,18 +215,27 @@ for (const firstWriteCommitted of [false, true]) {
     await page.context().addCookies([{ name: 'token', value: `${buyerToken('71')}-renewed`, url: baseURL! }])
     await page.reload()
     await expect(add).toBeDisabled()
-    await page.getByRole('button', { name: '重试上次加购' }).click()
+    const retry = page.getByRole('button', { name: '重试上次加购' })
+    const unavailable = page.waitForResponse(receiptRoute)
+    await retry.click()
+    expect((await unavailable).status()).toBe(503)
+    await expect(retry).toBeEnabled()
+    expect(submissions).toHaveLength(1)
+    receiptAvailable = true
+    await retry.click()
     await expect(page.getByRole('status')).toHaveText('已加入购物车')
     await expect(add).toBeEnabled()
     expect(submissions[0].clientRequestId).toMatch(/^[a-zA-Z0-9_-]{1,64}$/)
-    expect(submissions).toEqual([submissions[0], submissions[0]])
+    const expectedWrites = firstWriteCommitted ? 1 : 2
+    expect(submissions).toHaveLength(expectedWrites)
+    if (!firstWriteCommitted) expect(submissions[1]).toEqual(submissions[0])
     expect(applied.size).toBe(1)
     expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || '{}'), cartStorageKey)).toEqual({})
 
     await add.click()
     await expect(page.getByRole('status')).toHaveText('已加入购物车')
-    expect(submissions).toHaveLength(3)
-    expect(submissions[2].clientRequestId).not.toBe(submissions[0].clientRequestId)
+    expect(submissions).toHaveLength(expectedWrites + 1)
+    expect(submissions[expectedWrites].clientRequestId).not.toBe(submissions[0].clientRequestId)
     expect(applied.size).toBe(2)
   })
 }
@@ -528,8 +543,16 @@ test('加购真实写入且响应丢失后查询回执，接口未部署时保�
     if (receiptEndpointMissing) {
       expect(receipt.status()).toBe(404)
       await expect(check).toBeEnabled()
+      const retried = page.waitForResponse(receiptRoute)
+      await page.getByRole('button', { name: '重试上次加购' }).click()
+      expect((await retried).status()).toBe(404)
+      await expect(check).toBeEnabled()
       await expect(page.getByRole('status')).toHaveText('加购结果待确认')
       await expect(add).toBeDisabled()
+      await page.clock.setFixedTime(new Date(Date.now() + 24 * 60 * 60 * 1000))
+      await page.getByRole('button', { name: '重试上次加购' }).click()
+      await expect(page.getByRole('alert')).toHaveText('上次加购回执已过期，请先核对购物车再重新加购')
+      await expect(add).toBeEnabled()
     } else {
       expect(await gatewayData<boolean>(receipt)).toBe(true)
       await expect(page.getByRole('status')).toHaveText('已加入购物车')
