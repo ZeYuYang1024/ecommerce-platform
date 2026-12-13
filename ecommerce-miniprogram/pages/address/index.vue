@@ -115,11 +115,12 @@ async function fetchAddresses() {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await request({ url: '/api/v1/users/addresses' })
+    const res = await request({ url: '/api/v1/users/addresses' }).catch(() => ({ code: -1 }))
     if (currentRequest !== addressRequest || session !== token.value) return
-    if (res.code === 200) {
-      addresses.value = res.data || []
+    if (res.code === 200 && Array.isArray(res.data) && res.data.every(item => item?.id != null)) {
+      addresses.value = res.data
       syncEditingDefault()
+      reconcileAddressChange()
       confirmPendingCreation()
       return addresses.value
     } else {
@@ -195,7 +196,7 @@ async function saveAddress() {
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
     if (addressMutation.value !== mutation) return
     if (res.code !== 200) {
-      if (existingIds && (res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600))) {
+      if (existingIds && isUncertain(res.code)) {
         pendingCreation.value = { existingIds, data }
         if (visible) await fetchAddresses()
         return
@@ -234,46 +235,62 @@ function finishSave() {
   return true
 }
 
-async function setDefault(item) {
-  if (!token.value || addressMutation.value || pendingCreation.value || item.isDefault === 1) return
-  const mutation = { type: 'default' }
-  addressMutation.value = mutation
-  try {
-    const res = await request({ url: `/api/v1/users/addresses/${item.id}/default`, method: 'PUT' })
-    if (addressMutation.value !== mutation) return
-    if (res.code === 200) {
-      addresses.value = addresses.value.map(address => ({ ...address, isDefault: Number(address.id === item.id) }))
-      syncEditingDefault()
-      if (visible) {
-        uni.showToast({ title: '设置成功', icon: 'success' })
-        void fetchAddresses()
-      }
-    } else if (visible) {
-      uni.showToast({ title: res.message || '设置失败', icon: 'none' })
-    }
-  } finally {
-    if (addressMutation.value === mutation) addressMutation.value = null
-  }
+function isUncertain(code) {
+  return code === -1 || code === 408 || code === 499 || (code >= 500 && code < 600)
 }
 
-async function removeAddress(item) {
+function reconcileAddressChange() {
+  const mutation = addressMutation.value
+  if (!mutation?.awaitingRead) return
+  const target = addresses.value.find(address => String(address.id) === mutation.id)
+  const confirmed = mutation.type === 'default' ? target?.isDefault === 1 : !target
+  addressMutation.value = null
+  if (!visible) return
+  uni.showToast(confirmed
+    ? { title: mutation.successTitle, icon: 'success' }
+    : { title: mutation.message || '未确认更改，请核对地址', icon: 'none' })
+}
+
+function setDefault(item) {
+  if (item.isDefault !== 1) return changeAddress(item, 'default')
+}
+
+function removeAddress(item) {
+  return changeAddress(item, 'delete')
+}
+
+async function changeAddress(item, type) {
   if (!visible || !token.value || addressMutation.value || pendingCreation.value) return
-  const mutation = { type: 'delete' }
+  const deleting = type === 'delete'
+  const mutation = { type, id: String(item.id), successTitle: deleting ? '删除成功' : '设置成功' }
   addressMutation.value = mutation
   try {
-    const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
-    if (!visible || !confirm || addressMutation.value !== mutation) return
-    const res = await request({ url: `/api/v1/users/addresses/${item.id}`, method: 'DELETE' })
+    if (deleting) {
+      const { confirm } = await uni.showModal({ title: '删除地址', content: '确定删除该收货地址吗？' })
+      if (!visible || !confirm || addressMutation.value !== mutation) return
+    }
+    const path = `/api/v1/users/addresses/${encodeURIComponent(item.id)}`
+    const res = await request(deleting ? { url: path, method: 'DELETE' } : { url: `${path}/default`, method: 'PUT' })
+      .catch(() => ({ code: -1 }))
     if (addressMutation.value !== mutation) return
-    if (res.code === 200) {
-      if (String(editingId.value) === String(item.id)) resetForm()
-      addresses.value = addresses.value.filter(address => String(address.id) !== String(item.id))
-      if (visible) {
-        uni.showToast({ title: '删除成功', icon: 'success' })
-        void fetchAddresses()
-      }
-    } else if (visible) {
-      uni.showToast({ title: res.message || '删除失败', icon: 'none' })
+    if (isUncertain(res.code)) {
+      // Only a read started after the write can release this lock, including on retry or return.
+      addressRequest++
+      addressMutation.value = { ...mutation, awaitingRead: true, message: res.message }
+      if (visible) await fetchAddresses()
+      return
+    }
+    if (res.code !== 200) {
+      if (visible) uni.showToast({ title: res.message || (deleting ? '删除失败' : '设置失败'), icon: 'none' })
+      return
+    }
+    addresses.value = deleting
+      ? addresses.value.filter(address => String(address.id) !== mutation.id)
+      : addresses.value.map(address => ({ ...address, isDefault: Number(String(address.id) === mutation.id) }))
+    syncEditingDefault()
+    if (visible) {
+      uni.showToast({ title: mutation.successTitle, icon: 'success' })
+      void fetchAddresses()
     }
   } finally {
     if (addressMutation.value === mutation) addressMutation.value = null

@@ -540,15 +540,22 @@ test('checkout keeps the selected address after edits and selects a new address 
   const creation = deferredResponse()
   const posted = deferredResponse()
   let creates = 0
+  let defaultChanges = 0
   let addresses = [alternate, selected]
   async function request(options) {
     const { url, method, data } = options
     if (url.endsWith('/summaries')) return { code: 200, data: [] }
     if (url === '/api/v1/users/addresses' && !method) return { code: 200, data: addresses }
+    if (url === '/api/v1/users/addresses/1/default' && method === 'PUT') {
+      defaultChanges++
+      addresses = addresses.map(item => ({ ...item, isDefault: Number(item.id === selected.id) }))
+      return { code: 408 }
+    }
     if (method === 'PUT') {
       assert.equal(url, '/api/v1/users/addresses/2')
-      const updated = { ...alternate, ...data }
-      addresses = [updated, selected]
+      assert.equal(Object.hasOwn(data, 'isDefault'), false)
+      const updated = { ...addresses.find(item => item.id === alternate.id), ...data }
+      addresses = addresses.map(item => item.id === alternate.id ? updated : item)
       return { code: 200, data: updated }
     }
     if (method === 'POST') {
@@ -575,7 +582,7 @@ test('checkout keeps the selected address after edits and selects a new address 
     const ref = value => ({ value })
     const lifecycle = {}
     const toasts = []
-    const addressPage = runInNewContext(`${addressSetup}\n({ form, editAddress, saveAddress })`, {
+    const addressPage = runInNewContext(`${addressSetup}\n({ form, editAddress, saveAddress, setDefault })`, {
       ref, shallowRef: ref, computed: get => ({ get value() { return get() } }),
       token: ref('first-session'), checkoutAddressSelectionKey: () => addressKey, request,
       watch() {}, onLoad(callback) { callback({ fromCheckout: '1' }) }, onUnload() {},
@@ -593,9 +600,17 @@ test('checkout keeps the selected address after edits and selects a new address 
   const editor = await openAddressPage()
   editor.editAddress(alternate)
   editor.form.value.detail = '更新后的备用地址'
+  await editor.setDefault(selected)
+  assert.equal(defaultChanges, 1)
+  assert.equal(editor.form.value.isDefault, 0)
+  assert.equal(editor.form.value.detail, '更新后的备用地址')
+  assert.equal(storage.has(addressKey), false)
+  // Another device changes the default again before the detail edit is saved.
+  addresses = [alternate, selected]
   await editor.saveAddress()
   await flush()
   assert.equal(page.address.value.id, selected.id)
+  assert.equal(page.address.value.isDefault, 0)
   assert.equal(page.addresses.value.find(item => item.id === alternate.id).detail, '更新后的备用地址')
 
   const creator = await openAddressPage()

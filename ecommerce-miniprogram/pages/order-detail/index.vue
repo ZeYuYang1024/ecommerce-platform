@@ -8,8 +8,10 @@
     <text v-if="!order">{{ loadError || '订单不存在' }}</text>
     <template v-else>
       <view class="card">
-        <text class="status-text">{{ orderStatusLabel(order.status, order.statusText) }}</text>
+        <text v-if="refunding" class="status-text">退款中</text>
+        <text v-else class="status-text">{{ orderStatusLabel(order.status, order.statusText) }}</text>
         <text class="order-no">订单号 {{ order.orderNo }}</text>
+        <button v-if="refunding" class="btn-cancel" @click="viewRefund">查询退款进度</button>
       </view>
       <view class="card">
         <text class="label">收货信息</text>
@@ -89,6 +91,7 @@ const cancelling = ref(false)
 const reason = ref('')
 const actionFailure = ref('')
 const pendingAction = ref('')
+const refunding = computed(() => Number(order.value?.status) === 4 && order.value.compensationRefundPending === true)
 const orderActionBusy = computed(() => Boolean(pendingAction.value || cancelling.value || submitting.value))
 const canPayOrCancel = computed(() => Boolean(token.value) && order.value?.status === 0 && !orderActionBusy.value)
 const canSubmitAfterSale = computed(() => Boolean(token.value && order.value && afterSale.value?.canApply) &&
@@ -241,6 +244,11 @@ async function submitAfterSale() {
 
 function pay() {
   if (!canPayOrCancel.value) return
+  uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
+}
+
+function viewRefund() {
+  if (!token.value || !refunding.value) return
   uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
 }
 

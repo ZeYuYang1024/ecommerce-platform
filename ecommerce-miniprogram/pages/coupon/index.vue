@@ -21,8 +21,8 @@
         <view class="card-right">
           <text class="name">{{ t.name }}</text>
           <text class="valid">有效期至 {{ t.endTime ? t.endTime.substring(0, 10) : '' }}</text>
-          <button class="btn-claim" :disabled="t.claimLimitReached || pendingClaims.has(t.id) || claiming !== null || checkingClaims" @click="claim(t.id)">
-            {{ pendingClaims.has(t.id) ? '待确认' : t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
+          <button class="btn-claim" :disabled="t.claimLimitReached || hasPendingClaim(t.id) || claiming !== null || checkingClaims" @click="claim(t.id)">
+            {{ hasPendingClaim(t.id) ? '待确认' : t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
           </button>
         </view>
       </view>
@@ -99,6 +99,7 @@ async function load(kind, page = 1) {
     list.rows = page === 1 ? rows : [...list.rows, ...rows]
     list.page = page
     list.total = Number(res.data?.total || 0)
+    if (kind === 1 && page === 1) reconcileClaims(rows)
     return rows
   } catch (error) {
     if (isCurrent()) list.failure = { page, message: error?.message || '优惠券加载失败' }
@@ -136,23 +137,30 @@ function couponIdsForTemplate(coupons, templateId) {
     .map(coupon => String(coupon.userCouponId))
 }
 
+function hasPendingClaim(templateId) {
+  return pendingClaims.has(String(templateId))
+}
+
+function reconcileClaims(ownedCoupons) {
+  let found = false
+  for (const [templateId, previousIds] of pendingClaims) {
+    if (couponIdsForTemplate(ownedCoupons, templateId).some(id => !previousIds.has(id))) {
+      pendingClaims.delete(templateId)
+      found = true
+    }
+  }
+  if (found && visible) {
+    tab.value = 1
+    uni.showToast({ title: '已查到新优惠券', icon: 'success' })
+  }
+}
+
 async function checkClaimResults() {
   const session = sessionVersion
   checkingClaims.value = true
   try {
-    const [, ownedCoupons] = await refreshLists(false)
-    if (session !== sessionVersion || !ownedCoupons) return
-    let confirmed = false
-    for (const [templateId, previousIds] of pendingClaims) {
-      if (couponIdsForTemplate(ownedCoupons, templateId).some(id => !previousIds.has(id))) {
-        pendingClaims.delete(templateId)
-        confirmed = true
-      }
-    }
-    if (confirmed) {
-      tab.value = 1
-      uni.showToast({ title: '已查到新优惠券', icon: 'success' })
-    }
+    // Supersede any owned-coupon read started before the POST settled.
+    await refreshLists(false)
   } finally {
     if (session === sessionVersion) checkingClaims.value = false
   }
@@ -194,13 +202,13 @@ function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 async function claim(templateId) {
   if (!auth.isLogin) { goLogin(); return }
-  if (claiming.value !== null || checkingClaims.value || pendingClaims.has(templateId) ||
-    lists[0].rows.find(template => template.id === templateId)?.claimLimitReached) return
+  if (!visible || claiming.value !== null || checkingClaims.value || hasPendingClaim(templateId) ||
+    lists[0].rows.find(template => String(template.id) === String(templateId))?.claimLimitReached) return
   const session = sessionVersion
   claiming.value = templateId
   try {
     const ownedCoupons = await loadOwnedFirstPage()
-    if (session !== sessionVersion) return
+    if (session !== sessionVersion || !visible) return
     if (!ownedCoupons) {
       uni.showToast({ title: '我的券加载失败，请重试领取', icon: 'none' })
       return
@@ -210,15 +218,15 @@ async function claim(templateId) {
       .catch(() => ({ code: -1 }))
     if (session !== sessionVersion) return
     if (res.code === 200) {
-      uni.showToast({ title: '领取成功', icon: 'success' })
+      if (visible) uni.showToast({ title: '领取成功', icon: 'success' })
       tab.value = 1
       await refreshLists(false)
     } else if (res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600)) {
-      pendingClaims.set(templateId, previousIds)
+      pendingClaims.set(String(templateId), previousIds)
       await checkClaimResults()
     } else {
       if (res.code >= 70010001 && res.code <= 70010005) void load(0)
-      uni.showToast({ title: res.message || '领取失败', icon: 'none' })
+      if (visible) uni.showToast({ title: res.message || '领取失败', icon: 'none' })
     }
   } finally {
     if (session === sessionVersion) claiming.value = null

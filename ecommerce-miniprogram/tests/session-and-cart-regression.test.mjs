@@ -709,16 +709,21 @@ test('live cart session switching ignores a displaced buyer’s delayed cart res
 async function createProductPage(cart, {
   skuId = '41',
   spu = { id: '42', status: 1 },
+  fetchProduct,
   skus = [{ id: skuId, name: '商品', price: 10 }]
 } = {}) {
   const setup = await readPageScript('../pages/product/detail.vue')
+  const views = []
   const toasts = []
   const navigations = []
   const lifecycle = {}
   const auth = { token: 'buyer-a', userInfo: { userId: 'a' }, get isLogin() { return Boolean(this.token) } }
   let sessionChanged
-  const page = runInNewContext(`${setup}\n;({ options, selectedSkuId, addCart, adding, pendingAddition, buyNow, goCart })`, {
-    ref, computed, skuDisplayName, skuOptions, productImages: () => [], recordRecommendationEvents() {},
+  const page = runInNewContext(`${setup}\n;({ options, selectedSkuId, addCart, adding, pendingAddition, buyNow, goCart, loadProduct })`, {
+    ref, computed, skuDisplayName, skuOptions, productImages: () => [],
+    recordRecommendationEvents(events) {
+      for (const event of events) views.push({ token: auth.token, ...event })
+    },
     useAuthStore: () => auth, useCartStore: () => cart,
     watch(_sources, callback) { sessionChanged = callback },
     onLoad: callback => callback({ id: '42' }),
@@ -727,6 +732,7 @@ async function createProductPage(cart, {
     onUnload: callback => { lifecycle.unload = callback },
     async request({ url }) {
       if (url.endsWith('/reviews')) return { code: 200, data: [] }
+      if (fetchProduct) return fetchProduct()
       return { code: 200, data: { spu, skus } }
     },
     uni: {
@@ -741,13 +747,49 @@ async function createProductPage(cart, {
   lifecycle.show()
   await flush()
   return {
-    ...page, ...lifecycle, toasts, navigations,
+    ...page, ...lifecycle, toasts, navigations, views,
     changeSession(token, userId) {
       auth.token = token
       auth.userInfo = userId ? { userId } : null
       sessionChanged()
     }
   }
+}
+
+test('product recommendation records one visible view after load and after a successful retry', async () => {
+  const expected = [{ token: 'buyer-a', type: 'VIEW', spuId: '42' }]
+  const page = await createProductPage({})
+  page.hide()
+  page.show()
+  await flush()
+  assert.deepEqual(page.views, expected)
+
+  let reads = 0
+  const retry = await createProductPage({}, {
+    fetchProduct: () => ++reads === 1 ? { code: 503 } : { code: 200, data: { spu: { id: '42' } } }
+  })
+  assert.deepEqual(retry.views, [])
+  await Promise.all([retry.loadProduct(), retry.loadProduct()])
+  assert.deepEqual(retry.views, expected)
+})
+
+for (const leave of ['hide', 'unload', 'return', 'switch buyer', 'reuse token']) {
+  test(`product recommendation ignores a late response after ${leave}`, async () => {
+    const product = deferredResponse()
+    const page = await createProductPage({}, { fetchProduct: () => product.promise })
+    if (leave === 'unload') page.unload()
+    else if (leave === 'reuse token') {
+      page.changeSession('', null)
+      page.changeSession('buyer-a', 'a')
+    } else {
+      page.hide()
+      if (leave === 'switch buyer') page.changeSession('buyer-b', 'b')
+      if (leave !== 'hide') page.show()
+    }
+    product.resolve({ code: 200, data: { spu: { id: '42' } } })
+    await flush()
+    assert.deepEqual(page.views, [])
+  })
 }
 
 test('product detail distinguishes same-name specifications and purchases the selected SKU ID', async () => {
@@ -1139,6 +1181,35 @@ test('order list and detail use the same Chinese labels for gateway order status
   assert.equal(orderStatusLabel(6, '新的订单状态'), '新的订单状态')
 })
 
+test('order list and detail offer refund progress only for cancelled orders awaiting compensation', async () => {
+  const navigations = []
+  const uni = { navigateTo: ({ url }) => navigations.push(url) }
+  const setup = await readPageScript('../pages/order/list.vue')
+  const list = runInNewContext(`${setup}\n({ isRefunding, viewRefund })`, {
+    ref, uni, token: ref('buyer'), watch() {}, onLoad() {}, onShow() {}, onHide() {}, onUnload() {}
+  })
+  const orderNo = 'ORDER/1'
+  const detail = await createOrderDetailPage(async () => ({ code: 200 }), { orderNo, uni })
+  for (const [status, compensationRefundPending, expected] of [
+    [4, true, true], ['4', true, true], [4, false, false], [4, undefined, false], [5, true, false], [0, true, false]
+  ]) {
+    const order = { orderNo, status, compensationRefundPending }
+    detail.order.value = order
+    assert.equal(list.isRefunding(order), expected)
+    assert.equal(detail.refunding.value, expected)
+    list.viewRefund(order)
+    detail.viewRefund()
+    detail.pay()
+    assert.deepEqual(navigations.splice(0), Array(expected ? 2 : status === 0 ? 1 : 0).fill('/pages/payment/index?orderNo=ORDER%2F1'))
+  }
+  const listSource = await readSource('../pages/order/list.vue')
+  const detailSource = await readSource('../pages/order-detail/index.vue')
+  assert.match(listSource, /v-if="isRefunding\(o\)"[^>]*>退款中/)
+  assert.match(listSource, /@click\.stop="viewRefund\(o\)">查询退款进度/)
+  assert.match(detailSource, /v-if="refunding"[^>]*>退款中/)
+  assert.match(detailSource, /@click="viewRefund">查询退款进度/)
+})
+
 test('order list and detail display saved variants and fall back to the SKU ID for blank legacy names', async () => {
   const sources = await Promise.all([
     readSource('../pages/order/list.vue'), readSource('../pages/order-detail/index.vue')
@@ -1249,6 +1320,105 @@ test('changing the default from the list updates an untouched checkbox and prese
   assert.equal(page.form.value.detail, '新地址')
   await page.saveAddress()
   assert.equal(Object.hasOwn(saved, 'isDefault'), false)
+})
+
+for (const [action, code] of [['default', 408], ['default', -1], ['delete', 499], ['delete', 503]]) {
+  test(`uncertain address ${action} (${code}) reconciles by reading and keeps the editing draft`, async () => {
+    const other = { ...buyerAddress, id: '42', isDefault: 0 }
+    const writes = []
+    const toasts = []
+    let result = { code: 200, data: [buyerAddress, other] }
+    const page = await createAddressPage(async ({ method }) => {
+      if (!method) return result
+      writes.push(method)
+      result = { code: 503, message: '查询失败' }
+      return { code }
+    }, { uni: { showModal: async () => ({ confirm: true }), showToast: ({ title }) => toasts.push(title) } })
+    page.editAddress(buyerAddress)
+    page.form.value.detail = '编辑中'
+    const change = action === 'default' ? page.setDefault : page.removeAddress
+    await change(other)
+    assert.equal(page.loadError.value, '查询失败')
+    await change(other)
+    await page.saveAddress()
+    assert.deepEqual(toasts, [])
+    result = { code: 200, data: action === 'default'
+      ? [{ ...buyerAddress, isDefault: 0 }, { ...other, isDefault: 1 }] : [buyerAddress] }
+    await page.fetchAddresses()
+    assert.equal(page.form.value.detail, '编辑中')
+    assert.equal(page.form.value.isDefault, result.data[0].isDefault)
+    assert.deepEqual(page.addresses.value, result.data)
+    assert.deepEqual(toasts, [action === 'default' ? '设置成功' : '删除成功'])
+    assert.deepEqual(writes, [action === 'default' ? 'PUT' : 'DELETE'])
+  })
+}
+
+test('a hidden address default change is checked on return without overriding a manual choice', async () => {
+  const other = { ...buyerAddress, id: '42', isDefault: 0 }
+  const response = deferredResponse()
+  let rows = [buyerAddress, other]
+  const toasts = []
+  const page = await createAddressPage(async ({ method }) => method ? response.promise : { code: 200, data: rows },
+    { uni: { showToast: ({ title }) => toasts.push(title) } })
+  page.editAddress(buyerAddress)
+  page.toggleDefault()
+  page.toggleDefault()
+  const changing = page.setDefault(other)
+  page.hide()
+  rows = [{ ...buyerAddress, isDefault: 0 }, { ...other, isDefault: 1 }]
+  response.resolve({ code: 408 })
+  await changing
+  assert.deepEqual(toasts, [])
+  await page.show()
+  assert.equal(page.addresses.value[0].isDefault, 0)
+  assert.equal(page.form.value.isDefault, 1)
+  assert.deepEqual(toasts, ['设置成功'])
+})
+
+test('address deletion ignores a stale read and waits for a valid list before clearing the deleted draft', async () => {
+  const stale = deferredResponse()
+  const toasts = []
+  let reads = 0
+  const page = await createAddressPage(async ({ method }) => {
+    if (method) throw new Error('断网')
+    if (++reads === 1) return { code: 200, data: [buyerAddress] }
+    if (reads === 2) return stale.promise
+    return { code: 200, data: reads === 3 ? null : [] }
+  }, { uni: { showModal: async () => ({ confirm: true }), showToast: ({ title }) => toasts.push(title) } })
+  page.editAddress(buyerAddress)
+  page.form.value.detail = '待核对的地址'
+  const earlier = page.fetchAddresses()
+  await page.removeAddress(buyerAddress)
+  stale.resolve({ code: 200, data: [buyerAddress] })
+  await earlier
+  assert.ok(page.loadError.value)
+  assert.equal(page.form.value.detail, '待核对的地址')
+  assert.deepEqual(toasts, [])
+  await page.fetchAddresses()
+  assert.equal(page.form.value.detail, '')
+  assert.deepEqual(toasts, ['删除成功'])
+})
+
+test('an old address deletion lookup cannot clear the new buyer’s draft or report success', async () => {
+  const lookup = deferredResponse()
+  let reads = 0
+  const toasts = []
+  const page = await createAddressPage(async ({ method }) => {
+    if (method) return { code: 499 }
+    if (++reads === 2) return lookup.promise
+    return { code: 200, data: [buyerAddress] }
+  }, { uni: { showModal: async () => ({ confirm: true }), showToast: ({ title }) => toasts.push(title) } })
+  const deleting = page.removeAddress(buyerAddress)
+  await flush()
+  page.changeSession('second')
+  await flush()
+  page.editAddress(buyerAddress)
+  page.form.value.detail = '新买家草稿'
+  lookup.resolve({ code: 200, data: [] })
+  await deleting
+  assert.equal(page.form.value.detail, '新买家草稿')
+  assert.equal(page.addresses.value.length, 1)
+  assert.deepEqual(toasts, [])
 })
 
 test('saving an edit submits an explicit default checkbox choice even after refreshing the list', async () => {
@@ -1501,7 +1671,7 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   const token = ref(sessionToken)
   let show, tokenChanged
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
-    applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale,
+    applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale, refunding, viewRefund,
     recheckAction, retryMissingOrder: ${retry} })`, {
     ref, computed, token, request, uni, orderStatusLabel,
     watch(_source, callback) { tokenChanged = callback },
