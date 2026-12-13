@@ -403,11 +403,22 @@ test('编辑原默认地址时保留编辑期间设置的新默认地址', async
   await expect(newDefault).toBeVisible()
 })
 
-for (const create of [false, true]) {
-  test(create ? '新增地址后选择新地址提交订单' : '编辑备用地址后使用原选择提交订单', async ({ page, baseURL }) => {
+for (const { title, create, refresh, omitCreatedId } of [
+  { title: '编辑备用地址后使用原选择提交订单', create: false, refresh: 'ok' },
+  { title: '新增地址后选择新地址提交订单', create: true, refresh: 'ok' },
+  { title: '编辑备用地址刷新失败后重试仍使用原选择提交订单', create: false, refresh: 'retry' },
+  { title: '新增地址刷新失败后重试仍使用新地址提交订单', create: true, refresh: 'retry' },
+  { title: '新增地址回执缺少 ID 时重试后按唯一匹配的新地址提交订单', create: true, refresh: 'retry', omitCreatedId: true },
+  { title: '新增地址回读缺失后重试可选中新地址提交订单', create: true, refresh: 'delayed' },
+  { title: '新增地址回读缺失时必须明确选择收货地址', create: true, refresh: 'missing' },
+  { title: '新增地址刷新失败后切换账号使用新账号默认地址', create: true, refresh: 'switch' },
+]) {
+  test(title, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
     const buyerAddresses = addresses.slice(0, 3).map(address => ({ ...address, receiverPhone: `1380000000${address.id}` }))
     const newAddress = { ...addresses[3], receiverPhone: '13800000004', province: '', city: '', district: '', detail: '新地址' }
+    const otherDefault = { ...addresses[4], receiverName: '另一账号', isDefault: 1 }
+    let reads = 0
     await page.route('**/api/v1/**', route => {
       const request = route.request()
       const { pathname } = new URL(request.url())
@@ -418,9 +429,14 @@ for (const create of [false, true]) {
       } else if (pathname.endsWith('/addresses') && request.method() === 'POST') {
         const address = { ...newAddress, ...request.postDataJSON() }
         buyerAddresses.push(address)
-        data = address
+        data = omitCreatedId ? null : address
       } else if (pathname.endsWith('/addresses')) {
+        if (++reads === 2 && (refresh === 'retry' || refresh === 'switch')) {
+          return route.fulfill({ status: 503, json: { message: '地址服务暂不可用' } })
+        }
         data = buyerAddresses
+        if (reads === 2 && (refresh === 'missing' || refresh === 'delayed')) data = buyerAddresses.slice(0, 3)
+        if (request.headers().authorization === 'Bearer other-token') data = [otherDefault, newAddress]
       } else if (pathname.endsWith('/cart')) {
         data = [cartRow(41, '在售商品')]
       } else if (pathname.endsWith('/orders') && request.method() === 'POST') {
@@ -445,13 +461,37 @@ for (const create of [false, true]) {
     const detail = create ? newAddress.detail : '编辑后的备用地址'
     await page.getByPlaceholder(/详细地址/).fill(detail)
     await page.getByRole('button', { name: '保存地址' }).click()
-    await expect(page.getByText(detail, { exact: create })).toBeVisible()
-    await expect(create ? page.getByRole('radio', { name: /收货人 4/ }) : selected).toBeChecked()
+    if (refresh === 'retry' || refresh === 'switch') {
+      await expect(page.getByRole('alert')).toHaveText('地址服务暂不可用')
+      await expect(page.getByRole('button', { name: /提交订单|请选择收货地址/ })).toBeDisabled()
+    }
+    if (refresh === 'missing' || refresh === 'delayed') {
+      await expect(page.getByRole('alert')).toContainText('请选择收货地址')
+      await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '请选择收货地址' })).toBeDisabled()
+    }
+
+    let expected = create ? newAddress : buyerAddresses[1]
+    if (refresh === 'switch') {
+      await page.evaluate(() => {
+        const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+        auth.token = 'other-token'
+      })
+      await expect(page.getByText(otherDefault.receiverName)).toBeVisible()
+      expected = otherDefault
+    } else if (refresh === 'missing') {
+      await selected.click()
+      expected = buyerAddresses[1]
+    } else {
+      if (refresh !== 'ok') await page.getByRole('button', { name: '重试加载收货地址' }).click()
+      await expect(page.getByText(detail, { exact: create })).toBeVisible()
+      await expect(create ? page.getByRole('radio', { name: /收货人 4/ }) : selected).toBeChecked()
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0)
 
     const posted = page.waitForRequest(request =>
       new URL(request.url()).pathname === '/api/v1/orders' && request.method() === 'POST')
     await page.getByRole('button', { name: '提交订单', exact: true }).click()
-    const expected = create ? newAddress : buyerAddresses[1]
     const region = `${expected.province}${expected.city}${expected.district}`
     expect((await posted).postDataJSON()).toMatchObject({
       receiverName: expected.receiverName,

@@ -39,7 +39,7 @@
                 :class="['block p-3 rounded-xl border-2 transition-all',
                   selectedAddr?.id === addr.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200']">
                 <label class="flex gap-2 cursor-pointer">
-                  <input type="radio" :value="addr.id" v-model="selectedAddrId" :disabled="submitting || !addressIsConfirmed(addr)" @change="showAddrList = false" />
+                  <input type="radio" :value="addr.id" v-model="selectedAddrId" :disabled="submitting || !addressListReady || !addressIsConfirmed(addr)" @change="showAddrList = false" />
                 <div class="flex justify-between">
                   <div>
                     <span class="font-medium text-sm text-gray-900">{{ addr.receiverName }}</span>
@@ -78,9 +78,9 @@
             </button>
           </fieldset>
           </div> <!-- end showAddrList -->
-          <div v-if="addressError" class="mt-3 text-sm text-red-600">
-            <span role="alert">{{ addressError }}</span>
-            <button v-if="!addressesReady || pendingAddressChange" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
+          <div v-if="addressError || selectionMissing" class="mt-3 text-sm text-red-600">
+            <span role="alert">{{ addressError || '暂未查到所选地址，请选择收货地址或重试加载' }}</span>
+            <button v-if="!addressesReady || pendingAddressChange || selectionMissing" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
             <button v-if="confirmedAddressOption && !addressReadyForOrder" type="button" :disabled="savingAddr || submitting" @click="useConfirmedAddress" class="ml-2 text-amber-700">使用已确认地址继续结算</button>
           </div>
         </div> <!-- end address section -->
@@ -298,6 +298,8 @@ const couponDiscountCents = computed(() => {
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
+const selectionMissing = computed(() => addressListReady.value && !pendingAddressChange.value
+  && selectedAddrId.value != null && !selectedAddr.value)
 const confirmedAddressOption = computed(() => {
   if (!pendingAddressChange.value || !addressesReady.value) return
   const confirmed = addresses.value.filter(addressIsConfirmed)
@@ -318,7 +320,7 @@ const savedAddress = computed(() => {
 const pendingAddressInvalid = computed(() => addressListReady.value && !savedAddress.value)
 const savedAddressReadyForOrder = computed(() => {
   const address = savedAddress.value
-  return addressListReady.value && !!address
+  return addressListReady.value && !selectionMissing.value && !!address
     && (!pendingAddressChange.value || acceptedAddressId.value === address.id)
 })
 const canRetryPending = computed(() => pendingOrderMissing.value && !!pendingPayload.value
@@ -376,7 +378,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { active = false })
 
-async function loadAddresses(preferredId?: Address['id'], notice = '') {
+async function loadAddresses(notice = '') {
   const session = checkoutSession
   const request = ++addressRequest
   const isCurrent = () => active && session === checkoutSession && request === addressRequest
@@ -397,11 +399,12 @@ async function loadAddresses(preferredId?: Address['id'], notice = '') {
         addressError.value = '地址操作结果待确认，请重新查询收货地址'
         return
       }
-      preferredId = acceptedAddressId.value ?? result.preferredId
+      selectedAddrId.value = acceptedAddressId.value ?? result.preferredId ?? selectedAddrId.value
       finishAddressChange(pending)
     }
-    const preferred = addresses.value.find(address => address.id === (preferredId ?? selectedAddrId.value))
-    selectedAddrId.value = (preferred || defaultAddress(addresses.value))?.id ?? null
+    // A missing selection may be a newly created address that has not appeared in the list yet.
+    if (selectedAddrId.value == null) selectedAddrId.value = defaultAddress(addresses.value)?.id ?? null
+    else if (!selectedAddr.value) showAddrList.value = true
     addressesReady.value = true
   } catch (error) {
     if (!isCurrent()) return
@@ -486,14 +489,16 @@ async function changeAddress(change: AddressChange, write: (signal: AbortSignal)
       code: error.body?.code ?? error.status, message: error.message, data: undefined,
     }))
     if (!isCurrent()) return
-    if (response?.code === 200) {
+    const createdId = change.kind === 'create' ? response?.data?.id : undefined
+    if (response?.code === 200 && (change.kind !== 'create' || createdId != null)) {
+      if (createdId != null) selectedAddrId.value = createdId
       finishAddressChange(change)
-      await loadAddresses(change.kind === 'create' ? response.data?.id : undefined)
+      await loadAddresses()
     } else if (response?.code === addressNotFound && change.kind !== 'create') {
       missingAddressIds.add(change.id)
       removeAddress(change.id)
       showAddrList.value = true
-      await loadAddresses(undefined, response.message || '地址不存在')
+      await loadAddresses(response.message || '地址不存在')
     } else if (response?.code !== undefined && [400, 422, 10010003].includes(response.code)) {
       addressError.value = response.message || '地址操作失败'
     } else {

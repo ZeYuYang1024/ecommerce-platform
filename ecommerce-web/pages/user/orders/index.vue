@@ -21,11 +21,12 @@
 
     <div v-else class="mt-8 space-y-4">
       <p v-if="orders.length === 0" class="py-16 text-center text-gray-400">当前页暂无订单</p>
-      <article v-for="{ order, cancellation, pendingStatus } in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
+      <article v-for="{ order, cancellation, pendingStatus, refundPending } in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
         <NuxtLink :to="`/user/orders/${order.orderNo}`" class="block">
           <div class="flex justify-between items-center mb-4">
             <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
             <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
+            <span v-else-if="refundPending" role="status" class="text-sm text-amber-700">退款中</span>
             <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
           </div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
@@ -49,6 +50,7 @@
               <button type="button" @click="cancelAndRefresh(order)" class="ml-2 text-sm text-red-400 hover:text-red-500">取消订单</button>
             </template>
             <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="ml-2 text-sm text-amber-700">重新查询订单</button>
+            <NuxtLink v-else-if="refundPending" :to="`/payment/${encodeURIComponent(order.orderNo)}`" class="ml-4 text-sm text-amber-700">查询退款进度</NuxtLink>
           </div>
         </div>
       </article>
@@ -59,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { useOrderCancellation } from '~/composables/useApi'
+import { isCompensationRefundPending, useOrderCancellation } from '~/composables/useApi'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const loadedOrders = ref<any[]>([])
@@ -72,11 +74,15 @@ const api = useApi()
 const auth = useAuthStore()
 const route = useRoute()
 const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus } = useOrderCancellation()
-const orders = computed(() => loadedOrders.value.map(order => ({
-  order: applyCancellation(order),
-  cancellation: cancellations.value[order.orderNo],
-  pendingStatus: cancellationStatus(order),
-})))
+const orders = computed(() => loadedOrders.value.map(loaded => {
+  const order = applyCancellation(loaded)
+  return {
+    order,
+    cancellation: cancellations.value[order.orderNo],
+    pendingStatus: cancellationStatus(order),
+    refundPending: isCompensationRefundPending(order),
+  }
+}))
 let latestOrderRequest = 0
 let observedAccountToken = auth.token
 let active = true
@@ -107,11 +113,12 @@ async function fetchOrders(): Promise<void> {
   const token = auth.token
   const requestedPage = page.value
   const pageSize = size.value
+  const signal = AbortSignal.timeout(5000)
   const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize })
+    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
     const records = res.data?.records || []
@@ -125,7 +132,7 @@ async function fetchOrders(): Promise<void> {
     total.value = orderTotal
   } catch (error) {
     if (isCurrent()) {
-      loadError.value = error instanceof Error ? error.message : '订单加载失败，请重试'
+      loadError.value = signal.aborted ? '订单加载超时，请重试' : error instanceof Error ? error.message : '订单加载失败，请重试'
     }
   } finally {
     if (isCurrent()) loading.value = false

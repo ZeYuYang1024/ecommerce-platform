@@ -16,6 +16,7 @@
         <div class="flex justify-between items-center mb-4">
           <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
           <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
+          <span v-else-if="refundPending" role="status" class="text-sm text-amber-700">退款中</span>
           <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
         </div>
         <div class="text-sm text-gray-500 space-y-1">
@@ -47,6 +48,7 @@
           <button type="button" @click="cancelOrder(order)" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium">取消订单</button>
         </div>
         <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="mt-4 text-sm text-amber-700">重新查询订单</button>
+        <NuxtLink v-else-if="refundPending" :to="`/payment/${encodeURIComponent(order.orderNo)}`" class="mt-4 inline-block text-sm text-amber-700">查询退款进度</NuxtLink>
       </div>
       <OrderTracking v-if="[2, 3].includes(Number(order.status))" :key="order.orderNo" :order-no="order.orderNo" />
       <OrderAfterSale :key="order.orderNo" :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
@@ -55,7 +57,7 @@
 </template>
 
 <script setup lang="ts">
-import { useOrderCancellation } from '~/composables/useApi'
+import { isCompensationRefundPending, useOrderCancellation, type OrderStatus } from '~/composables/useApi'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const route = useRoute()
@@ -69,6 +71,7 @@ const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancel
 const order = computed(() => loadedOrder.value && applyCancellation(loadedOrder.value))
 const cancellation = computed(() => cancellations.value[order.value?.orderNo])
 const pendingStatus = computed(() => order.value ? cancellationStatus(order.value) : '')
+const refundPending = computed(() => order.value && isCompensationRefundPending(order.value))
 const orderNotFoundCode = 40010001
 
 let requestId = 0
@@ -116,11 +119,12 @@ async function showRefunded() {
   const current = loadedOrder.value
   if (!current || !auth.isLoggedIn) return
   try {
-    const result = await api.get<{ code: number; data?: { status: number; statusText?: string } }>(
+    const result = await api.get<{ code: number; data?: OrderStatus }>(
       `/orders/no/${encodeURIComponent(current.orderNo)}`)
     if (loadedOrder.value === current && result.code === 200 && result.data) {
       current.status = result.data.status
       current.statusText = result.data.statusText
+      current.compensationRefundPending = result.data.compensationRefundPending
     }
   } catch {
     // The separately displayed refund status remains available on request failure.

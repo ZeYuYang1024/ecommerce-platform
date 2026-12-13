@@ -410,6 +410,81 @@ for (const orderStatus of [1, 2, 3]) {
   })
 }
 
+for (const { status, compensationRefundPending, label } of [
+  { status: 4, compensationRefundPending: true, label: '退款中' },
+  { status: 4, compensationRefundPending: false, label: '已取消' },
+  { status: 5, compensationRefundPending: true, label: '已退款' },
+]) {
+  test(`订单列表和详情区分普通取消与补偿退款（${label}）`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    const order = { ...pendingOrder(), status, compensationRefundPending }
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname
+      const data = path.endsWith('/orders') ? { records: [order], total: 1 }
+        : path.endsWith('/orders/no/DEMO') ? order
+        : path.endsWith('/after-sale') ? { canApply: false }
+        : path.endsWith('/payment/orders/DEMO') ? { status: 2 } : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/user/orders')
+    const query = page.getByRole('link', { name: '查询退款进度' })
+    for (const view of ['列表', '详情']) {
+      if (view === '详情') {
+        await page.getByRole('link', { name: /订单号: DEMO/ }).click()
+        await expect(page.getByRole('heading', { name: '订单详情' })).toBeVisible()
+      }
+      await expect(page.getByText(label, { exact: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: '去支付' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+      if (label === '退款中') await expect(query).toHaveAttribute('href', '/payment/DEMO')
+      else await expect(query).toHaveCount(0)
+    }
+    if (label === '退款中') {
+      await query.click()
+      await expect(page.getByRole('button', { name: '查询支付结果' })).toBeEnabled()
+      await expect(page.getByRole('button', { name: '确认支付' })).toHaveCount(0)
+    }
+  })
+}
+
+test('取消结果待确认时不能查询补偿退款，确认后跨页保留进度直到已退款', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let lookups = 0
+  let refunded = false
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders/90/cancel')) return route.abort()
+    let data: unknown = []
+    if (path.endsWith('/orders/no/DEMO')) {
+      if (++lookups === 1) return route.fulfill({ status: 503 })
+      data = lookups === 2 ? { ...pendingOrder(), status: 4, compensationRefundPending: true } : pendingOrder()
+    } else if (path.endsWith('/orders')) {
+      data = { records: [{ ...pendingOrder(), status: refunded ? 5 : 0 }], total: 1 }
+    } else if (path.endsWith('/after-sale')) {
+      data = { canApply: false }
+    }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/user/orders')
+  await page.getByRole('button', { name: '取消订单' }).click()
+  const query = page.getByRole('link', { name: '查询退款进度' })
+  await expect(page.getByText('取消结果待确认')).toBeVisible()
+  await expect(query).toHaveCount(0)
+  await page.getByRole('button', { name: '重新查询订单' }).click()
+  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+  await expect(query).toHaveAttribute('href', '/payment/DEMO')
+  await page.getByRole('link', { name: /订单号: DEMO/ }).click()
+  await expect(page.getByRole('heading', { name: '订单详情' })).toBeVisible()
+  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+  await expect(query).toHaveAttribute('href', '/payment/DEMO')
+  refunded = true
+  await page.getByRole('link', { name: '返回订单列表' }).click()
+  await expect(page.getByText('已退款', { exact: true })).toBeVisible()
+  await expect(query).toHaveCount(0)
+})
+
 test('取消订单等待补偿退款时，在已支付记录和查询失败后仍可追踪退款', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let lookups = 0
