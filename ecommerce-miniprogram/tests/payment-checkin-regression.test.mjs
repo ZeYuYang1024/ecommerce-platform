@@ -529,6 +529,32 @@ test('a definite check-in rejection shows the server message and permits retry',
   assert.deepEqual(calls, [['GET', profileUrl], ['GET', checkInStatusUrl], ['POST', checkInUrl]])
 })
 
+test('changing accounts while hidden clears an unconfirmed check-in before returning', async () => {
+  const submission = deferred()
+  const calls = []
+  const page = await createMemberPage(async ({ url }) => {
+    calls.push(url)
+    if (url === profileUrl) return { code: 200, data: {} }
+    if (url === checkInUrl) return submission.promise
+    return page.auth.token === 'session-a' ? notCheckedIn : checkedInToday
+  })
+  await showMemberPage(page)
+  const pending = page.doCheckIn()
+  page.hide()
+  submission.resolve({ code: 503 })
+  await pending
+  assert.equal(page.checkInStatus.value, 'unconfirmed')
+
+  page.auth.token = 'session-b'
+  page.tokenChanged()
+  assert.deepEqual(calls, [profileUrl, checkInStatusUrl, checkInUrl])
+  await showMemberPage(page)
+  assert.deepEqual(calls.slice(3), [profileUrl, checkInStatusUrl])
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, true)
+  assert.deepEqual(page.toasts, [])
+})
+
 test('switching accounts discards pending check-in submissions and confirmations', async t => {
   for (const phase of ['submitting', 'confirming']) {
     await t.test(phase, async () => {
