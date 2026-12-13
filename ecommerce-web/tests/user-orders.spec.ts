@@ -1,6 +1,16 @@
 import { test, expect } from '@playwright/test'
+import { isCompensationRefundPending } from '../composables/useApi'
 import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_ORDERS } from './mocks/data'
+
+test('仅已取消订单且明确标记待补偿退款时显示退款进度', () => {
+  expect(isCompensationRefundPending({ status: 4, compensationRefundPending: true })).toBe(true)
+  expect(isCompensationRefundPending({ status: 4 })).toBe(false)
+  expect(isCompensationRefundPending({ status: 4, compensationRefundPending: false })).toBe(false)
+  for (const status of [0, 1, 2, 3, 5]) {
+    expect(isCompensationRefundPending({ status, compensationRefundPending: true })).toBe(false)
+  }
+})
 
 test.describe('PC User Orders', () => {
 
@@ -114,6 +124,39 @@ test.describe('PC User Orders', () => {
       { page: '2', size: '20' },
       { page: '2', size: '20' },
     ])
+  })
+
+  test('订单列表翻页超时后按原页码和页大小重试，忽略迟到响应', async ({ page }) => {
+    test.setTimeout(20000)
+    const queries: Record<string, string>[] = []
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    await page.route(/\/api\/v1\/orders(?:\?.*)?$/, async route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      const attempt = queries.push(params)
+      if (attempt === 3) await delayed
+      const order = { ...MOCK_ORDERS[0], orderNo: `RESULT-${attempt}`, items: [] }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: 21 } } })
+    })
+
+    await page.goto('/user/orders')
+    await page.getByRole('combobox').selectOption('20')
+    await expect(page.getByText('RESULT-2')).toBeVisible()
+    const timedOut = page.waitForRequest(/\/api\/v1\/orders\?page=2&size=20$/)
+    try {
+      await page.getByRole('button', { name: '2', exact: true }).click()
+      await expect(page.getByRole('alert')).toContainText('超时', { timeout: 8000 })
+      await expect(page.getByText('暂无订单')).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载订单' }).click()
+      await expect(page.getByText('RESULT-4')).toBeVisible()
+    } finally {
+      release()
+    }
+    expect(await (await timedOut).response()).toBeNull()
+    expect(queries.slice(2)).toEqual([{ page: '2', size: '20' }, { page: '2', size: '20' }])
+    await expect(page.getByRole('combobox')).toHaveValue('20')
+    await expect(page.getByText('RESULT-3')).toHaveCount(0)
+    await expect(page.getByText('RESULT-4')).toBeVisible()
   })
 
   for (const remainingTotal of [21, 0]) {

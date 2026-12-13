@@ -77,7 +77,12 @@ export const useApi = () => {
   }
 }
 
-type OrderStatus = { status: number; statusText: string }
+export type OrderStatus = { status: number; statusText?: string; compensationRefundPending?: boolean }
+
+export function isCompensationRefundPending(order: OrderStatus) {
+  return order.status === 4 && order.compensationRefundPending === true
+}
+
 type Cancellation =
   | { phase: 'submitting' }
   | { phase: 'checking' | 'unconfirmed'; conflict: boolean }
@@ -126,7 +131,8 @@ export function useOrderCancellation() {
     } else if (latest.status === 0) {
       delete orders[orderNo]
     } else {
-      orders[orderNo] = { phase: 'confirmed', status: { status: latest.status, statusText: latest.statusText } }
+      const { status, statusText, compensationRefundPending } = latest
+      orders[orderNo] = { phase: 'confirmed', status: { status, statusText, compensationRefundPending } }
     }
   }
 
