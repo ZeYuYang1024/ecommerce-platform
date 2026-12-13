@@ -23,7 +23,11 @@
     </div>
 
     <el-card shadow="never" style="margin-top:16px">
-      <el-table :data="transactions" v-loading="loading">
+      <div v-if="loadError" class="list-error">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="transactions" v-loading="loading" :empty-text="loading ? '加载中…' : '暂无数据'">
         <el-table-column label="流水ID" width="200">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.id }}</span>
@@ -67,7 +71,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loading && !loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -112,6 +116,7 @@ import { ElMessage } from 'element-plus'
 
 const transactions = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const size = ref(20)
 const total = ref(0)
@@ -143,17 +148,21 @@ function handleFilterChange() {
 async function fetchData() {
   const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  transactions.value = []
+  total.value = 0
   try {
     const params = { page: page.value, size: size.value }
     if (filterUserId.value) params.userId = filterUserId.value
     if (filterSource.value) params.sourceType = filterSource.value
     const { data } = await axios.get('/api/v1/admin/member/points/transactions', { params })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
     transactions.value = data.data?.records || []
     total.value = Number(data.data?.total) || transactions.value.length
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.message || '积分流水加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '积分流水加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }
@@ -208,5 +217,6 @@ onUnmounted(() => { latestListRequest++ })
 .value-text { font-size: 14px; color: var(--text-primary); }
 .id-text { font-size: 12px; color: var(--text-muted); }
 .time-text { font-size: 12px; color: var(--text-secondary); }
+.list-error { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 24px; }
 .pagination-row { padding: 18px 24px; display: flex; justify-content: flex-end; border-top: 1px solid var(--border-subtle); background: var(--bg-card); }
 </style>

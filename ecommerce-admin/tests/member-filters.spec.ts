@@ -3,6 +3,7 @@ import { gatewayData, signInAdmin } from './liveGateway'
 
 const mockTest = test.extend({
   page: async ({ page }, use) => {
+    await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
     await page.addInitScript(() => {
       localStorage.setItem('token', 'mock-token')
       localStorage.setItem('username', 'admin')
@@ -41,6 +42,52 @@ const scenarios = [
 ]
 
 for (const scenario of scenarios) {
+  mockTest(`${scenario.name}筛选及翻页失败时隐藏旧结果，重试保留查询条件和页码`, async ({ page }) => {
+    const queries: Record<string, string>[] = []
+    const userId = '9007199254740993'
+    await page.route(`**${scenario.endpoint}?*`, route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      if (!params[scenario.parameter]) {
+        return route.fulfill({ json: { code: 200, data: { records: [scenario.oldRow], total: 62 } } })
+      }
+      queries.push(params)
+      if (queries.length === 1) return route.fulfill({ status: 503, json: { message: '查询服务暂不可用' } })
+      if (queries.length === 3) return route.fulfill({ json: { code: 500, message: '第二页加载失败' } })
+      const records = params.page === '1' ? [scenario.currentRow] : []
+      return route.fulfill({ json: { code: 200, data: { records, total: 23 } } })
+    })
+
+    await page.goto(scenario.path)
+    const total = page.locator('.el-pagination__total')
+    await expect(total).toContainText('62')
+    if (scenario.parameter === 'sourceType') {
+      await page.getByPlaceholder('用户ID', { exact: true }).fill(userId)
+    }
+    await page.locator(scenario.select).click()
+    await page.getByRole('option', { name: scenario.option, exact: true }).click()
+    const error = page.getByRole('alert')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(error).toHaveText('查询服务暂不可用')
+    await expect(page.getByText(scenario.oldText, { exact: true })).toBeHidden()
+    await expect(total).toBeHidden()
+    await retry.click()
+    await expect(page.getByText(scenario.currentText, { exact: true })).toBeVisible()
+    await expect(total).toContainText('23')
+
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(error).toHaveText('第二页加载失败')
+    await expect(page.getByText(scenario.currentText, { exact: true })).toBeHidden()
+    await expect(total).toBeHidden()
+    await retry.click()
+    await expect(page.locator('.el-pager .is-active')).toHaveText('2')
+    await expect(error).toBeHidden()
+    await expect(page.getByText('暂无数据', { exact: true })).toBeVisible()
+    expect(queries).toEqual(['1', '1', '2', '2'].map(page => ({
+      page, size: '20', [scenario.parameter]: scenario.value,
+      ...(scenario.parameter === 'sourceType' ? { userId } : {}),
+    })))
+  })
+
   mockTest(`${scenario.name}筛选保留最新记录与总数`, async ({ page }) => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })

@@ -16,7 +16,11 @@
     </div>
 
     <el-card shadow="never">
-      <el-table :data="profiles" v-loading="loading">
+      <div v-if="loadError" class="list-error">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="profiles" v-loading="loading" :empty-text="loading ? '加载中…' : '暂无数据'">
         <el-table-column label="用户ID" width="200">
           <template #default="{ row }">
             <span class="font-mono id-text">{{ row.userId }}</span>
@@ -65,7 +69,7 @@
         </el-table-column>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loading && !loadError" class="pagination-row">
         <el-pagination
           v-model:current-page="page"
           v-model:page-size="size"
@@ -82,11 +86,11 @@
 
 <script setup>
 import { ref, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import axios from 'axios'
 
 const profiles = ref([])
 const loading = ref(false)
+const loadError = ref('')
 const page = ref(1)
 const size = ref(20)
 const total = ref(0)
@@ -111,6 +115,9 @@ function handleFilterChange() {
 async function fetchData() {
   const requestId = ++latestListRequest
   loading.value = true
+  loadError.value = ''
+  profiles.value = []
+  total.value = 0
   try {
     const params = { page: page.value, size: size.value }
     if (filterLevel.value) {
@@ -118,11 +125,12 @@ async function fetchData() {
     }
     const { data } = await axios.get('/api/v1/admin/member/profiles', { params })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
     profiles.value = data.data?.records || []
     total.value = Number(data.data?.total) || profiles.value.length
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.message || '会员列表加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '会员列表加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }
@@ -141,5 +149,6 @@ onUnmounted(() => { latestListRequest++ })
 .progress-hint { font-size: 12px; color: var(--text-muted); }
 .accent-text { color: var(--accent); font-weight: 600; }
 .empty-text { color: var(--text-muted); }
+.list-error { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 24px; }
 .pagination-row { padding: 18px 24px; display: flex; justify-content: flex-end; border-top: 1px solid var(--border-subtle); background: var(--bg-card); }
 </style>

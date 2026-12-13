@@ -77,8 +77,9 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="visible" :title="dialogTitle" width="480px">
-      <el-form :model="form" label-width="80px">
+    <el-dialog v-model="visible" :title="dialogTitle" width="480px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-width="80px">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="品牌名称" />
         </el-form-item>
@@ -90,15 +91,15 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="visible = false">取消</el-button>
-        <el-button type="primary" @click="save">{{ saveButtonText }}</el-button>
+        <el-button :disabled="saving" @click="visible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="save">{{ saveButtonText }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
@@ -126,10 +127,12 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const visible = ref(false)
+const saving = ref(false)
 const isEdit = ref(false)
 const form = ref({ name: '', logo: '', description: '' })
 let editId = null
 let latestRequestId = 0
+let saveVersion = 0
 
 function merchantStatusLabel(status) {
   const map = {
@@ -202,6 +205,7 @@ async function auditBrand(row, status) {
 }
 
 function openCreate() {
+  if (saving.value) return
   isEdit.value = false
   editId = null
   form.value = { name: '', logo: '', description: '' }
@@ -209,6 +213,7 @@ function openCreate() {
 }
 
 function openEdit(row) {
+  if (saving.value) return
   isEdit.value = true
   editId = row.id
   form.value = { name: row.name, logo: row.logo || '', description: row.description || '' }
@@ -216,17 +221,24 @@ function openEdit(row) {
 }
 
 async function save() {
+  if (saving.value || !visible.value) return
+  saving.value = true
+  const version = ++saveVersion
   const successMessage = isMerchantView.value && !isEdit.value ? '品牌申请已提交' : '保存成功'
   try {
     const { data } = isEdit.value
       ? await axios.put(`${baseUrl.value}/${editId}`, form.value)
       : await axios.post(baseUrl.value, form.value)
+    if (version !== saveVersion) return
     if (data?.code !== undefined && data.code !== 200) throw new Error(data.message || '操作失败')
     visible.value = false
     ElMessage.success(successMessage)
     void fetchData()
   } catch (error) {
+    if (version !== saveVersion) return
     ElMessage.error(error.response?.data?.message || error.message || '操作失败')
+  } finally {
+    if (version === saveVersion) saving.value = false
   }
 }
 
@@ -243,12 +255,17 @@ async function doDelete(id) {
 }
 
 watch(() => route.name, name => {
+  saveVersion++
+  visible.value = false
+  saving.value = false
   if (name !== 'Brands' && name !== 'MerchantBrands') return
   page.value = 1
   tableData.value = []
   total.value = 0
   void fetchData()
 }, { immediate: true })
+
+onUnmounted(() => { saveVersion++ })
 </script>
 
 <style scoped>
