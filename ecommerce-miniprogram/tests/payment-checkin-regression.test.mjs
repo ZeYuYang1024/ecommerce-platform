@@ -292,7 +292,7 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       let currentStatus = notCheckedIn
       const page = await createMemberPage(async ({ url }) => {
         calls.push(url)
-        if (url === profileUrl) return { code: 200, data: {} }
+        if (url === profileUrl) return { code: 200, data: { availablePoints: currentStatus.data.pointsAwardedToday } }
         if (url === checkInUrl) return submission.promise
         return currentStatus
       })
@@ -311,6 +311,7 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       assert.deepEqual(calls.slice(3).filter(url => url !== profileUrl), [checkInStatusUrl])
       assert.equal(page.checkInStatus.value, 'ready')
       assert.equal(page.checkedIn.value, status.data.checkedToday)
+      assert.equal(page.member.value.availablePoints, status.data.pointsAwardedToday)
       assert.deepEqual(page.toasts, expectedToasts)
     })
   }
@@ -395,10 +396,15 @@ test('hiding during check-in confirmation discards the stale result and resumes 
   assert.deepEqual(page.toasts, [])
   assert.equal(page.checkInStatus.value, 'unconfirmed')
 
-  status = notCheckedIn
+  const resumed = deferred()
+  status = resumed.promise
   page.show()
+  assert.equal(page.checkInStatus.value, 'confirming')
   await page.doCheckIn()
   assert.equal(submissions, 1)
+  assert.deepEqual(page.toasts, [])
+  resumed.resolve(notCheckedIn)
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(page.checkInStatus.value, 'ready')
   assert.equal(page.checkedIn.value, false)
   assert.deepEqual(page.toasts, ['今日尚未签到，可以重新签到'])
