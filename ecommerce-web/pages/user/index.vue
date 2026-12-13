@@ -108,6 +108,26 @@ const checkInTimeout = 5000
 let memberVersion = 0
 let checkInStatusVersion = 0
 let sessionVersion = 0
+let checkInTimer: ReturnType<typeof setTimeout> | undefined
+let nextCheckInDay = 0
+
+function refreshCheckIn() {
+  if (!checkingIn.value) void fetchCheckInStatus()
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) refreshCheckIn()
+}
+
+function scheduleCheckInRefresh() {
+  clearTimeout(checkInTimer)
+  // The platform day rolls over at midnight in Shanghai, regardless of browser timezone.
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const delay = day - (now + 8 * 60 * 60 * 1000) % day
+  nextCheckInDay = now + delay
+  checkInTimer = setTimeout(refreshCheckIn, delay)
+}
 
 const levelIcon = computed(() => {
   const map: Record<string, string> = {
@@ -145,10 +165,12 @@ async function fetchMember() {
 
 async function fetchCheckInStatus() {
   if (!auth.isLoggedIn) return
+  scheduleCheckInRefresh()
   const session = sessionVersion
   const version = ++checkInStatusVersion
   const isCurrent = () => session === sessionVersion && version === checkInStatusVersion
   checkedIn.value = null
+  checkInError.value = ''
   checkInStatusError.value = ''
   try {
     const res = await api.get<{ code: number; data?: CheckInStatus }>('/member/check-in/status', undefined, {
@@ -203,12 +225,18 @@ async function doCheckIn() {
       await fetchCheckInStatus()
     }
   } finally {
-    if (session === sessionVersion) checkingIn.value = false
+    if (session === sessionVersion) {
+      checkingIn.value = false
+      // A write or its confirmation may have spanned midnight.
+      if (Date.now() >= nextCheckInDay) refreshCheckIn()
+    }
   }
 }
 
 onMounted(() => {
-  watch(() => auth.token, token => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  watch(() => auth.sessionVersion, () => {
+    clearTimeout(checkInTimer)
     memberVersion++
     sessionVersion++
     member.value = null
@@ -219,13 +247,15 @@ onMounted(() => {
     confirmingCheckIn.value = false
     checkInStatusError.value = ''
     checkInError.value = ''
-    if (token) {
+    if (auth.isLoggedIn) {
       void fetchMember()
       void fetchCheckInStatus()
     }
   }, { immediate: true, flush: 'sync' })
 })
 onBeforeUnmount(() => {
+  clearTimeout(checkInTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   memberVersion++
   sessionVersion++
 })

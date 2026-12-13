@@ -120,7 +120,7 @@
           <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting || !cartReady" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
             <option :value="null">不使用优惠券</option>
             <option v-for="coupon in cartReady ? applicableCoupons : []" :key="coupon.userCouponId" :value="coupon.userCouponId">
-              {{ coupon.name }} · {{ couponDiscountText(coupon) }}{{ coupon.merchantId != null ? ' · 店铺券' : '' }}
+              {{ coupon.name || '优惠券' }} · {{ couponTerms(coupon) }}
             </option>
           </select>
           <p v-if="couponsLoading" class="mt-2 text-xs text-gray-500" role="status">正在加载优惠券…</p>
@@ -158,6 +158,7 @@
 
 <script setup lang="ts">
 import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
+import { couponTerms } from '~/utils/couponDisplay'
 
 const auth = useAuthStore()
 const cart = useCartStore()
@@ -618,12 +619,6 @@ async function loadCoupons() {
   } finally {
     if (isCurrent()) couponsLoading.value = false
   }
-}
-
-function couponDiscountText(coupon: any) {
-  if (coupon.type === 'DISCOUNT') return `${Number(coupon.discountRate) * 10} 折`
-  if (coupon.type === 'FULL_REDUCTION') return `满 ¥${coupon.minAmount} 减 ¥${coupon.discountAmount}`
-  return `立减 ¥${coupon.discountAmount}`
 }
 
 function fullAddress(addr: Address) {

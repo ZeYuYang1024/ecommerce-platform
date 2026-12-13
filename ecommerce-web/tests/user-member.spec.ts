@@ -4,6 +4,7 @@ import { gatewayData, registerBuyer } from './liveGateway'
 test.describe('PC User Member', () => {
 
   test.beforeEach(async ({ page, baseURL }) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
     await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
     await page.context().addCookies([
       { name: 'token', value: 'mock-token', url: baseURL! },
@@ -57,6 +58,63 @@ test.describe('PC User Member', () => {
     expect(requestedUrls.some((url) => url.includes('/api/v1/api/v1/member/'))).toBeFalsy()
     expect(requestedUrls.some((url) => url.endsWith('/api/v1/member/profile'))).toBeTruthy()
     expect(requestedUrls.some((url) => url.endsWith('/api/v1/member/check-in/status'))).toBeTruthy()
+  })
+
+  test('北京时间跨日时重新查询签到，网络失败不沿用昨日积分，恢复可见后同步服务端状态', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-01T15:59:00Z') })
+    let reads = 0
+    await page.route('**/api/v1/member/profile', route => route.fulfill({ json: { code: 200, data: { availablePoints: 10 } } }))
+    await page.route('**/api/v1/member/check-in/status', route => {
+      if (++reads === 2) return route.abort()
+      const points = reads === 1 ? 6 : reads === 3 ? 0 : 1
+      return route.fulfill({ json: { code: 200, data: { checkedToday: points > 0, pointsAwardedToday: points } } })
+    })
+    await page.goto('/user')
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await page.clock.fastForward(60000)
+    await expect(page.getByText('签到状态查询失败')).toBeVisible()
+    await expect(page.getByText(/今日签到获得/)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '每日签到' })).toHaveCount(0)
+    await page.getByRole('button', { name: '重试查询签到状态' }).click()
+    await expect(page.getByRole('button', { name: '每日签到' })).toBeEnabled()
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('今日签到获得 1 积分')).toBeVisible()
+    expect(reads).toBe(4)
+  })
+
+  test('签到写入跨日时等回执返回后再查询今日状态，不重复提交', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-01T15:59:00Z') })
+    let reads = 0
+    let writes = 0
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/v1/member/profile', route => route.fulfill({ json: { code: 200, data: { availablePoints: 10 } } }))
+    await page.route('**/api/v1/member/check-in/status', route => {
+      reads++
+      return route.fulfill({ json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } } })
+    })
+    await page.route('**/api/v1/member/check-in', async route => {
+      writes++
+      await pending
+      return route.fulfill({ json: { code: 200, data: { checkedToday: true, pointsAwardedToday: 6 } } })
+    })
+    await page.goto('/user')
+    const checkIn = page.getByRole('button', { name: '每日签到' })
+    // Cross midnight without triggering the five-second request timeout.
+    await page.clock.pauseAt(new Date('2026-06-01T15:59:58Z'))
+    await checkIn.click()
+    try {
+      await page.clock.fastForward(2000)
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await expect(page.getByRole('button', { name: '签到中…' })).toBeDisabled()
+      expect(reads).toBe(1)
+    } finally {
+      release()
+    }
+    await expect(checkIn).toBeEnabled()
+    await expect(page.getByText(/今日签到获得/)).toHaveCount(0)
+    expect({ reads, writes }).toEqual({ reads: 2, writes: 1 })
   })
 
   test('会员资料与签到查询失败后可分别重试', async ({ page }) => {

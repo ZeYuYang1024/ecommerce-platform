@@ -26,9 +26,9 @@
       <div v-else class="grid gap-4">
         <div v-for="t in available" :key="t.id" class="bg-white rounded-2xl border border-gray-100 p-5 flex justify-between items-center">
           <div>
-            <div class="font-medium text-gray-900">{{ t.name }}</div>
-            <div class="text-sm text-gray-400 mt-1">{{ typeLabel(t.type) }} · {{ discountText(t) }}</div>
-            <div class="text-xs text-gray-300 mt-1">有效期至 {{ t.endTime?.substring(0,10) }}</div>
+            <div class="font-medium text-gray-900">{{ t.name || '优惠券' }}</div>
+            <div class="text-sm text-gray-400 mt-1">{{ couponTerms(t) }}</div>
+            <div v-if="t.endTime" class="text-xs text-gray-300 mt-1">有效期至 {{ t.endTime.substring(0,10) }}</div>
           </div>
           <button :disabled="t.claimLimitReached || claimSession.claiming !== null || !!claimSession.pending[String(t.id)]" @click="claim(String(t.id))"
             class="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white text-sm font-medium rounded-lg">
@@ -51,8 +51,9 @@
       <div v-else class="grid gap-4">
         <div v-for="c in myCoupons" :key="c.userCouponId" class="bg-white rounded-2xl border border-gray-100 p-5 flex justify-between items-center" :class="{'opacity-50': c.status !== 0}">
           <div>
-            <div class="font-medium text-gray-900">{{ c.name }}</div>
-            <div class="text-sm text-gray-400 mt-1">{{ discountText(c) }}</div>
+            <div class="font-medium text-gray-900">{{ c.name || '优惠券' }}</div>
+            <div class="text-sm text-gray-400 mt-1">{{ couponTerms(c) }}</div>
+            <div v-if="c.endTime" class="text-xs text-gray-300 mt-1">有效期至 {{ c.endTime.substring(0,10) }}</div>
             <div class="text-xs mt-1" :class="c.status===0?'text-green-500':'text-gray-300'">{{ statusLabel(c.status) }}</div>
           </div>
         </div>
@@ -63,6 +64,8 @@
 </template>
 
 <script setup lang="ts">
+import { couponTerms } from '~/utils/couponDisplay'
+
 const auth = useAuthStore()
 const api = useApi()
 const route = useRoute()
@@ -100,12 +103,6 @@ const myError = ref('')
 let myRequest = 0
 let claimRefresh: Promise<void[]> | undefined
 
-function typeLabel(t: string) { return {FULL_REDUCTION:'满减',DISCOUNT:'折扣',FLAT:'立减'}[t]||t }
-function discountText(c: any) {
-  if (c.type==='FLAT') return `立减 ¥${c.discountAmount}`
-  if (c.type==='DISCOUNT') return `${Number((c.discountRate * 10).toFixed(2))}折`
-  return `满${c.minAmount}减${c.discountAmount}`
-}
 function statusLabel(s: number) { return ['可使用','已使用','已过期','不可使用'][s]||'' }
 
 watch(() => auth.token, () => {

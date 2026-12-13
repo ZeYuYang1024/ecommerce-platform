@@ -32,6 +32,27 @@ test.describe('PC User Orders', () => {
     })
   })
 
+  test('列表按各订单的支付截止时间更新，可核对过期订单，缺失或无效时间不阻断支付', async ({ page }) => {
+    await page.clock.install({ time: new Date('2026-06-01T00:00:00Z') })
+    const records = ['2026-06-01 08:00:00', '2026-06-01T08:01:00', '2026-06-01T00:02:00Z', null, 'invalid']
+      .map((paymentExpiresAt, id) => ({ ...MOCK_ORDERS[0], id, orderNo: `TEST-${id}`, paymentExpiresAt }))
+    await page.route('**/api/v1/orders?*', route => route.fulfill({
+      json: { code: 200, data: { records, total: records.length } },
+    }))
+    await page.goto('/user/orders')
+    const pay = page.getByRole('link', { name: '去支付' })
+    const check = page.getByRole('link', { name: '查询支付结果' })
+    await expect(pay).toHaveCount(4)
+    await expect(check).toHaveAttribute('href', '/payment/TEST-0')
+    await page.clock.pauseAt(new Date('2026-06-01T00:01:00Z'))
+    await expect(pay).toHaveCount(3)
+    await expect(check.nth(1)).toHaveAttribute('href', '/payment/TEST-1')
+    await page.clock.fastForward(60000)
+    await expect(check.nth(2)).toHaveAttribute('href', '/payment/TEST-2')
+    await expect(pay).toHaveCount(2)
+    await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(5)
+  })
+
   test('P1: order list loads while product images resolve', async ({ page }) => {
     let releaseImage!: () => void
     const imagePending = new Promise<void>(resolve => { releaseImage = resolve })
