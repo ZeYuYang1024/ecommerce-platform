@@ -5,11 +5,11 @@
 
       <el-tabs v-model="inputMode">
         <el-tab-pane label="手动输入" name="manual">
-          <el-input v-model="rawText" type="textarea" :rows="8"
+          <el-input v-model="rawText" :disabled="sourceLocked" type="textarea" :rows="8"
             placeholder="每行一条：订单ID,物流公司ID,运单号,重量(克)&#10;例如：&#10;1001,1,SF1234567890,1500&#10;1002,2,YT9876543210,2000" />
         </el-tab-pane>
         <el-tab-pane label="上传文件" name="file">
-          <el-upload :auto-upload="false" :on-change="handleFileChange" :on-remove="handleFileRemove" :limit="1" accept=".csv,.txt"
+          <el-upload :disabled="sourceLocked" :auto-upload="false" :on-change="handleFileChange" :on-remove="handleFileRemove" :limit="1" accept=".csv,.txt"
             drag>
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽文件到此处或点击上传</div>
@@ -22,15 +22,15 @@
 
       <div style="margin-top: 12px; display: flex; gap: 16px; align-items: center;">
         <span>默认物流公司：</span>
-        <el-select v-model="defaultProviderId" placeholder="选择物流公司" clearable style="width: 220px;" @focus="loadProviders">
+        <el-select v-model="defaultProviderId" :disabled="sourceLocked" placeholder="选择物流公司" clearable style="width: 220px;" @focus="loadProviders">
           <el-option v-for="p in providers" :key="p.id" :label="p.providerName" :value="p.id" />
         </el-select>
-        <el-select v-model="defaultRoute" placeholder="批量选择发货方式" style="width: 220px" @focus="warehouses.ensureLoaded">
+        <el-select v-model="defaultRoute" :disabled="sourceLocked" placeholder="批量选择发货方式" style="width: 220px" @focus="warehouses.ensureLoaded">
           <el-option label="自行发货" value="self" />
           <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
             :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
         </el-select>
-        <el-button type="primary" :loading="parsing" @click="parseInput">解析数据</el-button>
+        <el-button type="primary" :loading="parsing" :disabled="sourceLocked" @click="parseInput">解析数据</el-button>
       </div>
       <WarehouseOptionsStatus :source="warehouses" :managed="true" />
       <div v-if="parseErrors.length && isCurrentPreview" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
@@ -52,14 +52,14 @@
         <el-table-column prop="orderId" label="订单ID" width="120" />
         <el-table-column label="物流公司" width="180">
           <template #default="{ row }">
-            <el-select v-model="row.providerId" placeholder="选择" style="width: 150px;" @focus="loadProviders">
+            <el-select v-model="row.providerId" :disabled="submitting || !!row.unconfirmed" placeholder="选择" style="width: 150px;" @focus="loadProviders">
               <el-option v-for="p in providers" :key="p.id" :label="p.providerName" :value="p.id" />
             </el-select>
           </template>
         </el-table-column>
         <el-table-column label="发货方式" width="200">
           <template #default="{ row }">
-            <el-select v-model="row.route" placeholder="选择发货方式" @focus="warehouses.ensureLoaded">
+            <el-select v-model="row.route" :disabled="submitting || !!row.unconfirmed" placeholder="选择发货方式" @focus="warehouses.ensureLoaded">
               <el-option label="自行发货" value="self" />
               <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
                 :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
@@ -68,38 +68,38 @@
         </el-table-column>
         <el-table-column prop="trackingNo" label="运单号" width="180">
           <template #default="{ row }">
-            <el-input v-model="row.trackingNo" placeholder="运单号" size="small" />
+            <el-input v-model="row.trackingNo" :disabled="submitting || !!row.unconfirmed" placeholder="运单号" size="small" />
           </template>
         </el-table-column>
         <el-table-column prop="packageWeight" label="重量(克)" width="120">
           <template #default="{ row }">
-            <el-input v-model.trim="row.packageWeight" inputmode="numeric" size="small" />
+            <el-input v-model.trim="row.packageWeight" :disabled="submitting || !!row.unconfirmed" inputmode="numeric" size="small" />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="80">
-          <template #default="{ $index }">
-            <el-button type="danger" size="small" text @click="parsedItems.splice($index, 1)">删除</el-button>
+          <template #default="{ row, $index }">
+            <el-button :disabled="submitting || !!row.unconfirmed" type="danger" size="small" text @click="parsedItems.splice($index, 1)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
 
       <div style="margin-top: 16px; display: flex; gap: 12px;">
         <el-button type="success" :loading="submitting" @click="submitBatch">提交批量发货</el-button>
-        <el-button @click="parsedItems = []; results = null">清空</el-button>
+        <el-button :disabled="sourceLocked" @click="parsedItems = []; results = null">清空</el-button>
       </div>
     </el-card>
 
     <el-card v-if="results" style="margin-top: 16px;">
       <template #header><span>提交结果</span></template>
-      <el-alert :type="results.errorCount > 0 ? 'warning' : 'success'" :closable="false" show-icon>
+      <el-alert :type="results.errors.length ? 'warning' : 'success'" :closable="false" show-icon>
         <template #title>
-          已发货 {{ results.dispatchedCount }} 条，待出库 {{ results.pendingCount }} 条{{ results.errorCount > 0 ? `，失败 ${results.errorCount} 条` : '' }}
+          已发货 {{ results.dispatchedCount }} 条，待出库 {{ results.pendingCount }} 条{{ results.errorCount ? `，失败 ${results.errorCount} 条` : '' }}{{ results.unknownCount ? `，待确认 ${results.unknownCount} 条` : '' }}
         </template>
       </el-alert>
       <el-table v-if="results.errors.length > 0" :data="results.errors" style="margin-top: 12px;" stripe>
         <el-table-column prop="lineNumber" label="行号" width="65" />
         <el-table-column prop="orderId" label="订单ID" width="120" />
-        <el-table-column prop="reason" label="失败原因" />
+        <el-table-column prop="reason" label="未确认或失败原因" />
       </el-table>
     </el-card>
   </div>
@@ -110,7 +110,7 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElUpload } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
-import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
+import { matchesShipment, postShipping, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
@@ -138,6 +138,7 @@ const parsing = ref(false)
 const providers = ref([])
 const results = ref(null)
 const submitting = ref(false)
+const sourceLocked = computed(() => submitting.value || parsedItems.value.some(item => item.unconfirmed))
 
 const loadProviders = async () => {
   if (providers.value.length > 0) return
@@ -148,10 +149,11 @@ const loadProviders = async () => {
 }
 
 const handleFileChange = (file) => {
+  if (sourceLocked.value) return
   selectedFileUid = file.uid
   const reader = new FileReader()
   reader.onload = () => {
-    if (selectedFileUid !== file.uid) return
+    if (sourceLocked.value || selectedFileUid !== file.uid) return
     importedText.value = { uid: file.uid, text: reader.result }
     inputMode.value = 'manual'
   }
@@ -159,6 +161,7 @@ const handleFileChange = (file) => {
 }
 
 const handleFileRemove = (file) => {
+  if (sourceLocked.value) return
   if (selectedFileUid === file.uid) selectedFileUid = null
   if (currentFileUid.value === file.uid) importedText.value = null
   if (parsedSource.value?.fileUid === file.uid) {
@@ -169,7 +172,7 @@ const handleFileRemove = (file) => {
 }
 
 const parseInput = async () => {
-  if (parsing.value || submitting.value) return
+  if (parsing.value || sourceLocked.value) return
   const source = { text: rawText.value, fileUid: currentFileUid.value }
   parsing.value = true
   try {
@@ -199,7 +202,7 @@ const parseInput = async () => {
         orderId,
         providerId: providers.value.find(provider => String(provider.id) === String(providerId))?.id ?? providerId,
         route: defaultRoute.value,
-        clientRequestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
+        clientRequestId: newRequestId(),
         trackingNo,
         packageWeight
       })
@@ -213,6 +216,10 @@ const parseInput = async () => {
   } finally {
     parsing.value = false
   }
+}
+
+function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
 }
 
 function validWeight(weight) {
@@ -233,53 +240,55 @@ const submitBatch = async () => {
     return
   }
 
+  const submittedItems = parsedItems.value
+  const items = submittedItems.map(item => item.unconfirmed ?? {
+    clientRequestId: item.clientRequestId,
+    orderId: item.orderId,
+    providerId: item.providerId,
+    trackingNo: item.trackingNo.trim(),
+    packageWeight: Number(item.packageWeight),
+    warehouseId: item.route === 'self' ? null : item.route
+  })
   submitting.value = true
   try {
-    const submittedItems = parsedItems.value
-    const { data } = await axios.post('/api/v1/admin/logistics/shipping/batch', {
-      items: submittedItems.map(({ route, lineNumber, packageWeight, trackingNo, ...item }) => ({
-        ...item, trackingNo: trackingNo.trim(), packageWeight: Number(packageWeight),
-        warehouseId: route === 'self' ? null : route
-      }))
-    })
-    if (data.code === 200) {
-      const list = data.data || []
-      const failedItems = []
-      const errors = []
-      let dispatchedCount = 0
-      let pendingCount = 0
-      submittedItems.forEach((item, index) => {
-        const result = list[index]
-        if (result?.id) {
-          if (result.shippingStatus === 0) pendingCount++
-          else dispatchedCount++
-        } else {
-          failedItems.push(item)
-          errors.push({
-            lineNumber: item.lineNumber,
-            orderId: item.orderId,
-            reason: result?.outboundError || '发货失败，请检查参数'
-          })
-        }
-      })
-      if (parsedItems.value === submittedItems) parsedItems.value = failedItems
-      results.value = {
-        dispatchedCount,
-        pendingCount,
-        errorCount: errors.length,
-        errors
-      }
-      const acceptedCount = dispatchedCount + pendingCount
-      if (errors.length === 0) {
-        ElMessage.success(`已接收 ${acceptedCount} 条发货请求`)
-      } else {
-        ElMessage.warning(`成功 ${acceptedCount} 条，失败 ${errors.length} 条`)
-      }
-    } else {
-      ElMessage.error(data.message || '提交失败')
+    const { result, rejection } = await postShipping({ items }, true)
+    if (rejection) {
+      ElMessage.error(rejection)
+      return
     }
-  } catch (e) {
-    ElMessage.error('批量发货请求失败')
+    const remaining = []
+    const errors = []
+    let dispatchedCount = 0
+    let pendingCount = 0
+    let unknownCount = 0
+    submittedItems.forEach((item, index) => {
+      const shipment = Array.isArray(result) ? result[index] : null
+      const request = items[index]
+      if (matchesShipment(request, shipment)) {
+        if (shipment.shippingStatus === 0) pendingCount++
+        else dispatchedCount++
+        return
+      }
+      // 仅关联到当前订单的明确失败行允许修改，缺失或错位的回执不能当作拒绝。
+      const rejected = !shipment?.id && shipment?.outboundError && String(shipment.orderId) === String(request.orderId)
+      let reason = shipment?.outboundError
+      if (!rejected) {
+        unknownCount++
+        reason = shipment ? '运单与提交信息不一致，请核对发货单' : '发货结果未知，请原样重试或核对发货单'
+      }
+      // 之前结果未知的请求即使本次被明确拒绝，也不能将其幂等键用于修改后的参数。
+      const clientRequestId = rejected && item.unconfirmed ? newRequestId() : item.clientRequestId
+      remaining.push({ ...item, clientRequestId, unconfirmed: rejected ? null : request })
+      errors.push({ lineNumber: item.lineNumber, orderId: item.orderId, reason })
+    })
+    parsedItems.value = remaining
+    results.value = {
+      dispatchedCount, pendingCount, unknownCount, errorCount: errors.length - unknownCount, errors
+    }
+    const acceptedCount = dispatchedCount + pendingCount
+    if (!errors.length) ElMessage.success(`已接收 ${acceptedCount} 条发货请求`)
+    else if (unknownCount) ElMessage.warning('部分发货结果待确认，已锁定对应行，请原样重试或核对发货单')
+    else ElMessage.warning(`成功 ${acceptedCount} 条，失败 ${errors.length} 条`)
   } finally {
     submitting.value = false
   }

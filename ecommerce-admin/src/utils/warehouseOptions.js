@@ -62,3 +62,37 @@ export function WarehouseOptionsStatus({ source, managed }) {
     h(ElButton, { link: true, type: 'primary', onClick: source.reload }, () => source.error ? '重试加载仓库' : '刷新仓库')
   ])
 }
+
+// 单笔和批量发货共用同一套回执校验。自行发货的 warehouseId 可能被序列化为 null 或省略。
+export function matchesShipment(request, shipment) {
+  return !!shipment?.id && String(shipment.orderId) === String(request.orderId)
+    && shipment.trackingNo === request.trackingNo
+    && String(shipment.providerId) === String(request.providerId)
+    && String(shipment.warehouseId ?? null) === String(request.warehouseId ?? null)
+    && [0, 1, 2, 3, 4, 5, 6].includes(shipment.shippingStatus)
+}
+
+function isClientRejection(status) {
+  return status >= 400 && status < 500 && status !== 408 && status !== 499
+}
+
+// 只有明确的参数或业务拒绝才允许编辑。连接中断、超时和不完整的响应都可能已经生成运单。
+export async function postShipping(payload, batch = false) {
+  try {
+    const url = '/api/v1/admin/logistics/shipping' + (batch ? '/batch' : '')
+    // 发货服务的事务超时为 120 秒。
+    const { data } = await axios.post(url, payload, { timeout: 130000 })
+    if (data?.code === 200) return { result: data.data }
+    const code = data?.code
+    // LogisticsErrorCode 的业务错误码为 5002xxxx。
+    if (Number.isInteger(code) && (isClientRejection(code) || (code >= 50020001 && code < 50030000))) {
+      return { rejection: data.message || '发货请求被拒绝' }
+    }
+  } catch (error) {
+    const status = error.response?.status
+    if (isClientRejection(status)) {
+      return { rejection: error.response.data?.message || '发货请求被拒绝' }
+    }
+  }
+  return {}
+}
