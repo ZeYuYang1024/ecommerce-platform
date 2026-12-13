@@ -5,10 +5,11 @@
     <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
       <div v-for="i in 8" :key="i" class="h-24 bg-gray-100 rounded-2xl animate-pulse" />
     </div>
-    <div v-else-if="errorMsg" role="alert" class="py-8 text-center text-red-600">
-      <p>{{ errorMsg }}</p>
+    <div v-else-if="errorMsg" class="py-8 text-center text-red-600">
+      <p role="alert">{{ errorMsg }}</p>
       <button type="button" class="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-white" @click="fetchCategories">重试</button>
     </div>
+    <p v-else-if="!categories.length" role="status" class="py-8 text-center text-gray-500">暂无商品分类</p>
     <div v-else class="grid grid-cols-2 md:grid-cols-4 gap-6">
       <div v-for="cat in categories" :key="cat.id" class="rounded-2xl border border-gray-100 bg-white p-6">
         <NuxtLink :to="{ path: '/products', query: { categoryId: cat.id } }" class="font-semibold text-gray-900 hover:text-amber-600">
@@ -29,20 +30,22 @@
 <script setup lang="ts">
 import { flattenCategories } from '~/utils/flattenCategories'
 
-const categories = ref<any[]>([])
-const loading = ref(false)
+type Categories = Parameters<typeof flattenCategories>[0]
+const api = useApi()
+const categories = ref<Categories>([])
+const loading = ref(true)
 const errorMsg = ref('')
 
 async function fetchCategories() {
   loading.value = true
   errorMsg.value = ''
   try {
-    const api = useApi()
-    const res: any = await api.get('/categories')
-    if (res.code === 200) categories.value = res.data || []
-    else throw new Error(res.message || '分类加载失败，请重试')
-  } catch (error: any) {
-    errorMsg.value = error?.message || '网络错误，请重试'
+    const res = await api.get<{ code: number; message?: string; data?: Categories }>('/categories')
+    if (res?.code !== 200) throw new Error(res?.message || '分类加载失败')
+    if (!Array.isArray(res.data)) throw new Error('分类加载失败')
+    categories.value = res.data
+  } catch (error) {
+    errorMsg.value = error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
   } finally {
     loading.value = false
   }

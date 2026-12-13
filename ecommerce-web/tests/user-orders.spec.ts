@@ -1,7 +1,18 @@
 import { test, expect } from '@playwright/test'
 import { isCompensationRefundPending } from '../composables/useApi'
+import { orderItemName } from '../utils/orderItemDisplay'
 import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_ORDERS } from './mocks/data'
+
+test('订单商品优先保留规格名称，缺失时显示原始 SKU 编号或通用名称', () => {
+  expect(orderItemName({ name: '  衬衫 · 颜色：蓝色  ', skuId: 42 })).toBe('衬衫 · 颜色：蓝色')
+  for (const name of ['', ' \t ', null, undefined]) {
+    expect(orderItemName({ name, skuId: '9007199254740993' })).toBe('SKU 9007199254740993')
+    expect(orderItemName({ name, skuId: 42 })).toBe('SKU 42')
+    expect(orderItemName({ name })).toBe('商品规格')
+  }
+  expect(orderItemName({ skuId: ' ' })).toBe('商品规格')
+})
 
 test('仅已取消订单且明确标记待补偿退款时显示退款进度', () => {
   expect(isCompensationRefundPending({ status: 4, compensationRefundPending: true })).toBe(true)

@@ -466,6 +466,23 @@ test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page
   expect(itemPages).toEqual([1, 2, 2])
 })
 
+test('商品分类收到无效数据时允许重试，成功返回空数组后显示空状态', async ({ page }) => {
+  const responses = [null, {}, []]
+  await page.route('**/api/v1/categories', route => route.fulfill({
+    json: { code: 200, message: 'success', data: responses.shift() },
+  }))
+  await page.goto('/categories')
+  const retry = page.getByRole('button', { name: '重试' })
+  for (let i = 0; i < 2; i++) {
+    await expect(page.getByRole('alert')).toHaveText('分类加载失败')
+    await expect(page.getByText('暂无商品分类')).toHaveCount(0)
+    await retry.click()
+  }
+  await expect(page.getByRole('status')).toHaveText('暂无商品分类')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(retry).toHaveCount(0)
+})
+
 test('商品分类子类直接打开自己的商品目录', async ({ page }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/categories', route => route.fulfill({

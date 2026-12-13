@@ -11,6 +11,38 @@ function pendingOrder(items: { id: string; name: string; image?: string }[] = []
   }
 }
 
+test('订单列表、详情和支付页使用相同的商品名称和图片替代文字', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const order = {
+    ...pendingOrder(),
+    totalAmount: 8999,
+    items: [
+      { id: '1', name: '衬衫 · 颜色：蓝色', skuId: '42', price: 1000, quantity: 1, totalPrice: 1000 },
+      { id: '2', name: '   ', skuId: '9007199254740993123', price: 6999, quantity: 1, totalPrice: 6999 },
+      { id: '3', name: null, skuId: null, price: 1000, quantity: 1, totalPrice: 1000 },
+    ],
+  }
+  await page.route('**/api/v1/**', route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/payment/orders/DEMO')) return route.fulfill({ json: { code: 50010001 } })
+    const data = pathname.endsWith('/orders') ? { records: [order], total: 1 }
+      : pathname.endsWith('/orders/no/DEMO') ? order : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/user/orders')
+  for (const path of ['/user/orders', '/user/orders/DEMO', '/payment/DEMO']) {
+    if (path !== '/user/orders') await page.locator(`main a[href="${path}"]`).click()
+    await expect(page).toHaveURL(new URL(path, page.url()).href)
+    for (const name of ['衬衫 · 颜色：蓝色', 'SKU 9007199254740993123', '商品规格']) {
+      const label = page.getByText(name, { exact: true })
+      await expect(label).toBeVisible()
+      expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await expect(page.getByRole('img', { name, exact: true })).toBeVisible()
+    }
+  }
+})
+
 test('订单详情恢复可见时已到支付截止点，仍可取消和核对丢失的取消响应', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
