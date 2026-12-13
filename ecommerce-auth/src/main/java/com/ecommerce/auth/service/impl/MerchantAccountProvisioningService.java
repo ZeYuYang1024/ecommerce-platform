@@ -34,6 +34,15 @@ public class MerchantAccountProvisioningService {
 
     @Transactional
     public MerchantAccountVO provision(Long merchantId) {
+        return provision(merchantId, true);
+    }
+
+    @Transactional
+    public void provisionFromApproval(Long merchantId) {
+        provision(merchantId, false);
+    }
+
+    private MerchantAccountVO provision(Long merchantId, boolean restoreRevokedBinding) {
         Role merchantRole = roleMapper.selectOne(new LambdaQueryWrapper<Role>().eq(Role::getCode, "merchant"));
         if (merchantRole == null) {
             throw new BusinessException(AuthErrorCode.ROLE_NOT_FOUND);
@@ -42,7 +51,7 @@ public class MerchantAccountProvisioningService {
         AdminUser existing = adminUserMapper.selectOne(
                 new LambdaQueryWrapper<AdminUser>().eq(AdminUser::getMerchantId, merchantId));
         if (existing != null) {
-            return bindMerchantRole(existing, merchantRole, false);
+            return bindMerchantRole(existing, merchantRole, false, restoreRevokedBinding);
         }
 
         AdminUser admin = new AdminUser();
@@ -64,13 +73,15 @@ public class MerchantAccountProvisioningService {
             if (concurrent == null) {
                 throw duplicate;
             }
-            return bindMerchantRole(concurrent, merchantRole, false);
+            return bindMerchantRole(concurrent, merchantRole, false, restoreRevokedBinding);
         }
-        return bindMerchantRole(admin, merchantRole, true);
+        return bindMerchantRole(admin, merchantRole, true, restoreRevokedBinding);
     }
 
-    private MerchantAccountVO bindMerchantRole(AdminUser admin, Role merchantRole, boolean created) {
-        adminUserRoleMapper.ensureActiveBinding(SnowflakeUtils.nextId(), admin.getId(), merchantRole.getId());
+    private MerchantAccountVO bindMerchantRole(AdminUser admin, Role merchantRole, boolean created,
+                                               boolean restoreRevokedBinding) {
+        adminUserRoleMapper.bindMerchantRole(SnowflakeUtils.nextId(), admin.getId(), merchantRole.getId(),
+                restoreRevokedBinding);
         MerchantAccountVO account = new MerchantAccountVO();
         account.setUsername(admin.getUsername());
         account.setCreated(created);

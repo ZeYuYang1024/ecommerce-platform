@@ -11,9 +11,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class MerchantApprovedConsumerTest {
@@ -28,13 +28,13 @@ class MerchantApprovedConsumerTest {
         consumer.onMessage(message);
         consumer.onMessage(message);
 
-        verify(provisioningService, times(2)).provision(2001L);
+        verify(provisioningService, times(2)).provisionFromApproval(2001L);
     }
 
     @Test
     void propagatesProvisioningFailureForRedelivery() {
         BusinessException failure = new BusinessException(AuthErrorCode.ROLE_NOT_FOUND);
-        when(provisioningService.provision(2001L)).thenThrow(failure);
+        doThrow(failure).when(provisioningService).provisionFromApproval(2001L);
 
         assertThatThrownBy(() -> consumer.onMessage(new MerchantApprovedMessage(2001L, "Test merchant")))
                 .isSameAs(failure);

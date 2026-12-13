@@ -3,6 +3,7 @@ package com.ecommerce.auth.consumer;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.ecommerce.auth.common.AuthErrorCode;
 import com.ecommerce.auth.dto.request.LoginRequest;
 import com.ecommerce.auth.entity.AdminUser;
 import com.ecommerce.auth.mapper.AdminUserMapper;
@@ -15,6 +16,7 @@ import com.ecommerce.auth.service.impl.AuthServiceImpl;
 import com.ecommerce.auth.service.impl.MerchantAccountProvisioningService;
 import com.ecommerce.common.config.MetaObjectHandlerConfig;
 import com.ecommerce.common.dto.MerchantApprovedMessage;
+import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.JwtUtils;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
@@ -28,13 +30,14 @@ import java.sql.Connection;
 import java.sql.SQLException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.list;
 
 class MerchantApprovalLoginTest {
 
     @ParameterizedTest(name = "legacy account already exists: {0}")
     @ValueSource(booleans = {false, true})
-    void approvalGrantsStorePermissionsAndRedeliveryKeepsOneAccountAndRole(boolean legacyAccountExists)
+    void approvalGrantsStorePermissionsAndRedeliveryRespectsRoleRevocation(boolean legacyAccountExists)
             throws SQLException {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL("jdbc:h2:mem:merchant_approval;MODE=MySQL");
@@ -94,6 +97,21 @@ class MerchantApprovalLoginTest {
                 assertThat(binding.getAdminUserId()).isEqualTo(login.getUserId());
                 assertThat(binding.getRoleId()).isEqualTo(3L);
             });
+
+            bindings.deleteById(bindings.selectList(null).getFirst().getId());
+            session.commit();
+            consumer.onMessage(event);
+            session.commit();
+
+            assertThat(bindings.selectList(null)).isEmpty();
+            assertThatThrownBy(() -> auth.adminLogin(request))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            error -> assertThat(error.getErrorCode()).isEqualTo(AuthErrorCode.MERCHANT_PERMISSIONS_MISSING));
+
+            assertThat(provisioning.provision(2001L).isCreated()).isFalse();
+            session.commit();
+            assertThat(bindings.selectList(null)).hasSize(1);
+            assertThat(auth.adminLogin(request).getUserId()).isEqualTo(login.getUserId());
         }
     }
 

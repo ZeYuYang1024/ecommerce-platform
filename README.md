@@ -881,11 +881,13 @@ sequenceDiagram
     Note over MQ,NOTIFY: 异步消息消费
 
     MQ->>AUTH: 消费 merchant-approved<br/>创建商家管理账号
-    AUTH->>AUTH: 创建 AdminUser<br/>(type=merchant, merchantId)
+    AUTH->>AUTH: 创建 AdminUser 并分配 merchant 角色
 
     MQ->>NOTIFY: 消费 merchant-approved<br/>发送审核通过通知
     NOTIFY->>NOTIFY: 记录通知日志
 ```
+
+升级认证服务后，共享 MySQL 的既有部署可导入[历史商家角色迁移](docs/sql/migrations/2026-12-13-merchant-account-role-backfill.sql)，补齐已审核且从未分配角色的自动开户账号。
 
 ### 4. 商品上架与搜索同步
 
