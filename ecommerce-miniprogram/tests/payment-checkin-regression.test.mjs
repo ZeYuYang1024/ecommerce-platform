@@ -281,6 +281,7 @@ async function showMemberPage(page) {
 test('hidden check-in submissions stay silent and defer queries until the page returns', async t => {
   for (const [name, receipt, status] of [
     ['success', checkedInToday, checkedInToday],
+    ['already checked in', { code: 10020003, message: '今日已签到' }, checkedInToday],
     ['rejection', { code: 400, message: '请求无效' }, notCheckedIn],
     ['unknown', { code: 503 }, checkedInToday]
   ]) {
