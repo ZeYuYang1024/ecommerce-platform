@@ -74,7 +74,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { onHide, onShow } from '@dcloudio/uni-app'
+import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 
@@ -217,6 +217,12 @@ onHide(() => {
     checkInStatusVersion++
     checkInStatus.value = 'unconfirmed'
   }
+})
+
+onUnload(() => {
+  visible = false
+  checkInStatusVersion++
+  memberVersion++
 })
 
 watch(() => auth.token, () => {

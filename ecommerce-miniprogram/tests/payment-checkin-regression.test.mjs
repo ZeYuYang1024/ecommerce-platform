@@ -187,7 +187,7 @@ async function createMemberPage(request) {
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const auth = { token: 'session-a', get isLogin() { return Boolean(this.token) } }
   const toasts = []
-  let show, hide, tokenChanged
+  let show, hide, unload, tokenChanged
   const page = runInNewContext(
     `${setup}\n;({ member, memberStatus, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
     {
@@ -195,10 +195,11 @@ async function createMemberPage(request) {
       useAuthStore: () => auth, request,
       watch(_source, callback) { tokenChanged = callback },
       onShow(callback) { show = callback }, onHide(callback) { hide = callback },
+      onUnload(callback) { unload = callback },
       uni: { showToast({ title }) { toasts.push(title) } }
     }
   )
-  return { ...page, auth, show, hide, tokenChanged, toasts }
+  return { ...page, auth, show, hide, unload, tokenChanged, toasts }
 }
 
 test('member profile and check-in status retry independently after an outage', async () => {
@@ -313,6 +314,32 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       assert.equal(page.checkedIn.value, status.data.checkedToday)
       assert.equal(page.member.value.availablePoints, status.data.pointsAwardedToday)
       assert.deepEqual(page.toasts, expectedToasts)
+    })
+  }
+})
+
+test('unloading the member page discards pending check-in receipts and confirmations', async t => {
+  for (const phase of ['submitting', 'confirming']) {
+    await t.test(phase, async () => {
+      const response = deferred()
+      const calls = []
+      const page = await createMemberPage(async ({ url }) => {
+        calls.push(url)
+        if (url === profileUrl) return { code: 200, data: {} }
+        if (url === checkInUrl) return phase === 'submitting' ? response.promise : { code: 503 }
+        return calls.includes(checkInUrl) ? response.promise : notCheckedIn
+      })
+      await showMemberPage(page)
+      const pending = page.doCheckIn()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(page.checkInStatus.value, phase)
+      const requestCount = calls.length
+      page.unload()
+      response.resolve(checkedInToday)
+      await pending
+      assert.deepEqual(page.toasts, [])
+      assert.equal(calls.length, requestCount)
+      assert.equal(page.checkedIn.value, false)
     })
   }
 })
