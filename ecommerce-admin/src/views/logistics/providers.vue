@@ -7,7 +7,11 @@
           <el-button type="primary" @click="showAddDialog">新增物流公司</el-button>
         </div>
       </template>
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <div v-if="loadError">
+        <span role="alert">{{ loadError }}</span>
+        <el-button link type="primary" @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="id" label="ID" width="80" />
         <el-table-column prop="providerCode" label="编码" width="100" />
         <el-table-column prop="providerName" label="名称" width="150" />
@@ -75,6 +79,7 @@ import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -103,22 +108,26 @@ const fetchData = async () => {
   const requestId = ++latestListRequest
   const requestedPage = currentPage.value
   loading.value = true
+  loadError.value = ''
+  tableData.value = []
   try {
     const { data } = await axios.get('/api/v1/admin/logistics/providers', {
       params: { page: requestedPage, size: pageSize.value }
     })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200 || !Array.isArray(data.data?.records)) throw new Error(data?.message || '物流公司加载失败')
     total.value = Number(data.data.total) || 0
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
     if (requestedPage > lastPage) {
-      tableData.value = []
-      await changePage(lastPage)
+      if (total.value > 0) return changePage(lastPage)
+      currentPage.value = lastPage
       return
     }
-    tableData.value = data.data.records || []
+    tableData.value = data.data.records
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '物流公司加载失败')
+    if (requestId !== latestListRequest) return
+    total.value = 0
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '物流公司加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }

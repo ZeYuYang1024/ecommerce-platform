@@ -84,15 +84,17 @@
     <!-- 发货弹窗 -->
     <el-dialog v-model="shipDialogVisible" title="订单发货" width="500px"
       :show-close="!shipSubmitting" :close-on-click-modal="!shipSubmitting" :close-on-press-escape="!shipSubmitting">
-      <el-form :model="shipForm" :disabled="shipSubmitting" label-width="100px">
+      <el-alert v-if="unconfirmed" :title="unconfirmed.message" type="warning" :closable="false" />
+      <el-form :model="shipForm" :disabled="shipSubmitting || !!unconfirmed" label-width="100px">
         <el-form-item label="订单号"><span>{{ shipForm.orderNo }}</span></el-form-item>
         <el-form-item label="发货方式" required>
           <el-select v-model="shipForm.route" placeholder="选择托管仓或自行发货">
             <el-option label="自行发货" value="self" />
-            <el-option v-for="warehouse in warehouses" :key="warehouse.id"
+            <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
               :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
           </el-select>
         </el-form-item>
+        <WarehouseOptionsStatus :source="warehouses" :managed="true" />
         <el-form-item label="物流公司" required>
           <el-select v-model="shipForm.providerId" placeholder="选择物流公司">
             <el-option v-for="p in providers" :key="p.id" :label="p.providerName" :value="p.id" />
@@ -107,16 +109,17 @@
       </el-form>
       <template #footer>
         <el-button :disabled="shipSubmitting" @click="shipDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="shipSubmitting" @click="submitShip">确认发货</el-button>
+        <el-button type="primary" :loading="shipSubmitting" @click="submitShip">{{ unconfirmed ? '重试原发货请求' : '确认发货' }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
+import { matchesShipment, postShipping, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
@@ -129,12 +132,15 @@ const size = ref(10)
 const total = ref(0)
 let latestOrderRequest = 0
 const pendingOutboundOrders = reactive(new Set())
+const dispatchedOrders = reactive(new Set())
 
 // 发货弹窗状态
 const shipDialogVisible = ref(false)
 const shipSubmitting = ref(false)
 const providers = ref([])
-const warehouses = ref([])
+const warehouses = useWarehouseOptions({ lazy: true })
+const unconfirmedOrders = reactive(new Map())
+const unconfirmed = computed(() => unconfirmedOrders.get(shipForm.orderId))
 let latestShipDialogRequest = 0
 const shipForm = reactive({
   orderId: null,
@@ -167,7 +173,7 @@ function isPendingOutbound(row) {
 }
 
 function canShip(row) {
-  return row.status === 1 && row.inventoryReserved && !isPendingOutbound(row)
+  return row.status === 1 && row.inventoryReserved && !isPendingOutbound(row) && !dispatchedOrders.has(row.id)
 }
 
 async function retryCompensationRefund(row) {
@@ -198,6 +204,7 @@ async function releaseExpiredShipping(row) {
 
 async function fetchData() {
   const requestId = ++latestOrderRequest
+  latestShipDialogRequest++
   loading.value = true
   loadError.value = ''
   try {
@@ -207,8 +214,12 @@ async function fetchData() {
     if (requestId !== latestOrderRequest) return
     if (data?.code !== 200) throw new Error(data?.message || '订单加载失败')
     const records = data.data.records || []
-    // 保留刚提交的待出库状态，直到列表返回更新后的履约状态。
+    // 列表可能暂未同步已提交的发货结果，期间阻止重复发货。
     for (const row of records) {
+      if (row.status !== 1) {
+        dispatchedOrders.delete(row.id)
+        unconfirmedOrders.delete(row.id)
+      }
       if (row.status !== 1 || (row.fulfillmentStatus && row.fulfillmentStatus !== 'WAITING_SHIP')) {
         pendingOutboundOrders.delete(row.id)
       }
@@ -239,24 +250,17 @@ const openShipDialog = async (row) => {
     if (requestId === latestShipDialogRequest) ElMessage.error(error.message || '无法加载物流公司')
     return
   }
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { size: 999 } })
-    if (requestId !== latestShipDialogRequest) return
-    if (data.code !== 200) throw new Error(data.message)
-    warehouses.value = (data.data?.records || []).filter(warehouse => warehouse.stockMode === 1 && warehouse.status === 1)
-  } catch {
-    if (requestId !== latestShipDialogRequest) return
-    warehouses.value = []
-    ElMessage.warning('暂时无法加载托管仓，请稍后重试')
-  }
-  shipForm.route = null
+  await warehouses.reload()
+  if (requestId !== latestShipDialogRequest || !canShip(row)) return
+  const previous = unconfirmedOrders.get(row.id)?.payload
   shipForm.orderId = row.id
   shipForm.orderNo = row.orderNo
-  shipForm.providerId = null
-  shipForm.trackingNo = ''
-  shipForm.packageWeight = 0
-  shipForm.clientRequestId = 'ship-' + row.id + '-' + Date.now()
-  shipForm.items = (row.items || []).map(item => ({
+  shipForm.route = previous ? (previous.warehouseId ?? 'self') : null
+  shipForm.providerId = previous?.providerId ?? null
+  shipForm.trackingNo = previous?.trackingNo ?? ''
+  shipForm.packageWeight = previous?.packageWeight ?? 0
+  shipForm.clientRequestId = previous?.clientRequestId ?? ('ship-' + row.id + '-' + Date.now())
+  shipForm.items = previous?.items ?? (row.items || []).map(item => ({
     orderItemId: item.id, skuId: item.skuId, quantity: item.quantity
   }))
   shipDialogVisible.value = true
@@ -277,28 +281,34 @@ const submitShip = async () => {
     ElMessage.warning('订单缺少发货明细，请刷新订单后重试')
     return
   }
+  const payload = unconfirmed.value?.payload ?? {
+    clientRequestId: shipForm.clientRequestId,
+    orderId: shipForm.orderId,
+    warehouseId: shipForm.route === 'self' ? null : shipForm.route,
+    providerId: shipForm.providerId,
+    trackingNo: shipForm.trackingNo,
+    packageWeight,
+    items: shipForm.items.map(item => ({ ...item }))
+  }
   shipSubmitting.value = true
   try {
-    const { data } = await axios.post('/api/v1/admin/logistics/shipping', {
-      clientRequestId: shipForm.clientRequestId,
-      orderId: shipForm.orderId,
-      warehouseId: shipForm.route === 'self' ? null : shipForm.route,
-      providerId: shipForm.providerId,
-      trackingNo: shipForm.trackingNo,
-      packageWeight,
-      items: shipForm.items
-    })
-    if (data.code === 200) {
-      const pendingOutbound = data.data?.shippingStatus === 0
-      if (pendingOutbound) pendingOutboundOrders.add(shipForm.orderId)
-      ElMessage.success(pendingOutbound ? '已提交，等待仓库出库' : '已发货')
-      shipDialogVisible.value = false
-      fetchData()
-    } else {
-      ElMessage.error(data.message || '发货失败')
+    const { result, rejection } = await postShipping(payload)
+    if (rejection) {
+      ElMessage.error(rejection)
+      return
     }
-  } catch (error) {
-    ElMessage.error(error.response?.data?.message || '发货失败')
+    if (!matchesShipment(payload, result)) {
+      const message = result ? '返回的运单与提交信息不一致，请核对发货单' : '发货结果未知，请重试原发货请求或核对发货单'
+      unconfirmedOrders.set(payload.orderId, { payload, message })
+      return
+    }
+    unconfirmedOrders.delete(payload.orderId)
+    const pendingOutbound = result.shippingStatus === 0
+    if (pendingOutbound) pendingOutboundOrders.add(payload.orderId)
+    else dispatchedOrders.add(payload.orderId)
+    ElMessage.success(pendingOutbound ? '已提交，等待仓库出库' : '已发货')
+    shipDialogVisible.value = false
+    fetchData()
   } finally { shipSubmitting.value = false }
 }
 

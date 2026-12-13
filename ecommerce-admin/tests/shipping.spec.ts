@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 
 test('管理端真实网关分页可从商品列表切换到第二页', async ({ page }) => {
@@ -299,27 +299,69 @@ test('迟到的仓库响应不会切换发货订单或清空运单号', async ({
   }
 })
 
-test('发货校验运单号和重量，并保留表单及幂等键供失败重试', async ({ page }) => {
+type Shipment = {
+  orderId: string; providerId: string; warehouseId: string | null
+  trackingNo: string; packageWeight: number; clientRequestId: string
+}
+
+function receipt({ orderId, providerId, warehouseId, trackingNo }: Shipment) {
+  return { id: '21', orderId, providerId, warehouseId, trackingNo, shippingStatus: warehouseId ? 0 : 1 }
+}
+
+async function mockOrder(page: Page) {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const order = {
     id: '101', orderNo: 'ORD-101', status: 1, inventoryReserved: true,
     items: [{ id: '77', skuId: '88', quantity: 2 }],
   }
-  await page.route('**/api/v1/admin/orders?*', route => route.fulfill({
-    json: { code: 200, data: { records: [order], total: 1 } },
-  }))
+  await page.route('**/api/v1/admin/orders?*', route => {
+    const records = new URL(route.request().url()).searchParams.get('status') === '4' ? [] : [order]
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
     json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
   }))
+}
+
+test('切换订单筛选后迟到的仓库响应不会打开原订单发货弹窗', async ({ page }) => {
+  await mockOrder(page)
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const warehouses = '**/api/v1/admin/warehouses?*'
+  await page.route(warehouses, async route => {
+    await delayed
+    return route.fulfill({ json: { code: 200, data: { records: [] } } })
+  })
+  try {
+    await page.goto('/orders')
+    const lookup = page.waitForRequest(warehouses)
+    await page.getByRole('button', { name: '发货', exact: true }).click()
+    await lookup
+    await page.locator('.toolbar').getByRole('combobox').press('Enter')
+    const filtered = page.waitForResponse(response => new URL(response.url()).searchParams.get('status') === '4')
+    await page.getByRole('option', { name: '已取消' }).click()
+    await filtered
+    const response = page.waitForResponse(warehouses)
+    release()
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByRole('dialog', { name: '订单发货' })).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
+test('发货校验运单号和重量，并保留表单及幂等键供失败重试', async ({ page }) => {
+  await mockOrder(page)
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
     json: { code: 200, data: { records: [] } },
   }))
-  const requests: { trackingNo: string; clientRequestId: string }[] = []
+  const requests: Shipment[] = []
   await page.route('**/api/v1/admin/logistics/shipping', route => {
     requests.push(route.request().postDataJSON())
     return requests.length === 1
       ? route.fulfill({ status: 409, json: { code: 409, message: '运单服务暂不可用' } })
-      : route.fulfill({ json: { code: 200, data: { shippingStatus: 1 } } })
+      : route.fulfill({ json: { code: 200, data: receipt(requests[1]) } })
   })
 
   await page.goto('/orders')
@@ -347,6 +389,7 @@ test('发货校验运单号和重量，并保留表单及幂等键供失败重�
   await confirm.click()
   await expect(page.getByText('运单服务暂不可用')).toBeVisible()
   await expect(tracking).toHaveValue('TRACK-101')
+  await expect(tracking).toBeEditable()
   await confirm.click()
   await expect(dialog).toBeHidden()
   expect(requests).toHaveLength(2)
@@ -355,6 +398,63 @@ test('发货校验运单号和重量，并保留表单及幂等键供失败重�
     trackingNo: 'TRACK-101', packageWeight: 150, items: [{ orderItemId: '77', skuId: '88', quantity: 2 }],
   })
   expect(requests[1]).toEqual(requests[0])
+})
+
+test('单笔发货断网后重开仍锁定原请求，运单不符时不得报成功或重复提交', async ({ page }) => {
+  await mockOrder(page)
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  const requests: Shipment[] = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/logistics/shipping', async route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) {
+      await delayed
+      return route.abort('connectionreset')
+    }
+    const data = receipt(requests[0])
+    if (requests.length === 2) data.trackingNo = 'OTHER'
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/orders')
+  const open = page.getByRole('button', { name: '发货', exact: true })
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: '订单发货' })
+  await dialog.getByText('选择托管仓或自行发货', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await dialog.getByText('选择物流公司', { exact: true }).click()
+  await page.getByRole('option', { name: '测试快递' }).click()
+  const tracking = dialog.getByPlaceholder('输入运单号')
+  await tracking.fill('TRACK-101')
+  const confirm = dialog.getByRole('button', { name: '确认发货' })
+  try {
+    await confirm.dblclick()
+    await expect.poll(() => requests.length).toBe(1)
+    await expect(tracking).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(dialog.getByRole('alert')).toContainText('发货结果未知')
+  await expect(tracking).toBeDisabled()
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  await open.click()
+  await expect(tracking).toHaveValue('TRACK-101')
+  await expect(tracking).toBeDisabled()
+  await expect(dialog.getByRole('spinbutton')).toBeDisabled()
+  const retry = dialog.getByRole('button', { name: '重试原发货请求' })
+  await retry.click()
+  await expect(dialog.getByRole('alert')).toContainText('运单与提交信息不一致')
+  await expect(tracking).toBeDisabled()
+  await retry.click()
+  await expect(dialog).toBeHidden()
+  await expect(open).toBeDisabled()
+  expect(requests).toEqual([requests[0], requests[0], requests[0]])
 })
 
 test('托管仓待出库订单在提交成功后和重新加载后均不可重复发货', async ({ page }) => {
@@ -385,7 +485,7 @@ test('托管仓待出库订单在提交成功后和重新加载后均不可重�
     json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
   }))
   await page.route('**/api/v1/admin/logistics/shipping', route => route.fulfill({
-    json: { code: 200, data: { shippingStatus: 0 } },
+    json: { code: 200, data: receipt(route.request().postDataJSON()) },
   }))
 
   const order = (orderNo: string) => page.getByRole('row').filter({ hasText: orderNo })
@@ -422,11 +522,7 @@ test('托管仓待出库订单在提交成功后和重新加载后均不可重�
   }
 })
 
-test('批量发货重试仓库选项保留预览，末页托管仓可用且仍可自行发货', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
-  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
-    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
-  }))
+async function mockWarehouseRetry(page: Page) {
   const warehouseId = '9223372036854775807'
   const pages: number[] = []
   await page.route('**/api/v1/admin/warehouses?*', route => {
@@ -439,8 +535,47 @@ test('批量发货重试仓库选项保留预览，末页托管仓可用且仍�
     ] : [{ id: warehouseId, stockMode: 1, status: 1, warehouseName: '末页仓' }]
     return route.fulfill({ json: { code: 200, data: { records, total: '3' } } })
   })
+  return { pages, warehouseId }
+}
+
+test('单笔发货重试仓库分页保留运单号，仅可选择自行发货或已启用的托管仓', async ({ page }) => {
+  await mockOrder(page)
+  const { pages, warehouseId } = await mockWarehouseRetry(page)
+  await page.route('**/api/v1/admin/logistics/shipping', route => route.fulfill({
+    json: { code: 200, data: receipt(route.request().postDataJSON()) },
+  }))
+  await page.goto('/orders')
+  await page.getByRole('button', { name: '发货', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '订单发货' })
+  await expect(dialog.getByRole('alert')).toHaveText('仓库选项加载失败')
+  const tracking = dialog.getByPlaceholder('输入运单号')
+  await tracking.fill('TRACK-LAST')
+  await dialog.getByText('选择托管仓或自行发货', { exact: true }).click()
+  await expect(page.getByRole('option')).toHaveText(['自行发货'])
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await dialog.getByRole('button', { name: '重试加载仓库' }).click()
+  await expect(dialog.getByText('仓库选项加载中…')).toBeHidden()
+  await expect(tracking).toHaveValue('TRACK-LAST')
+  await dialog.getByText('自行发货', { exact: true }).click()
+  await expect(page.getByRole('option')).toHaveText(['自行发货', '末页仓（托管仓）'])
+  await page.getByRole('option', { name: '末页仓（托管仓）' }).click()
+  await dialog.getByText('选择物流公司', { exact: true }).click()
+  await page.getByRole('option', { name: '测试快递' }).click()
+  expect(pages).toEqual([1, 2, 1, 2])
+  const request = page.waitForRequest('**/api/v1/admin/logistics/shipping')
+  await dialog.getByRole('button', { name: '确认发货' }).click()
+  expect((await request).postDataJSON()).toMatchObject({ warehouseId, trackingNo: 'TRACK-LAST' })
+  await expect(dialog).toBeHidden()
+})
+
+test('批量发货重试仓库选项保留预览，末页托管仓可用且仍可自行发货', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  const { pages, warehouseId } = await mockWarehouseRetry(page)
   await page.route('**/api/v1/admin/logistics/shipping/batch', route => route.fulfill({
-    json: { code: 200, data: [{ id: '1', shippingStatus: 0 }] },
+    json: { code: 200, data: [receipt(route.request().postDataJSON().items[0])] },
   }))
 
   await page.goto('/logistics/batch')
@@ -469,19 +604,15 @@ test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) 
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
     json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
   }))
-  type BatchItem = {
-    orderId: string; providerId: string; warehouseId: string | null
-    trackingNo: string; packageWeight: number; clientRequestId: string
-  }
-  const requests: BatchItem[][] = []
+  const requests: Shipment[][] = []
   const failure = '运单号已存在'
   await page.route('**/api/v1/admin/logistics/shipping/batch', route => {
     requests.push(route.request().postDataJSON().items)
     const data = requests.length === 1 ? [
-      { id: '21', orderId: '101', shippingStatus: 1 },
+      receipt(requests[0][0]),
       { orderId: '102', outboundError: failure },
-      { id: '23', orderId: '103', shippingStatus: 0 },
-    ] : [{ id: '22', orderId: '102', shippingStatus: 1 }]
+      receipt(requests[0][2]),
+    ] : [receipt(requests[1][0])]
     return route.fulfill({ json: { code: 200, data } })
   })
 
@@ -520,6 +651,75 @@ test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) 
   expect(requests[1]).toEqual([{ ...requests[0][1], trackingNo: 'TRACK-102-FIXED' }])
 })
 
+test('批量发货超时锁定原请求，部分回执不符或缺失时仅可编辑明确失败行', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  const requests: Shipment[][] = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/logistics/shipping/batch', async route => {
+    const items: Shipment[] = route.request().postDataJSON().items
+    requests.push(items)
+    if (requests.length === 1) {
+      await delayed
+      return route.fulfill({ status: 504 })
+    }
+    const data = requests.length === 2 ? [
+      receipt(items[0]),
+      { orderId: '102', outboundError: '请修改运单号' },
+      { ...receipt(items[2]), providerId: '6' },
+      { ...receipt(items[3]), warehouseId: '8' },
+    ] : items.map(receipt)
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/logistics/batch')
+  const draft = page.getByPlaceholder(/^每行一条/)
+  await draft.fill([101, 102, 103, 104, 105].map(id => `${id},5,TRACK-${id},150`).join('\n'))
+  await page.getByText('批量选择发货方式', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  const parse = page.getByRole('button', { name: '解析数据' })
+  await parse.click()
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  const tracking = page.getByPlaceholder('运单号', { exact: true })
+  await tracking.first().fill('  TRACK-EDITED  ')
+  try {
+    await submit.dblclick()
+    await expect.poll(() => requests.length).toBe(1)
+    await expect(tracking.first()).toBeDisabled()
+    await expect(draft).toBeDisabled()
+  } finally {
+    release()
+  }
+  const summary = page.getByRole('alert').filter({ hasText: '已发货' })
+  await expect(summary).toContainText('待确认 5 条')
+  await expect(parse).toBeDisabled()
+  await expect(page.getByRole('button', { name: '清空' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '删除' }).first()).toBeDisabled()
+  await expect(tracking.first()).toBeDisabled()
+  await submit.click()
+  await expect(summary).toHaveText('已发货 1 条，待出库 0 条，失败 1 条，待确认 3 条')
+  expect(requests[0][0].trackingNo).toBe('TRACK-EDITED')
+  expect(requests[1]).toEqual(requests[0])
+  await expect(tracking).toHaveCount(4)
+  await expect(tracking.first()).toHaveValue('TRACK-102')
+  await tracking.first().fill('CORRECTED')
+  for (const index of [1, 2, 3]) await expect(tracking.nth(index)).toBeDisabled()
+  await submit.click()
+  await expect(summary).toHaveText('已发货 4 条，待出库 0 条')
+  await expect(tracking).toHaveCount(0)
+  await expect(draft).toBeEnabled()
+  expect(requests[2][0].clientRequestId).not.toBe(requests[0][1].clientRequestId)
+  expect(requests[2]).toEqual([
+    { ...requests[0][1], trackingNo: 'CORRECTED', clientRequestId: expect.any(String) },
+    ...requests[0].slice(2),
+  ])
+})
+
 test('移除批量发货文件后撤销文件预览并保留手动草稿', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
@@ -529,7 +729,7 @@ test('移除批量发货文件后撤销文件预览并保留手动草稿', async
     json: { code: 200, data: { records: [] } },
   }))
   await page.route('**/api/v1/admin/logistics/shipping/batch', route => route.fulfill({
-    json: { code: 200, data: [{ id: '21', orderId: '303', shippingStatus: 1 }] },
+    json: { code: 200, data: [receipt(route.request().postDataJSON().items[0])] },
   }))
 
   await page.goto('/logistics/batch')
@@ -756,6 +956,30 @@ for (const { path, endpoint, nameField, label } of [
   { path: '/logistics/providers', endpoint: 'providers', nameField: 'providerName', label: '物流公司' },
   { path: '/logistics/template', endpoint: 'templates', nameField: 'templateName', label: '运费模板' },
 ]) {
+  test(`${label}翻页失败隐藏旧记录，重试原页并区分真实空列表`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+    const pages: string[] = []
+    await page.route(`**/api/v1/admin/logistics/${endpoint}?*`, route => {
+      const pageNumber = new URL(route.request().url()).searchParams.get('page')!
+      pages.push(pageNumber)
+      if (pages.length === 2) return route.fulfill({ status: 503 })
+      const records = pages.length === 1 ? [{ [nameField]: '旧记录', status: 1 }] : []
+      return route.fulfill({ json: { code: 200, data: { records, total: pages.length === 1 ? '21' : '0' } } })
+    })
+    await page.goto(path)
+    await expect(page.getByText('旧记录')).toBeVisible()
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+    await expect(page.getByText(`${label}加载失败`)).toBeVisible()
+    await expect(page.getByText('旧记录')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /编辑|删除|停用/ })).toHaveCount(0)
+    await expect(page.locator('.el-table__empty-text')).toHaveCount(0)
+    await page.getByRole('button', { name: '重试' }).click()
+    await expect(page.locator('.el-table .el-loading-mask')).toBeHidden()
+    await expect(page.locator('.el-table__empty-text')).toBeVisible()
+    expect(pages).toEqual(['1', '2', '2'])
+    await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
+  })
+
   test(`${label}总数为字符串时可翻页`, async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
     await page.route(`**/api/v1/admin/logistics/${endpoint}?*`, route => {
