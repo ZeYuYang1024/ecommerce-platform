@@ -10,7 +10,7 @@
       <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
@@ -25,6 +25,7 @@
           <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
+      <WarehouseOptionsStatus :source="warehouses" />
 
       <div v-if="loadError">
         <span role="alert">{{ loadError }}</span>
@@ -84,8 +85,9 @@
       <el-form :model="form" :disabled="creating" label-width="100px">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
-            <el-option v-for="w in inboundWarehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.managed" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
+          <WarehouseOptionsStatus :source="warehouses" :managed="true" />
         </el-form-item>
         <el-form-item label="入库类型" required>
           <el-select v-model="form.inboundType" placeholder="请选择">
@@ -122,6 +124,7 @@
 <script setup>
 import { computed, ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { isPositiveLongId } from '@/utils/ids'
 
@@ -140,11 +143,8 @@ const shelvingNo = ref('')
 const completingInboundId = ref(null)
 const placements = ref([])
 const bins = ref([])
-const warehouseOptions = ref([])
-const warehouseNames = computed(() => new Map(warehouseOptions.value.map(warehouse => [String(warehouse.id), warehouse.warehouseName])))
-const inboundWarehouseOptions = computed(() => warehouseOptions.value.filter(warehouse =>
-  warehouse.stockMode === 1 && warehouse.status === 1
-))
+const warehouses = useWarehouseOptions()
+const warehouseNames = computed(() => new Map(warehouses.options.map(warehouse => [String(warehouse.id), warehouse.warehouseName])))
 const query = reactive({ warehouseId: null, status: null })
 let submittedFilters = { ...query }
 const form = reactive({
@@ -199,15 +199,6 @@ const fetchData = async () => {
   } finally {
     if (version === listRequestVersion) loading.value = false
   }
-}
-
-const fetchWarehouseOptions = async () => {
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { page: 1, size: 999 } })
-    if (data.code === 200) {
-      warehouseOptions.value = data.data.records || []
-    }
-  } catch { /* ignore */ }
 }
 
 const showCreateDialog = () => {
@@ -318,10 +309,7 @@ async function completeInbound(row) {
   }
 }
 
-onMounted(() => {
-  fetchData()
-  fetchWarehouseOptions()
-})
+onMounted(fetchData)
 </script>
 
 <style scoped>

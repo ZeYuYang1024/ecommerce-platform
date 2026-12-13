@@ -5,7 +5,7 @@
       <el-form :inline="true" :model="query" @submit.prevent="fetchData">
         <el-form-item label="仓库" required>
           <el-select v-model="query.warehouseId" placeholder="请选择仓库" clearable>
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="SKU ID" required>
@@ -15,6 +15,7 @@
           <el-button type="primary" native-type="submit" :loading="loading">查询</el-button>
         </el-form-item>
       </el-form>
+      <WarehouseOptionsStatus :source="warehouses" />
 
       <el-table :data="tableData" :empty-text="emptyText" v-loading="loading" stripe :row-class-name="tableRowClassName">
         <el-table-column prop="warehouseId" label="仓库ID" min-width="180" />
@@ -36,15 +37,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive } from 'vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage } from 'element-plus'
 import { isPositiveLongId } from '@/utils/ids'
 
 const loading = ref(false)
 const tableData = ref([])
 const emptyText = ref('请选择仓库并输入 SKU ID')
-const warehouseOptions = ref([])
+const warehouses = useWarehouseOptions()
 const query = reactive({ warehouseId: null, skuId: '' })
 
 const fetchData = async () => {
@@ -70,23 +72,12 @@ const fetchData = async () => {
   } finally { loading.value = false }
 }
 
-const fetchWarehouseOptions = async () => {
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { page: 1, size: 999 } })
-    if (data.code === 200) {
-      warehouseOptions.value = data.data.records || []
-    }
-  } catch { /* ignore */ }
-}
-
 const tableRowClassName = ({ row }) => {
   if (row.availableQty != null && row.safetyStock != null && row.availableQty <= row.safetyStock) {
     return 'low-stock-row'
   }
   return ''
 }
-
-onMounted(fetchWarehouseOptions)
 </script>
 
 <style scoped>

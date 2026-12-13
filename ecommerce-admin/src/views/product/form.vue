@@ -38,8 +38,12 @@
 
           <el-form-item label="品牌">
             <el-select v-model="form.spu.brandId" filterable remote clearable :value-on-clear="null"
-              @visible-change="open => open && loadBrands()" :remote-method="loadBrands" :loading="loadingBrands" placeholder="搜索已审核品牌">
-              <el-option v-if="originalBrandId && !brands.some(brand => brand.id === originalBrandId)"
+              :remote-method="loadBrands" :loading="loadingBrands" placeholder="搜索已审核品牌">
+              <template v-if="brandError" #empty>
+                <span role="alert">{{ brandError }}</span>
+                <el-button link type="primary" @mousedown.prevent @click.stop="loadBrands(brandKeyword)">重试加载品牌</el-button>
+              </template>
+              <el-option v-if="!brandError && originalBrandId && !brands.some(brand => brand.id === originalBrandId)"
                 :value="originalBrandId" :label="`原关联品牌 ${originalBrandId}`" :disabled="form.spu.brandId !== originalBrandId" />
               <el-option v-for="brand in brands" :key="brand.id" :value="brand.id" :label="brand.name" />
             </el-select>
@@ -218,16 +222,24 @@ const categoryLoadFailed = ref(false)
 const brands = ref([])
 const originalBrandId = ref(null)
 const loadingBrands = ref(false)
+const brandKeyword = ref('')
+const brandError = ref('')
 let brandRequest = 0
 
 async function loadBrands(keyword = '') {
   const version = ++brandRequest
+  brandKeyword.value = keyword
+  brandError.value = ''
+  brands.value = []
   loadingBrands.value = true
   try {
     const { data } = await axios.get(`${productBaseUrl.value}/brand-options`, { params: { keyword } })
-    if (version === brandRequest && data.code === 200) brands.value = data.data || []
-  } catch {
-    if (version === brandRequest) brands.value = []
+    if (version !== brandRequest) return
+    if (data?.code !== 200 || !Array.isArray(data.data)) throw new Error(data?.message || '品牌加载失败')
+    brands.value = data.data
+  } catch (error) {
+    if (version !== brandRequest) return
+    brandError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '品牌加载失败'
   } finally {
     if (version === brandRequest) loadingBrands.value = false
   }
@@ -350,6 +362,10 @@ async function loadProduct() {
   loadingProduct.value = editing
   productLoadError.value = ''
   saving.value = false
+  brandRequest++
+  brands.value = []
+  brandError.value = ''
+  loadingBrands.value = false
   originalBrandId.value = null
   imageMap.value = {}
   form.spu = emptyProduct()
@@ -397,7 +413,10 @@ async function loadProduct() {
 }
 
 watch(detailUrl, loadProduct, { immediate: true, flush: 'sync' })
-onUnmounted(() => { productVersion++ })
+onUnmounted(() => {
+  productVersion++
+  brandRequest++
+})
 
 function isEmptyPrice(price) {
   return price == null || price === ''

@@ -422,6 +422,45 @@ test('托管仓待出库订单在提交成功后和重新加载后均不可重�
   }
 })
 
+test('批量发货重试仓库选项保留预览，末页托管仓可用且仍可自行发货', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+  const warehouseId = '9223372036854775807'
+  const pages: number[] = []
+  await page.route('**/api/v1/admin/warehouses?*', route => {
+    const current = Number(new URL(route.request().url()).searchParams.get('page'))
+    pages.push(current)
+    if (pages.length === 2) return route.fulfill({ status: 503 })
+    const records = current === 1 ? [
+      { id: '1', stockMode: 0, status: 1, warehouseName: '轻仓' },
+      { id: '2', stockMode: 1, status: 0, warehouseName: '停用仓' },
+    ] : [{ id: warehouseId, stockMode: 1, status: 1, warehouseName: '末页仓' }]
+    return route.fulfill({ json: { code: 200, data: { records, total: '3' } } })
+  })
+  await page.route('**/api/v1/admin/logistics/shipping/batch', route => route.fulfill({
+    json: { code: 200, data: [{ id: '1', shippingStatus: 0 }] },
+  }))
+
+  await page.goto('/logistics/batch')
+  await page.getByPlaceholder(/^每行一条/).fill('101,5,TRACK-101,150')
+  await page.getByText('批量选择发货方式', { exact: true }).click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await page.getByRole('button', { name: '解析数据' }).click()
+  const tracking = page.getByPlaceholder('运单号', { exact: true })
+  await tracking.fill('TRACK-FIXED')
+  await page.getByRole('button', { name: '重试加载仓库' }).click()
+  await expect(page.getByText('仓库选项加载中…')).toBeHidden()
+  await page.getByRole('row').getByText('自行发货', { exact: true }).click()
+  await expect(page.getByRole('option')).toHaveText(['自行发货', '末页仓（托管仓）'])
+  await page.getByRole('option', { name: '末页仓（托管仓）' }).click()
+  expect(pages).toEqual([1, 2, 1, 2])
+  const batch = page.waitForRequest('**/api/v1/admin/logistics/shipping/batch')
+  await page.getByRole('button', { name: '提交批量发货' }).click()
+  expect((await batch).postDataJSON().items).toMatchObject([{ warehouseId, trackingNo: 'TRACK-FIXED' }])
+})
+
 test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({

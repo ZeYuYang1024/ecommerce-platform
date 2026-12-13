@@ -81,6 +81,143 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('库存查询的仓库选项分页失败后完整重试，保留 SKU 和末页仓库 ID', async ({ page }) => {
+  const warehouses = [
+    { id: '9223372036854775806', warehouseName: '首仓' },
+    { id: '9223372036854775807', warehouseName: '末仓' },
+  ]
+  const pages: number[] = []
+  await page.route('**/api/v1/admin/warehouses?*', route => {
+    const current = Number(new URL(route.request().url()).searchParams.get('page'))
+    pages.push(current)
+    if (pages.length === 2) return route.fulfill({ json: { code: 500, message: '仓库读取失败' } })
+    if (pages.length === 3) return route.abort()
+    if (pages.length === 4) return route.fulfill({ json: { code: 200, data: { records: [], total: '0' } } })
+    return route.fulfill({ json: { code: 200, data: { records: [warehouses[current - 1]], total: '2' } } })
+  })
+  await page.route('**/api/v1/admin/warehouse/stock?*', route => route.fulfill({ json: { code: 200, data: [] } }))
+
+  await page.goto('/warehouse/stock')
+  const skuId = '9223372036854775805'
+  await page.getByPlaceholder('SKU ID').fill(skuId)
+  const warehouse = page.getByRole('combobox', { name: '仓库' })
+  await expect(page.getByRole('alert')).toHaveText('仓库读取失败')
+  await warehouse.press('Enter')
+  await expect(page.getByRole('option', { name: '首仓' })).toHaveCount(0)
+  await warehouse.press('Escape')
+  const retry = page.getByRole('button', { name: '重试加载仓库' })
+  await retry.click()
+  await expect(page.getByRole('alert')).toHaveText('仓库选项加载失败')
+  await retry.click()
+  await expect(page.getByText('暂无仓库', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '刷新仓库' }).click()
+  await warehouse.press('Enter')
+  await expect(page.getByRole('option', { name: '首仓' })).toBeVisible()
+  await page.getByRole('option', { name: '末仓' }).click()
+  expect(pages).toEqual([1, 2, 1, 1, 1, 2])
+  const query = page.waitForRequest('**/api/v1/admin/warehouse/stock?*')
+  await page.getByRole('button', { name: '查询' }).click()
+  expect(Object.fromEntries(new URL((await query).url()).searchParams)).toEqual({ warehouseId: warehouses[1].id, skuId })
+})
+
+test('入库弹窗重试仓库选项保留明细，筛选可选全部仓库而创建仅限启用托管仓', async ({ page }) => {
+  const records = [
+    { id: '1', stockMode: 0, status: 1, warehouseName: '轻仓' },
+    { id: '2', stockMode: 1, status: 0, warehouseName: '停用仓' },
+    { id: '3', stockMode: 1, status: 1, warehouseName: '启用仓' },
+  ]
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records } } }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ status: 503 }), { times: 1 })
+  let loads = 0
+  await page.route('**/api/v1/admin/warehouse/inbounds?*', route => {
+    loads++
+    return route.fulfill({ json: { code: 200, data: { records: [{ inboundNo: 'IN-1', warehouseId: '2' }], total: 1 } } })
+  })
+
+  await page.goto('/warehouse/inbound')
+  await page.getByRole('button', { name: '创建入库单' }).click()
+  const dialog = page.getByRole('dialog')
+  const sku = dialog.getByPlaceholder('SKU ID')
+  await sku.fill('9876')
+  await dialog.getByRole('button', { name: '重试加载仓库' }).click()
+  await dialog.getByText('请选择仓库').click()
+  await expect(page.getByRole('option')).toHaveText(['启用仓'])
+  await page.getByRole('option', { name: '启用仓' }).click()
+  await expect(sku).toHaveValue('9876')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('cell', { name: '停用仓' })).toBeVisible()
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await expect(page.getByRole('option')).toHaveText(['轻仓', '停用仓', '启用仓'])
+  expect(loads).toBe(1)
+})
+
+for (const [path, status] of [['check', '盘点中'], ['outbound', '待拣货']]) {
+  test(`${path} 重试仓库选项保留状态筛选，不重复查询列表`, async ({ page }) => {
+    const list = `**/api/v1/admin/warehouse/${path}s?*`
+    let loads = 0
+    await page.route(list, route => {
+      loads++
+      return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+    })
+    await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+      json: { code: 200, data: { records: [{ id: '42', warehouseName: '筛选仓' }], total: 1 } },
+    }))
+    await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+      json: { code: 503, message: '仓库服务暂不可用' },
+    }), { times: 1 })
+
+    await page.goto(`/warehouse/${path}`)
+    await page.getByRole('combobox', { name: '状态' }).press('Enter')
+    await page.getByRole('option', { name: status }).click()
+    await page.getByRole('button', { name: '重试加载仓库' }).click()
+    await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+    await page.getByRole('option', { name: '筛选仓' }).click()
+    expect(loads).toBe(1)
+    const query = page.waitForRequest(list)
+    await page.getByRole('button', { name: '查询' }).click()
+    expect(Object.fromEntries(new URL((await query).url()).searchParams)).toMatchObject({ warehouseId: '42', status: '0' })
+  })
+}
+
+test('保存仓库后迟到的仓库选项请求不能覆盖库区和库位的新选项', async ({ page }) => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let loads = 0
+  const options = (url: URL) => url.pathname.endsWith('/warehouses') && url.searchParams.get('size') !== '20'
+  await page.route('**/api/v1/admin/warehouses**', async route => {
+    if (route.request().method() === 'PUT') return route.fulfill({ json: { code: 200 } })
+    if (options(new URL(route.request().url())) && ++loads === 1) {
+      await delayed
+      return route.fulfill({ json: { code: 503, message: '旧仓库请求失败' } })
+    }
+    const records = [{ id: '1', warehouseName: '更新仓' }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 1 } } })
+  })
+
+  try {
+    await page.goto('/warehouse/list')
+    await expect.poll(() => loads).toBe(1)
+    await page.getByRole('button', { name: '编辑' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '确认' }).click()
+    await page.getByRole('tab', { name: '库区管理' }).click()
+    await page.getByRole('tabpanel').getByText('选择仓库').click()
+    await expect(page.getByRole('option', { name: '更新仓' })).toBeVisible()
+    const response = page.waitForResponse(res => options(new URL(res.url())))
+    release()
+    await (await response).finished()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('option', { name: '更新仓' })).toBeHidden()
+    await page.getByRole('tab', { name: '库位管理' }).click()
+    await page.getByRole('tabpanel').getByText('选择仓库').click()
+    await expect(page.getByRole('option', { name: '更新仓' })).toBeVisible()
+    await expect(page.getByText('旧仓库请求失败')).toHaveCount(0)
+    expect(loads).toBe(2)
+  } finally {
+    release()
+  }
+})
+
 test('盘点列表处理业务和 HTTP 失败，按原筛选与页码重试', async ({ page }) => {
   const warehouses = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
