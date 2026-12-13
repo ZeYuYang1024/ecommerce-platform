@@ -114,10 +114,12 @@ function goLogin() {
 .header-card { background: #fff; border-radius: 20rpx; padding: 30rpx; display: flex; justify-content: space-between; align-items: center; margin-bottom: 20rpx; }
 .provider-name { font-size: 32rpx; font-weight: bold; color: #333; display: block; }
 .tracking-no { font-size: 24rpx; color: #999; margin-top: 8rpx; display: block; }
-.status-tag { padding: 10rpx 24rpx; border-radius: 30rpx; font-size: 24rpx; color: #fff; }
-.status-1, .status-2, .status-3 { background: #3B82F6; }
-.status-4 { background: #10B981; }
-.status-5 { background: #EF4444; }
+.status-tag { padding: 10rpx 24rpx; border-radius: 30rpx; font-size: 24rpx; color: #fff; background: #475569; }
+.status-0 { background: #92400E; }
+.status-1, .status-2, .status-3 { background: #1D4ED8; }
+.status-4 { background: #047857; }
+.status-5, .status-6 { background: #B91C1C; }
+.status-7 { background: #52525B; }
 .timeline { padding: 30rpx; }
 .timeline-item { display: flex; padding-bottom: 40rpx; position: relative; }
 .timeline-item:not(:last-child)::before { content: ''; position: absolute; left: 11rpx; top: 24rpx; bottom: 0; width: 2rpx; background: #E5E7EB; }

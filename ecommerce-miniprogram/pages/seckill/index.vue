@@ -10,7 +10,10 @@
         <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId)">
           {{ pending.orderNo ? '继续查询订单' : '查询提交结果' }}
         </button>
-        <button v-if="retryableRequests[itemId]" size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
+        <template v-if="!pending.orderNo && retryableRequests[itemId] === pending.id">
+          <text class="original-recipient">重试将使用原收货信息，之后的地址修改不会生效。{{ originalRecipient(itemId, pending) }}</text>
+          <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
+        </template>
       </view>
       <text v-if="recoveryMessage" class="empty recovery-message">{{ recoveryMessage }}</text>
       <view class="session-filters">
@@ -223,13 +226,13 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
       }
     }
     sessions.value = records
-    const stockRefreshes = []
+    const itemRefreshes = []
     for (const session of records) {
       const state = itemPages.value[session.id]
-      if (!state) void loadItems(session.id)
-      else if (background && state.page > 0) stockRefreshes.push(refreshItemStock(session.id, state, canApplyRefresh))
+      if (!state || !state.page) void loadItems(session.id)
+      else if (background) itemRefreshes.push(refreshItems(session.id, state, canApplyRefresh))
     }
-    if (background) await Promise.all(stockRefreshes)
+    if (background) await Promise.all(itemRefreshes)
   } catch (error) {
     if (!background && version === loadVersion) loadError.value = error.message || '秒杀场次加载失败'
   } finally {
@@ -240,23 +243,56 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
   }
 }
 
-function requestItemPage(sessionId, page) {
-  return request({ url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}` })
+async function requestItemPage(sessionId, page) {
+  const result = await request({ url: `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}&page=${page}&size=${itemPageSize}` })
+  const { records, total } = result.data || {}
+  if (result.code !== 200 || !Array.isArray(records) || !records.every(item => item?.id != null)
+    || total == null || !Number.isSafeInteger(Number(total)) || Number(total) < records.length) {
+    throw new Error(result.message || '秒杀商品加载失败')
+  }
+  return { records, total: Number(total) }
 }
 
-async function refreshItemStock(sessionId, state, canApplyRefresh) {
-  const loadedItems = new Map(itemsBySession.value[sessionId].map(item => [String(item.id), item]))
-  await Promise.all(Array.from({ length: state.page }, async (_, index) => {
-    const result = await requestItemPage(sessionId, index + 1).catch(() => null)
-    if (result?.code !== 200 || !canApplyRefresh() || itemPages.value[sessionId] !== state) return
+function readLoadedPages(sessionId, count) {
+  return Promise.all(Array.from({ length: count }, (_, index) =>
+    requestItemPage(sessionId, index + 1).catch(() => null)))
+}
 
-    for (const fresh of result.data?.records || []) {
-      const item = loadedItems.get(String(fresh.id))
-      if (!item) continue
-      item.stockCount = fresh.stockCount ?? item.stockCount
-      item.remainingCount = fresh.remainingCount ?? item.remainingCount
+function mergeItems(cards, records, replace) {
+  const existing = new Map(cards.map(item => [String(item.id), item]))
+  const merged = replace ? new Map() : new Map(existing)
+  for (const fresh of records) {
+    const id = String(fresh.id)
+    const item = merged.get(id) || existing.get(id)
+    if (item) {
+      Object.assign(item, fresh, {
+        stockCount: fresh.stockCount ?? item.stockCount,
+        remainingCount: fresh.remainingCount ?? item.remainingCount
+      })
     }
-  }))
+    merged.set(id, item || fresh)
+  }
+  cards.splice(0, cards.length, ...merged.values())
+}
+
+function applyItemPages(cards, state, page, pages, replace) {
+  const total = pages[0]?.total
+  // A failed or shifted page cannot tell us which cards to remove or whether we reached the end.
+  const complete = pages.every(part => part && part.total === total)
+  mergeItems(cards, pages.flatMap(part => part?.records || []), replace && complete)
+  if (!complete) return false
+  state.total = total
+  state.page = Math.min(page, Math.max(1, Math.ceil(total / itemPageSize)))
+  state.hasMore = state.page * itemPageSize < total
+  if (!state.hasMore) state.error = ''
+  return true
+}
+
+async function refreshItems(sessionId, state, canApplyRefresh) {
+  const count = state.page
+  const pages = await readLoadedPages(sessionId, count)
+  if (!canApplyRefresh() || itemPages.value[sessionId] !== state || state.loading || state.page !== count) return
+  applyItemPages(itemsBySession.value[sessionId], state, count, pages, true)
 }
 
 async function loadItems(sessionId) {
@@ -269,13 +305,18 @@ async function loadItems(sessionId) {
   state.error = ''
   const isCurrent = () => version === loadVersion && itemPages.value[sessionId] === state
   try {
-    const result = await requestItemPage(sessionId, page)
+    const next = await requestItemPage(sessionId, page)
     if (!isCurrent()) return
-    if (result.code !== 200) throw new Error(result.message || '秒杀商品加载失败')
-    const records = result.data?.records || []
-    itemsBySession.value[sessionId] = [...(itemsBySession.value[sessionId] || []), ...records]
-    state.page = page
-    state.hasMore = page * itemPageSize < Number(result.data?.total || 0)
+    itemsBySession.value[sessionId] ??= []
+    const cards = itemsBySession.value[sessionId]
+    const ids = new Set(cards.map(item => String(item.id)))
+    // Newest-first insertion can shift the last card onto the next page.
+    const shifted = page > 1 && (next.total !== state.total || next.records.some(item => ids.has(String(item.id))))
+    const previous = shifted ? await readLoadedPages(sessionId, page - 1) : []
+    if (!isCurrent()) return
+    if (!applyItemPages(cards, state, page, [...previous, next], shifted)) {
+      state.error = '商品列表未完整更新，请重试'
+    }
   } catch (error) {
     if (isCurrent()) state.error = error.message || '秒杀商品加载失败'
   } finally {
@@ -358,6 +399,11 @@ function originalPayload(itemId, pending) {
   if (receiverName && receiverPhone) return { itemId, receiverName, receiverPhone, receiverAddress: address.join('') }
 }
 
+function originalRecipient(itemId, pending) {
+  const payload = originalPayload(itemId, pending)
+  return payload ? [payload.receiverName, payload.receiverPhone, payload.receiverAddress].join(' ') : ''
+}
+
 function readOrder(orderNo) {
   return request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
 }
@@ -416,7 +462,7 @@ async function recoverRequest(itemId, retry = false) {
     } else if (retry) {
       await submitPending(key, pending, payload, token, version)
     } else {
-      retryableRequests.value[itemId] = true
+      retryableRequests.value[itemId] = pending.id
       recoveryMessage.value = '暂未查到受理记录，可以重试原请求。'
     }
   } catch (error) {
@@ -535,6 +581,7 @@ async function waitForOrder(orderNo, token, version, key, id) {
 .page { padding: 24rpx; }
 .pending-request { display: flex; flex-wrap: wrap; align-items: center; gap: 10rpx; margin-bottom: 16rpx; font-size: 26rpx; }
 .pending-request button { margin: 0; }
+.original-recipient { width: 100%; color: #92400E; word-break: break-all; }
 .recovery-message { display: block; padding: 14rpx 0; }
 .session-filters, .session-pagination, .item-pagination { display: flex; justify-content: center; align-items: center; gap: 16rpx; margin-bottom: 24rpx; }
 .session-filters button, .session-pagination button, .item-pagination button { margin: 0; }
