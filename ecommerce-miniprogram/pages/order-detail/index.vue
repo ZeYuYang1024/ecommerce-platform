@@ -28,9 +28,13 @@
           </view>
           <text class="item-total">¥{{ item.totalPrice }}</text>
         </view>
+        <view v-for="row in amountDetails" :key="row.label" class="amount-detail">
+          <text>{{ row.label }}</text>
+          <text>{{ row.value }}</text>
+        </view>
         <view class="total-row">
           <text>合计</text>
-          <text class="amount">¥{{ order.totalAmount }}</text>
+          <text class="amount">{{ formatAmount(order.totalAmount) }}</text>
         </view>
       </view>
     </template>
@@ -81,6 +85,18 @@ import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 
 const order = ref(null)
+function formatAmount(value) {
+  return value != null && Number.isFinite(Number(value)) ? `¥${Number(value).toFixed(2)}` : '—'
+}
+const amountDetails = computed(() => {
+  if (!order.value) return []
+  const { originalAmount, couponDiscountAmount, pointsDeductionAmount } = order.value
+  const rows = []
+  if (originalAmount != null) rows.push({ label: '商品金额', value: formatAmount(originalAmount) })
+  if (Number(couponDiscountAmount) > 0) rows.push({ label: '优惠券抵扣', value: '-' + formatAmount(couponDiscountAmount) })
+  if (Number(pointsDeductionAmount) > 0) rows.push({ label: '积分抵扣', value: '-' + formatAmount(pointsDeductionAmount) })
+  return rows
+})
 const afterSale = ref(null)
 const loading = ref(true)
 const loadError = ref('')
@@ -318,6 +334,7 @@ function viewLogistics() {
 .item-row { display: flex; gap: 12rpx; padding: 12rpx 0; border-top: 1px solid #F3F4F6; align-items: center; }
 .item-info { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 26rpx; }
 .item-total { font-size: 26rpx; font-weight: 500; }
+.amount-detail { display: flex; justify-content: space-between; padding: 8rpx 0; font-size: 26rpx; }
 .total-row { display: flex; justify-content: space-between; padding-top: 16rpx; border-top: 1px solid #F3F4F6; font-size: 30rpx; font-weight: bold; margin-top: 8rpx; }
 .amount { color: #EF4444; }
 .actions { display: flex; gap: 16rpx; position: fixed; bottom: 0; left: 0; right: 0; padding: 16rpx 24rpx; padding-bottom: calc(16rpx + env(safe-area-inset-bottom)); background: #fff; }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
+import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
 import { couponOptionLabel } from '../utils/couponDisplay.js'
 import { skuDisplayName } from '../utils/skuDisplay.js'
 
@@ -27,7 +27,8 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    couponOptions, chooseCoupon, discountCents,
+    couponOptions, chooseCoupon, discountCents, totalCents, selectedCouponId, submitting, error,
+    originalSummary, chooseAddress, showAddresses,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
     ref: value => ({ value }),
@@ -41,7 +42,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
-    acceptedCartLines, retainCartSnapshots, couponOptionLabel, skuDisplayName, request,
+    acceptedCartLines, checkoutSignature, retainCartSnapshots, couponOptionLabel, skuDisplayName, request,
     uni: {
       getStorageSync: key => storage.get(key),
       setStorageSync: (key, value) => storage.set(key, value),
@@ -103,6 +104,97 @@ function deferredResponse() {
   const promise = new Promise(respond => { resolve = respond })
   return { promise, resolve }
 }
+
+const coupon = { userCouponId: '9007199254740993', name: '店铺券', merchantId: 11, status: 0,
+  type: 'FULL_REDUCTION', minAmount: 10, discountAmount: 5 }
+const alternate = { id: 'other', receiverName: '收件人', receiverPhone: '456', detail: '新地址' }
+
+test('checkout locks all address actions during a delayed POST and unlocks after rejection', async () => {
+  const response = deferredResponse()
+  const posts = []
+  const page = createCheckout({
+    options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.method === 'POST') {
+        posts.push(params.data)
+        return response.promise
+      }
+      const result = buyNowRequest(params)
+      if (params.url.endsWith('/addresses')) result.data.push(alternate)
+      return result
+    }
+  })
+  page.show()
+  await flush()
+  page.chooseAddress()
+  const submission = page.submitOrder()
+  page.chooseAddress()
+  assert.equal(page.showAddresses.value, true)
+  page.selectAddress(alternate.id)
+  page.goAddresses()
+  assert.equal(page.address.value.detail, posts[0].receiverAddress)
+  assert.equal(page.address.value.id, 'address')
+  assert.deepEqual(page.navigations, [])
+  response.resolve({ code: 400 })
+  await submission
+  page.selectAddress(alternate.id)
+  assert.equal(page.address.value.id, alternate.id)
+  assert.equal(page.showAddresses.value, false)
+  page.goAddresses()
+  assert.deepEqual(page.navigations, ['/pages/address/index?fromCheckout=1'])
+  for (const action of ['chooseAddress', 'selectAddress\\(item.id\\)', 'goAddresses']) {
+    assert.match(checkout, new RegExp(`<button[^>]*:disabled="submitting"[^>]*@click="${action}"`))
+  }
+})
+
+test('legacy signature recovery shows the actual retry and honors a returned address during lookup', async () => {
+  const lookup = deferredResponse()
+  const payload = {
+    receiverName: '买家', receiverPhone: '123', receiverAddress: '收货地址', userCouponId: coupon.userCouponId,
+    items: [{ skuId: '41', quantity: 2 }, { skuId: '42', quantity: 1 }]
+  }
+  const saved = { id: 'original', signature: checkoutSignature(payload), cartLines: [{ skuId: '41', quantity: 2 }] }
+  const storage = new Map([[key, saved], [addressKey, alternate.id]])
+  const items = [{ skuId: 41, quantity: 1, merchantId: 11, price: 20 }]
+  const posts = []
+  const page = createCheckout({
+    storage, cart: { items, checkedItems: items, fetchCart: async () => ({ code: 200 }) },
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [coupon] }
+      if (params.url.endsWith('/original')) return lookup.promise
+      if (params.method === 'POST') {
+        posts.push(structuredClone(params.data))
+        return { code: 408 }
+      }
+      const result = buyNowRequest(params)
+      result.data.push(alternate)
+      return result
+    }
+  })
+  page.show()
+  await flush()
+  assert.equal(page.submitting.value, true)
+  assert.equal(page.address.value.id, alternate.id)
+  assert.equal(storage.has(addressKey), false)
+  lookup.resolve({ code: 40010001 })
+  await flush()
+  assert.equal(page.retryOriginal.value, true)
+  assert.deepEqual(structuredClone(page.originalSummary.value), {
+    recipient: '买家 123 收货地址', products: 'SKU 41 × 2、SKU 42 × 1',
+    coupon: '优惠券 #' + coupon.userCouponId, difference: '收货信息、商品或数量、优惠券与当前选择不同'
+  })
+  page.selectAddress('address')
+  page.chooseCoupon({ detail: { value: 1 } })
+  page.items.value = [{ skuId: 42, quantity: 1 }, { skuId: 41, quantity: 2, merchantId: 11, price: 20 }]
+  assert.equal(page.originalSummary.value.difference, '')
+  page.selectAddress(alternate.id)
+  assert.equal(page.originalSummary.value.difference, '收货信息与当前选择不同')
+  await page.resolvePreviousOrder(true)
+  assert.deepEqual(posts, [{ ...payload, clientRequestId: saved.id }])
+  assert.equal(storage.get(key), saved)
+  assert.match(checkout, /重试将使用以上内容/)
+})
 
 async function verifyConsumedCheckout({ orderRequest, options = productOptions, productRequest = buyNowRequest }) {
   const storage = new Map()
@@ -186,6 +278,41 @@ test('a hidden checkout can still save a result that it owns', async () => {
   next.show()
   assert.deepEqual(next.navigations, [paymentUrl])
   assert.equal(storage.has(key), false)
+})
+
+test('a retry lookup returning after hide and show cannot place an order in the new view', async () => {
+  const saved = { id: 'retry', payload: {
+    receiverName: '买家', receiverPhone: '123', receiverAddress: '收货地址', items: [{ skuId: '41', quantity: 1 }]
+  } }
+  const storage = new Map([[key, saved]])
+  const lookup = deferredResponse()
+  let queries = 0
+  const posts = []
+  const page = createCheckout({
+    storage, options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url.endsWith('/retry')) return ++queries === 2 ? lookup.promise : { code: 40010001 }
+      if (params.method === 'POST') {
+        posts.push(params.data)
+        return { code: 408 }
+      }
+      if (queries > 2 && params.url.endsWith('/addresses')) return { code: 200, data: [alternate] }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  const retry = page.resolvePreviousOrder(true)
+  page.hide()
+  page.show()
+  lookup.resolve({ code: 40010001 })
+  await retry
+  await flush()
+  assert.deepEqual(posts, [])
+  assert.equal(page.address.value.id, alternate.id)
+  assert.equal(page.retryOriginal.value, true)
+  assert.equal(storage.get(key), saved)
 })
 
 test('a late rejection cannot delete a newer checkout revision with the same request ID', async () => {
@@ -679,6 +806,179 @@ test('checkout distinguishes same-name coupons and submits the selected user cou
   await page.submitOrder()
   assert.deepEqual(submitted, [shop.userCouponId])
 })
+
+for (const code of [70010004, 70010005, 70010006, 70010007, 70010011]) {
+  test(`coupon rejection ${code} updates the amount and waits for a new submission`, async () => {
+    const posts = []
+    let queries = 0
+    let cartLoads = 0
+    const dependsOnCart = code === 70010007 || code === 70010011
+    const cart = {
+      async fetchCart() {
+        cartLoads++
+        const price = cartLoads > 1 && code === 70010007 ? 8 : 20
+        const merchantId = cartLoads > 1 && code === 70010011 ? 12 : 11
+        this.items = this.checkedItems = [{ skuId: 41, merchantId, quantity: 1, price }]
+        return { code: 200 }
+      }
+    }
+    const page = createCheckout({
+      cart,
+      request(params) {
+        if (params.url.endsWith('/summaries')) {
+          queries++
+          return { code: 200, data: [{ ...coupon, status: queries > 1 && !dependsOnCart ? 1 : 0 }] }
+        }
+        if (params.url === '/api/v1/orders') {
+          posts.push(params.data)
+          return posts.length === 1 ? { code, message: '用券失败' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+        }
+        if (params.url.endsWith('/cart-cleanup')) return { code: 200 }
+        return buyNowRequest(params)
+      }
+    })
+    page.show()
+    await flush()
+    page.chooseCoupon({ detail: { value: 1 } })
+    assert.equal(page.totalCents.value - page.discountCents.value, 1500)
+    await page.submitOrder()
+    assert.equal(queries, 2)
+    assert.equal(cartLoads, dependsOnCart ? 2 : 1)
+    assert.equal(page.selectedCouponId.value, null)
+    assert.equal(page.couponOptions.value.length, 1)
+    assert.equal(page.totalCents.value - page.discountCents.value, code === 70010007 ? 800 : 2000)
+    assert.match(page.submitError.value, /用券失败.*核对/)
+    assert.equal(posts.length, 1)
+    await page.submitOrder()
+    assert.deepEqual(posts.map(post => post.userCouponId), [coupon.userCouponId, null])
+    assert.notEqual(posts[0].clientRequestId, posts[1].clientRequestId)
+    assert.deepEqual(page.navigations, [paymentUrl])
+  })
+}
+
+test('a rejected replay keeps the original cart snapshot and requires a reviewed submission even after reopening', async () => {
+  const storage = new Map()
+  const posts = []
+  const item = { skuId: 41, name: '衬衫', price: 20, quantity: 1, merchantId: 11, lineId: 'line-41' }
+  const options = {
+    storage, cart: { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) },
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [coupon] }
+      if (params.url.includes('/orders/checkout/')) return { code: 40010001 }
+      if (params.method === 'POST') {
+        posts.push(params.data)
+        return posts.length === 2 ? { code: 70010004 } : { code: 408 }
+      }
+      return buyNowRequest(params)
+    }
+  }
+  const page = createCheckout(options)
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  await page.submitOrder()
+  const original = storage.get(key)
+  await page.resolvePreviousOrder(false)
+  assert.equal(page.originalSummary.value.products, '衬衫 SKU 41 × 1')
+  assert.match(page.originalSummary.value.coupon, /店铺券/)
+  await page.resolvePreviousOrder(true)
+  assert.deepEqual(posts[1], posts[0])
+  assert.equal(page.retryOriginal.value, false)
+  assert.equal(page.editPending.value, true)
+  assert.equal(page.discountCents.value, 0)
+  assert.deepEqual(storage.get(key).cartSnapshots, original.cartSnapshots)
+  page.hide()
+  const reopened = createCheckout(options)
+  reopened.show()
+  await flush()
+  assert.equal(reopened.retryOriginal.value, false)
+  assert.equal(reopened.editPending.value, true)
+  assert.equal(posts.length, 2)
+  await reopened.submitOrder()
+  assert.equal(posts[2].clientRequestId, original.id)
+  assert.equal(posts[2].userCouponId, null)
+  assert.deepEqual(storage.get(key).cartSnapshots[0], original.cartSnapshots[0])
+})
+
+test('buy-now checkout blocks a stale amount if the product refresh after coupon rejection fails', async () => {
+  let posts = 0
+  const page = createCheckout({
+    options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [coupon] }
+      if (params.method === 'POST') {
+        posts++
+        return { code: 70010007 }
+      }
+      if (params.url.endsWith('/42') && posts) return { code: -1 }
+      const result = buyNowRequest(params)
+      if (result.data.spu) result.data.spu.merchantId = 11
+      return result
+    }
+  })
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  await page.submitOrder()
+  assert.match(page.error.value, /商品信息刷新失败/)
+  await page.submitOrder()
+  assert.equal(posts, 1)
+})
+
+for (const change of ['hide', 'switch buyer']) {
+  test(`late coupon and buy-now product refreshes are discarded after ${change}`, async () => {
+    const products = deferredResponse()
+    const coupons = deferredResponse()
+    let refreshing = false
+    let posts = 0
+    const page = createCheckout({
+      options: productOptions,
+      request(params) {
+        if (params.method === 'POST') {
+          posts++
+          refreshing = true
+          return { code: 70010011 }
+        }
+        if (params.url.endsWith('/summaries')) return refreshing ? coupons.promise
+          : { code: 200, data: [{ ...coupon, userCouponId: posts ? 'new' : 'old' }] }
+        if (refreshing && params.url.endsWith('/42')) return products.promise
+        const result = buyNowRequest(params)
+        if (result.data.spu) result.data.spu.merchantId = 11
+        return result
+      }
+    })
+    page.show()
+    await flush()
+    page.chooseCoupon({ detail: { value: 1 } })
+    const submission = page.submitOrder()
+    await flush()
+    assert.equal(page.selectedCouponId.value, null)
+    assert.equal(page.couponLoading.value, true)
+    await page.submitOrder()
+    assert.equal(posts, 1)
+    refreshing = false
+    if (change === 'hide') page.hide()
+    else {
+      page.changeSession('other-session', 'other')
+      await flush()
+      page.chooseCoupon({ detail: { value: 1 } })
+    }
+    products.resolve({ code: 200, data: { spu: { status: 1 }, skus: [{ id: 41, price: 99 }] } })
+    coupons.resolve({ code: 200, data: [{ ...coupon, userCouponId: 'late' }] })
+    await submission
+    assert.equal(page.totalCents.value, 1000)
+    assert.equal(page.couponOptions.value[1].id, change === 'hide' ? 'old' : 'new')
+    if (change === 'hide') {
+      page.show()
+      await flush()
+      assert.equal(page.couponOptions.value[1].id, 'new')
+    } else {
+      assert.equal(page.discountCents.value, 500)
+      assert.equal(page.submitError.value, '')
+    }
+    assert.deepEqual(page.navigations, [])
+  })
+}
 
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {
   const couponRequests = []
