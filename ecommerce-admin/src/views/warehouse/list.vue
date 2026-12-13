@@ -127,10 +127,7 @@
             </el-form-item>
             <el-form-item label="库区类型">
               <el-select v-model="zoneForm.zoneType" placeholder="请选择">
-                <el-option label="存储区" :value="1" />
-                <el-option label="拣选区" :value="2" />
-                <el-option label="退货区" :value="3" />
-                <el-option label="暂存区" :value="4" />
+                <el-option v-for="type in zoneTypes" :key="type.value" :label="type.label" :value="type.value" />
               </el-select>
             </el-form-item>
             <el-form-item label="容量">
@@ -221,10 +218,15 @@ const isEdit = ref(false)
 const savingWarehouse = ref(false)
 const warehouseOptions = ref([])
 let latestListRequest = 0
-const form = reactive({
-  id: null, warehouseName: '', warehouseCode: '', warehouseType: null,
-  stockMode: null, merchantId: '', contactName: '', contactPhone: '', address: ''
-})
+const form = ref(warehouseForm())
+
+function warehouseForm(row = {}) {
+  return {
+    id: row.id, warehouseName: row.warehouseName ?? '', warehouseCode: row.warehouseCode ?? '',
+    warehouseType: row.warehouseType ?? null, stockMode: row.stockMode ?? null, merchantId: row.merchantId ?? '',
+    contactName: row.contactName ?? '', contactPhone: row.contactPhone ?? '', address: row.address ?? ''
+  }
+}
 
 function changePage(page) {
   currentPage.value = page
@@ -267,13 +269,13 @@ const fetchWarehouseOptions = async () => {
 
 const showAddDialog = () => {
   isEdit.value = false
-  Object.assign(form, { id: null, warehouseName: '', warehouseCode: '', warehouseType: null, stockMode: null, merchantId: '', contactName: '', contactPhone: '', address: '' })
+  form.value = warehouseForm()
   dialogVisible.value = true
 }
 
 const showEditDialog = (row) => {
   isEdit.value = true
-  Object.assign(form, { ...row })
+  form.value = warehouseForm(row)
   dialogVisible.value = true
 }
 
@@ -281,9 +283,10 @@ const submitForm = async () => {
   if (savingWarehouse.value) return
   savingWarehouse.value = true
   try {
+    const { id, warehouseCode, ...payload } = form.value
     const { data } = isEdit.value
-      ? await axios.put(`/api/v1/admin/warehouses/${form.id}`, form)
-      : await axios.post('/api/v1/admin/warehouses', form)
+      ? await axios.put(`/api/v1/admin/warehouses/${id}`, payload)
+      : await axios.post('/api/v1/admin/warehouses', { warehouseCode, ...payload })
     if (data?.code !== 200) {
       ElMessage.error(data?.message || '仓库保存失败')
       return
@@ -338,39 +341,53 @@ const zoneTableData = ref([])
 const zoneDialogVisible = ref(false)
 const zoneIsEdit = ref(false)
 const savingZone = ref(false)
+const zoneTypes = [
+  { value: 0, label: '存储区' },
+  { value: 1, label: '拣货区' },
+  { value: 2, label: '退货区' }
+]
+const zoneForm = ref(newZoneForm())
 const zoneOptions = ref([])
-let zoneRequest = 0
-const zoneForm = reactive({
-  id: null, zoneName: '', zoneCode: '', zoneType: 1, capacity: 0
-})
+let zoneTableRequest = 0
+let zoneOptionsRequest = 0
 
-const fetchZones = async () => {
-  const warehouseId = zoneWarehouseId.value
-  const requestId = ++zoneRequest
-  zoneTableData.value = []
-  zoneLoading.value = Boolean(warehouseId)
-  if (!warehouseId) return
+function newZoneForm() {
+  return { zoneName: '', zoneCode: '', zoneType: 0, capacity: 0 }
+}
+
+const fetchZones = async (warehouseId) => {
+  // 两个页签可选择不同仓库，同仓共享响应，切换时各自淘汰旧请求。
+  const tableId = zoneWarehouseId.value === warehouseId ? ++zoneTableRequest : null
+  const optionsId = binWarehouseId.value === warehouseId ? ++zoneOptionsRequest : null
+  if (tableId !== null) {
+    zoneTableData.value = []
+    zoneLoading.value = Boolean(warehouseId)
+  }
+  if (optionsId !== null) zoneOptions.value = []
+  if (!warehouseId || (tableId === null && optionsId === null)) return
   try {
     const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/zones`)
-    if (requestId !== zoneRequest) return
     if (data.code !== 200) throw new Error(data.message)
-    zoneTableData.value = data.data || []
+    if (tableId === zoneTableRequest) zoneTableData.value = data.data || []
+    if (optionsId === zoneOptionsRequest) zoneOptions.value = data.data || []
   } catch (error) {
-    if (requestId === zoneRequest) ElMessage.error(error.response?.data?.message || error.message || '库区加载失败')
+    if (tableId === zoneTableRequest || optionsId === zoneOptionsRequest) {
+      ElMessage.error(error.response?.data?.message || error.message || '库区加载失败')
+    }
   } finally {
-    if (requestId === zoneRequest) zoneLoading.value = false
+    if (tableId === zoneTableRequest) zoneLoading.value = false
   }
 }
 
 const showZoneAddDialog = () => {
   zoneIsEdit.value = false
-  Object.assign(zoneForm, { id: null, zoneName: '', zoneCode: '', zoneType: 1, capacity: 0 })
+  zoneForm.value = newZoneForm()
   zoneDialogVisible.value = true
 }
 
-const showZoneEditDialog = (row) => {
+const showZoneEditDialog = ({ id, zoneName, zoneCode, zoneType, capacity }) => {
   zoneIsEdit.value = true
-  Object.assign(zoneForm, { ...row })
+  zoneForm.value = { id, zoneName, zoneCode, zoneType, capacity }
   zoneDialogVisible.value = true
 }
 
@@ -378,14 +395,19 @@ const submitZoneForm = async () => {
   if (savingZone.value) return
   savingZone.value = true
   try {
-    const url = `/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones`
+    const warehouseId = zoneWarehouseId.value
+    const url = `/api/v1/admin/warehouses/${warehouseId}/zones`
+    const { id, zoneCode, zoneName, zoneType, capacity } = zoneForm.value
+    const payload = { zoneName, capacity }
+    // 历史记录可能含未定义的编码，省略该字段让服务端保留原值。
+    if (zoneTypes.some(type => type.value === zoneType)) payload.zoneType = zoneType
     const { data } = zoneIsEdit.value
-      ? await axios.put(`${url}/${zoneForm.id}`, zoneForm)
-      : await axios.post(url, zoneForm)
+      ? await axios.put(`${url}/${id}`, payload)
+      : await axios.post(url, { zoneCode, ...payload })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(zoneIsEdit.value ? '编辑成功' : '新增成功')
     zoneDialogVisible.value = false
-    fetchZones()
+    fetchZones(warehouseId)
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '库区保存失败')
   } finally {
@@ -393,7 +415,10 @@ const submitZoneForm = async () => {
   }
 }
 
-const deleteZone = (row) => deleteEntry(`/api/v1/admin/warehouses/${zoneWarehouseId.value}/zones/${row.id}`, row.zoneName, fetchZones)
+const deleteZone = (row) => {
+  const warehouseId = zoneWarehouseId.value
+  return deleteEntry(`/api/v1/admin/warehouses/${warehouseId}/zones/${row.id}`, row.zoneName, () => fetchZones(warehouseId))
+}
 
 // ========== 库位管理 ==========
 const binWarehouseId = ref(null)
@@ -412,25 +437,13 @@ function binZoneLabel(zoneId) {
   return zoneOptions.value.find(zone => String(zone.id) === String(zoneId))?.zoneName || String(zoneId)
 }
 
-const fetchZonesForWarehouse = async (warehouseId, requestId) => {
-  try {
-    const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/zones`)
-    if (requestId !== binRequest) return
-    if (data.code !== 200) throw new Error(data.message)
-    zoneOptions.value = data.data || []
-  } catch (error) {
-    if (requestId === binRequest) ElMessage.error(error.message || '库区加载失败')
-  }
-}
-
 const fetchBins = async () => {
   const warehouseId = binWarehouseId.value
   const requestId = ++binRequest
-  zoneOptions.value = []
+  void fetchZones(warehouseId)
   binTableData.value = []
   binLoading.value = Boolean(warehouseId)
   if (!warehouseId) return
-  void fetchZonesForWarehouse(warehouseId, requestId)
   try {
     const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/bins`)
     if (requestId !== binRequest) return

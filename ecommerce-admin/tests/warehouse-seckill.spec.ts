@@ -574,6 +574,149 @@ test('创建入库单时校验 SKU 和数量，保留完整的 SKU ID', async ({
   expect(submitted).toMatchObject([{ items: [{ skuId: '9223372036854775807', quantity: 2 }] }])
 })
 
+test('库区类型按服务端编码回显，增删改同步更新库位的库区选项', async ({ page }) => {
+  test.slow()
+  const labels = ['存储区', '拣货区', '退货区']
+  const warehouse = { id: '1', warehouseName: '测试仓' }
+  let zones: { id: string; zoneName: string; zoneCode: string; zoneType: number }[] = []
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/warehouses**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST' || request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      writes.push(body)
+      zones = [{ ...zones[0], ...body, id: '11' }]
+    } else if (request.method() === 'DELETE') {
+      zones = []
+    }
+    const data = path.endsWith('/zones') ? zones.map(zone => ({ ...zone, zoneTypeText: labels[zone.zoneType] }))
+      : path.endsWith('/bins') ? [] : { records: [warehouse], total: 1 }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/warehouse/list')
+  const zoneTab = page.getByRole('tab', { name: '库区管理' })
+  const binTab = page.getByRole('tab', { name: '库位管理' })
+  const panel = page.getByRole('tabpanel', { name: '库区管理' })
+  const addBin = page.getByRole('button', { name: '新增库位' })
+  const dialog = page.getByRole('dialog')
+  for (const tab of [binTab, zoneTab]) {
+    await tab.click()
+    await page.getByText('选择仓库', { exact: true }).filter({ visible: true }).click()
+    await page.getByRole('option', { name: '测试仓' }).click()
+    await expect(page.getByRole('option')).toHaveCount(0)
+  }
+
+  for (const [type, label] of labels.entries()) {
+    const name = 'A区-' + type
+    await panel.getByRole('button', { name: type === 0 ? '新增库区' : '编辑' }).click()
+    await dialog.getByPlaceholder('如 A区').fill(name)
+    if (type === 0) {
+      await dialog.getByPlaceholder('如 Z-A-001').fill('Z-A')
+      await expect(dialog.getByText('存储区', { exact: true })).toBeVisible()
+    } else {
+      await dialog.getByText(labels[type - 1], { exact: true }).click()
+      await expect(page.getByRole('option')).toHaveText(labels)
+      await page.getByRole('option', { name: label }).click()
+    }
+    await dialog.getByRole('button', { name: '确认' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(panel.getByRole('cell', { name: label, exact: true })).toBeVisible()
+    expect(writes[type]).toMatchObject({ zoneName: name, zoneType: type })
+
+    await binTab.click()
+    await addBin.click()
+    await dialog.getByText('请选择库区', { exact: true }).click()
+    await expect(page.getByRole('option')).toHaveText([name])
+    await page.getByRole('option', { name }).click()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(dialog).toBeHidden()
+    await zoneTab.click()
+  }
+  await panel.getByRole('button', { name: '删除' }).click()
+  await dialog.getByRole('button', { name: '确定' }).click()
+  await expect(panel.getByRole('button', { name: '删除' })).toHaveCount(0)
+  await binTab.click()
+  await expect(addBin).toBeDisabled()
+})
+
+test('历史库区仅改名称时不重新提交或替换未定义的类型', async ({ page }) => {
+  const warehouse = { id: '1', warehouseName: '测试仓' }
+  const zone = { id: '11', zoneCode: 'OLD', zoneName: '旧库区', zoneType: 4, zoneTypeText: '4', capacity: 10 }
+  let update: unknown
+  await page.route('**/api/v1/admin/warehouses**', route => {
+    const request = route.request()
+    if (request.method() === 'PUT') {
+      update = request.postDataJSON()
+      return route.fulfill({ json: { code: 200 } })
+    }
+    const data = request.url().endsWith('/zones') ? [zone] : { records: [warehouse], total: 1 }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/warehouse/list')
+  await page.getByRole('tab', { name: '库区管理' }).click()
+  const panel = page.getByRole('tabpanel', { name: '库区管理' })
+  await panel.getByText('选择仓库', { exact: true }).click()
+  await page.getByRole('option', { name: '测试仓' }).click()
+  await panel.getByRole('button', { name: '编辑' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByPlaceholder('如 A区').fill('新名称')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog).toBeHidden()
+  expect(update).toEqual({ zoneName: '新名称', capacity: 10 })
+})
+
+test('库区修改后的刷新迟到时不能覆盖库位页签新选的仓库', async ({ page }) => {
+  const warehouses = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
+  let changed = false
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/warehouses**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() === 'PUT') {
+      changed = true
+      return route.fulfill({ json: { code: 200 } })
+    }
+    if (path.endsWith('/1/zones') && changed) await delayed
+    const data = path.endsWith('/1/zones') ? [{ id: '11', zoneName: changed ? '甲新区' : '甲库区', zoneType: 0 }]
+      : path.endsWith('/2/zones') ? [{ id: '22', zoneName: '乙库区' }]
+        : path.endsWith('/bins') ? [{ id: '33', zoneId: path.endsWith('/1/bins') ? '11' : '22' }]
+          : { records: warehouses, total: 2 }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  try {
+    await page.goto('/warehouse/list')
+    for (const tab of ['库位管理', '库区管理']) {
+      await page.getByRole('tab', { name: tab }).click()
+      const panel = page.getByRole('tabpanel', { name: tab })
+      await panel.getByText('选择仓库', { exact: true }).click()
+      await page.getByRole('option', { name: '甲仓' }).click()
+      await expect(page.getByRole('option')).toHaveCount(0)
+      await expect(panel.getByRole('cell', { name: '甲库区' })).toBeVisible()
+    }
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByPlaceholder('如 A区').fill('甲新区')
+    const refresh = page.waitForRequest('**/api/v1/admin/warehouses/1/zones')
+    await dialog.getByRole('button', { name: '确认' }).click()
+    await refresh
+    await page.getByRole('tab', { name: '库位管理' }).click()
+    const bins = page.getByRole('tabpanel', { name: '库位管理' })
+    await bins.getByText('甲仓', { exact: true }).click()
+    await page.getByRole('option', { name: '乙仓' }).click()
+    await expect(bins.getByRole('cell', { name: '乙库区' })).toBeVisible()
+    release()
+    await page.getByRole('tab', { name: '库区管理' }).click()
+    await expect(page.getByRole('cell', { name: '甲新区' })).toBeVisible()
+    await page.getByRole('tab', { name: '库位管理' }).click()
+    await expect(bins.getByRole('cell', { name: '乙库区' })).toBeVisible()
+  } finally {
+    release()
+  }
+})
+
 test('切换库区所属仓库后，旧请求不能覆盖当前仓库的库区', async ({ page }) => {
   const warehouses = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
   await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
@@ -646,10 +789,12 @@ test('仓库、库区和库位操作被业务拒绝时显示服务端错误', as
   }
 })
 
-test('仓库新增和编辑提交整数枚举，业务拒绝时保留表单', async ({ page }) => {
+test('仓库取消编辑后新增不带旧地址，提交整数枚举且业务拒绝时保留表单', async ({ page }) => {
   const warehouse = {
     id: '1', warehouseName: '测试仓', warehouseCode: 'TEST-WH',
     warehouseType: 0, warehouseTypeText: '平台仓', stockMode: 0, stockModeText: '轻仓', status: 1,
+    province: '江苏省', city: '南京市', district: '鼓楼区', address: '一号路',
+    contactName: '张三', contactPhone: '13800000000',
   }
   const requests: { method: string; body: unknown }[] = []
   await page.route('**/api/v1/admin/warehouses**', route => {
@@ -664,8 +809,13 @@ test('仓库新增和编辑提交整数枚举，业务拒绝时保留表单', as
   })
 
   await page.goto('/warehouse/list')
-  await page.getByRole('button', { name: '新增仓库' }).click()
   const dialog = page.getByRole('dialog')
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await expect(dialog.getByPlaceholder('仓库详细地址')).toHaveValue('一号路')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: '新增仓库' }).click()
+  await expect(dialog.getByPlaceholder('仓库详细地址')).toHaveValue('')
   await dialog.getByPlaceholder('如 上海中心仓').fill('中心仓')
   await dialog.getByPlaceholder('如 WH-SH-001').fill('TEST-WH')
   await dialog.locator('.el-select').first().click()
@@ -686,10 +836,17 @@ test('仓库新增和编辑提交整数枚举，业务拒绝时保留表单', as
   await page.getByRole('option', { name: '托管' }).click()
   await dialog.getByRole('button', { name: '确认' }).click()
   await expect(dialog).toBeHidden()
-  expect(requests).toMatchObject([
-    { method: 'POST', body: { warehouseType: 0, stockMode: 0 } },
-    { method: 'POST', body: { warehouseType: 0, stockMode: 0, warehouseCode: 'TEST-WH-2' } },
-    { method: 'PUT', body: { warehouseType: 0, stockMode: 1 } },
+  const created = {
+    warehouseName: '中心仓', warehouseType: 0, stockMode: 0,
+    merchantId: '', address: '', contactName: '', contactPhone: '',
+  }
+  expect(requests).toEqual([
+    { method: 'POST', body: { ...created, warehouseCode: 'TEST-WH' } },
+    { method: 'POST', body: { ...created, warehouseCode: 'TEST-WH-2' } },
+    { method: 'PUT', body: {
+      warehouseName: '测试仓', warehouseType: 0, stockMode: 1, merchantId: '',
+      address: '一号路', contactName: '张三', contactPhone: '13800000000',
+    } },
   ])
 })
 
