@@ -6,9 +6,12 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 
 function deferred() {
-  let resolve
-  const promise = new Promise(done => { resolve = done })
-  return { promise, resolve }
+  let resolve, reject
+  const promise = new Promise((done, fail) => {
+    resolve = done
+    reject = fail
+  })
+  return { promise, resolve, reject }
 }
 
 test('stale payment loads cannot overwrite latest data or clear its loading state', async () => {
@@ -284,6 +287,7 @@ test('hidden check-in submissions stay silent and defer queries until the page r
     ['success', checkedInToday, 'ready', checkedInToday, []],
     ['already checked in', { code: 10020003, message: '今日已签到' }, 'ready', checkedInToday, []],
     ['rejection', { code: 400, message: '请求无效' }, 'ready', notCheckedIn, []],
+    ['lost connection', new Error('connection closed'), 'unconfirmed', checkedInToday, ['签到成功 +6积分']],
     ['unknown then confirmed', { code: 503 }, 'unconfirmed', checkedInToday, ['签到成功 +6积分']],
     ['unknown then not checked in', { code: 499 }, 'unconfirmed', notCheckedIn, ['今日尚未签到，可以重新签到']]
   ]) {
@@ -300,12 +304,15 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       await showMemberPage(page)
       const pending = page.doCheckIn()
       page.hide()
-      submission.resolve(receipt)
+      if (receipt instanceof Error) submission.reject(receipt)
+      else submission.resolve(receipt)
       await pending
       await page.doCheckIn()
+      await page.fetchCheckInStatus()
       assert.deepEqual(page.toasts, [])
       assert.deepEqual(calls, [profileUrl, checkInStatusUrl, checkInUrl])
       assert.equal(page.checkInStatus.value, hiddenState)
+      assert.equal(page.checkedIn.value, hiddenState === 'ready' && status.data.checkedToday)
 
       currentStatus = status
       await showMemberPage(page)
