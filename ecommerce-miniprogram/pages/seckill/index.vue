@@ -144,10 +144,10 @@ function tick() {
   if (!visible || !auth.isLogin || loading.value || refreshingSessions || loadError.value || submittingItemId.value !== null) return
   const sessionChanged = sessions.value.some(session =>
     sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
-  const refreshActiveList = activeOnly.value && !target.value
-  const refreshActiveTarget = target.value && sessions.value.some(session => sessionPhase(session, now.value) === 'active')
-  const refreshDue = (refreshActiveList || refreshActiveTarget) && now.value - sessionsCheckedAt >= sessionRefreshInterval
-  if (sessionChanged || refreshDue) void loadSessions({ background: refreshActiveList || Boolean(target.value) })
+  const watchingActiveSessions = (!target.value && activeOnly.value)
+    || sessions.value.some(session => sessionPhase(session, now.value) === 'active')
+  const refreshDue = watchingActiveSessions && now.value - sessionsCheckedAt >= sessionRefreshInterval
+  if (sessionChanged || refreshDue) void loadSessions({ background: true })
 }
 
 function browseSessions(onlyActive) {
@@ -227,7 +227,9 @@ async function loadSessions({ background = false, page = sessionPage.value, sold
     for (const session of records) {
       const state = itemPages.value[session.id]
       if (!state) void loadItems(session.id)
-      else if (background && state.page > 0) stockRefreshes.push(refreshItemStock(session.id, state, canApplyRefresh))
+      else if (background && state.page > 0 && sessionPhase(session, now.value) === 'active') {
+        stockRefreshes.push(refreshItemStock(session.id, state, canApplyRefresh))
+      }
     }
     if (background) await Promise.all(stockRefreshes)
   } catch (error) {
