@@ -556,8 +556,11 @@ test('changing accounts while hidden clears an unconfirmed check-in before retur
 })
 
 test('switching accounts discards pending check-in submissions and confirmations', async t => {
-  for (const phase of ['submitting', 'confirming']) {
-    await t.test(phase, async () => {
+  for (const [phase, hidden] of [
+    ['submitting', false], ['submitting', true],
+    ['confirming', false], ['confirming', true]
+  ]) {
+    await t.test(`${phase} while ${hidden ? 'hidden' : 'visible'}`, async () => {
       const oldResponse = deferred()
       const accountsLoaded = []
       let statusReads = 0
@@ -577,10 +580,10 @@ test('switching accounts discards pending check-in submissions and confirmations
       const pending = page.doCheckIn()
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(page.checkInStatus.value, phase)
-      page.hide()
+      if (hidden) page.hide()
       page.auth.token = 'session-b'
       page.tokenChanged()
-      page.show()
+      if (hidden) page.show()
       oldResponse.resolve(checkedInToday)
       await pending
       assert.equal(page.checkInStatus.value, 'ready')
