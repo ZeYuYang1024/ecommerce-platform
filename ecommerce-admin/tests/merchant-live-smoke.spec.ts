@@ -60,6 +60,32 @@ async function knowledgeData<T>(response: APIResponse | Response) {
   return body.data as T
 }
 
+test('会员等级可通过真实网关保存十进制字符串门槛 @live', async ({ page }) => {
+  await signInAdmin(page)
+  const levelsPath = '/api/v1/admin/member/levels'
+  const listResponse = () => waitForGet(page, url => url.pathname === levelsPath)
+  type Level = { id: string; name: string; growthThreshold: string }
+  const initial = listResponse()
+  await page.goto('/member/levels')
+  const [level] = await gatewayData<Level[]>(await initial)
+  expect(level.growthThreshold).toMatch(/^\d+$/)
+
+  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: level.name, exact: true }) })
+  await row.getByRole('button', { name: '编辑', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑等级' })
+  await expect(dialog.getByRole('textbox', { name: '成长值门槛' })).toHaveValue(level.growthThreshold)
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === `${levelsPath}/${level.id}`)
+  const refreshed = listResponse()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  const response = await saved
+  expect(response.request().postDataJSON().growthThreshold).toBe(level.growthThreshold)
+  await gatewayData(response)
+  const levels = await gatewayData<Level[]>(await refreshed)
+  expect(levels.find(item => item.id === level.id)).toMatchObject(level)
+  await expect(dialog).toBeHidden()
+})
+
 test('平台页面通过审核后，新商家可登录并读取商品、订单和店铺', {
   tag: ['@live', '@live-merchant-approval'],
 }, async ({ page }) => {

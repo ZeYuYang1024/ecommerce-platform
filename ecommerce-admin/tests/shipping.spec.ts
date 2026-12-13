@@ -549,6 +549,49 @@ test('移除批量发货文件后撤销文件预览并保留手动草稿', async
   ])
 })
 
+test('批量发货文件延迟读取完成后保留较新的手动草稿和预览', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    const readAsText = FileReader.prototype.readAsText
+    FileReader.prototype.readAsText = function (file, encoding) {
+      const onload = this.onload
+      this.onload = null
+      this.addEventListener('load', event => {
+        window.addEventListener('playwright:finish-file-read', () => onload?.call(this, event), { once: true })
+        document.documentElement.dataset.fileReadReady = 'true'
+      }, { once: true })
+      readAsText.call(this, file, encoding)
+    }
+  })
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
+  }))
+
+  await page.goto('/logistics/batch')
+  await page.getByRole('tab', { name: '上传文件' }).click()
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from('202,5,TRACK-FILE,150'),
+  })
+  await expect(page.locator('html')).toHaveAttribute('data-file-read-ready', 'true')
+  await page.getByRole('tab', { name: '手动输入' }).click()
+
+  const draft = page.getByPlaceholder(/^每行一条/)
+  const manualText = '303,5,TRACK-MANUAL,200'
+  const manualOrder = page.getByRole('cell', { name: '303', exact: true })
+  const parse = page.getByRole('button', { name: '解析数据' })
+  await draft.fill(manualText)
+  await parse.click()
+  await expect(manualOrder).toBeVisible()
+
+  await page.evaluate(() => window.dispatchEvent(new Event('playwright:finish-file-read')))
+  await expect(draft).toHaveValue(manualText)
+  await expect(manualOrder).toBeVisible()
+  await parse.click()
+  await expect(manualOrder).toBeVisible()
+  await expect(page.getByPlaceholder('运单号', { exact: true })).toHaveValue('TRACK-MANUAL')
+  await expect(page.getByRole('cell', { name: '202', exact: true })).toHaveCount(0)
+})
+
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   let created: any

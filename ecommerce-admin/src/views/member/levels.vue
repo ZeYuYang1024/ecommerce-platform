@@ -8,7 +8,11 @@
     </div>
 
     <el-card shadow="never">
-      <el-table :data="levels" v-loading="loading">
+      <div v-if="listError" class="list-error">
+        <span role="alert">{{ listError }}</span>
+        <el-button type="primary" link @click="fetchData">重试</el-button>
+      </div>
+      <el-table v-else :data="levels" v-loading="loading" empty-text="暂无会员等级">
         <el-table-column label="等级" width="100">
           <template #default="{ row }">
             <el-tag :type="tagType(row.sortOrder)" effect="light" size="large">{{ row.name }}</el-tag>
@@ -55,8 +59,8 @@
         <el-form-item label="等级名称">
           <el-input v-model="form.name" />
         </el-form-item>
-        <el-form-item label="成长值门槛">
-          <el-input-number v-model="form.growthThreshold" :min="0" :step="100" />
+        <el-form-item label="成长值门槛" :error="growthThresholdError">
+          <el-input v-model="form.growthThreshold" inputmode="numeric" @input="growthThresholdError = ''" />
         </el-form-item>
         <el-form-item label="积分倍率">
           <el-input-number v-model="form.pointsMultiplier" :min="0" :precision="2" :step="0.1" />
@@ -95,12 +99,15 @@
 import { ref } from 'vue'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { isPositiveLongId } from '@/utils/ids'
 
 const levels = ref([])
 const loading = ref(false)
+const listError = ref('')
 const saving = ref(false)
 const dialogVisible = ref(false)
 const form = ref({})
+const growthThresholdError = ref('')
 
 function tagType(order) {
   const map = { 1: '', 2: 'success', 3: 'warning', 4: 'danger' }
@@ -109,27 +116,37 @@ function tagType(order) {
 
 async function fetchData() {
   loading.value = true
+  listError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/member/levels')
-    if (data.code === 200) {
-      levels.value = data.data || []
-    }
+    if (data?.code !== 200) throw new Error(data?.message)
+    levels.value = data.data || []
+  } catch (error) {
+    levels.value = []
+    listError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '会员等级加载失败'
   } finally {
     loading.value = false
   }
 }
 
 function openEdit(row) {
-  form.value = { ...row }
+  form.value = { ...row, growthThreshold: String(row.growthThreshold ?? '') }
+  growthThresholdError.value = ''
   dialogVisible.value = true
 }
 
 async function saveLevel() {
+  if (saving.value) return
+  const growthThreshold = form.value.growthThreshold.trim().replace(/^0+(?=\d)/, '')
+  if (growthThreshold !== '0' && !isPositiveLongId(growthThreshold)) {
+    growthThresholdError.value = '成长值门槛须为 0 到 9223372036854775807 的整数'
+    return
+  }
   saving.value = true
   try {
     const { data } = await axios.put(`/api/v1/admin/member/levels/${form.value.id}`, {
       name: form.value.name,
-      growthThreshold: form.value.growthThreshold,
+      growthThreshold,
       pointsMultiplier: form.value.pointsMultiplier,
       birthdayGiftPoints: form.value.birthdayGiftPoints,
       discountRate: form.value.discountRate,
@@ -139,13 +156,12 @@ async function saveLevel() {
       iconUrl: form.value.iconUrl,
       description: form.value.description
     })
-    if (data.code === 200) {
-      ElMessage.success('保存成功')
-      dialogVisible.value = false
-      fetchData()
-    } else {
-      ElMessage.error(data.message || '保存失败')
-    }
+    if (data?.code !== 200) throw new Error(data?.message)
+    ElMessage.success('保存成功')
+    dialogVisible.value = false
+    fetchData()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '保存失败')
   } finally {
     saving.value = false
   }
@@ -159,4 +175,5 @@ fetchData()
 .page-desc { font-size: 13.5px; color: var(--text-muted); margin-top: 4px; }
 .font-mono { font-family: var(--font-mono); font-size: 13px; color: var(--text-secondary); }
 .empty-text { color: var(--text-muted); }
+.list-error { display: flex; align-items: center; gap: 12px; color: var(--el-color-danger); }
 </style>
