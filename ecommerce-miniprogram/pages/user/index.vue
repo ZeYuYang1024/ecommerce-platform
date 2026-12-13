@@ -74,7 +74,7 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { onHide, onShow } from '@dcloudio/uni-app'
+import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { request } from '@/utils/api'
 
@@ -142,7 +142,7 @@ async function fetchMember() {
 }
 
 async function fetchCheckInStatus() {
-  if (!auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
+  if (!visible || !auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
   const confirming = checkInStatus.value === 'unconfirmed'
   const version = ++checkInStatusVersion
   checkInStatus.value = confirming ? 'confirming' : 'loading'
@@ -152,11 +152,10 @@ async function fetchCheckInStatus() {
     if (res?.code === 200 && typeof res.data?.checkedToday === 'boolean') {
       checkedIn.value = res.data.checkedToday
       checkInStatus.value = 'ready'
-      if (confirming && checkedIn.value) {
-        void fetchMember()
-        uni.showToast({ title: checkInSuccessMessage(res.data.pointsAwardedToday), icon: 'none' })
-      } else if (confirming) {
-        uni.showToast({ title: '今日尚未签到，可以重新签到', icon: 'none' })
+      if (confirming) {
+        showCheckInResult(checkedIn.value
+          ? checkInSuccessMessage(res.data.pointsAwardedToday)
+          : '今日尚未签到，可以重新签到')
       }
       return
     }
@@ -170,8 +169,14 @@ function checkInSuccessMessage(points) {
   return Number.isFinite(points) ? `签到成功 +${points}积分` : '今日已签到'
 }
 
+function showCheckInResult(title) {
+  if (!visible || !auth.isLogin) return
+  if (checkedIn.value) void fetchMember()
+  uni.showToast({ title, icon: 'none' })
+}
+
 async function doCheckIn() {
-  if (!auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
+  if (!visible || !auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
   const version = ++checkInStatusVersion
   checkInStatus.value = 'submitting'
   const res = await request({ url: '/api/v1/member/check-in', method: 'POST', timeout: checkInTimeout })
@@ -183,13 +188,11 @@ async function doCheckIn() {
   if (code === alreadyCheckedInCode || (code === 200 && res.data?.checkedToday === true && Number.isFinite(points))) {
     checkedIn.value = true
     checkInStatus.value = 'ready'
-    void fetchMember()
-    const title = code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到'
-    uni.showToast({ title, icon: 'none' })
+    showCheckInResult(code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到')
   } else if (Number.isInteger(code) && code >= 400 && (code < 500 || code >= 600) &&
       code !== 408 && code !== 499 && code !== concurrentCheckInCode) {
     checkInStatus.value = 'ready'
-    uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
+    showCheckInResult(res.message || '签到失败，请重试')
   } else {
     checkInStatus.value = 'unconfirmed'
     await fetchCheckInStatus()
@@ -209,6 +212,17 @@ onShow(() => {
 
 onHide(() => {
   visible = false
+  // Keep a pending POST locked, but restart confirmation on the next show.
+  if (checkInStatus.value === 'confirming') {
+    checkInStatusVersion++
+    checkInStatus.value = 'unconfirmed'
+  }
+})
+
+onUnload(() => {
+  visible = false
+  checkInStatusVersion++
+  memberVersion++
 })
 
 watch(() => auth.token, () => {

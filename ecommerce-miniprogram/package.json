@@ -6,6 +6,7 @@
     "vue": "^3.4.0"
   },
   "scripts": {
+    "test:checkin": "node --test --test-name-pattern=\"check-in|changing accounts\" tests/payment-checkin-regression.test.mjs",
     "setup-env": "node scripts/setup-env.js",
     "restore-env": "node scripts/restore-env.js"
   },
