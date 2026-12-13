@@ -21,7 +21,7 @@
         <el-form-item label="营业执照 URL" prop="businessLicense">
           <el-input v-model="form.businessLicense" placeholder="营业执照图片链接" size="large" />
         </el-form-item>
-        <el-form-item label="店铺 Logo URL（选填）">
+        <el-form-item label="店铺 Logo URL（选填）" prop="logo">
           <el-input v-model="form.logo" placeholder="店铺 Logo 图片链接" size="large" />
         </el-form-item>
 
@@ -58,9 +58,19 @@ const form = reactive({
 })
 const rules = {
   name: [{ required: true, message: '请输入店铺名称', trigger: 'blur' }],
-  contactName: [{ required: true, message: '请输入联系人', trigger: 'blur' }],
-  contactPhone: [{ required: true, message: '请输入联系电话', trigger: 'blur' }],
-  businessLicense: [{ required: true, message: '请输入营业执照URL', trigger: 'blur' }],
+  contactName: [
+    { required: true, message: '请输入联系人', trigger: 'blur' },
+    { max: 64, message: '联系人不能超过 64 个字符', trigger: 'blur' },
+  ],
+  contactPhone: [
+    { required: true, message: '请输入联系电话', trigger: 'blur' },
+    { max: 20, message: '联系电话不能超过 20 个字符', trigger: 'blur' },
+  ],
+  businessLicense: [
+    { required: true, message: '请输入营业执照URL', trigger: 'blur' },
+    { max: 512, message: '营业执照 URL 不能超过 512 个字符', trigger: 'blur' },
+  ],
+  logo: [{ max: 512, message: '店铺 Logo URL 不能超过 512 个字符', trigger: 'blur' }],
 }
 
 async function submit() {
@@ -75,8 +85,8 @@ async function submit() {
     } else {
       ElMessage.error(data.message || '提交失败')
     }
-  } catch {
-    ElMessage.error('网络错误，请重试')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '网络错误，请重试')
   } finally {
     submitting.value = false
   }

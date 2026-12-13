@@ -16,10 +16,9 @@ test.describe('Merchant auth and shop follow-ups', () => {
     await page.route('**/api/v1/merchants/register', route => {
       expect(route.request().method()).toBe('POST')
       submissions.push(route.request().postDataJSON())
-      const json = submissions.length === 1
-        ? { code: 503, message: '入驻申请暂不可用' }
-        : { code: 200 }
-      return route.fulfill({ json })
+      return submissions.length === 1
+        ? route.fulfill({ status: 400, json: { code: 400, message: '请核对申请资料' } })
+        : route.fulfill({ json: { code: 200 } })
     })
 
     await page.goto('/merchant/register')
@@ -42,8 +41,15 @@ test.describe('Merchant auth and shop follow-ups', () => {
     }
     for (const field of Object.keys(draft) as (keyof typeof draft)[]) await fields[field].fill(draft[field])
 
+    await fields.contactPhone.fill('1'.repeat(21))
     await fields.logo.press('Enter')
-    await expect(page.getByText('入驻申请暂不可用', { exact: true })).toBeVisible()
+    await expect(page.getByText('联系电话不能超过 20 个字符', { exact: true })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    expect(submissions).toHaveLength(0)
+    await fields.contactPhone.fill(draft.contactPhone)
+
+    await fields.logo.press('Enter')
+    await expect(page.getByText('请核对申请资料', { exact: true })).toBeVisible()
     await expect(submit).toBeEnabled()
     for (const field of Object.keys(draft) as (keyof typeof draft)[]) await expect(fields[field]).toHaveValue(draft[field])
     expect(submissions).toEqual([draft])
