@@ -199,6 +199,20 @@ test('search retries the submitted keyword before accepting a new draft', async 
   assert.deepEqual(Array.from(page.products.value, product => product.id), ['电脑'])
 })
 
+test('search shows a placeholder for missing prices and displays both forms of zero', async () => {
+  const source = await readSource('../pages/search/index.vue')
+  const priceText = source.match(/<text class="text-price">([^<]+)<\/text>/)[1]
+  const records = [{ minPrice: null }, {}, { minPrice: 0 }, { minPrice: '0' }, { minPrice: 19.9 }]
+  const page = await createSearchPage(async () => ({ code: 200, data: { records, total: records.length } }))
+
+  page.keyword.value = '商品'
+  await page.doSearch()
+
+  const prices = Array.from(page.products.value, p => priceText.replace(/\{\{([^}]+)\}\}/g, (_, expression) =>
+    runInNewContext(expression, { p }) ?? ''))
+  assert.deepEqual(prices, ['¥—', '¥—', '¥0', '¥0', '¥19.9'])
+})
+
 async function createCategoryPage(request) {
   const source = await readSource('../pages/category/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
@@ -2485,6 +2499,118 @@ test('seckill defers a protected deep link until login and drops an older sessio
   await flush()
   assert.equal(page.sessions.value.length, 0)
   assert.equal(page.loading.value, false)
+})
+
+test('seckill deep links refresh stock without interrupting the card or pending order recovery', async () => {
+  let currentTime = Date.now()
+  const session = {
+    id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+    endTime: new Date(currentTime + 3600000).toISOString()
+  }
+  const item = { id: '20', stockCount: 4, remainingCount: 1 }
+  const pending = { id: 'pending-request', name: '商品' }
+  const pendingKey = 'pending-seckill-order:41:20'
+  const outage = deferredResponse()
+  let detailQueries = 0
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true, userInfo: { userId: 41 } },
+    options: { sessionId: '10', itemId: '20' }, now: () => currentTime,
+    uni: {
+      getStorageInfoSync: () => ({ keys: [pendingKey] }),
+      getStorageSync: key => key === pendingKey ? pending : undefined
+    },
+    async request({ url }) {
+      if (url === '/api/v1/seckill/order-requests/pending-request?itemId=20') return { code: 503 }
+      assert.equal(url, '/api/v1/seckill/sessions/10/items/20')
+      if (++detailQueries === 2) return outage.promise
+      if (detailQueries === 4) return { code: 95010002, message: '秒杀商品不存在' }
+      return { code: 200, data: { session, item: { ...item, remainingCount: detailQueries === 1 ? 1 : 0 } } }
+    }
+  })
+  page.show()
+  await flush()
+  const card = page.itemsBySession.value['10'][0]
+  assert.equal(page.canPurchase(session, card, currentTime), true)
+  currentTime += 14999
+  page.tick()
+  assert.equal(detailQueries, 1)
+
+  currentTime++
+  page.tick()
+  page.tick()
+  assert.equal(detailQueries, 2)
+  assert.equal(page.loading.value, false)
+  assert.equal(page.itemsBySession.value['10'][0], card)
+  outage.resolve({ code: 503 })
+  await flush()
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.itemsBySession.value['10'][0], card)
+
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(detailQueries, 3)
+  const refreshed = page.itemsBySession.value['10'][0]
+  assert.equal(refreshed.remainingCount, 0)
+  assert.equal(page.progress(refreshed), '100%')
+  assert.equal(page.canPurchase(session, refreshed, currentTime), false)
+  assert.equal(page.purchaseLabel(session, refreshed), '查询提交结果')
+  assert.equal(page.pendingRequests.value['20'], pending)
+  await page.placeOrder(refreshed, session)
+  assert.equal(page.recoveryMessage.value, '暂时无法确认秒杀请求')
+
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.equal(page.loadError.value, '秒杀商品不存在')
+  assert.equal(page.sessions.value.length, 0)
+  assert.equal(page.pendingRequests.value['20'], pending)
+})
+
+test('seckill deep links discard late stock responses after leaving their request context', async t => {
+  for (const action of ['switch buyer', 'hide page', 'browse sessions']) {
+    await t.test(action, async () => {
+      let currentTime = Date.now()
+      const auth = { token: 'session-a', isLogin: true }
+      const session = {
+        id: '10', startTime: new Date(currentTime - 1000).toISOString(),
+        endTime: new Date(currentTime + 3600000).toISOString()
+      }
+      const detail = remainingCount => ({ code: 200, data: { session, item: { id: '20', remainingCount } } })
+      const staleStock = deferredResponse()
+      let detailQueries = 0
+      const page = await createSeckillPage({
+        auth, options: { sessionId: '10', itemId: '20' }, now: () => currentTime,
+        async request({ url }) {
+          if (url.includes('/sessions?')) return { code: 200, data: { records: [], total: 0 } }
+          if (++detailQueries === 2) return staleStock.promise
+          return detail(auth.token === 'session-a' ? 1 : 2)
+        }
+      })
+      page.show()
+      await flush()
+      currentTime += 15000
+      page.tick()
+      assert.equal(detailQueries, 2)
+
+      let expectedStock = 1
+      if (action === 'switch buyer') {
+        auth.token = 'session-b'
+        page.changeSession()
+        expectedStock = 2
+      } else if (action === 'hide page') {
+        page.hide()
+      } else {
+        page.browseSessions(true)
+        expectedStock = undefined
+      }
+      await flush()
+      staleStock.resolve(detail(0))
+      await flush()
+      assert.equal(page.itemsBySession.value['10']?.[0].remainingCount, expectedStock)
+      assert.equal(page.loadError.value, '')
+    })
+  }
 })
 
 test('seckill refreshes an expired session after a purchase delayed the countdown refresh', async () => {

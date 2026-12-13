@@ -16,7 +16,7 @@
           <ProductImage :source="p.mainImage" height="340rpx" />
           <view class="product-info">
             <text class="product-name">{{ p.name }}</text>
-            <text class="text-price">¥{{ p.minPrice }}</text>
+            <text class="text-price">¥{{ p.minPrice ?? "—" }}</text>
           </view>
         </view>
       </view>
