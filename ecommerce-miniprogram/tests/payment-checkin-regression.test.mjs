@@ -279,11 +279,12 @@ async function showMemberPage(page) {
 }
 
 test('hidden check-in submissions stay silent and defer queries until the page returns', async t => {
-  for (const [name, receipt, status] of [
-    ['success', checkedInToday, checkedInToday],
-    ['already checked in', { code: 10020003, message: '今日已签到' }, checkedInToday],
-    ['rejection', { code: 400, message: '请求无效' }, notCheckedIn],
-    ['unknown', { code: 503 }, checkedInToday]
+  for (const [name, receipt, hiddenState, status, expectedToasts] of [
+    ['success', checkedInToday, 'ready', checkedInToday, []],
+    ['already checked in', { code: 10020003, message: '今日已签到' }, 'ready', checkedInToday, []],
+    ['rejection', { code: 400, message: '请求无效' }, 'ready', notCheckedIn, []],
+    ['unknown then confirmed', { code: 503 }, 'unconfirmed', checkedInToday, ['签到成功 +6积分']],
+    ['unknown then not checked in', { code: 499 }, 'unconfirmed', notCheckedIn, ['今日尚未签到，可以重新签到']]
   ]) {
     await t.test(name, async () => {
       const submission = deferred()
@@ -303,13 +304,14 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       await page.doCheckIn()
       assert.deepEqual(page.toasts, [])
       assert.deepEqual(calls, [profileUrl, checkInStatusUrl, checkInUrl])
-      assert.equal(page.checkInStatus.value, name === 'unknown' ? 'unconfirmed' : 'ready')
+      assert.equal(page.checkInStatus.value, hiddenState)
 
       currentStatus = status
       await showMemberPage(page)
+      assert.deepEqual(calls.slice(3).filter(url => url !== profileUrl), [checkInStatusUrl])
       assert.equal(page.checkInStatus.value, 'ready')
       assert.equal(page.checkedIn.value, status.data.checkedToday)
-      assert.deepEqual(page.toasts, name === 'unknown' ? ['签到成功 +6积分'] : [])
+      assert.deepEqual(page.toasts, expectedToasts)
     })
   }
 })

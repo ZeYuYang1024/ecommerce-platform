@@ -152,11 +152,10 @@ async function fetchCheckInStatus() {
     if (res?.code === 200 && typeof res.data?.checkedToday === 'boolean') {
       checkedIn.value = res.data.checkedToday
       checkInStatus.value = 'ready'
-      if (confirming && checkedIn.value) {
-        void fetchMember()
-        uni.showToast({ title: checkInSuccessMessage(res.data.pointsAwardedToday), icon: 'none' })
-      } else if (confirming) {
-        uni.showToast({ title: '今日尚未签到，可以重新签到', icon: 'none' })
+      if (confirming) {
+        showCheckInResult(checkedIn.value
+          ? checkInSuccessMessage(res.data.pointsAwardedToday)
+          : '今日尚未签到，可以重新签到')
       }
       return
     }
@@ -168,6 +167,12 @@ async function fetchCheckInStatus() {
 
 function checkInSuccessMessage(points) {
   return Number.isFinite(points) ? `签到成功 +${points}积分` : '今日已签到'
+}
+
+function showCheckInResult(title) {
+  if (!visible || !auth.isLogin) return
+  if (checkedIn.value) void fetchMember()
+  uni.showToast({ title, icon: 'none' })
 }
 
 async function doCheckIn() {
@@ -183,14 +188,11 @@ async function doCheckIn() {
   if (code === alreadyCheckedInCode || (code === 200 && res.data?.checkedToday === true && Number.isFinite(points))) {
     checkedIn.value = true
     checkInStatus.value = 'ready'
-    if (!visible) return
-    void fetchMember()
-    const title = code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到'
-    uni.showToast({ title, icon: 'none' })
+    showCheckInResult(code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到')
   } else if (Number.isInteger(code) && code >= 400 && (code < 500 || code >= 600) &&
       code !== 408 && code !== 499 && code !== concurrentCheckInCode) {
     checkInStatus.value = 'ready'
-    if (visible) uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
+    showCheckInResult(res.message || '签到失败，请重试')
   } else {
     checkInStatus.value = 'unconfirmed'
     await fetchCheckInStatus()
