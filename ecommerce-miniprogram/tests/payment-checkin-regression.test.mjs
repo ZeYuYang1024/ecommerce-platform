@@ -295,10 +295,11 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       const submission = deferred()
       const calls = []
       let currentStatus = notCheckedIn
+      let submissions = 0
       const page = await createMemberPage(async ({ url }) => {
         calls.push(url)
         if (url === profileUrl) return { code: 200, data: { availablePoints: currentStatus.data.pointsAwardedToday } }
-        if (url === checkInUrl) return submission.promise
+        if (url === checkInUrl) return ++submissions === 1 ? submission.promise : checkedInToday
         return currentStatus
       })
       await showMemberPage(page)
@@ -321,6 +322,10 @@ test('hidden check-in submissions stay silent and defer queries until the page r
       assert.equal(page.checkedIn.value, status.data.checkedToday)
       assert.equal(page.member.value.availablePoints, status.data.pointsAwardedToday)
       assert.deepEqual(page.toasts, expectedToasts)
+
+      await page.doCheckIn()
+      assert.equal(submissions, status.data.checkedToday ? 1 : 2)
+      assert.equal(page.checkedIn.value, true)
     })
   }
 })
