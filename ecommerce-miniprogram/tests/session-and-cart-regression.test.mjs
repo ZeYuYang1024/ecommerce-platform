@@ -1675,7 +1675,7 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   let tokenChanged
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
     applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale, refunding, viewRefund,
-    canPay, canCancel, recheckAction, retryMissingOrder: ${retry} })`, {
+    amountDetails, formatAmount, canPay, canCancel, recheckAction, retryMissingOrder: ${retry} })`, {
     ref, computed, token, request, uni, orderStatusLabel, parsePlatformTime, Date: { now },
     setTimeout(callback, delay) {
       const timer = { delay, fire() { timers.delete(timer); callback() } }
@@ -1705,6 +1705,32 @@ function deferredResponse() {
 }
 
 const pendingOrderDetail = { id: '41', orderNo: 'ORDER-1', status: 0, receiverAddress: '模拟地址' }
+
+test('order detail shows the saved coupon and points deductions, including a zero total and legacy orders', async () => {
+  const page = await createOrderDetailPage(async ({ url }) => ({
+    code: 200, data: url.endsWith('/after-sale') ? {} : {
+      ...pendingOrderDetail, originalAmount: '25.50', couponDiscountAmount: 20, pointsDeductionAmount: '5.50', totalAmount: 0
+    }
+  }))
+  page.show()
+  await flush()
+  assert.deepEqual(structuredClone(page.amountDetails.value), [
+    { label: '商品金额', value: '¥25.50' },
+    { label: '优惠券抵扣', value: '-¥20.00' },
+    { label: '积分抵扣', value: '-¥5.50' }
+  ])
+  assert.equal(page.formatAmount(page.order.value.totalAmount), '¥0.00')
+  page.order.value = { originalAmount: 0, couponDiscountAmount: '0.00', pointsDeductionAmount: null, totalAmount: 0 }
+  assert.deepEqual(structuredClone(page.amountDetails.value), [{ label: '商品金额', value: '¥0.00' }])
+  page.order.value = { totalAmount: '12.3' }
+  assert.equal(page.amountDetails.value.length, 0)
+  assert.equal(page.formatAmount(page.order.value.totalAmount), '¥12.30')
+  page.setToken('')
+  assert.equal(page.amountDetails.value.length, 0)
+  const source = await readSource('../pages/order-detail/index.vue')
+  assert.match(source, /v-for="row in amountDetails"/)
+  assert.match(source, /\{\{ formatAmount\(order.totalAmount\) \}\}/)
+})
 
 test('order detail rechecks the Shanghai deadline on tap and still allows cancellation at expiry', async () => {
   const deadline = Date.parse('2026-06-01T02:00:00Z')

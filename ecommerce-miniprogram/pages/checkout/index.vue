@@ -12,8 +12,16 @@
     <view v-else-if="confirmedCheckout" class="notice">本次结算已完成，请返回后重新发起结算</view>
     <view v-if="auth.isLogin && pendingOrder" class="checkout-card">
       <text>{{ submitError || '正在确认上次下单结果' }}</text>
+      <view v-if="retryOriginal && originalSummary" class="original-summary">
+        <text class="label">上次提交的订单</text>
+        <text>{{ originalSummary.recipient }}</text>
+        <text>{{ originalSummary.products }}</text>
+        <text>{{ originalSummary.coupon }}</text>
+        <text v-if="originalSummary.difference" class="submit-error">{{ originalSummary.difference }}</text>
+        <text>重试将使用以上内容，下方选择仅用于当前结算。</text>
+      </view>
       <button class="secondary" :disabled="submitting" @click="resolvePreviousOrder(false)">查询上次订单</button>
-      <button v-if="retryOriginal" class="secondary" :disabled="submitting" @click="resolvePreviousOrder(true)">重试上次提交</button>
+      <button v-if="retryOriginal" class="secondary" :disabled="submitting || loading || couponLoading" @click="resolvePreviousOrder(true)">重试上次提交</button>
     </view>
     <template v-if="auth.isLogin && !confirmedCheckout">
       <view v-if="loading" class="notice">正在准备订单…</view>
@@ -26,23 +34,24 @@
         <view class="checkout-card">
           <view class="address-heading">
             <text class="label">收货地址</text>
-            <button class="action" @click="chooseAddress">{{ address ? '更换' : '选择地址' }}</button>
+            <button class="action" :disabled="submitting" @click="chooseAddress">{{ address ? '更换' : '选择地址' }}</button>
           </view>
-          <view v-if="address" class="address-summary" @click="chooseAddress">
+          <view v-if="address" class="address-summary" :class="{ locked: submitting }" @click="chooseAddress">
             <text>{{ address.receiverName }} {{ address.receiverPhone }}</text>
             <text class="address-detail">{{ fullAddress(address) }}</text>
           </view>
-          <text v-else class="hint" @click="chooseAddress">请选择收货地址</text>
+          <text v-else class="hint" :class="{ locked: submitting }" @click="chooseAddress">请选择收货地址</text>
           <view v-if="showAddresses" class="address-options">
             <button
               v-for="item in addresses" :key="item.id"
+              :disabled="submitting"
               :class="['address-option', selectedAddressId === item.id ? 'selected' : '']"
               @click="selectAddress(item.id)"
             >
               <text>{{ item.receiverName }} {{ item.receiverPhone }}</text>
               <text class="address-detail">{{ fullAddress(item) }}</text>
             </button>
-            <button class="secondary" @click="goAddresses">新增或管理地址</button>
+            <button class="secondary" :disabled="submitting" @click="goAddresses">新增或管理地址</button>
           </view>
         </view>
 
@@ -94,7 +103,7 @@ import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
-import { acceptedCartLines, retainCartSnapshots } from '@/utils/checkoutSnapshot'
+import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '@/utils/checkoutSnapshot'
 import { couponOptionLabel } from '@/utils/couponDisplay'
 import { skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
@@ -123,6 +132,7 @@ const eligibleCouponCents = coupon =>
   coupon.merchantId == null ? totalCents.value : merchantSubtotals.value.get(String(coupon.merchantId))
 const total = computed(() => totalCents.value / 100)
 const coupons = ref([])
+const couponRejections = new Set([70010004, 70010005, 70010006, 70010007, 70010011])
 const couponsReady = ref(false)
 const couponLoading = ref(false)
 const couponError = ref('')
@@ -167,6 +177,30 @@ const confirmedOrder = computed(() => auth.isLogin && confirmedCheckout.value?.k
 const pendingOrder = ref(null)
 const retryOriginal = ref(false)
 const editPending = ref(false)
+const originalSummary = computed(() => {
+  const order = pendingOrder.value
+  const payload = order && getOriginalPayload(order)
+  if (!payload) return null
+  const { receiverName, receiverPhone, receiverAddress, items: originalItems, userCouponId } = payload
+  const current = address.value
+  const changes = []
+  if (!current || current.receiverName !== receiverName || current.receiverPhone !== receiverPhone ||
+    fullAddress(current) !== receiverAddress) changes.push('收货信息')
+  if (checkoutSignature({ items: originalItems }) !== checkoutSignature({ items: items.value })) changes.push('商品或数量')
+  if (String(userCouponId ?? '') !== String(selectedCoupon.value?.userCouponId ?? '')) changes.push('优惠券')
+  let difference = changes.length ? `${changes.join('、')}与当前选择不同` : ''
+  if (loading.value || couponLoading.value) difference = '正在核对当前结算信息…'
+  else if (error.value || couponError.value) difference = '当前结算信息不完整，请核对上次提交内容'
+  return {
+    recipient: `${receiverName} ${receiverPhone} ${receiverAddress}`,
+    products: originalItems.map(({ skuId, quantity }, index) => {
+      const name = order.itemNames?.[index]
+      return `${name ? name + ' ' : ''}SKU ${skuId} × ${quantity}`
+    }).join('、'),
+    coupon: userCouponId == null ? '不使用优惠券' : `${order.couponLabel || '优惠券'} #${userCouponId}`,
+    difference
+  }
+})
 let pageVersion = 0
 let sessionVersion = 0
 let visible = false
@@ -182,6 +216,8 @@ onShow(() => {
 function leaveCheckout() {
   visible = false
   pageVersion++
+  loading.value = false
+  couponLoading.value = false
 }
 onHide(leaveCheckout)
 onUnload(leaveCheckout)
@@ -207,10 +243,16 @@ watch(() => auth.token, () => {
   if (visible && auth.isLogin) void loadCheckout()
 })
 
-async function loadItems(session) {
+function captureCheckoutView() {
+  const version = pageVersion
+  const currentSession = captureCheckoutSession(checkoutStorageKey())
+  return () => visible && version === pageVersion && currentSession()
+}
+
+async function loadItems(currentView) {
   if (!buyNow) {
     const res = await cartStore.fetchCart()
-    if (res.code === 200 && session === sessionVersion) {
+    if (res.code === 200 && currentView()) {
       items.value = [...cartStore.checkedItems]
       unavailableCount.value = cartStore.items.filter(item => item.checked && !isPurchasable(item)).length
     }
@@ -218,7 +260,7 @@ async function loadItems(session) {
   }
 
   const res = await request({ url: `/api/v1/products/${encodeURIComponent(buyNow.spuId)}` })
-  if (session !== sessionVersion) return res
+  if (!currentView()) return res
   if (res.code !== 200) return res
   const spu = res.data?.spu
   const sku = res.data?.skus?.find(item => String(item.id) === String(buyNow.skuId))
@@ -248,13 +290,13 @@ async function loadCheckout() {
   retryOriginal.value = false
   editPending.value = false
   loading.value = true
-  const session = sessionVersion
+  const currentView = captureCheckoutView()
   error.value = ''
   if (pendingOrder.value) void resolvePreviousOrder(false)
   void loadCoupons()
   try {
-    const [itemsRes, addressRes] = await Promise.all([loadItems(session), request({ url: '/api/v1/users/addresses' })])
-    if (session !== sessionVersion) return
+    const [itemsRes, addressRes] = await Promise.all([loadItems(currentView), request({ url: '/api/v1/users/addresses' })])
+    if (!currentView()) return
     if (itemsRes.code !== 200 || addressRes.code !== 200) {
       error.value = (itemsRes.code !== 200 ? itemsRes.message : addressRes.message) || '结算信息加载失败'
       return
@@ -265,25 +307,25 @@ async function loadCheckout() {
     if (newId) {
       uni.removeStorageSync(addressKey)
       const savedAddress = addresses.value.find(item => String(item.id) === newId)
-      if (savedAddress) selectAddress(savedAddress.id)
+      if (savedAddress) applyAddress(savedAddress.id)
     }
     if (!address.value) {
       selectedAddressId.value = (addresses.value.find(item => Number(item.isDefault) === 1) || addresses.value[0])?.id ?? null
     }
   } finally {
-    if (session === sessionVersion) loading.value = false
+    if (currentView()) loading.value = false
   }
 }
 
 async function loadCoupons() {
   if (!auth.isLogin || couponLoading.value) return
-  const session = sessionVersion
+  const currentView = captureCheckoutView()
   couponLoading.value = true
   couponsReady.value = false
   couponError.value = ''
   try {
     const res = await request({ url: '/api/v1/coupons/mine/summaries', timeout: 8000 })
-    if (session !== sessionVersion) return
+    if (!currentView()) return
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
       couponsReady.value = true
@@ -292,13 +334,14 @@ async function loadCoupons() {
       couponError.value = res.message || '优惠券加载失败'
     }
   } catch {
-    if (session === sessionVersion) couponError.value = '优惠券加载失败'
+    if (currentView()) couponError.value = '优惠券加载失败'
   } finally {
-    if (session === sessionVersion) couponLoading.value = false
+    if (currentView()) couponLoading.value = false
   }
 }
 
 function chooseCoupon(event) {
+  if (submitting.value) return
   selectedCouponId.value = couponOptions.value[Number(event.detail.value)]?.id ?? null
 }
 
@@ -307,11 +350,17 @@ function fullAddress(item) {
 }
 
 function chooseAddress() {
+  if (submitting.value) return
   if (!addresses.value.length) goAddresses()
   else showAddresses.value = !showAddresses.value
 }
 
 function selectAddress(id) {
+  if (submitting.value) return
+  applyAddress(id)
+}
+
+function applyAddress(id) {
   selectedAddressId.value = id
   showAddresses.value = false
   if (!pendingOrder.value) submitError.value = ''
@@ -333,6 +382,7 @@ function captureCheckoutSession(key) {
 function ownsCheckoutRecord(key, order) {
   const saved = uni.getStorageSync(key)
   return saved?.id && saved.id === order?.id && saved.revision === order.revision && saved.orderNo === order.orderNo
+    && saved.reviewRequired === order.reviewRequired
     && Boolean(saved.cartLines?.length) === Boolean(order.cartLines?.length)
 }
 
@@ -380,6 +430,8 @@ function createPendingOrder(recipient, purchased) {
     id: previous?.id || legacyId || revision,
     revision,
     payload,
+    itemNames: purchased.map(item => item.name),
+    couponLabel: selectedCoupon.value ? couponOptionLabel(selectedCoupon.value) : '',
     ...retainCartSnapshots(previous, previous ? getOriginalPayload(previous) : null, payload, legacyId ? undefined : lines)
   }
   if (legacyId) order.legacy = true
@@ -464,7 +516,8 @@ async function retryCartCleanup() {
 }
 
 async function submitOrder() {
-  if (submitting.value || !auth.isLogin || !items.value.length || confirmedCheckout.value || !canSubmitCouponChoice.value
+  if (!visible || loading.value || error.value || submitting.value || !auth.isLogin || !items.value.length
+    || confirmedCheckout.value || !canSubmitCouponChoice.value
     || (pendingOrder.value && !editPending.value)) return
   const recipient = address.value
   if (!recipient) {
@@ -503,7 +556,8 @@ async function submitOrder() {
 }
 
 function resolvePreviousOrder(retry) {
-  if (pendingOrder.value) return resolveOrder(pendingOrder.value, retry ? 'retry' : 'lookup')
+  if (!visible || !pendingOrder.value || (retry && (loading.value || couponLoading.value))) return
+  return resolveOrder(pendingOrder.value, retry && retryOriginal.value ? 'retry' : 'lookup')
 }
 
 function lookupCheckoutOrder(id) {
@@ -525,6 +579,43 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
   confirmedCheckout.value = { key, order: confirmation }
 }
 
+async function handleOrderRejection(order, action, result, version) {
+  const key = checkoutStorageKey()
+  const rejectedCoupon = couponRejections.has(result.code)
+  submitError.value = result.message || '下单失败，请重试'
+  if (action === 'submit') {
+    uni.removeStorageSync(key)
+    pendingOrder.value = null
+  } else {
+    retryOriginal.value = !rejectedCoupon
+    editPending.value = true
+    if (rejectedCoupon) {
+      // Preserve the request ID and snapshots for reconciliation without replaying the rejected coupon.
+      const review = { ...order, reviewRequired: true }
+      try {
+        uni.setStorageSync(key, review)
+        pendingOrder.value = review
+      } catch {
+        submitError.value += '，未能保存优惠券状态'
+      }
+    }
+  }
+  if (!rejectedCoupon) return
+  const { userCouponId } = getOriginalPayload(order)
+  if (String(selectedCouponId.value) === String(userCouponId)) selectedCouponId.value = null
+  submitError.value += '，请核对商品和优惠券后重新提交'
+  if (!visible || version !== pageVersion) return
+  const currentView = captureCheckoutView()
+  const refreshItems = result.code === 70010007 || result.code === 70010011
+  const [, itemsResult] = await Promise.all([
+    loadCoupons(),
+    refreshItems ? loadItems(currentView).catch(() => ({ code: -1 })) : null
+  ])
+  if (currentView() && refreshItems && itemsResult?.code !== 200) {
+    error.value = itemsResult?.message || '商品信息刷新失败，请重试'
+  }
+}
+
 async function resolveOrder(order, action) {
   if (submitting.value || !auth.isLogin) return
   const version = pageVersion
@@ -542,7 +633,7 @@ async function resolveOrder(order, action) {
     let res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
     if (!stillPending()) return
     let posted = false
-    if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload)) {
+    if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload && visible && version === pageVersion)) {
       res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
       if (!stillPending()) return
       if (res.code === 40010020) {
@@ -551,14 +642,7 @@ async function resolveOrder(order, action) {
       } else {
         posted = res.code === 200 && Boolean(res.data?.orderNo)
         if (!posted && res.code !== 408 && res.code !== 499 && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
-          submitError.value = res.message || '下单失败，请重试'
-          if (action === 'submit') {
-            uni.removeStorageSync(key)
-            pendingOrder.value = null
-          } else {
-            retryOriginal.value = true
-            editPending.value = true
-          }
+          await handleOrderRejection(order, action, res, version)
           return
         }
       }
@@ -578,9 +662,10 @@ async function resolveOrder(order, action) {
       return
     }
     if (res?.code === 40010001) {
-      retryOriginal.value = Boolean(payload)
-      editPending.value ||= !payload
-      submitError.value = payload ? '暂未查到上次订单，可继续查询或重试上次提交' : '暂未查到上次订单，可使用原请求提交当前订单'
+      retryOriginal.value = Boolean(payload) && !order.reviewRequired
+      editPending.value ||= !retryOriginal.value
+      submitError.value = order.reviewRequired ? '暂未查到上次订单，请核对商品和优惠券后提交修改后的订单'
+        : payload ? '暂未查到上次订单，可继续查询或重试上次提交' : '暂未查到上次订单，可使用原请求提交当前订单'
     } else {
       submitError.value = '暂未确认下单结果，请查询上次订单'
     }
@@ -591,11 +676,17 @@ async function resolveOrder(order, action) {
         : '暂未确认下单结果，请查询上次订单'
     }
   } finally {
-    if (currentSession()) submitting.value = false
+    if (currentSession()) {
+      submitting.value = false
+      if (visible && version !== pageVersion && !confirmedCheckout.value) void loadCheckout()
+    }
   }
 }
 
-function goAddresses() { uni.navigateTo({ url: '/pages/address/index?fromCheckout=1' }) }
+function goAddresses() {
+  if (submitting.value) return
+  uni.navigateTo({ url: '/pages/address/index?fromCheckout=1' })
+}
 function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 </script>
 
@@ -604,6 +695,8 @@ function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 .checkout-card { background: #fff; border-radius: 20rpx; padding: 26rpx; margin-bottom: 16rpx; }
 .address-heading, .amount-row, .submit-bar { display: flex; justify-content: space-between; align-items: center; gap: 16rpx; }
 .label { font-size: 30rpx; font-weight: 600; display: block; }
+.original-summary { display: flex; flex-direction: column; gap: 10rpx; margin-top: 16rpx; font-size: 26rpx; overflow-wrap: anywhere; }
+.locked { pointer-events: none; opacity: .6; }
 .action { margin: 0; padding: 0 16rpx; font-size: 26rpx; color: #92400E; background: #FFF4DF; }
 .address-summary, .hint { display: block; margin-top: 16rpx; font-size: 27rpx; }
 .address-detail { display: block; margin-top: 8rpx; color: #5F6B7A; font-size: 25rpx; }
