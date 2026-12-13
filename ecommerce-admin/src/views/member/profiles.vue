@@ -94,8 +94,8 @@ const filterLevel = ref('')
 let latestListRequest = 0
 
 function tagType(order) {
-  const map = { 1: '', 2: 'success', 3: 'warning', 4: 'danger' }
-  return map[order] || ''
+  const map = { 2: 'success', 3: 'warning', 4: 'danger' }
+  return map[order] || 'primary'
 }
 
 function handleSizeChange() {

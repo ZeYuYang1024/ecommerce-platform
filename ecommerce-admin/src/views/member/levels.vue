@@ -110,8 +110,8 @@ const form = ref({})
 const growthThresholdError = ref('')
 
 function tagType(order) {
-  const map = { 1: '', 2: 'success', 3: 'warning', 4: 'danger' }
-  return map[order] || ''
+  const map = { 2: 'success', 3: 'warning', 4: 'danger' }
+  return map[order] || 'primary'
 }
 
 async function fetchData() {

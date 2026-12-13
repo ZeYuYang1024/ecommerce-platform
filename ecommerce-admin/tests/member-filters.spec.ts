@@ -1,10 +1,14 @@
 import { test, expect } from '@playwright/test'
+import { gatewayData, signInAdmin } from './liveGateway'
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('token', 'mock-token')
-    localStorage.setItem('username', 'admin')
-  })
+const mockTest = test.extend({
+  page: async ({ page }, use) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('username', 'admin')
+    })
+    await use(page)
+  },
 })
 
 const scenarios = [
@@ -37,7 +41,7 @@ const scenarios = [
 ]
 
 for (const scenario of scenarios) {
-  test(`${scenario.name}筛选保留最新记录与总数`, async ({ page }) => {
+  mockTest(`${scenario.name}筛选保留最新记录与总数`, async ({ page }) => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     const matchesFilter = (url: string, value: string | null) => {
@@ -77,7 +81,7 @@ for (const scenario of scenarios) {
   })
 }
 
-test.describe('会员等级管理', () => {
+mockTest.describe('会员等级管理', () => {
   const levelsUrl = '**/api/v1/admin/member/levels'
   const level = {
     id: '9007199254740995', name: '金卡会员', levelCode: 'GOLD', sortOrder: 3,
@@ -85,7 +89,7 @@ test.describe('会员等级管理', () => {
     discountRate: 0.9, freeShipping: 1, prioritySupport: 0, earlyAccess: 0,
   }
 
-  test('会员等级列表加载失败时可重试，查询成功后显示空结果', async ({ page }) => {
+  mockTest('会员等级列表加载失败时可重试，查询成功后显示空结果', async ({ page }) => {
     let attempts = 0
     await page.route(levelsUrl, route => {
       if (++attempts === 1) return route.fulfill({ status: 503, json: { message: '会员等级接口暂不可用' } })
@@ -105,7 +109,7 @@ test.describe('会员等级管理', () => {
     await expect(page.getByRole('alert')).toHaveCount(0)
   })
 
-  test('仅编辑名称时保留 Long 精度，HTTP 和业务保存失败后可重试原草稿', async ({ page }) => {
+  mockTest('仅编辑名称时保留 Long 精度，HTTP 和业务保存失败后可重试原草稿', async ({ page }) => {
     const submissions: unknown[] = []
     const updatedName = '金卡会员（新名称）'
     await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [
@@ -141,7 +145,7 @@ test.describe('会员等级管理', () => {
     }
   })
 
-  test('成长值门槛只接受 Long 范围内的非负十进制整数', async ({ page }) => {
+  mockTest('成长值门槛只接受 Long 范围内的非负十进制整数', async ({ page }) => {
     const thresholds: unknown[] = []
     await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [level] } }))
     await page.route(`${levelsUrl}/${level.id}`, route => {
@@ -173,11 +177,11 @@ test.describe('会员等级管理', () => {
   })
 })
 
-test.describe('手动发放积分', () => {
+mockTest.describe('手动发放积分', () => {
   const transactionsUrl = '**/api/v1/admin/member/points/transactions?*'
   const grantUrl = '**/api/v1/admin/member/points/grant'
 
-  test('在发放请求前检查必填项、正整数和来源标识长度', async ({ page }) => {
+  mockTest('在发放请求前检查必填项、正整数和来源标识长度', async ({ page }) => {
     let submissions = 0
     await page.route(transactionsUrl, route => route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } }))
     await page.route(grantUrl, route => {
@@ -218,7 +222,7 @@ test.describe('手动发放积分', () => {
     expect(submissions).toBe(0)
   })
 
-  test('HTTP 和业务失败保留发放草稿，成功后按原用户 ID 提交并刷新积分流水', async ({ page }) => {
+  mockTest('HTTP 和业务失败保留发放草稿，成功后按原用户 ID 提交并刷新积分流水', async ({ page }) => {
     const draft = { userId: '9007199254740993', amount: 15, sourceId: 'a'.repeat(64), remark: '活动赠送' }
     const submissions: unknown[] = []
     await page.route(transactionsUrl, route => route.fulfill({ json: { code: 200, data: {
@@ -258,4 +262,31 @@ test.describe('手动发放积分', () => {
     await expect(page.getByText('新积分流水', { exact: true })).toBeVisible()
     expect(submissions).toEqual([draft, draft, draft])
   })
+})
+
+test('会员等级读取失败后重试恢复真实网关列表', { tag: ['@live', '@live-admin-member-levels'] }, async ({ page }) => {
+  await signInAdmin(page)
+  const levelsUrl = '**/api/v1/admin/member/levels'
+  const failure = '会员等级接口暂不可用'
+  await page.route(levelsUrl, route => route.fulfill({ status: 503, json: { message: failure } }), { times: 1 })
+
+  await page.goto('/member/levels')
+  const error = page.getByRole('alert')
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  const editButtons = page.getByRole('button', { name: '编辑', exact: true })
+  await expect(error).toHaveText(failure)
+  await expect(editButtons).toHaveCount(0)
+  await expect(page.getByText('暂无会员等级', { exact: true })).toHaveCount(0)
+
+  const response = page.waitForResponse(levelsUrl)
+  await retry.click()
+  const levels = await gatewayData<{ name: string; levelCode: string }[]>(await response)
+  expect(levels.length).toBeGreaterThan(0)
+  await expect(error).toHaveCount(0)
+  await expect(retry).toHaveCount(0)
+  await expect(editButtons).toHaveCount(levels.length)
+  for (const level of levels) {
+    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: level.levelCode, exact: true }) })
+    await expect(row.getByRole('cell', { name: level.name, exact: true })).toBeVisible()
+  }
 })

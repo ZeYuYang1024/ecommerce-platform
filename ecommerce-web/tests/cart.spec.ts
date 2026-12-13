@@ -359,3 +359,72 @@ test('真实购物车数量变更响应丢失时查询结果且不重复增减',
     await gatewayData(await page.request.delete(itemPath, { headers }))
   }
 })
+
+test('真实购物车勾选在慢写入和回读期间锁定', { tag: ['@live', '@live-web-cart-check'] }, async ({ page, baseURL }) => {
+  const { headers } = await registerBuyer(page, baseURL!)
+  const path = '/api/v1/cart'
+  const skuId = '1'
+  const itemPath = `${path}/items/${skuId}`
+  await gatewayData(await page.request.post(`${path}/items`, { headers, data: { skuId, quantity: 1 } }))
+
+  const writes: boolean[] = []
+  let refreshing = false
+  let releaseWrite!: () => void
+  let releaseRead!: () => void
+  const pendingWrite = new Promise<void>(resolve => { releaseWrite = resolve })
+  const pendingRead = new Promise<void>(resolve => { releaseRead = resolve })
+  try {
+    await page.route(`**${itemPath}/check`, async route => {
+      expect(route.request().method()).toBe('PUT')
+      const { checked } = route.request().postDataJSON()
+      writes.push(checked)
+      const response = await route.fetch({ maxRetries: 0 })
+      await gatewayData(response)
+      await pendingWrite
+      await route.fulfill({ response })
+    })
+    await page.route(`**${path}`, async route => {
+      if (!writes.length || refreshing) return route.continue()
+      refreshing = true
+      const response = await route.fetch({ maxRetries: 0 })
+      await gatewayData(response)
+      await pendingRead
+      await route.fulfill({ response })
+    })
+
+    await page.goto('/cart')
+    const checkbox = page.getByRole('checkbox')
+    const checkout = page.getByRole('button', { name: '去结算' })
+    await expect(checkbox).toBeChecked()
+    await expect(checkout).toBeEnabled()
+    await checkbox.click()
+    await expect.poll(() => writes).toEqual([false])
+    await expect(checkbox).toBeDisabled()
+    await expect(checkout).toBeDisabled()
+    await checkbox.dispatchEvent('click')
+
+    releaseWrite()
+    await expect.poll(() => refreshing).toBe(true)
+    await expect(checkbox).toBeChecked()
+    await expect(checkbox).toBeDisabled()
+    await expect(checkout).toBeDisabled()
+    await checkbox.dispatchEvent('click')
+    releaseRead()
+
+    await expect(checkbox).not.toBeChecked()
+    await expect(checkbox).toBeEnabled()
+    await expect(checkout).toBeDisabled()
+    expect(writes).toEqual([false])
+    const items = await gatewayData<{ skuId: string; checked: boolean }[]>(await page.request.get(path, { headers }))
+    expect(items.find(item => String(item.skuId) === skuId)?.checked).toBe(false)
+
+    await checkbox.click()
+    await expect(checkbox).toBeChecked()
+    await expect(checkout).toBeEnabled()
+    expect(writes).toEqual([false, true])
+  } finally {
+    releaseWrite()
+    releaseRead()
+    await gatewayData(await page.request.delete(itemPath, { headers }))
+  }
+})
