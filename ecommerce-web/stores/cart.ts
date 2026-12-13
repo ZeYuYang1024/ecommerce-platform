@@ -49,6 +49,7 @@ export const useCartStore = defineStore('cart', () => {
   const loadError = ref('')
   const mutationError = ref('')
   const pendingMutations = ref(0)
+  const pendingChecks = skipHydrate(ref(new Set<string>()))
   const additions = skipHydrate(ref<Record<string, CartAddition | undefined>>({}))
   const auth = useAuthStore()
   const api = useApi()
@@ -88,6 +89,7 @@ export const useCartStore = defineStore('cart', () => {
     loadError.value = ''
     mutationError.value = ''
     pendingMutations.value = 0
+    pendingChecks.value.clear()
     additions.value = {}
     latestRead = null
     mutationQueue = Promise.resolve()
@@ -253,7 +255,7 @@ export const useCartStore = defineStore('cart', () => {
       try {
         if ((!ready.value || loading.value) && !await fetchCart()) return
         if (session !== sessionVersion) return
-        const signal = AbortSignal.timeout(cartRequestTimeout)
+        const signal = cartRequestSignal()
         try {
           const result = await change(signal)
           if (result?.code !== 200) throw new Error(result?.message || '购物车更新失败')
@@ -269,6 +271,7 @@ export const useCartStore = defineStore('cart', () => {
         if (session === sessionVersion) pendingMutations.value--
       }
     })
+    return mutationQueue
   }
 
   function changeQuantity(skuId: string | number, delta: number) {
@@ -284,8 +287,16 @@ export const useCartStore = defineStore('cart', () => {
     enqueueMutation(signal => api.delete(`/cart/items/${encodeURIComponent(skuId)}`, { signal }))
   }
 
-  function setChecked(skuId: string | number, checked: boolean) {
-    enqueueMutation(signal => api.put(`/cart/items/${encodeURIComponent(skuId)}/check`, { checked }, { signal }))
+  async function setChecked(skuId: string | number, checked: boolean) {
+    const id = String(skuId)
+    if (!auth.isLoggedIn || pendingChecks.value.has(id)) return
+    const session = sessionVersion
+    pendingChecks.value.add(id)
+    try {
+      await enqueueMutation(signal => api.put(`/cart/items/${encodeURIComponent(id)}/check`, { checked }, { signal }))
+    } finally {
+      if (session === sessionVersion) pendingChecks.value.delete(id)
+    }
   }
 
   async function clearCart() {
@@ -295,5 +306,5 @@ export const useCartStore = defineStore('cart', () => {
     if (token === auth.token) await fetchCart()
   }
 
-  return { items, count, ready, loading, loadError, mutationError, pendingMutations, additions, fetchCart, addItem, checkAddition, retryAddition, changeQuantity, removeItem, setChecked, clearCart }
+  return { items, count, ready, loading, loadError, mutationError, pendingMutations, pendingChecks, additions, fetchCart, addItem, checkAddition, retryAddition, changeQuantity, removeItem, setChecked, clearCart }
 })
