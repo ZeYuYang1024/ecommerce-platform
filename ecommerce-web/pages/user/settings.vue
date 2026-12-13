@@ -108,19 +108,22 @@ async function save() {
   const session = sessionVersion
   const signal = profileSignal()
   const submittedFields = { phone: phone.value, avatar: avatar.value }
+  const updates = !profile.value.phone && !submittedFields.phone
+    ? { avatar: submittedFields.avatar }
+    : submittedFields
   saving.value = true
   confirmedFields.value = null
   saveError.value = ''
   try {
     const res = await api.put<{ code: number; message?: string; data?: { phone: string | null; avatar: string | null } }>(
-      '/auth/me', submittedFields, { signal },
+      '/auth/me', updates, { signal },
     )
     signal.throwIfAborted()
     if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
-    confirmedFields.value = res.data
-      ? { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
-      : submittedFields
+    const confirmed = res.data ?? updates
+    profile.value = { ...profile.value, ...confirmed }
+    confirmedFields.value = { phone: profile.value.phone ?? '', avatar: profile.value.avatar ?? '' }
   } catch (error) {
     if (session !== sessionVersion) return
     saveError.value = signal.aborted

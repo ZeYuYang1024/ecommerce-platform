@@ -364,6 +364,81 @@ test('结算购物车读取超时后可重试', async ({ page, baseURL }) => {
   expect(retries).toBe(1)
 })
 
+test('新建地址逐项拦截超长字段，保留草稿并允许保存边界值', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const writes: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/addresses') && request.method() === 'POST') {
+      const row = { id: 1, ...request.postDataJSON() }
+      writes.push(row)
+      return route.fulfill({ json: { code: 200, data: row } })
+    }
+    const data = path.endsWith('/addresses') ? writes : path.endsWith('/cart') ? [cartRow(41, '商品')] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '+ 新建' }).click()
+  await page.getByPlaceholder('收货人').fill('买家')
+  await page.getByPlaceholder('手机号').fill('13800000000')
+  await page.getByPlaceholder(/详细地址/).fill('门牌号')
+  const save = page.getByRole('button', { name: '保存地址' })
+  for (const [label, limit] of [
+    ['收货人', 64], ['手机号', 20], ['省', 64], ['市', 64], ['区', 64], ['详细地址', 256],
+  ] as const) {
+    const field = page.getByPlaceholder(label)
+    const previous = await field.inputValue()
+    const value = '1'.repeat(limit + 1)
+    await field.fill(value)
+    await save.click()
+    await expect(page.getByRole('alert')).toContainText(`${label}不能超过 ${limit} 个字符`)
+    await expect(field).toHaveValue(value)
+    await field.fill(previous)
+  }
+  expect(writes).toHaveLength(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  const name = '𠮷'.repeat(64)
+  const detail = '街'.repeat(256)
+  await page.getByPlaceholder('收货人').fill(name)
+  await page.getByPlaceholder(/详细地址/).fill(detail)
+  await save.click()
+  await expect(save).toHaveCount(0)
+  expect(writes).toMatchObject([{ receiverName: name, detail }])
+})
+
+test('已有地址和编辑草稿按订单拼接的完整地址校验，包含分隔空格', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const address = { ...addresses[0], province: '北京', city: '', district: '', detail: '街'.repeat(254) }
+  const updates: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/addresses/1') && request.method() === 'PUT') {
+      updates.push(request.postDataJSON())
+      Object.assign(address, request.postDataJSON())
+      return route.fulfill({ json: { code: 200, data: address } })
+    }
+    const data = path.endsWith('/addresses') ? [address] : path.endsWith('/cart') ? [cartRow(41, '商品')] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单' })
+  await expect(page.getByRole('alert')).toContainText('完整收货地址不能超过 256 个字符')
+  await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '编辑' }).click()
+  const save = page.getByRole('button', { name: '保存地址' })
+  await save.click()
+  await expect(page.getByRole('alert')).toContainText('完整收货地址不能超过 256 个字符')
+  await expect(page.getByPlaceholder(/详细地址/)).toHaveValue(address.detail)
+  expect(updates).toHaveLength(0)
+  await page.getByPlaceholder(/详细地址/).fill('街'.repeat(253))
+  await save.click()
+  await expect(submit).toBeEnabled()
+  expect(updates).toHaveLength(1)
+})
+
 test('编辑原默认地址时保留编辑期间设置的新默认地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const buyerAddresses = addresses.slice(0, 2).map(address => ({ ...address }))

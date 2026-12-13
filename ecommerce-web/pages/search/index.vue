@@ -6,12 +6,12 @@
         <option value="">全部分类</option>
         <option v-for="c in categoryOptions" :key="c.id" :value="c.id">{{ c.label }}</option>
       </select>
-      <select v-model="sort" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
+      <select v-model="sort" aria-label="商品排序" @change="search" class="h-11 px-4 rounded-xl border border-gray-200 text-sm bg-white">
         <option value="">综合排序</option>
         <option value="price_asc">价格从低到高</option>
         <option value="price_desc">价格从高到低</option>
         <option value="rating">评分最高</option>
-        <option value="sales">销量最高</option>
+        <option value="sales" disabled>销量最高（暂不可用）</option>
       </select>
     </div>
     <div v-if="categoryError" class="mb-4 text-sm text-red-600">
@@ -90,6 +90,12 @@ onMounted(() => {
     () => route.query.page,
     () => route.query.size,
   ], ([queryKeyword, queryCategory, querySort, queryPage, querySize], [previousKeyword, previousCategory, previousSort]) => {
+    if (querySort === 'sales') {
+      searchRequestVersion++
+      loading.value = true
+      void router.replace({ query: { ...route.query, sort: undefined }, hash: route.hash })
+      return
+    }
     if (queryKeyword !== previousKeyword || queryCategory !== previousCategory || querySort !== previousSort) {
       keyword.value = queryKeyword
       categoryId.value = queryCategory
