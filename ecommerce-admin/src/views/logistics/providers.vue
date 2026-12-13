@@ -30,8 +30,9 @@
         :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑物流公司' : '新增物流公司'" width="500px">
-      <el-form :model="form" label-width="100px">
+    <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑物流公司' : '新增物流公司'" width="500px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" label-width="100px" :disabled="saving">
         <el-form-item label="编码" required>
           <el-input v-model="form.providerCode" :disabled="isEdit" placeholder="如 SF, ZTO" />
         </el-form-item>
@@ -61,15 +62,15 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitForm">确认</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">确认</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -81,11 +82,17 @@ const total = ref(0)
 let latestListRequest = 0
 const dialogVisible = ref(false)
 const isEdit = ref(false)
-const form = reactive({
-  id: null, providerCode: '', providerName: '', providerLogo: '',
-  customerAccount: '', apiKey: '', apiSecret: '', aggregationCode: '',
-  supportWaybill: 0, priority: 99
-})
+const saving = ref(false)
+const form = ref(providerForm())
+
+function providerForm(row = {}) {
+  return {
+    id: row.id, providerCode: row.providerCode ?? '', providerName: row.providerName ?? '',
+    providerLogo: row.providerLogo ?? '', customerAccount: row.customerAccount ?? '',
+    supportWaybill: row.supportWaybill ?? 0, priority: row.priority ?? 99,
+    apiKey: '', apiSecret: '', aggregationCode: ''
+  }
+}
 
 function changePage(page) {
   currentPage.value = page
@@ -119,36 +126,38 @@ const fetchData = async () => {
 
 const showAddDialog = () => {
   isEdit.value = false
-  Object.assign(form, { id: null, providerCode: '', providerName: '', providerLogo: '', customerAccount: '', apiKey: '', apiSecret: '', aggregationCode: '', supportWaybill: 0, priority: 99 })
+  form.value = providerForm()
   dialogVisible.value = true
 }
 
 const showEditDialog = (row) => {
   isEdit.value = true
-  Object.assign(form, { ...row })
-  // security: do not pre-populate sensitive fields
-  form.apiKey = ''
-  form.apiSecret = ''
-  form.aggregationCode = ''
+  form.value = providerForm(row)
   dialogVisible.value = true
 }
 
 const submitForm = async () => {
+  if (saving.value) return
+  saving.value = true
   try {
-    const payload = { ...form }
+    const { id, providerCode, ...payload } = form.value
     if (isEdit.value) {
       for (const field of ['apiKey', 'apiSecret', 'aggregationCode']) {
         if (!payload[field]?.trim()) delete payload[field]
       }
     }
     const { data } = isEdit.value
-      ? await axios.put(`/api/v1/admin/logistics/providers/${form.id}`, payload)
-      : await axios.post('/api/v1/admin/logistics/providers', payload)
+      ? await axios.put(`/api/v1/admin/logistics/providers/${id}`, payload)
+      : await axios.post('/api/v1/admin/logistics/providers', { providerCode, ...payload })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(isEdit.value ? '编辑成功' : '新增成功')
     dialogVisible.value = false
     fetchData()
-  } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '保存物流公司失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '保存物流公司失败')
+  } finally {
+    saving.value = false
+  }
 }
 
 const toggleStatus = async (row) => {

@@ -622,6 +622,97 @@ test('运费模板支持留空及清除规则，输入无效时拦截保存', as
   await expect.poll(() => updated).toMatchObject({ freeCondition: '' })
 })
 
+test('停用物流公司取消编辑后新增不沿用状态，编辑留空时保留敏感配置', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const provider = {
+    id: '7', providerCode: 'OLD', providerName: '原快递', providerLogo: 'old.png', customerAccount: '001',
+    priority: 0, supportWaybill: 1, status: 0, statusText: '停用',
+    apiKey: 'masked', apiSecret: 'masked', aggregationCode: 'masked',
+  }
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/logistics/providers**', route => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      return route.fulfill({ json: { code: 200, data: { records: [provider], total: 1 } } })
+    }
+    writes.push({ method: request.method(), body: request.postDataJSON() })
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/logistics/providers')
+  const edit = page.getByRole('button', { name: '编辑', exact: true })
+  const dialog = page.getByRole('dialog')
+  await edit.click()
+  const secrets = dialog.getByPlaceholder('留空保留现有配置')
+  await expect(secrets).toHaveCount(3)
+  for (const field of await secrets.all()) await expect(field).toHaveValue('')
+  await secrets.first().fill('取消的修改')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(dialog).toBeHidden()
+  await page.getByRole('button', { name: '新增物流公司' }).click()
+  await dialog.getByPlaceholder('如 SF, ZTO').fill('NEW')
+  await dialog.getByPlaceholder('如 顺丰速运').fill('新快递')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog).toBeHidden()
+
+  await edit.click()
+  await secrets.first().fill('  ')
+  await secrets.nth(1).fill('new-secret')
+  await dialog.getByRole('button', { name: '确认' }).click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toEqual([
+    { method: 'POST', body: {
+      providerCode: 'NEW', providerName: '新快递', providerLogo: '', customerAccount: '',
+      priority: 99, supportWaybill: 0, apiKey: '', apiSecret: '', aggregationCode: '',
+    } },
+    { method: 'PUT', body: {
+      providerName: '原快递', providerLogo: 'old.png', customerAccount: '001',
+      priority: 0, supportWaybill: 1, apiSecret: 'new-secret',
+    } },
+  ])
+})
+
+test('物流公司保存中防止重复提交和关闭，失败后保留输入并允许重试', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let attempts = 0
+  await page.route('**/api/v1/admin/logistics/providers**', async route => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+    }
+    if (++attempts === 1) {
+      await delayed
+      return route.fulfill({ json: { code: 50030002, message: '物流公司编码已存在' } })
+    }
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  try {
+    await page.goto('/logistics/providers')
+    await page.getByRole('button', { name: '新增物流公司' }).click()
+    const dialog = page.getByRole('dialog')
+    const code = dialog.getByPlaceholder('如 SF, ZTO')
+    const confirm = dialog.getByRole('button', { name: '确认' })
+    await code.fill('OLD')
+    await dialog.getByPlaceholder('如 顺丰速运').fill('新快递')
+    await confirm.dblclick()
+    await expect(confirm).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeVisible()
+    release()
+    await expect(page.getByText('物流公司编码已存在')).toBeVisible()
+    await expect(code).toHaveValue('OLD')
+    await code.fill('NEW')
+    await confirm.click()
+    await expect(dialog).toBeHidden()
+    expect(attempts).toBe(2)
+  } finally {
+    release()
+  }
+})
+
 for (const { path, endpoint, nameField, label } of [
   { path: '/logistics/providers', endpoint: 'providers', nameField: 'providerName', label: '物流公司' },
   { path: '/logistics/template', endpoint: 'templates', nameField: 'templateName', label: '运费模板' },
