@@ -3,6 +3,10 @@ import { gatewayData, signInAdmin } from './liveGateway'
 
 const platformBrandList = /\/api\/v1\/admin\/brands(?:\?.*)?$/
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
+
 test('merchant brand page should use merchant brand endpoint and show merchant empty state', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
@@ -68,6 +72,54 @@ for (const scenario of [
     failure: { status: 503, json: { message: '服务不可用' } },
   },
 ]) {
+  test(`${scenario.type} 连续提交只发送一次品牌请求，失败保留草稿并允许重试`, async ({ page }) => {
+    await page.addInitScript(type => {
+      localStorage.setItem('token', 'mock-token')
+      localStorage.setItem('type', type)
+    }, scenario.type)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const submissions: string[] = []
+    await page.route(`**/api/v1/admin${scenario.path}*`, async route => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+      }
+      submissions.push(route.request().postDataJSON().name)
+      if (submissions.length === 1) {
+        await pending
+        return route.fulfill(scenario.failure)
+      }
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto(scenario.path)
+    await page.getByRole('button', { name: scenario.create, exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const name = dialog.getByPlaceholder('品牌名称')
+    const submit = dialog.getByRole('button', { name: scenario.submit, exact: true })
+    await name.fill('保留品牌草稿')
+    try {
+      await submit.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(submit).toBeDisabled()
+      await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeVisible()
+      await expect.poll(() => submissions.length).toBe(1)
+    } finally {
+      release()
+    }
+    await expect(page.getByText(scenario.failure.json.message, { exact: true })).toBeVisible()
+    await expect(name).toHaveValue('保留品牌草稿')
+    await expect(submit).toBeEnabled()
+    await submit.click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(scenario.success, { exact: true })).toBeVisible()
+    expect(submissions).toEqual(['保留品牌草稿', '保留品牌草稿'])
+  })
+
   test(`${scenario.type} 保存成功后可单独重试失败的品牌列表请求`, async ({ page }) => {
     await page.addInitScript(type => {
       localStorage.setItem('token', 'mock-token')
@@ -147,6 +199,45 @@ for (const scenario of [
     }
   })
 }
+
+test('切换品牌路由后旧保存响应不会关闭新弹窗', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'super_admin')
+  })
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/v1\/admin\/(merchant\/)?brands(\?.*)?$/, async route => {
+    if (route.request().method() === 'POST') await pending
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+  try {
+    await page.goto('/merchant/brands')
+    await expect(page.getByText('暂无自有品牌，可先申请品牌')).toBeVisible()
+    await page.locator('a[href="/brands"]').click()
+    await page.getByRole('button', { name: '新增品牌' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByPlaceholder('品牌名称').fill('平台品牌')
+    const submitted = page.waitForRequest(req => req.method() === 'POST' && platformBrandList.test(req.url()))
+    await dialog.getByRole('button', { name: '保存' }).click()
+    const request = await submitted
+    await page.goBack()
+    await expect(dialog).toBeHidden()
+    await page.getByRole('button', { name: '申请品牌' }).click()
+    const name = dialog.getByPlaceholder('品牌名称')
+    await name.fill('新申请')
+
+    const response = page.waitForResponse(res => res.request() === request)
+    release()
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(name).toHaveValue('新申请')
+    await expect(dialog.getByRole('button', { name: '提交申请' })).toBeEnabled()
+    await expect(page.getByText('保存成功')).toBeHidden()
+  } finally {
+    release()
+  }
+})
 
 test('品牌列表业务错误后重试能从真实网关加载列表 @live', async ({ page }) => {
   await signInAdmin(page)

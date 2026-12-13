@@ -1,4 +1,8 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page, type Request } from '@playwright/test'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com,cdn.example.com}/**', route => route.abort())
+})
 
 function makeJwt(payload) {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -179,6 +183,7 @@ test.describe('Merchant auth and shop follow-ups', () => {
     await page.getByPlaceholder('请输入店铺 Logo 地址').fill('https://cdn.example.com/new-logo.png')
     await page.locator('[data-testid=\"shop-save-button\"]').click()
 
+    await expect(page.getByRole('heading', { name: 'New Store' })).toBeVisible()
     expect(updatePayload).toEqual({
       name: 'New Store',
       logo: 'https://cdn.example.com/new-logo.png',
@@ -186,7 +191,6 @@ test.describe('Merchant auth and shop follow-ups', () => {
       contactPhone: '13911112222',
       businessLicense: 'https://cdn.example.com/license-new.png'
     })
-    await expect(page.locator('text=New Store')).toBeVisible()
     await expect(page.locator('[data-testid=\"shop-edit-button\"]')).toBeVisible()
   })
 
@@ -340,7 +344,7 @@ test.describe('Merchant auth and shop follow-ups', () => {
 
   test('merchant shop should preserve large merchantId from token claims', async ({ page }) => {
     const merchantId = '2053411485924855808'
-    const requestedMerchantIds = []
+    const requestedMerchantIds: string[] = []
 
     await page.addInitScript((token) => {
       localStorage.setItem('token', token)
@@ -350,28 +354,15 @@ test.describe('Merchant auth and shop follow-ups', () => {
     }, makeJwtFromRawPayload(`{"sub":"9001","username":"merchant-a","role":"admin","type":"merchant","merchantId":${merchantId}}`))
 
     await page.route('**/api/v1/admin/merchants/*', async (route, request) => {
-      const requestedMerchantId = request.url().split('/').pop()
+      const requestedMerchantId = request.url().split('/').pop()!
       requestedMerchantIds.push(requestedMerchantId)
 
       if (requestedMerchantId === merchantId) {
+        const name = request.method() === 'PUT' ? request.postDataJSON().name : 'Large Token Store'
         await route.fulfill({
-          status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({
-            code: 200,
-            data: {
-              id: merchantId,
-              name: 'Large Token Store',
-              logo: '',
-              contactName: 'Token Owner',
-              contactPhone: '13800000000',
-              businessLicense: 'https://cdn.example.com/license.png',
-              status: 1,
-              statusText: '审核通过',
-              createdAt: '2026-05-17 09:00:00',
-              reason: ''
-            }
-          })
+          body: `{"code":200,"data":{"id":${merchantId},"name":${JSON.stringify(name)},"contactName":"Owner",
+            "contactPhone":"13800000000","businessLicense":"license"}}`
         })
         return
       }
@@ -387,6 +378,145 @@ test.describe('Merchant auth and shop follow-ups', () => {
 
     await expect(page.locator('text=Large Token Store')).toBeVisible()
     await expect.poll(() => page.evaluate(() => localStorage.getItem('merchantId'))).toBe(merchantId)
-    expect(requestedMerchantIds).toEqual([merchantId])
+    await expect(page.getByText(`商家 ID ${merchantId}`)).toBeVisible()
+    await page.getByTestId('shop-edit-button').click()
+    await page.getByPlaceholder('请输入店铺名称').fill('Updated Store')
+    await page.getByTestId('shop-save-button').click()
+    await expect(page.getByRole('heading', { name: 'Updated Store' })).toBeVisible()
+    await expect(page.getByText(`商家 ID ${merchantId}`)).toBeVisible()
+    expect(requestedMerchantIds).toEqual([merchantId, merchantId])
   })
+})
+
+test.describe('店铺资料与当前登录身份绑定', () => {
+  const shopA = { id: '2001', name: '甲店', contactName: '甲', contactPhone: '13800000000', businessLicense: 'license' }
+  const shopB = { ...shopA, id: '3001', name: '乙店' }
+  const tokenA = makeJwt({ type: 'merchant', merchantId: shopA.id })
+  const tokenB = makeJwt({ type: 'merchant', merchantId: shopB.id })
+
+  async function switchMerchantInAnotherTab(page: Page) {
+    const other = await page.context().newPage()
+    // 同源空页面即可触发真实 storage 事件，避免重复加载管理端及外部字体。
+    await other.route('**/other-tab', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+    await other.goto('/other-tab')
+    await other.evaluate(({ token, id }) => {
+      localStorage.setItem('token', token)
+      localStorage.setItem('merchantId', id)
+    }, { token: tokenB, id: shopB.id })
+    await other.close()
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(token => {
+      localStorage.setItem('token', token)
+      localStorage.setItem('type', 'merchant')
+    }, tokenA)
+  })
+
+  test('另一标签切换商家后丢弃编辑中的草稿，仅提交新店资料', async ({ page }) => {
+    const submissions: unknown[] = []
+    await page.route('**/api/v1/admin/merchants/*', (route, request) => {
+      const shop = request.url().endsWith('/2001') ? shopA : shopB
+      if (request.method() === 'PUT') {
+        const { name } = request.postDataJSON()
+        submissions.push({ id: shop.id, name, auth: request.headers().authorization })
+        return route.fulfill({ json: { code: 200, data: { ...shop, name } } })
+      }
+      return route.fulfill({ json: { code: 200, data: shop } })
+    })
+    await page.goto('/merchant/shop')
+    await page.getByTestId('shop-edit-button').click()
+    const name = page.getByPlaceholder('请输入店铺名称')
+    await name.fill('甲店草稿')
+    await switchMerchantInAnotherTab(page)
+    await expect(page.getByRole('alert')).toContainText('登录身份已变更')
+    await expect(page.getByTestId('shop-save-button')).toBeHidden()
+    await page.getByRole('button', { name: '重试' }).click()
+    await page.getByTestId('shop-edit-button').click()
+    await expect(name).toHaveValue(shopB.name)
+    await name.fill('乙店新名称')
+    await page.getByTestId('shop-save-button').click()
+    await expect(page.getByRole('heading', { name: '乙店新名称' })).toBeVisible()
+    expect(submissions).toEqual([{ id: shopB.id, name: '乙店新名称', auth: `Bearer ${tokenB}` }])
+  })
+
+  for (const change of [
+    { title: '保存时尚未收到 storage 事件也会检查商家 ID', key: 'merchantId', value: shopB.id },
+    { title: '校验期间即使商家 ID 未变，令牌变更也会作废草稿并阻止提交', key: 'token', value: 'changed-token' },
+  ]) {
+    test(change.title, async ({ page }) => {
+      const updates: string[] = []
+      await page.route('**/api/v1/admin/merchants/*', route => {
+        if (route.request().method() === 'PUT') updates.push(route.request().url())
+        return route.fulfill({ json: { code: 200, data: shopA } })
+      })
+      await page.goto('/merchant/shop')
+      await page.getByTestId('shop-edit-button').click()
+      await page.getByPlaceholder('请输入店铺名称').fill('甲店草稿')
+      await page.getByTestId('shop-save-button').evaluate((button: HTMLButtonElement, { key, value }) => {
+        if (key === 'merchantId') localStorage.setItem(key, value)
+        button.click()
+        if (key === 'token') localStorage.setItem(key, value)
+      }, change)
+      await expect(page.getByRole('alert')).toContainText('登录身份已变更')
+      await expect(page.getByTestId('shop-save-button')).toBeHidden()
+      await page.getByRole('button', { name: '重试' }).click()
+      await page.getByTestId('shop-edit-button').click()
+      await expect(page.getByPlaceholder('请输入店铺名称')).toHaveValue(shopA.name)
+      expect(updates).toEqual([])
+    })
+  }
+
+  test('店铺 ID 与商家身份不匹配时禁止编辑', async ({ page }) => {
+    await page.route('**/api/v1/admin/merchants/2001', route => route.fulfill({ json: { code: 200, data: shopB } }))
+    await page.goto('/merchant/shop')
+    await expect(page.getByRole('alert')).toHaveText('店铺信息与当前商家不匹配')
+    await expect(page.getByTestId('shop-edit-button')).toBeHidden()
+    await expect(page.getByText(shopB.name, { exact: true })).toBeHidden()
+  })
+
+  for (const method of ['GET', 'PUT']) {
+    test(`跨标签切换商家后，甲店迟到的 ${method} 响应不影响乙店编辑`, async ({ page }) => {
+      let release!: () => void
+      const pending = new Promise<void>(resolve => { release = resolve })
+      const updates: string[] = []
+      const isDelayed = (request: Request) => request.method() === method && request.url().endsWith('/merchants/2001')
+      await page.route('**/api/v1/admin/merchants/*', async (route, request) => {
+        const shop = request.url().endsWith('/2001') ? shopA : shopB
+        if (request.method() === 'PUT') updates.push(shop.id)
+        if (isDelayed(request)) await pending
+        return route.fulfill({ json: { code: 200, data: shop } })
+      })
+      const delayed = page.waitForRequest(isDelayed)
+      await page.goto('/merchant/shop')
+      const name = page.getByPlaceholder('请输入店铺名称')
+      try {
+        if (method === 'PUT') {
+          await page.getByTestId('shop-edit-button').click()
+          await name.fill('甲店草稿')
+          await page.getByTestId('shop-save-button').click()
+        }
+        const request = await delayed
+        expect(request.headers().authorization).toBe(`Bearer ${tokenA}`)
+        await switchMerchantInAnotherTab(page)
+        await expect(page.getByRole('alert')).toContainText('登录身份已变更')
+        await expect(name).toBeHidden()
+        await page.getByRole('button', { name: '重试' }).click()
+        await page.getByTestId('shop-edit-button').click()
+        await expect(name).toHaveValue(shopB.name)
+        await name.fill('乙店草稿')
+
+        const response = page.waitForResponse(response => response.request() === request)
+        release()
+        await (await response).finished()
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+        await expect(name).toHaveValue('乙店草稿')
+        await expect(page.getByRole('heading', { name: shopB.name })).toBeVisible()
+        await expect(page.getByText('店铺信息已更新')).toBeHidden()
+        expect(updates).toEqual(method === 'PUT' ? [shopA.id] : [])
+      } finally {
+        release()
+      }
+    })
+  }
 })

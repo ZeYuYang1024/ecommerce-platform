@@ -15,7 +15,7 @@
           编辑信息
         </el-button>
         <template v-else>
-          <el-button @click="cancelEdit">取消</el-button>
+          <el-button :disabled="saving" @click="cancelEdit">取消</el-button>
           <el-button
             data-testid="shop-save-button"
             type="primary"
@@ -52,6 +52,7 @@
           v-if="editing"
           ref="formRef"
           :model="editForm"
+          :disabled="saving"
           :rules="rules"
           label-position="top"
           class="edit-form"
@@ -132,10 +133,11 @@
 </template>
 
 <script setup>
-import { reactive, ref, onMounted } from 'vue'
+import { reactive, ref, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
 import { ensureMerchantContext } from '@/utils/auth'
+import { isPositiveLongId } from '@/utils/ids'
 import { formatDateTime } from '@/utils/dateTime'
 
 const loading = ref(false)
@@ -144,6 +146,7 @@ const saving = ref(false)
 const editing = ref(false)
 const formRef = ref(null)
 const shop = ref(null)
+let activeSession = null
 
 const editForm = reactive({
   name: '',
@@ -173,30 +176,96 @@ function syncForm(source) {
   editForm.businessLicense = source?.businessLicense || ''
 }
 
-function resolveMerchantId() {
-  return ensureMerchantContext()
+function invalidateShop(message) {
+  activeSession = null
+  shop.value = null
+  syncForm(null)
+  editing.value = false
+  saving.value = false
+  loading.value = false
+  loadError.value = message
+}
+
+function isCurrent(session, headers) {
+  if (!session || session !== activeSession) return false
+  if (localStorage.getItem('type') !== 'merchant' ||
+      localStorage.getItem('token') !== session.token ||
+      localStorage.getItem('merchantId') !== session.merchantId ||
+      (headers && headers.get('Authorization') !== `Bearer ${session.token}`)) {
+    invalidateShop('登录身份已变更，请重新加载店铺信息')
+    return false
+  }
+  return true
+}
+
+function checkSession() {
+  isCurrent(activeSession)
+}
+
+function parseShopResponse(raw) {
+  if (typeof raw !== 'string' || !raw) return raw
+  try {
+    // 使用原始数字文本校验 Long 类型的店铺 ID，避免比较舍入后的值。
+    return JSON.parse(raw, (key, value, context) => {
+      if (key === 'id' && typeof value === 'number' && !Number.isSafeInteger(value)) {
+        return context?.source
+      }
+      return value
+    })
+  } catch {
+    return raw
+  }
+}
+
+function shopRequestConfig(session) {
+  return {
+    // 全局拦截器异步读取共享令牌，发送前还需核对实际请求头。
+    transformRequest: [
+      (body, headers) => {
+        if (!isCurrent(session, headers)) throw new axios.CanceledError()
+        return body
+      },
+      ...axios.defaults.transformRequest
+    ],
+    transformResponse: [parseShopResponse]
+  }
+}
+
+function applyShop(session, record) {
+  if (record != null && String(record.id) !== session.merchantId) {
+    invalidateShop('店铺信息与当前商家不匹配')
+    return false
+  }
+  shop.value = record
+  syncForm(record)
+  return true
 }
 
 async function fetchShop() {
   if (loading.value) return
+  const session = { token: localStorage.getItem('token'), merchantId: ensureMerchantContext() }
+  if (!session.token || !isPositiveLongId(session.merchantId)) {
+    invalidateShop('无法获取当前商家信息')
+    return
+  }
+  activeSession = session
   loading.value = true
   loadError.value = ''
   try {
-    const merchantId = resolveMerchantId()
-    if (!merchantId) throw new Error('无法获取当前商家信息')
-    const { data } = await axios.get(`/api/v1/admin/merchants/${merchantId}`)
+    const { data } = await axios.get(`/api/v1/admin/merchants/${session.merchantId}`, shopRequestConfig(session))
+    if (!isCurrent(session)) return
     if (data?.code !== 200) throw new Error(data?.message || '店铺信息加载失败')
-    shop.value = data.data
-    syncForm(shop.value)
+    applyShop(session, data.data)
   } catch (error) {
-    shop.value = null
-    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '店铺信息加载失败'
+    if (!isCurrent(session)) return
+    invalidateShop(error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '店铺信息加载失败')
   } finally {
-    loading.value = false
+    if (session === activeSession) loading.value = false
   }
 }
 
 function startEdit() {
+  if (!isCurrent(activeSession)) return
   syncForm(shop.value)
   editing.value = true
 }
@@ -207,36 +276,38 @@ function cancelEdit() {
 }
 
 async function save() {
-  const valid = await formRef.value?.validate().catch(() => false)
-  const merchantId = resolveMerchantId()
-  if (!valid || !merchantId) return
-
+  const session = activeSession
+  if (saving.value || !editing.value || !isCurrent(session)) return
   saving.value = true
   try {
-    const payload = {
-      name: editForm.name,
-      logo: editForm.logo,
-      contactName: editForm.contactName,
-      contactPhone: editForm.contactPhone,
-      businessLicense: editForm.businessLicense
+    const valid = await formRef.value?.validate().catch(() => false)
+    if (!isCurrent(session) || !valid) return
+    const payload = { ...editForm }
+    const { data } = await axios.put(`/api/v1/admin/merchants/${session.merchantId}`, payload, shopRequestConfig(session))
+    if (!isCurrent(session)) return
+    if (data?.code !== 200) {
+      ElMessage.error(data?.message || '更新失败')
+      return
     }
-    const { data } = await axios.put(`/api/v1/admin/merchants/${merchantId}`, payload)
-    if (data.code === 200) {
-      shop.value = data.data || { ...shop.value, ...payload }
-      syncForm(shop.value)
+    if (applyShop(session, data.data ?? { ...shop.value, ...payload })) {
       editing.value = false
       ElMessage.success('店铺信息已更新')
-    } else {
-      ElMessage.error(data.message || '更新失败')
     }
   } catch {
-    ElMessage.error('更新失败')
+    if (isCurrent(session)) ElMessage.error('更新失败')
   } finally {
-    saving.value = false
+    if (session === activeSession) saving.value = false
   }
 }
 
-onMounted(fetchShop)
+onMounted(() => {
+  window.addEventListener('storage', checkSession)
+  fetchShop()
+})
+onUnmounted(() => {
+  window.removeEventListener('storage', checkSession)
+  activeSession = null
+})
 </script>
 
 <style scoped>
