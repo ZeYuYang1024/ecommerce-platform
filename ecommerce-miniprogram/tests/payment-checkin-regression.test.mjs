@@ -314,6 +314,36 @@ test('hidden check-in submissions stay silent and defer queries until the page r
   }
 })
 
+test('check-in stays locked when confirmation fails on return and unlocks after a negative retry', async () => {
+  const submission = deferred()
+  let status = notCheckedIn
+  let submissions = 0
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    if (url === checkInUrl) return ++submissions === 1 ? submission.promise : checkedInToday
+    return status
+  })
+  await showMemberPage(page)
+  const pending = page.doCheckIn()
+  page.hide()
+  submission.resolve({ code: 503 })
+  await pending
+
+  status = { code: 503 }
+  await showMemberPage(page)
+  assert.equal(page.checkInStatus.value, 'unconfirmed')
+  await page.doCheckIn()
+  assert.equal(submissions, 1)
+  assert.deepEqual(page.toasts, [])
+
+  status = notCheckedIn
+  await page.fetchCheckInStatus()
+  await page.doCheckIn()
+  assert.equal(submissions, 2)
+  assert.equal(page.checkedIn.value, true)
+  assert.deepEqual(page.toasts, ['今日尚未签到，可以重新签到', '签到成功 +6积分'])
+})
+
 test('hiding during check-in confirmation discards the stale result and resumes on return', async () => {
   const confirmation = deferred()
   let status = notCheckedIn
