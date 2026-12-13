@@ -73,6 +73,7 @@
               <input v-model="newAddr.district" placeholder="区" class="h-11 px-4 rounded-xl border border-gray-200 text-sm" />
             </div>
             <input v-model="newAddr.detail" placeholder="详细地址（街道/门牌号）" class="w-full h-11 px-4 rounded-xl border border-gray-200 text-sm" />
+            <p v-if="draftAddressError" role="alert" class="text-sm text-red-600">{{ draftAddressError }}</p>
             <button @click="saveAddress" class="w-full h-11 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors text-sm">
               {{ savingAddr ? '保存中...' : '保存地址' }}
             </button>
@@ -83,6 +84,9 @@
             <button v-if="!addressesReady || pendingAddressChange || selectionMissing" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
             <button v-if="confirmedAddressOption && !addressReadyForOrder" type="button" :disabled="savingAddr || submitting" @click="useConfirmedAddress" class="ml-2 text-amber-700">使用已确认地址继续结算</button>
           </div>
+          <p v-else-if="selectedAddressError && !(showAddrList && showAddressForm)" role="alert" class="mt-3 text-sm text-red-600">
+            {{ selectedAddressError }}，请编辑或选择其他地址
+          </p>
         </div> <!-- end address section -->
 
         <!-- Order Items -->
@@ -247,6 +251,8 @@ const acceptedAddressId = ref<Address['id'] | null>(null)
 const addressListReady = computed(() => addressesReady.value && !addressesLoading.value && !savingAddr.value)
 const canChangeAddress = computed(() => addressListReady.value && !pendingAddressChange.value && !submitting.value)
 const newAddr = reactive({ ...emptyAddress })
+const validateDraft = ref(false)
+const draftAddressError = computed(() => validateDraft.value ? validateAddress(newAddr) : '')
 const acceptAvailableItems = ref(false)
 const coupons = ref<any[]>([])
 const couponsLoading = ref(false)
@@ -299,6 +305,7 @@ const couponDiscountCents = computed(() => {
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
+const selectedAddressError = computed(() => selectedAddr.value && validateAddress(selectedAddr.value))
 const selectionMissing = computed(() => addressListReady.value && !pendingAddressChange.value
   && selectedAddrId.value != null && !selectedAddr.value)
 const confirmedAddressOption = computed(() => {
@@ -315,7 +322,7 @@ const savedAddress = computed(() => {
   if (!pending || !payload) return
   const id = pending.addressId ?? legacyCheckoutSignature(pending)?.[0]
   return addresses.value.find(address => (id == null || String(address.id) === String(id))
-    && addressIsConfirmed(address) && address.receiverName === payload.receiverName
+    && addressIsConfirmed(address) && !validateAddress(address) && address.receiverName === payload.receiverName
     && address.receiverPhone === payload.receiverPhone && fullAddress(address) === payload.receiverAddress)
 })
 const pendingAddressInvalid = computed(() => addressListReady.value && !savedAddress.value)
@@ -333,7 +340,7 @@ const cartReady = computed(() => cart.ready && !cart.loading)
 
 const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
   && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressReadyForOrder.value
-  && canSubmitCouponChoice.value
+  && !selectedAddressError.value && canSubmitCouponChoice.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
 watch(() => auth.token, () => { checkoutSession++ }, { flush: 'sync' })
@@ -438,6 +445,7 @@ function openAddressForm(address: Address | null = null) {
   if (!canChangeAddress.value) return
   editingAddress.value = address
   addressError.value = ''
+  validateDraft.value = false
   for (const key of Object.keys(emptyAddress) as (keyof typeof emptyAddress)[]) {
     newAddr[key] = address?.[key] || ''
   }
@@ -511,12 +519,32 @@ async function changeAddress(change: AddressChange, write: (signal: AbortSignal)
   }
 }
 
+type AddressInput = Pick<Address, keyof AddressFields>
+
+function fullAddress(addr: AddressInput) {
+  const region = [addr.province, addr.city, addr.district].filter(Boolean).join('')
+  return [region, addr.detail].filter(Boolean).join(' ')
+}
+
+function validateAddress(addr: AddressInput) {
+  if (!addr.receiverName?.trim() || !addr.receiverPhone?.trim() || !addr.detail?.trim()) {
+    return '请填写收货人、手机号和详细地址'
+  }
+  for (const [label, value, limit] of [
+    ['收货人', addr.receiverName, 64], ['手机号', addr.receiverPhone, 20],
+    ['省', addr.province, 64], ['市', addr.city, 64], ['区', addr.district, 64],
+    ['详细地址', addr.detail, 256], ['完整收货地址', fullAddress(addr), 256],
+  ] as const) {
+    if (value && Array.from(value).length > limit) return `${label}不能超过 ${limit} 个字符`
+  }
+  return ''
+}
+
 async function saveAddress() {
   if (!canChangeAddress.value) return
-  if (!newAddr.receiverName.trim() || !newAddr.receiverPhone.trim() || !newAddr.detail.trim()) {
-    addressError.value = '请填写收货人、手机号和详细地址'
-    return
-  }
+  addressError.value = ''
+  validateDraft.value = true
+  if (draftAddressError.value) return
   const editing = editingAddress.value
   const fields = { ...newAddr }
   if (editing) {
@@ -619,11 +647,6 @@ async function loadCoupons() {
   } finally {
     if (isCurrent()) couponsLoading.value = false
   }
-}
-
-function fullAddress(addr: Address) {
-  const region = [addr.province, addr.city, addr.district].filter(Boolean).join('')
-  return [region, addr.detail].filter(Boolean).join(' ')
 }
 
 async function submitOrder() {

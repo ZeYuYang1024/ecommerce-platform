@@ -7,8 +7,11 @@
         <span>{{ pending.name || `商品 ${itemId}` }}的秒杀提交待确认</span>
         <button type="button" class="text-amber-700" :disabled="submittingItemId !== null"
           @click="recoverRequest(String(itemId))">查询提交结果</button>
-        <button v-if="retryableRequests[itemId]" type="button" class="text-amber-700" :disabled="submittingItemId !== null"
-          @click="recoverRequest(String(itemId), true)">重试原请求</button>
+        <template v-if="retryableRequests[itemId]">
+          <span class="break-all">原收货信息：{{ receiverText(retryableRequests[itemId]) }}</span>
+          <button type="button" class="text-amber-700" :disabled="submittingItemId !== null"
+            @click="recoverRequest(String(itemId), true)">重试原请求</button>
+        </template>
       </div>
     </div>
 
@@ -86,8 +89,12 @@ import { parsePlatformTime } from '~/utils/platformTime'
 type Session = { id: string | number; name: string; startTime: string; endTime: string; status: number }
 type Item = { id: string | number; remainingCount: number | string }
 type SeckillItem = Item & { name: string; seckillPrice: number; originalPrice: number }
-type ItemPage = { records: SeckillItem[]; page: number; hasMore: boolean; loading: boolean; error: string }
+type ItemPage = { records: SeckillItem[]; page: number; total: number; hasMore: boolean; loading: boolean; error: string }
 type OrderPayload = { itemId: string | number; receiverName: string; receiverPhone: string; receiverAddress: string }
+type Address = {
+  isDefault?: number; receiverName: string; receiverPhone: string
+  province?: string | null; city?: string | null; district?: string | null; detail: string
+}
 type PendingRequest = { id: string; payload?: OrderPayload; signature?: string; name?: string }
 type RequestStatus = { code: number; message?: string; data?: { orderNo: string; reserved: boolean; canRetry: boolean } }
 
@@ -112,7 +119,7 @@ const pendingRequests = ref<Record<string, PendingRequest>>({})
 const unconfirmedRequests = computed(() => Object.fromEntries(
   Object.entries(pendingRequests.value).filter(([itemId]) => !pendingOrders.value[itemId])
 ))
-const retryableRequests = ref<Record<string, boolean>>({})
+const retryableRequests = ref<Record<string, OrderPayload>>({})
 const accountKey = computed(() => {
   if (!auth.token) return null
   try {
@@ -185,23 +192,46 @@ async function fetchData() {
   }
 }
 
+async function fetchItems(sessionId: Session['id'], page: number, size: number) {
+  const result = await api.get<{ code: number; message?: string; data?: { records: SeckillItem[]; total: number } }>(
+    '/seckill/items', { sessionId, page, size }, { cache: 'no-store' })
+  if (result?.code !== 200 || !Array.isArray(result.data?.records)) {
+    throw new Error(result?.message || '秒杀商品加载失败')
+  }
+  return { records: result.data.records, total: Number(result.data.total) }
+}
+
+function uniqueItems(records: SeckillItem[]) {
+  return [...new Map(records.map(item => [String(item.id), item])).values()]
+}
+
 async function loadItems(sessionId: Session['id']) {
   if (!auth.isLoggedIn) return
   const version = sessionRequestVersion
-  itemsBySession.value[sessionId] ??= { records: [], page: 0, hasMore: true, loading: false, error: '' }
+  itemsBySession.value[sessionId] ??= { records: [], page: 0, total: 0, hasMore: true, loading: false, error: '' }
   const state = itemsBySession.value[sessionId]
   if (state.loading || !state.hasMore) return
   const nextPage = state.page + 1
   state.loading = true
   state.error = ''
   try {
-    const result = await api.get<{ code: number; message?: string; data?: { records: SeckillItem[]; total: number } }>(
-      '/seckill/items', { sessionId, page: nextPage, size: itemPageSize }, { cache: 'no-store' })
+    const next = await fetchItems(sessionId, nextPage, itemPageSize)
     if (version !== sessionRequestVersion) return
-    if (result?.code !== 200) throw new Error(result?.message || '秒杀商品加载失败')
-    state.records.push(...(result.data?.records || []))
+    let records = uniqueItems([...state.records, ...next.records])
+    let total = next.total
+    const loadedSize = nextPage * itemPageSize
+    // New items sort first. A shifted boundary can hide items before the page just fetched.
+    if (state.page && (total !== state.total || records.length < state.records.length + next.records.length)) {
+      const refreshed = await fetchItems(sessionId, 1, loadedSize)
+      if (version !== sessionRequestVersion) return
+      records = uniqueItems(refreshed.records)
+      total = refreshed.total
+    }
+    if (records.length !== Math.min(loadedSize, total)) throw new Error('秒杀商品列表已变化，请重试')
+    state.records = records
+    state.total = total
     state.page = nextPage
-    state.hasMore = nextPage * itemPageSize < Number(result.data?.total || 0)
+    state.hasMore = records.length < total
   } catch (error) {
     if (version === sessionRequestVersion) {
       state.error = error instanceof Error ? error.message : '秒杀商品加载失败'
@@ -301,7 +331,7 @@ function refreshPendingRequests() {
 }
 
 function originalPayload(itemId: string, pending: PendingRequest): OrderPayload | undefined {
-  if (pending.payload) return pending.payload
+  if (pending.payload) return String(pending.payload.itemId) === itemId ? pending.payload : undefined
   try {
     const [savedItem, , receiverName, receiverPhone, province, city, district, detail] = JSON.parse(pending.signature || 'null')
     if (String(savedItem) !== itemId || !receiverName || !receiverPhone) return
@@ -381,13 +411,30 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
   await lookupOrder(itemId, orderNo, owner, action)
 }
 
+async function defaultReceiver(action: AbortController) {
+  const response = await api.get<{ code: number; message?: string; data?: Address[] }>(
+    '/users/addresses', undefined, { cache: 'no-store', signal: orderRequestSignal(action) })
+  if (response?.code !== 200 || !Array.isArray(response.data)) throw new Error(response?.message || '收货地址加载失败')
+  const address = response.data.find(row => row.isDefault) || response.data[0]
+  if (!address) return
+  return {
+    receiverName: address.receiverName,
+    receiverPhone: address.receiverPhone,
+    receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
+  }
+}
+
+function receiverText(payload: OrderPayload) {
+  return `${payload.receiverName} ${payload.receiverPhone} ${payload.receiverAddress}`
+}
+
 async function recoverRequest(itemId: string, retry = false) {
   const pending = pendingRequests.value[itemId]
   const owner = accountKey.value
   if (!pending || !owner || submittingItemId.value !== null) return
   const action = startOrderAction(itemId)
   const pendingKey = `seckill-orders:${owner}`
-  retryableRequests.value[itemId] = false
+  delete retryableRequests.value[itemId]
   try {
     const response = await api.get<RequestStatus>(`/seckill/order-requests/${encodeURIComponent(pending.id)}`, { itemId }, {
       cache: 'no-store', signal: orderRequestSignal(action)
@@ -410,9 +457,18 @@ async function recoverRequest(itemId: string, retry = false) {
     if (status.canRetry !== true || !payload) {
       actionMessage.value = '暂未查到订单，当前无法重试原请求。'
     } else if (retry) {
+      const current = await defaultReceiver(action)
+      if (!isCurrentOrderAction(action)) return
+      const changed = !current || current.receiverName !== payload.receiverName
+        || current.receiverPhone !== payload.receiverPhone || current.receiverAddress !== payload.receiverAddress
+      if (changed && !window.confirm(`当前默认收货信息已变更或删除，仍要使用以下原收货信息重试吗？\n${receiverText(payload)}`)) {
+        retryableRequests.value[itemId] = payload
+        actionMessage.value = '已取消重试，未重新提交秒杀请求。'
+        return
+      }
       await submitRequest(owner, pending, payload, action)
     } else {
-      retryableRequests.value[itemId] = true
+      retryableRequests.value[itemId] = payload
       actionMessage.value = '暂未查到受理记录，可以重试原请求。'
     }
   } catch (error) {
@@ -446,28 +502,19 @@ async function placeOrder(item: SeckillItem, session: Session) {
   if (!owner) return
   const action = startOrderAction(itemId)
   try {
-    const addressResponse: any = await api.get('/users/addresses', undefined, { cache: 'no-store', signal: orderRequestSignal(action) })
+    const receiver = await defaultReceiver(action)
     if (!isCurrentOrderAction(action)) return
-    if (addressResponse.code !== 200) throw new Error(addressResponse.message || '收货地址加载失败')
-    const addresses = addressResponse.data || []
-    const address = addresses.find((row: any) => row.isDefault) || addresses[0]
-    if (!address) {
+    if (!receiver) {
       needsAddress.value = true
       actionMessage.value = '参加秒杀前请先添加收货地址。'
       return
     }
 
-    const receiverAddress = [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
     if (!canPurchase(session, item, Date.now())) {
       actionMessage.value = '当前场次已无法下单。'
       return
     }
-    const payload = {
-      itemId: item.id,
-      receiverName: address.receiverName,
-      receiverPhone: address.receiverPhone,
-      receiverAddress
-    }
+    const payload = { itemId: item.id, ...receiver }
     const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID() : `sk-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const pending = { id, payload, name: item.name }

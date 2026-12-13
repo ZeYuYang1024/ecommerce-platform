@@ -137,6 +137,35 @@ for (const query of ['page=0&size=0', 'page=1.5&size=15', 'page=2147483648&size=
   })
 }
 
+test('搜索旧销量链接回退到综合排序并保留分类、关键词和分页', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/categories', route => route.fulfill({
+    json: { code: 200, data: [{ id: '2', name: '测试分类' }] },
+  }))
+  await page.route('**/api/v1/search?*', route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    queries.push(params)
+    const records = [{ id: '1', name: params.sort || '综合结果', minPrice: 10 }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 30 } } })
+  })
+  await page.goto('/search?keyword=book&categoryId=2&sort=sales&page=2&size=20')
+  await expect(page.getByText('综合结果')).toBeVisible()
+  expect(new URL(page.url()).searchParams.has('sort')).toBe(false)
+  const sort = page.getByRole('combobox', { name: '商品排序' })
+  await expect(sort).toHaveValue('')
+  await expect(sort.getByRole('option', { name: /销量.*暂不可用/ })).toBeDisabled()
+  for (const value of ['rating', 'price_desc']) {
+    await sort.selectOption(value)
+    await expect(page.getByText(value, { exact: true })).toBeVisible()
+  }
+  const filters = { keyword: 'book', categoryId: '2', size: '20' }
+  expect(queries).toEqual([
+    { ...filters, page: '2' },
+    { ...filters, page: '1', sort: 'rating' },
+    { ...filters, page: '1', sort: 'price_desc' },
+  ])
+})
+
 test('搜索翻页和更改每页条数时保留关键词草稿，提交和历史导航恢复对应的搜索', async ({ page }) => {
   const queries: Record<string, string>[] = []
   await page.route('**/api/v1/categories', route => route.fulfill({
@@ -466,6 +495,43 @@ test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page
   expect(itemPages).toEqual([1, 2, 2])
 })
 
+test('秒杀翻页插入商品时同步已加载范围，失败重试后无重复或遗漏', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const items = Array.from({ length: 21 }, (_, index) => ({
+    id: String(index + 1), name: `活动商品 ${index + 1}`, remainingCount: 1,
+  }))
+  let failRefresh = false
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/seckill/items')) {
+      const size = Number(url.searchParams.get('size'))
+      const start = (Number(url.searchParams.get('page')) - 1) * size
+      if (start === 0 && failRefresh) {
+        failRefresh = false
+        return route.fulfill({ status: 503 })
+      }
+      const records = items.slice(start, start + size).map(item => start ? { ...item, id: Number(item.id) } : item)
+      return route.fulfill({ json: { code: 200, data: { records, total: items.length } } })
+    }
+    const data = url.pathname.endsWith('/seckill/sessions') ? { records: [{ id: '1', name: '秒杀场次' }], total: 1 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  const cards = page.getByText(/^活动商品 \d+$/)
+  await expect(cards).toHaveCount(20)
+  items.unshift({ id: '9007199254740993', name: '活动商品 22', remainingCount: 1 })
+  failRefresh = true
+  await page.getByRole('button', { name: '加载更多商品' }).click()
+  const retry = page.getByRole('button', { name: '重试加载商品' })
+  await expect(retry).toBeVisible()
+  await expect(cards).toHaveCount(20)
+  // The total is back to 21, but page two now starts with numeric ID 20 from page one.
+  items.pop()
+  await retry.click()
+  await expect(cards).toHaveText(items.map(item => item.name))
+  await expect(page.getByRole('button', { name: '加载更多商品' })).toHaveCount(0)
+})
+
 test('商品分类收到无效数据时允许重试，成功返回空数组后显示空状态', async ({ page }) => {
   const responses = [null, {}, []]
   await page.route('**/api/v1/categories', route => route.fulfill({
@@ -734,7 +800,7 @@ test('秒杀预留撤销后仍可查询原请求，并按服务端状态重试�
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('seckill-request:name:buyer:42'))).toBeNull()
 })
 
-test('没有受理记录时只在用户确认后重试同一秒杀请求', async ({ page, baseURL }) => {
+test('秒杀地址变化时展示原收货信息并在用户确认后重试同一请求', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'mock-token', url: baseURL! },
     { name: 'username', value: 'buyer', url: baseURL! }
@@ -744,6 +810,7 @@ test('没有受理记录时只在用户确认后重试同一秒杀请求', async
   })))
   const orderNo = 'SK-UNCONFIRMED'
   const submissions: unknown[] = []
+  let addressReads = 0
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -754,7 +821,11 @@ test('没有受理记录时只在用户确认后重试同一秒杀请求', async
     if (path.endsWith(`/orders/no/${orderNo}`)) return route.fulfill({ json: submissions.length
       ? { code: 200, data: { orderNo, status: 0, totalAmount: 5, items: [] } } : { code: 40010001 }
     })
+    if (path.endsWith('/users/addresses') && ++addressReads === 1) {
+      return route.fulfill({ status: 503, json: { message: '收货地址读取失败' } })
+    }
     const data = path.endsWith('/order-requests/original-request') ? { orderNo, reserved: false, canRetry: true }
+      : path.endsWith('/users/addresses') ? [{ receiverName: '原收货人', receiverPhone: '12345678', detail: '新地址' }]
       : path.endsWith('/seckill/sessions') ? { records: [], total: 0 } : []
     return route.fulfill({ json: { code: 200, data } })
   })
@@ -762,9 +833,25 @@ test('没有受理记录时只在用户确认后重试同一秒杀请求', async
   await page.getByRole('button', { name: '查询提交结果' }).click()
   const retry = page.getByRole('button', { name: '重试原请求' })
   await expect(retry).toBeVisible()
+  await expect(page.getByText(/原收货人.*12345678.*原地址/)).toBeVisible()
+  await retry.click()
+  await expect(page.getByRole('alert')).toHaveText('收货地址读取失败')
+  expect(submissions).toHaveLength(0)
+  await page.getByRole('button', { name: '查询提交结果' }).click()
+  const dialogs: string[] = []
+  page.on('dialog', async dialog => {
+    dialogs.push(dialog.message())
+    if (dialogs.length === 1) await dialog.dismiss()
+    else await dialog.accept()
+  })
+  await retry.click()
+  await expect(retry).toBeEnabled()
+  expect(dialogs).toEqual([expect.stringMatching(/原收货人.*12345678.*原地址/)])
   expect(submissions).toHaveLength(0)
   await retry.click()
   await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
+  expect(addressReads).toBe(3)
+  expect(dialogs).toHaveLength(2)
   expect(submissions).toEqual([{ itemId: '42', clientRequestId: 'original-request', receiverName: '原收货人', receiverPhone: '12345678', receiverAddress: '原地址' }])
 })
 

@@ -213,6 +213,30 @@ test('个人资料切回相同令牌后仅当前会话的 401 清除登录', asy
   expect(saves).toBe(2)
 })
 
+test('两名未绑定手机号的用户分别保存头像时省略空手机号', async ({ page, baseURL }) => {
+  const saves: unknown[] = []
+  await page.route('**/api/v1/auth/me', route => {
+    const request = route.request()
+    const username = request.headers().authorization.slice('Bearer '.length)
+    const fields = request.method() === 'PUT' ? request.postDataJSON() : {}
+    if (request.method() === 'PUT') saves.push({ username, ...fields })
+    return route.fulfill({ json: { code: 200, data: { username, phone: null, ...fields } } })
+  })
+  for (const username of ['buyer-a', 'buyer-b']) {
+    await page.context().addCookies([{ name: 'token', value: username, url: baseURL! }])
+    await page.goto('/user/settings')
+    await expect(page.getByRole('heading', { name: username })).toBeVisible()
+    await expect(page.getByPlaceholder('输入手机号')).toHaveValue('')
+    await page.getByPlaceholder('输入头像链接').fill(`/${username}.png`)
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(page.getByText('保存成功')).toBeVisible()
+  }
+  expect(saves).toEqual([
+    { username: 'buyer-a', avatar: '/buyer-a.png' },
+    { username: 'buyer-b', avatar: '/buyer-b.png' },
+  ])
+})
+
 test('个人资料保存成功仅在当前草稿与确认值一致时显示', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   const initial = { username: '账号 A', phone: '13800000000', avatar: '' }
