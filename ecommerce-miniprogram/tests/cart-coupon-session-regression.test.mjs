@@ -43,8 +43,8 @@ function createCouponPage(request) {
     },
     onShow: callback => { lifecycle.show = callback },
     onReachBottom: callback => { lifecycle.loadMore = callback },
-    onHide() {},
-    onUnload() {},
+    onHide: callback => { lifecycle.hide = callback },
+    onUnload: callback => { lifecycle.unload = callback },
     useAuthStore: () => auth,
     request: options => request(options, auth.token),
     uni: { showToast: ({ title }) => toasts.push(title) }
@@ -195,6 +195,90 @@ test('an HTTP 499 claim stays pending when the first lookup fails and retries wi
   assert.deepEqual(calls.slice(8), [['GET', available], ['GET', mine]])
 })
 
+for (const recovery of ['list retry', 'return']) {
+  test(`a coupon ${recovery} resolves an HTTP 499 claim only from a fresh owned first page`, async () => {
+    const old = { id: '42', userCouponId: 10 }
+    const added = { id: 42, userCouponId: '11' }
+    let writes = 0
+    let reads = 0
+    const page = createCouponPage(async ({ url, method }) => {
+      if (method === 'POST') { writes++; return { code: 499 } }
+      if (url === available) return success([{ id: writes ? '42' : 42 }])
+      if (++reads === 3) return { code: 503 }
+      return success(reads > 3 ? [added, old] : [old], 2)
+    })
+    await page.show()
+    await page.claim(42)
+    assert.equal(page.pendingClaims.size, 1)
+    await page.claim(page.lists[0].rows[0].id)
+    assert.equal(writes, 1)
+    if (recovery === 'list retry') {
+      page.tab.value = 1
+      await page.retryList()
+    } else {
+      page.hide()
+      await page.show()
+    }
+    assert.equal(page.pendingClaims.size, 0)
+    assert.equal(page.lists[1].rows[0], added)
+    assert.equal(page.tab.value, 1)
+    await page.show()
+    await page.retryClaimResults()
+    assert.deepEqual(page.toasts, ['已查到新优惠券'])
+    assert.equal(writes, 1)
+  })
+}
+
+test('a successful coupon claim reports the POST result once even when the new coupon is visible', async () => {
+  let claimed = false
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') { claimed = true; return { code: 200 } }
+    if (url === available) return success([{ id: 'template', claimLimitReached: claimed }])
+    return success(claimed ? [{ id: 'template', userCouponId: 'new' }] : [])
+  })
+  await page.show()
+  await page.claim('template')
+  await page.show()
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.tab.value, 1)
+  assert.deepEqual(page.toasts, ['领取成功'])
+})
+
+test('coupon pagination cannot confirm a pending claim from an older coupon outside the baseline', async () => {
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') return { code: -1 }
+    if (url === available) return success([{ id: 'template' }])
+    if (url === secondMine) return success([{ id: 'template', userCouponId: 'older' }], 2)
+    return success([{ id: 'template', userCouponId: 'old' }], 2)
+  })
+  await page.show()
+  await page.claim('template')
+  page.tab.value = 1
+  await page.loadMore()
+  assert.equal(page.lists[1].page, 2)
+  assert.equal(page.pendingClaims.size, 1)
+  assert.deepEqual(page.toasts, [])
+})
+
+test('a hidden coupon claim lookup does not notify another page', async () => {
+  const check = deferred()
+  let posted = false
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') { posted = true; return { code: 408 } }
+    if (url === mine && posted) return check.promise
+    return success([])
+  })
+  await page.show()
+  const claiming = page.claim('template')
+  await flush()
+  page.hide()
+  check.resolve(success([{ id: 'template', userCouponId: 'new' }]))
+  await claiming
+  assert.deepEqual(page.toasts, [])
+  await page.show()
+  assert.equal(page.pendingClaims.size, 0)
+})
+
 test('an HTTP 408 claim refreshes both lists and confirms a committed coupon immediately', async () => {
   const template = { id: 'template' }
   const calls = []
@@ -255,7 +339,7 @@ test('a failed owned-coupon baseline can be retried before sending any claim', a
 
   await page.claim(template.id)
   assert.equal(writes, 1)
-  assert.equal(page.pendingClaims.has(template.id), true)
+  assert.equal(page.pendingClaims.has(String(template.id)), true)
   assert.equal(page.tab.value, 0)
   owned = [{ id: '42', userCouponId: '13' }, ...owned]
   await page.retryClaimResults()

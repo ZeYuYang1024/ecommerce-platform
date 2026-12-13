@@ -93,7 +93,7 @@ const displayPrice = computed(() => {
   return price == null ? '—' : Number(price).toFixed(2)
 })
 const canPurchase = computed(() => Number(product.value?.status) === 1 && skus.value.length > 0)
-const loading = ref(true)
+const loading = ref(false)
 const adding = ref(false)
 const error = ref('')
 const reviews = ref([])
@@ -101,16 +101,19 @@ const reviewsLoading = ref(false)
 const reviewsError = ref('')
 let productId
 let pageVisit = null
+let unloaded = false
 let sessionVersion = 0
 
-onLoad(query => {
-  productId = query?.id
-  loadProduct()
+onLoad(query => { productId = query?.id })
+onShow(() => {
+  if (!pageVisit) pageVisit = {}
+  if (!product.value && !error.value) void loadProduct()
 })
-onShow(() => { pageVisit = {} })
-function leaveProduct() { pageVisit = null }
-onHide(leaveProduct)
-onUnload(leaveProduct)
+onHide(() => { pageVisit = null })
+onUnload(() => {
+  pageVisit = null
+  unloaded = true
+})
 watch([() => auth.token, () => auth.userInfo], () => {
   // A visible 401 can open login after the request clears the expired session.
   if (!auth.isLogin) return
@@ -119,19 +122,25 @@ watch([() => auth.token, () => auth.userInfo], () => {
 }, { flush: 'sync' })
 
 async function loadProduct() {
+  if (!pageVisit || loading.value || product.value) return
   if (!productId) {
-    loading.value = false
     error.value = '商品不存在'
     return
   }
+  const visit = pageVisit
+  const session = sessionVersion
   loading.value = true
   error.value = ''
   const res = await request({ url: `/api/v1/products/${encodeURIComponent(productId)}` })
+    .catch(() => ({ code: -1 }))
+  if (unloaded) return
   if (res.code === 200 && res.data?.spu) {
     product.value = res.data.spu
     skus.value = (res.data.skus || []).filter(sku => sku.id != null && sku.price != null)
     selectedSkuId.value = skus.value.length === 1 ? skus.value[0].id : null
-    recordRecommendationEvents([{ type: 'VIEW', spuId: product.value.id }])
+    if (visit === pageVisit && session === sessionVersion && auth.isLogin) {
+      recordRecommendationEvents([{ type: 'VIEW', spuId: product.value.id }])
+    }
     void loadReviews()
   } else {
     error.value = res.message || '商品加载失败'

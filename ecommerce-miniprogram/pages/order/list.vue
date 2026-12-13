@@ -14,7 +14,8 @@
         <view v-for="o in orders" :key="o.id" class="order-card" @click="goDetail(o.orderNo)">
           <view class="order-header">
             <text class="order-no">{{ o.orderNo }}</text>
-            <text :class="['status', statusClass(o.status)]">{{ orderStatusLabel(o.status, o.statusText) }}</text>
+            <text v-if="isRefunding(o)" class="status amber">退款中</text>
+            <text v-else :class="['status', statusClass(o.status)]">{{ orderStatusLabel(o.status, o.statusText) }}</text>
           </view>
           <view v-for="item in o.items" :key="item.id" class="order-item">
             <ProductImage :source="item.image" width="100rpx" height="100rpx" radius="8rpx" />
@@ -27,6 +28,7 @@
             <text>共 {{ orderQuantity(o) }} 件</text>
             <text class="amount">合计 ¥{{ o.totalAmount }}</text>
           </view>
+          <button v-if="isRefunding(o)" size="mini" class="retry-button" @click.stop="viewRefund(o)">查询退款进度</button>
         </view>
         <view class="load-tip">
           <text v-if="loading" class="text-muted">加载中...</text>
@@ -141,6 +143,13 @@ function switchTab(i) {
 }
 
 function statusClass(s) { return { 0: 'amber', 1: 'green', 2: 'blue', 3: 'gray', 4: 'red' }[s] || '' }
+function isRefunding(order) {
+  return Number(order.status) === 4 && order.compensationRefundPending === true
+}
+function viewRefund(order) {
+  if (!token.value || !isRefunding(order)) return
+  uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(order.orderNo)}` })
+}
 function orderQuantity(order) {
   return (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0)
 }
