@@ -1326,7 +1326,7 @@ async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoSh
   const lifecycle = {}
   const token = ref('test-token')
   let tokenChanged
-  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, pendingCreation, fetchAddresses, editAddress,
+  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, pendingSave, formLocked, resumeEditing, fetchAddresses, editAddress,
     setDefault, toggleDefault, saveAddress, removeAddress })`, {
     ref, shallowRef: ref, computed, token, request,
     checkoutAddressSelectionKey: () => `checkoutAddressId:${token.value}`,
@@ -1342,6 +1342,152 @@ async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoSh
 }
 
 const buyerAddress = { id: '41', receiverName: '买家', receiverPhone: '13800000000', detail: '原地址', isDefault: 1 }
+
+test('address validation rejects blank required fields and overlong input before locking or writing', async () => {
+  const limits = { receiverName: 64, receiverPhone: 20, province: 64, city: 64, district: 64, detail: 256 }
+  const draft = Object.fromEntries(Object.entries(limits).map(([field, length]) =>
+    [field, (field === 'receiverPhone' ? '1' : '𠮷').repeat(length)]))
+  const requests = []
+  const toasts = []
+  const page = await createAddressPage(async params => {
+    requests.push(params)
+    return { code: 200, data: [] }
+  }, { uni: { showToast: ({ title }) => toasts.push(title) } })
+  for (const field of ['receiverName', 'receiverPhone', 'detail']) {
+    Object.assign(page.form.value, draft, { [field]: '　 \t' })
+    await page.saveAddress()
+    assert.match(toasts.at(-1), /请填写/)
+  }
+  for (const [field, limit] of Object.entries(limits)) {
+    Object.assign(page.form.value, draft, { [field]: draft[field] + '1' })
+    await page.saveAddress()
+    assert.ok(toasts.at(-1).includes(`不能超过${limit}个字符`))
+    assert.equal(page.formLocked.value, false)
+    assert.equal(page.form.value[field], draft[field] + '1')
+  }
+  assert.equal(requests.length, 1)
+  Object.assign(page.form.value, draft)
+  await page.saveAddress()
+  assert.equal(requests[2].method, 'POST')
+  assert.deepEqual({ ...requests[2].data }, { ...draft, isDefault: 0 })
+})
+
+test('an uncertain address edit checks the original ID and submitted fields, then returns to checkout once', async () => {
+  let result = { code: 200, data: [buyerAddress] }
+  const writes = []
+  const events = []
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return result
+    writes.push({ method, data })
+    throw new Error('connection lost')
+  }, {
+    fromCheckout: '1',
+    uni: {
+      showToast: ({ title }) => events.push(title),
+      navigateBack: () => events.push('back'),
+      setStorageSync: () => events.push('changed selection')
+    }
+  })
+  page.editAddress(buyerAddress)
+  page.form.value.detail = '新地址'
+  result = { code: 503 }
+  await page.saveAddress()
+  assert.equal(writes[0].method, 'PUT')
+  assert.equal(Object.hasOwn(writes[0].data, 'isDefault'), false)
+  assert.ok(page.loadError.value)
+  page.resumeEditing()
+  page.editAddress(buyerAddress)
+  await page.removeAddress(buyerAddress)
+  assert.equal(page.formLocked.value, true)
+  assert.equal(page.form.value.detail, '新地址')
+
+  const updated = { ...buyerAddress, id: 41, detail: '新地址', isDefault: 0 }
+  result = { code: 200, data: [buyerAddress, { ...updated, id: 42 }] }
+  await page.saveAddress()
+  assert.equal(page.formLocked.value, true)
+  assert.deepEqual(events, [])
+  result = { code: 200, data: [updated] }
+  await page.saveAddress()
+  assert.equal(page.formLocked.value, false)
+  assert.equal(page.form.value.detail, '')
+  assert.equal(page.addresses.value[0], updated)
+  assert.equal(writes.length, 1)
+  assert.deepEqual(events, ['保存成功', 'back'])
+})
+
+test('returning to an address edit keeps the draft and target when the lookup omitted that address', async () => {
+  const writes = []
+  const page = await createAddressPage(async ({ url, method }) => {
+    if (!method) return { code: 200, data: writes.length ? [] : [buyerAddress] }
+    writes.push(`${method} ${url}`)
+    return { code: writes.length === 1 ? 499 : 400 }
+  })
+  page.editAddress(buyerAddress)
+  page.form.value.detail = '修改后的地址'
+  await page.saveAddress()
+  assert.equal(page.formLocked.value, true)
+  page.resumeEditing()
+  assert.equal(page.form.value.detail, '修改后的地址')
+  await page.saveAddress()
+  assert.deepEqual(writes, Array(2).fill('PUT /api/v1/users/addresses/41'))
+})
+
+test('an uncertain address edit checks an explicit default choice and lets the buyer correct a mismatch', async () => {
+  const writes = []
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return { code: 200, data: [buyerAddress] }
+    writes.push(data)
+    return { code: writes.length === 1 ? 503 : 400 }
+  })
+  page.editAddress(buyerAddress)
+  page.toggleDefault()
+  await page.saveAddress()
+  assert.equal(page.formLocked.value, true)
+  assert.equal(page.form.value.isDefault, 0)
+  page.resumeEditing()
+  assert.equal(page.formLocked.value, false)
+  page.form.value.detail = '修正地址'
+  await page.saveAddress()
+  assert.equal(writes[1].isDefault, 0)
+  assert.equal(page.formLocked.value, false)
+  assert.equal(page.form.value.detail, '修正地址')
+})
+
+for (const switchBuyer of [false, true]) {
+  test(`a late address edit lookup is ignored after ${switchBuyer ? 'switching buyers' : 'hiding the page'}`, async () => {
+    const lookup = deferredResponse()
+    const events = []
+    const updated = { ...buyerAddress, detail: '新地址' }
+    let reads = 0
+    const page = await createAddressPage(async ({ method }) => {
+      if (method) return { code: 408 }
+      if (++reads === 1) return { code: 200, data: [buyerAddress] }
+      if (reads === 2) return lookup.promise
+      return { code: 200, data: switchBuyer ? [] : [updated] }
+    }, { uni: { showToast: ({ title }) => events.push(title) } })
+    page.editAddress(buyerAddress)
+    page.form.value.detail = updated.detail
+    const saving = page.saveAddress()
+    await flush()
+    if (switchBuyer) {
+      page.changeSession('another-buyer')
+      page.form.value.detail = '另一位买家'
+    } else page.hide()
+    lookup.resolve({ code: 200, data: [updated] })
+    await saving
+    assert.deepEqual(events, [])
+    assert.equal(page.form.value.detail, switchBuyer ? '另一位买家' : '新地址')
+    if (switchBuyer) {
+      assert.equal(page.addresses.value.length, 0)
+      assert.equal(page.formLocked.value, false)
+    } else {
+      assert.equal(page.formLocked.value, true)
+      await page.show()
+      assert.deepEqual(events, ['保存成功'])
+      assert.equal(page.formLocked.value, false)
+    }
+  })
+}
 
 test('address fetch keeps a load failure distinct from a successful empty response', async () => {
   let queries = 0
@@ -1578,7 +1724,7 @@ test('an uncertain first address save recognizes the server-set default address'
   })
   Object.assign(page.form.value, { receiverName: '买家', receiverPhone: '13800000000', detail: '新地址' })
   await page.saveAddress()
-  assert.equal(page.pendingCreation.value, null)
+  assert.equal(page.pendingSave.value, null)
   assert.equal(page.form.value.detail, '')
   assert.equal(writes, 1)
   assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
@@ -1605,7 +1751,7 @@ test('an uncertain address save recovers after another session changes the defau
   Object.assign(page.form.value, { receiverName: '买家', receiverPhone: '13800000000', detail: '新地址' })
   page.toggleDefault()
   await page.saveAddress()
-  assert.equal(page.pendingCreation.value, null)
+  assert.equal(page.pendingSave.value, null)
   assert.equal(writes, 1)
   assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
 })
@@ -1627,19 +1773,19 @@ test('a failed or ambiguous address lookup retains the draft and retries with re
   Object.assign(page.form.value, { receiverName: oldAddress.receiverName, receiverPhone: oldAddress.receiverPhone, detail: oldAddress.detail })
   await page.saveAddress()
   assert.equal(page.loadError.value, '暂时无法加载地址')
-  assert.ok(page.pendingCreation.value)
+  assert.ok(page.pendingSave.value)
 
   for (const matches of [[], [firstMatch, secondMatch]]) {
     readResult = { code: 200, data: [oldAddress, differentAddress, ...matches] }
     await page.saveAddress()
-    assert.ok(page.pendingCreation.value)
+    assert.ok(page.pendingSave.value)
     assert.equal(page.form.value.detail, oldAddress.detail)
     assert.deepEqual(events, [])
   }
 
   readResult = { code: 200, data: [oldAddress, differentAddress, secondMatch] }
   await page.saveAddress()
-  assert.equal(page.pendingCreation.value, null)
+  assert.equal(page.pendingSave.value, null)
   assert.equal(page.form.value.detail, '')
   assert.equal(writes, 1)
   assert.deepEqual(events, ['保存成功'])
@@ -1727,7 +1873,7 @@ for (const [mutation, expectedWrite] of [
     await Promise.all(Object.values(mutations).map(write => write()))
     assert.deepEqual(writes, [expectedWrite])
 
-    delayedWrite.resolve({ code: 503, message: '地址暂时无法修改' })
+    delayedWrite.resolve({ code: mutation === 'save' ? 400 : 503, message: '地址暂时无法修改' })
     await pending
     assert.deepEqual(toasts, ['地址暂时无法修改'])
     const nextMutation = mutation === 'save' ? 'set default' : 'save'
@@ -2554,6 +2700,25 @@ test('an HTTP 408 payment stays pending after the first lookup fails and can be 
   assert.deepEqual(requests.slice(5), [['GET', orderUrl], ['GET', statusUrl]])
 })
 
+test('logistics status labels have a contrasting fallback and backgrounds for states 0 through 7', async () => {
+  const source = await readSource('../pages/logistics/detail.vue')
+  const rules = [...source.matchAll(/(\.status-[^{]+)\{[^}]*background:\s*#([0-9a-f]{6})/gi)]
+  const colors = new Map()
+  for (const [, selectors, hex] of rules) {
+    for (const selector of selectors.split(',')) colors.set(selector.trim(), hex)
+  }
+  assert.match(source, /\.status-tag\s*\{[^}]*color:\s*#fff;/)
+  for (const status of ['tag', 0, 1, 2, 3, 4, 5, 6, 7]) {
+    const color = colors.get('.status-' + status)
+    assert.ok(color, 'missing background for status ' + status)
+    const [r, g, b] = color.match(/../g).map(pair => {
+      const value = parseInt(pair, 16) / 255
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    })
+    assert.ok(1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5)
+  }
+})
+
 test('logistics clears tracking on session changes and ignores requests from expired sessions and hidden pages', async () => {
   const setup = await readPageScript('../pages/logistics/detail.vue')
   const token = ref('')
@@ -2831,7 +2996,7 @@ async function createSeckillPage({ auth, options, now, request, uni = {} }) {
   const page = runInNewContext(
     `${setup}\n({ sessions, sessionPage, sessionPages, loading, loadError, itemsBySession, itemPages, loadItems,
       changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick,
-      progress, purchaseLabel, canPurchase })`,
+      progress, purchaseLabel, canPurchase, originalRecipient, retryableRequests })`,
     {
       ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
@@ -3088,6 +3253,79 @@ test('seckill discovers newly active sessions while preserving pagination and lo
   ])
 })
 
+async function createSeckillList(readItems) {
+  let time = Date.now()
+  const session = {
+    id: '10', startTime: new Date(time - 1000).toISOString(), endTime: new Date(time + 3600000).toISOString()
+  }
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => time,
+    async request({ url }) {
+      if (url.includes('/sessions?')) return { code: 200, data: { records: [session], total: 1 } }
+      return readItems(Number(new URL(url, 'http://ecommerce.test').searchParams.get('page')))
+    }
+  })
+  page.show()
+  await flush()
+  return {
+    state: page.itemPages.value['10'],
+    cards: () => page.itemsBySession.value['10'],
+    more: () => page.loadItems('10'),
+    async poll() {
+      time += 15000
+      page.tick()
+      await flush()
+    }
+  }
+}
+
+test('seckill polling restores an empty session, adds new items and shrinks loaded pages after removals', async () => {
+  let records = []
+  const list = await createSeckillList(page => ({
+    code: 200, data: { records: records.slice((page - 1) * 20, page * 20), total: records.length }
+  }))
+  assert.equal(list.state.hasMore, false)
+  assert.equal(list.cards().length, 0)
+  records = Array.from({ length: 21 }, (_, i) => ({ id: 21 - i, remainingCount: 2 }))
+  await list.poll()
+  assert.equal(list.state.hasMore, true)
+  assert.equal(list.cards().length, 20)
+  await list.more()
+  assert.equal(list.state.page, 2)
+  assert.equal(list.state.hasMore, false)
+  records = [{ id: 22 }, { id: '21', remainingCount: 0 }]
+  await list.poll()
+  assert.deepEqual(Array.from(list.cards(), item => String(item.id)), ['22', '21'])
+  assert.equal(list.cards()[1].remainingCount, 0)
+  assert.equal(list.state.page, 1)
+  assert.equal(list.state.hasMore, false)
+  records = []
+  await list.poll()
+  assert.equal(list.cards().length, 0)
+})
+
+test('seckill load more repairs shifted pages without duplicate IDs and keeps a retry after a partial failure', async () => {
+  const original = Array.from({ length: 20 }, (_, i) => ({ id: 21 - i, remainingCount: 3 }))
+  let reads = 0
+  const list = await createSeckillList(page => {
+    if (page === 2) return { code: 200, data: { records: [{ id: '2', remainingCount: 0 }, { id: 1 }], total: 22 } }
+    if (++reads === 1) return { code: 200, data: { records: original, total: 21 } }
+    if (reads === 2) return { code: 503 }
+    return { code: 200, data: { records: [{ id: 22 }, ...original.slice(0, 19)], total: 22 } }
+  })
+  await list.more()
+  assert.equal(list.state.page, 1)
+  assert.equal(list.state.hasMore, true)
+  assert.ok(list.state.error)
+  assert.equal(list.cards().length, 21)
+  assert.equal(list.cards()[19].remainingCount, 0)
+  await list.more()
+  assert.deepEqual(Array.from(list.cards(), item => Number(item.id)), Array.from({ length: 22 }, (_, i) => 22 - i))
+  assert.equal(list.state.page, 2)
+  assert.equal(list.state.error, '')
+  assert.equal(list.state.hasMore, false)
+})
+
 test('seckill refreshes stock on loaded pages and keeps their cards and pagination intact', async () => {
   let currentTime = Date.now()
   const session = {
@@ -3131,6 +3369,7 @@ test('seckill refreshes stock on loaded pages and keeps their cards and paginati
   await flush()
   assert.equal(first.remainingCount, 1)
   assert.equal(page.itemsBySession.value['10'], cards)
+  assert.deepEqual(Array.from(cards, item => item.id), ['new-item', '1', '2'])
   assert.equal(page.itemPages.value['10'].page, 2)
   assert.equal(page.itemPages.value['10'].hasMore, true)
   assert.equal(page.itemPages.value['10'].error, '')
@@ -3379,6 +3618,11 @@ test('seckill keeps the original key and address after an uncertain submission u
   await page.buy()
   assert.equal(submissions.length, 1)
   assert.equal(page.recoveryMessage.value, '暂未查到受理记录，可以重试原请求。')
+  assert.equal(page.retryableRequests.value['20'], original.id)
+  assert.equal(page.originalRecipient('20', page.pendingRequests.value['20']), '顾客 12345 街道 1 号')
+  assert.equal(page.originalRecipient('20', { signature: '20|41|买家|123|省|市|区|街道' }), '买家 123 省市区街道')
+  const source = await readSource('../pages/seckill/index.vue')
+  assert.match(source, /重试将使用原收货信息.*originalRecipient\(itemId, pending\)/)
 
   await page.recoverRequest('20', true)
   assert.equal(page.storage.get(key), original)

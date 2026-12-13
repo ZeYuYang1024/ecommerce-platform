@@ -109,6 +109,65 @@ const coupon = { userCouponId: '9007199254740993', name: '店铺券', merchantId
   type: 'FULL_REDUCTION', minAmount: 10, discountAmount: 5 }
 const alternate = { id: 'other', receiverName: '收件人', receiverPhone: '456', detail: '新地址' }
 
+test('checkout checks the 256-character address including separators before saving or posting', async () => {
+  const storage = new Map()
+  const posts = []
+  const valid = { ...alternate, province: '省', city: '市', district: '区', detail: '𠮷'.repeat(250) }
+  const tooLong = { ...valid, id: 'long', detail: valid.detail + '号' }
+  const page = createCheckout({
+    storage, options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url.endsWith('/addresses')) return { code: 200, data: [tooLong, valid] }
+      if (params.method === 'POST') {
+        posts.push(params.data)
+        return { code: 408 }
+      }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  assert.match(page.submitError.value, /256/)
+  assert.equal(storage.has(key), false)
+  assert.equal(posts.length, 0)
+  page.selectAddress(valid.id)
+  await page.submitOrder()
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].receiverAddress, '省 市 区 ' + valid.detail)
+})
+
+test('checkout looks up an overlong pending address and reuses the request ID only with corrected data', async () => {
+  const saved = { id: 'original', payload: { receiverAddress: '路'.repeat(257), items: [{ skuId: '41', quantity: 1 }] } }
+  const storage = new Map([[key, saved]])
+  const posts = []
+  const page = createCheckout({
+    storage, options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url.endsWith('/original')) return { code: 40010001 }
+      if (params.method === 'POST') {
+        posts.push(params.data)
+        return { code: 408 }
+      }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  assert.match(page.submitError.value, /256/)
+  assert.equal(page.retryOriginal.value, false)
+  assert.equal(page.editPending.value, true)
+  await page.resolvePreviousOrder(true)
+  assert.equal(posts.length, 0)
+  assert.equal(storage.get(key), saved)
+  await page.submitOrder()
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].clientRequestId, saved.id)
+  assert.equal(posts[0].receiverAddress, '收货地址')
+})
+
 test('checkout locks all address actions during a delayed POST and unlocks after rejection', async () => {
   const response = deferredResponse()
   const posts = []

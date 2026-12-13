@@ -19,9 +19,9 @@
         </view>
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
-          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null || pendingCreation !== null" @click="setDefault(item)">设为默认</button>
-          <button class="action default-action" :disabled="pendingCreation !== null || (addressMutation !== null && addressMutation.type !== 'default')" @click="editAddress(item)">编辑</button>
-          <button class="action default-action danger" :disabled="addressMutation !== null || pendingCreation !== null" @click="removeAddress(item)">删除</button>
+          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null || pendingSave !== null" @click="setDefault(item)">设为默认</button>
+          <button class="action default-action" :disabled="pendingSave !== null || (addressMutation !== null && addressMutation.type !== 'default')" @click="editAddress(item)">编辑</button>
+          <button class="action default-action danger" :disabled="addressMutation !== null || pendingSave !== null" @click="removeAddress(item)">删除</button>
         </view>
       </view>
     </view>
@@ -33,22 +33,25 @@
 
     <view v-if="token" class="form-card">
       <text class="form-title">{{ editingId ? '编辑收货地址' : '新增收货地址' }}</text>
-      <input v-model="form.receiverName" class="input" placeholder="收货人姓名" :disabled="formLocked" />
-      <input v-model="form.receiverPhone" class="input" placeholder="手机号" :disabled="formLocked" />
+      <input v-model="form.receiverName" class="input" :maxlength="-1" placeholder="收货人姓名" :disabled="formLocked" />
+      <input v-model="form.receiverPhone" class="input" :maxlength="-1" placeholder="手机号" :disabled="formLocked" />
       <view class="grid">
-        <input v-model="form.province" class="input" placeholder="省份" :disabled="formLocked" />
-        <input v-model="form.city" class="input" placeholder="城市" :disabled="formLocked" />
-        <input v-model="form.district" class="input" placeholder="区县" :disabled="formLocked" />
+        <input v-model="form.province" class="input" :maxlength="-1" placeholder="省份" :disabled="formLocked" />
+        <input v-model="form.city" class="input" :maxlength="-1" placeholder="城市" :disabled="formLocked" />
+        <input v-model="form.district" class="input" :maxlength="-1" placeholder="区县" :disabled="formLocked" />
       </view>
-      <input v-model="form.detail" class="input" placeholder="详细地址" :disabled="formLocked" />
+      <input v-model="form.detail" class="input" :maxlength="-1" placeholder="详细地址" :disabled="formLocked" />
       <label class="default-row">
         <checkbox :checked="form.isDefault === 1" :disabled="formLocked" @click="toggleDefault" />
         <text>设为默认地址</text>
       </label>
-      <button v-if="editingId" :disabled="submitting" @click="resetForm">取消编辑</button>
-      <text v-if="pendingCreation" class="save-status" role="alert">地址保存结果待确认</text>
-      <button class="btn-primary" :disabled="addressMutation !== null || (pendingCreation !== null && loading)" @click="saveAddress">
-        {{ pendingCreation ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
+      <button v-if="editingId" :disabled="formLocked" @click="resetForm">取消编辑</button>
+      <text v-if="pendingSave" class="save-status" role="alert">地址保存结果待确认</text>
+      <button v-if="pendingSave?.id && !submitting && !loading && !loadError" @click="resumeEditing">
+        列表与提交内容不一致，返回编辑
+      </button>
+      <button class="btn-primary" :disabled="addressMutation !== null || (pendingSave !== null && loading)" @click="saveAddress">
+        {{ pendingSave ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
       </button>
     </view>
   </view>
@@ -63,9 +66,9 @@ import { checkoutAddressSelectionKey, token } from '@/utils/session'
 const loading = ref(false)
 const loadError = ref('')
 const addressMutation = shallowRef(null)
-const pendingCreation = shallowRef(null)
+const pendingSave = shallowRef(null)
 const submitting = computed(() => addressMutation.value?.type === 'save')
-const formLocked = computed(() => submitting.value || pendingCreation.value !== null)
+const formLocked = computed(() => submitting.value || pendingSave.value !== null)
 const addresses = ref([])
 const form = ref({
   receiverName: '',
@@ -82,12 +85,16 @@ let defaultCheckboxChanged = false
 let addressRequest = 0
 let visible = false
 let savedAddress = null
-onHide(() => { visible = false })
+onHide(() => {
+  visible = false
+  addressRequest++
+  loading.value = false
+})
 onUnload(() => {
   visible = false
   addressRequest++
   addressMutation.value = null
-  pendingCreation.value = null
+  pendingSave.value = null
   savedAddress = null
 })
 onShow(() => {
@@ -102,7 +109,7 @@ watch(token, () => {
   loadError.value = ''
   loading.value = false
   addressMutation.value = null
-  pendingCreation.value = null
+  pendingSave.value = null
   savedAddress = null
   resetForm()
   if (visible && token.value) void fetchAddresses()
@@ -119,9 +126,9 @@ async function fetchAddresses() {
     if (currentRequest !== addressRequest || session !== token.value) return
     if (res.code === 200 && Array.isArray(res.data) && res.data.every(item => item?.id != null)) {
       addresses.value = res.data
-      syncEditingDefault()
+      if (!formLocked.value) syncEditingDefault()
       reconcileAddressChange()
-      confirmPendingCreation()
+      confirmPendingSave()
       return addresses.value
     } else {
       loadError.value = res.message || '获取地址失败'
@@ -143,10 +150,25 @@ function toggleDefault() {
   form.value.isDefault = form.value.isDefault === 1 ? 0 : 1
 }
 
+const addressFields = {
+  receiverName: ['收货人姓名', 64],
+  receiverPhone: ['手机号', 20],
+  province: ['省份', 64],
+  city: ['城市', 64],
+  district: ['区县', 64],
+  detail: ['详细地址', 256]
+}
+
 function validateForm() {
-  if (!form.value.receiverName || !form.value.receiverPhone || !form.value.detail) {
+  if (!form.value.receiverName?.trim() || !form.value.receiverPhone?.trim() || !form.value.detail?.trim()) {
     uni.showToast({ title: '请填写收货人、手机号和详细地址', icon: 'none' })
     return false
+  }
+  for (const [field, [label, limit]] of Object.entries(addressFields)) {
+    if (Array.from(form.value[field] ?? '').length > limit) {
+      uni.showToast({ title: `${label}不能超过${limit}个字符`, icon: 'none' })
+      return false
+    }
   }
   return true
 }
@@ -158,7 +180,7 @@ function resetForm() {
 }
 
 function editAddress(item) {
-  if (pendingCreation.value || (addressMutation.value && addressMutation.value.type !== 'default')) return
+  if (pendingSave.value || (addressMutation.value && addressMutation.value.type !== 'default')) return
   editingId.value = item.id
   defaultCheckboxChanged = false
   const { receiverName, receiverPhone, province, city, district, detail, isDefault } = item
@@ -166,16 +188,19 @@ function editAddress(item) {
   uni.pageScrollTo({ selector: '.form-card', duration: 200 })
 }
 
-function syncEditingDefault() {
+function syncEditingDefault({ keepMissingDraft = false } = {}) {
   if (editingId.value == null) return
   const address = addresses.value.find(item => String(item.id) === String(editingId.value))
-  if (!address) resetForm()
-  else if (!defaultCheckboxChanged) form.value.isDefault = Number(address.isDefault)
+  if (!address) {
+    if (!keepMissingDraft) resetForm()
+    return
+  }
+  if (!defaultCheckboxChanged) form.value.isDefault = Number(address.isDefault)
 }
 
 async function saveAddress() {
   if (!visible || !token.value || addressMutation.value) return
-  if (pendingCreation.value) {
+  if (pendingSave.value) {
     if (!loading.value) return fetchAddresses()
     return
   }
@@ -194,11 +219,14 @@ async function saveAddress() {
     }
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
+      .catch(() => ({ code: -1 }))
     if (addressMutation.value !== mutation) return
     if (res.code !== 200) {
-      if (existingIds && isUncertain(res.code)) {
-        pendingCreation.value = { existingIds, data }
-        if (visible) await fetchAddresses()
+      if (isUncertain(res.code)) {
+        pendingSave.value = { id, existingIds, data }
+        // The pending save guards all writes while reads can be superseded on return.
+        addressMutation.value = null
+        if (visible) return fetchAddresses()
         return
       }
       if (visible) uni.showToast({ title: res.message || '保存失败', icon: 'none' })
@@ -211,16 +239,27 @@ async function saveAddress() {
   }
 }
 
-function confirmPendingCreation() {
-  if (!pendingCreation.value) return
-  const { existingIds, data } = pendingCreation.value
-  const fields = ['receiverName', 'receiverPhone', 'province', 'city', 'district', 'detail']
-  const matches = addresses.value.filter(item => item.id != null && !existingIds.has(String(item.id))
-    && fields.every(field => (item[field] ?? '') === (data[field] ?? '')))
+function confirmPendingSave() {
+  if (!pendingSave.value) return
+  const { id, existingIds, data } = pendingSave.value
+  const matches = addresses.value.filter(item => {
+    if (id != null) {
+      if (String(item.id) !== String(id)) return false
+      if (data.isDefault != null && (item.isDefault == null || Number(item.isDefault) !== data.isDefault)) return false
+    } else if (existingIds.has(String(item.id))) return false
+    return Object.keys(addressFields).every(field =>
+      data[field] === undefined || (item[field] ?? '') === (data[field] ?? ''))
+  })
   if (matches.length !== 1) return
-  pendingCreation.value = null
-  savedAddress = { newId: matches[0].id }
+  pendingSave.value = null
+  savedAddress = { newId: id == null ? matches[0].id : null }
   if (visible) finishSave()
+}
+
+function resumeEditing() {
+  if (!visible || !pendingSave.value?.id || submitting.value || loading.value || loadError.value) return
+  pendingSave.value = null
+  syncEditingDefault({ keepMissingDraft: true })
 }
 
 function finishSave() {
@@ -260,7 +299,7 @@ function removeAddress(item) {
 }
 
 async function changeAddress(item, type) {
-  if (!visible || !token.value || addressMutation.value || pendingCreation.value) return
+  if (!visible || !token.value || addressMutation.value || pendingSave.value) return
   const deleting = type === 'delete'
   const mutation = { type, id: String(item.id), successTitle: deleting ? '删除成功' : '设置成功' }
   addressMutation.value = mutation

@@ -349,6 +349,12 @@ function fullAddress(item) {
   return [item.province, item.city, item.district, item.detail].filter(Boolean).join(' ')
 }
 
+function addressTooLong(value) {
+  return Array.from(value ?? '').length > 256
+}
+
+const addressLengthError = '收货地址（含省市区和空格）不能超过256个字符，请修改或更换地址'
+
 function chooseAddress() {
   if (submitting.value) return
   if (!addresses.value.length) goAddresses()
@@ -524,6 +530,10 @@ async function submitOrder() {
     submitError.value = '请选择收货地址后再提交'
     return
   }
+  if (addressTooLong(fullAddress(recipient))) {
+    submitError.value = addressLengthError
+    return
+  }
   const session = sessionVersion
   const version = pageVersion
   if (unavailableCount.value) {
@@ -632,6 +642,11 @@ async function resolveOrder(order, action) {
     const submittingOrder = action === 'submit' || action === 'update'
     let res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
     if (!stillPending()) return
+    if (res?.code === 40010001 && addressTooLong(payload?.receiverAddress)) {
+      editPending.value = true
+      submitError.value = addressLengthError
+      return
+    }
     let posted = false
     if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload && visible && version === pageVersion)) {
       res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
