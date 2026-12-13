@@ -314,6 +314,32 @@ test('hidden check-in submissions stay silent and defer queries until the page r
   }
 })
 
+test('returning during a pending check-in waits for the receipt before querying status', async () => {
+  const submission = deferred()
+  const calls = []
+  let status = notCheckedIn
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    calls.push(url)
+    return url === checkInUrl ? submission.promise : status
+  })
+  await showMemberPage(page)
+  const pending = page.doCheckIn()
+  page.hide()
+  await showMemberPage(page)
+  await page.doCheckIn()
+  assert.equal(page.checkInStatus.value, 'submitting')
+  assert.deepEqual(calls, [checkInStatusUrl, checkInUrl])
+
+  status = checkedInToday
+  submission.resolve({ code: 503 })
+  await pending
+  assert.deepEqual(calls, [checkInStatusUrl, checkInUrl, checkInStatusUrl])
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, true)
+  assert.deepEqual(page.toasts, ['签到成功 +6积分'])
+})
+
 test('check-in stays locked when confirmation fails on return and unlocks after a negative retry', async () => {
   const submission = deferred()
   let status = notCheckedIn
