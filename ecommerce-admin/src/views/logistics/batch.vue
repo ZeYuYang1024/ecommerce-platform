@@ -114,9 +114,11 @@ import { isPositiveLongId } from '@/utils/ids'
 const inputMode = ref('manual')
 const manualText = ref('')
 const importedText = ref(null)
+let selectedFileUid = null
 const rawText = computed({
   get: () => importedText.value?.text ?? manualText.value,
   set: text => {
+    selectedFileUid = null
     manualText.value = text
     importedText.value = null
   }
@@ -134,7 +136,6 @@ const parsing = ref(false)
 const providers = ref([])
 const results = ref(null)
 const submitting = ref(false)
-let selectedFileUid = null
 
 const loadProviders = async () => {
   if (providers.value.length > 0) return

@@ -154,6 +154,76 @@ test.describe('Merchant product follow-ups', () => {
     await expect(page.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   })
 
+  test('商家翻页失败时移除旧商品操作并按失败页码和页大小重试', async ({ page }) => {
+    let releaseSecond!: () => void
+    const secondPage = new Promise<void>(resolve => { releaseSecond = resolve })
+    const queries: { page: string | null; size: string | null }[] = []
+    const endpoint = '/api/v1/admin/merchant/products'
+    const isSecondPage = (url: string) => {
+      const { pathname, searchParams } = new URL(url)
+      return pathname === endpoint && searchParams.get('page') === '2'
+    }
+    await page.route(`**${endpoint}?*`, async route => {
+      const params = new URL(route.request().url()).searchParams
+      const current = params.get('page')
+      const size = params.get('size')
+      queries.push({ page: current, size })
+      if (current === '2') await secondPage
+      if (current === '3' && queries.filter(query => query.page === '3').length === 1) {
+        return route.fulfill({ status: 503, json: { message: '商品分页暂不可用' } })
+      }
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ id: current, name: `商家商品-${current}`, status: 0 }], total: '61',
+      } } })
+    })
+
+    try {
+      await page.goto('/merchant/products')
+      const firstRow = page.getByRole('cell', { name: '商家商品-1', exact: true })
+      await expect(firstRow).toBeVisible()
+      await page.locator('.el-pagination__sizes .el-select').click()
+      await Promise.all([
+        page.waitForResponse(response => {
+          const { pathname, searchParams } = new URL(response.url())
+          return pathname === endpoint && searchParams.get('size') === '20'
+        }, { timeout: 5000 }),
+        page.getByRole('option', { name: '20条/页', exact: true }).click(),
+      ])
+      await expect(firstRow).toBeVisible()
+
+      const pager = page.locator('.el-pager')
+      const pending = page.waitForRequest(request => isSecondPage(request.url()))
+      await pager.getByText('2', { exact: true }).click()
+      await pending
+      await expect(firstRow).toHaveCount(0)
+      await pager.getByText('3', { exact: true }).click()
+      const error = page.getByRole('alert')
+      await expect(error).toHaveText('商品分页暂不可用')
+
+      const delayed = page.waitForResponse(response => isSecondPage(response.url()))
+      releaseSecond()
+      await (await delayed).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(error).toHaveText('商品分页暂不可用')
+      await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0)
+      await expect(page.getByRole('switch')).toHaveCount(0)
+      await expect(pager.locator('.is-active')).toHaveText('3')
+
+      await page.getByRole('button', { name: '重试', exact: true }).click()
+      await expect(page.getByRole('cell', { name: '商家商品-3', exact: true })).toBeVisible()
+      await expect(error).toHaveCount(0)
+      expect(queries).toEqual([
+        { page: '1', size: '10' },
+        { page: '1', size: '20' },
+        { page: '2', size: '20' },
+        { page: '3', size: '20' },
+        { page: '3', size: '20' },
+      ])
+    } finally {
+      releaseSecond()
+    }
+  })
+
   for (const delayedPage of [2, 3]) {
     test(`快速翻页时第 ${delayedPage} 页延迟仍只展示第三页商品`, async ({ page }) => {
       let releaseSecond!: () => void

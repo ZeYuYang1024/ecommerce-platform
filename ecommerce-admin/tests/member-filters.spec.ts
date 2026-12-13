@@ -77,6 +77,102 @@ for (const scenario of scenarios) {
   })
 }
 
+test.describe('会员等级管理', () => {
+  const levelsUrl = '**/api/v1/admin/member/levels'
+  const level = {
+    id: '9007199254740995', name: '金卡会员', levelCode: 'GOLD', sortOrder: 3,
+    growthThreshold: '9007199254740993', pointsMultiplier: 1.5, birthdayGiftPoints: 20,
+    discountRate: 0.9, freeShipping: 1, prioritySupport: 0, earlyAccess: 0,
+  }
+
+  test('会员等级列表加载失败时可重试，查询成功后显示空结果', async ({ page }) => {
+    let attempts = 0
+    await page.route(levelsUrl, route => {
+      if (++attempts === 1) return route.fulfill({ status: 503, json: { message: '会员等级接口暂不可用' } })
+      if (attempts === 2) return route.fulfill({ json: { code: 500, message: '无法读取会员等级' } })
+      return route.fulfill({ json: { code: 200, data: [] } })
+    })
+
+    await page.goto('/member/levels')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    const empty = page.getByText('暂无会员等级', { exact: true })
+    for (const reason of ['会员等级接口暂不可用', '无法读取会员等级']) {
+      await expect(page.getByRole('alert')).toHaveText(reason)
+      await expect(empty).toHaveCount(0)
+      await retry.click()
+    }
+    await expect(empty).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  })
+
+  test('仅编辑名称时保留 Long 精度，HTTP 和业务保存失败后可重试原草稿', async ({ page }) => {
+    const submissions: unknown[] = []
+    const updatedName = '金卡会员（新名称）'
+    await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [
+      { ...level, name: submissions.length === 3 ? updatedName : level.name },
+    ] } }))
+    await page.route(`${levelsUrl}/${level.id}`, route => {
+      submissions.push(route.request().postDataJSON())
+      if (submissions.length === 1) return route.fulfill({ status: 503, json: { message: '保存接口暂不可用' } })
+      if (submissions.length === 2) return route.fulfill({ json: { code: 500, message: '无法保存会员等级' } })
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto('/member/levels')
+    await page.getByRole('button', { name: '编辑', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '编辑等级' })
+    const name = dialog.getByRole('textbox', { name: '等级名称' })
+    const threshold = dialog.getByRole('textbox', { name: '成长值门槛' })
+    const save = dialog.getByRole('button', { name: '保存', exact: true })
+    await expect(threshold).toHaveValue(level.growthThreshold)
+    await name.fill(updatedName)
+    for (const reason of ['保存接口暂不可用', '无法保存会员等级']) {
+      await save.click()
+      await expect(page.getByText(reason, { exact: true })).toBeVisible()
+      await expect(name).toHaveValue(updatedName)
+      await expect(threshold).toHaveValue(level.growthThreshold)
+    }
+    await save.click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(updatedName, { exact: true })).toBeVisible()
+    expect(submissions).toHaveLength(3)
+    for (const submission of submissions) {
+      expect(submission).toMatchObject({ name: updatedName, growthThreshold: level.growthThreshold })
+    }
+  })
+
+  test('成长值门槛只接受 Long 范围内的非负十进制整数', async ({ page }) => {
+    const thresholds: unknown[] = []
+    await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [level] } }))
+    await page.route(`${levelsUrl}/${level.id}`, route => {
+      thresholds.push(route.request().postDataJSON().growthThreshold)
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto('/member/levels')
+    const edit = page.getByRole('button', { name: '编辑', exact: true })
+    await edit.click()
+    const dialog = page.getByRole('dialog', { name: '编辑等级' })
+    const threshold = dialog.getByRole('textbox', { name: '成长值门槛' })
+    const save = dialog.getByRole('button', { name: '保存', exact: true })
+    for (const invalid of ['', '-1', '1.5', '1e3', '9223372036854775808']) {
+      await threshold.fill(invalid)
+      await save.click()
+      await expect(dialog.getByText('成长值门槛须为 0 到 9223372036854775807 的整数')).toBeVisible()
+    }
+    expect(thresholds).toEqual([])
+
+    await threshold.fill('9223372036854775807')
+    await save.click()
+    await expect(dialog).toBeHidden()
+    await edit.click()
+    await threshold.fill('0')
+    await save.click()
+    await expect(dialog).toBeHidden()
+    expect(thresholds).toEqual(['9223372036854775807', '0'])
+  })
+})
+
 test.describe('手动发放积分', () => {
   const transactionsUrl = '**/api/v1/admin/member/points/transactions?*'
   const grantUrl = '**/api/v1/admin/member/points/grant'

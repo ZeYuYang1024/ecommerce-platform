@@ -11,7 +11,11 @@
     </div>
 
     <el-card shadow="never" class="table-card">
-      <el-table :data="tableData" v-loading="loading">
+      <div v-if="listFailure" class="list-error">
+        <span role="alert">{{ listFailure.message }}</span>
+        <el-button type="primary" link @click="fetchData(listFailure.params)">重试</el-button>
+      </div>
+      <el-table v-else :data="tableData" v-loading="loading">
         <el-table-column prop="id" label="ID" width="180">
           <template #default="{ row }"><span class="font-mono id-text">{{ row.id }}</span></template>
         </el-table-column>
@@ -35,16 +39,16 @@
       </el-table>
 
       <div class="pagination-row">
-              <el-pagination
-                v-model:current-page="page"
-                v-model:page-size="size"
-                :page-sizes="[10, 20, 50, 100]"
-                :total="total"
-                layout="total, sizes, prev, pager, next, jumper"
-                @size-change="handleSizeChange"
-                @current-change="fetchData"
-              />
-            </div>
+        <el-pagination
+          :current-page="page"
+          :page-size="size"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          layout="total, sizes, prev, pager, next, jumper"
+          @update:page-size="handleSizeChange"
+          @update:current-page="changePage"
+        />
+      </div>
     </el-card>
   </div>
 </template>
@@ -56,28 +60,41 @@ import axios from 'axios'
 
 const loading = ref(false)
 const tableData = ref([])
+const listFailure = ref(null)
 const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const updating = reactive(new Set())
 let latestListRequest = 0
 
-function handleSizeChange() {
+function handleSizeChange(nextSize) {
+  if (size.value === nextSize) return
+  size.value = nextSize
   page.value = 1
   fetchData()
 }
 
-async function fetchData() {
+function changePage(nextPage) {
+  if (page.value === nextPage) return
+  page.value = nextPage
+  fetchData()
+}
+
+async function fetchData(params = { page: page.value, size: size.value }) {
   const requestId = ++latestListRequest
   loading.value = true
+  listFailure.value = null
+  tableData.value = []
   try {
-    const { data } = await axios.get('/api/v1/admin/merchant/products', { params: { page: page.value, size: size.value } })
+    const { data } = await axios.get('/api/v1/admin/merchant/products', { params })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
     tableData.value = data.data?.records || []
     total.value = Number(data.data?.total) || tableData.value.length
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '商品加载失败')
+    if (requestId !== latestListRequest) return
+    const message = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '商品加载失败'
+    listFailure.value = { params, message }
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }
@@ -107,6 +124,7 @@ onUnmounted(() => { latestListRequest++ })
 .toolbar { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
 .page-desc { font-size: 13.5px; color: var(--text-muted); margin-top: 4px; }
 .table-card { border-radius: var(--radius-lg); }
+.list-error { display: flex; align-items: center; gap: 12px; color: var(--el-color-danger); }
 .pagination-row { padding: 18px 24px; display: flex; justify-content: flex-end; border-top: 1px solid var(--border-subtle); background: var(--bg-card); }
 .id-text { font-size: 12px; color: var(--text-muted); }
 .price-text { font-weight: 700; color: var(--text-primary); }
