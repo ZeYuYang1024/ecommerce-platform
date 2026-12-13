@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { couponDisplay } from '../utils/couponDisplay.js'
 
 const root = new URL('../', import.meta.url)
 const couponSource = await readFile(new URL('pages/coupon/index.vue', root), 'utf8')
@@ -33,7 +34,8 @@ function createCouponPage(request) {
     get isLogin() { return Boolean(this.token) },
     logout: () => changeToken('')
   }
-  const page = runInNewContext(`${setup}\n({ tab, lists, retryList, claiming, claim, pendingClaims, checkingClaims, retryClaimResults })`, {
+  const page = runInNewContext(`${setup}\n({ tab, lists, couponCards, retryList, claiming, claim, pendingClaims, checkingClaims, retryClaimResults })`, {
+    couponDisplay,
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
     reactive: value => value,
@@ -51,6 +53,46 @@ function createCouponPage(request) {
   })
   return { ...page, ...lifecycle, toasts, changeToken }
 }
+
+test('coupon cards show the same terms on both tabs and preserve owned status without a template', async () => {
+  const template = {
+    id: '42', name: ' 店庆 ', type: 'FULL_REDUCTION', discountAmount: '12.50',
+    minAmount: '60.00', merchantId: '9007199254740993', endTime: null
+  }
+  const missing = {
+    id: '43', userCouponId: '2', name: '', type: '', discountAmount: null, discountRate: null,
+    minAmount: null, merchantId: null, endTime: null, status: 3
+  }
+  const page = createCouponPage(async ({ url }) => url === available ? success([template]) : success([
+    { ...template, userCouponId: '1', status: 1 }, missing, { ...missing, userCouponId: '3', status: 2 }
+  ]))
+  await page.show()
+  const [availableCard] = page.couponCards.value
+  assert.deepEqual(availableCard.display, {
+    name: '店庆', discount: '¥12.5', condition: '满60可用', scope: '店铺券 #9007199254740993', validity: '长期有效'
+  })
+  page.tab.value = 1
+  const [used, unavailable, expired] = page.couponCards.value
+  assert.deepEqual(used.display, availableCard.display)
+  assert.equal(used.status, 1)
+  assert.deepEqual(unavailable.display, {
+    name: '优惠券 #43', discount: '', condition: '', scope: '', validity: '有效期未知'
+  })
+  assert.equal(unavailable.status, 3)
+  assert.equal(expired.status, 2)
+  assert.notEqual(unavailable.key, expired.key)
+})
+
+test('coupon terms handle dated discounts, zero thresholds and invalid amounts', () => {
+  assert.deepEqual(couponDisplay({
+    type: 'DISCOUNT', name: '  ', discountRate: '0.85', minAmount: null, endTime: '2026-12-31T15:00:00'
+  }), { name: '优惠券', discount: '8.5折', condition: '无门槛', scope: '平台券', validity: '有效期至 2026-12-31' })
+  for (const value of [null, undefined, '', 0, -1, 'invalid', Infinity]) {
+    assert.equal(couponDisplay({ type: 'FLAT', discountAmount: value }).discount, '')
+    assert.equal(couponDisplay({ type: 'DISCOUNT', discountRate: value }).discount, '')
+  }
+  assert.equal(couponDisplay({ type: 'DISCOUNT', discountRate: 1.1 }).discount, '')
+})
 
 test('both coupon tabs can retry the first page, and pagination retries only the failed page', async () => {
   const responses = new Map([

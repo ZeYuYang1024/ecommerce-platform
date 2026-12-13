@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { orderStatusLabel } from '../utils/orderStatus.js'
+import { parsePlatformTime } from '../utils/platformTime.js'
 import * as paymentRequests from '../utils/paymentRequestState.js'
 import { skuDisplayName, skuOptions } from '../utils/skuDisplay.js'
 
@@ -1664,23 +1665,32 @@ test('canceling a pending address deletion confirmation allows another write', a
   assert.deepEqual(writes, ['PUT /api/v1/users/addresses/42/default'])
 })
 
-async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a', uni = {} } = {}) {
+async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToken = 'session-a', uni = {}, now = Date.now } = {}) {
   const source = await readSource('../pages/order-detail/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
   const retry = source.match(/@click="(\w+)">\{\{ pendingAction \? '重新查询结果' : '重试' \}\}/)[1]
   const token = ref(sessionToken)
-  let show, tokenChanged
+  const lifecycle = {}
+  const timers = new Set()
+  let tokenChanged
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
     applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale, refunding, viewRefund,
-    recheckAction, retryMissingOrder: ${retry} })`, {
-    ref, computed, token, request, uni, orderStatusLabel,
+    canPay, canCancel, recheckAction, retryMissingOrder: ${retry} })`, {
+    ref, computed, token, request, uni, orderStatusLabel, parsePlatformTime, Date: { now },
+    setTimeout(callback, delay) {
+      const timer = { delay, fire() { timers.delete(timer); callback() } }
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) { timers.delete(timer) },
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo }) },
-    onShow(callback) { show = callback },
-    onHide() {}, onUnload() {}
+    onShow(callback) { lifecycle.show = callback },
+    onHide(callback) { lifecycle.hide = callback },
+    onUnload(callback) { lifecycle.unload = callback }
   })
   return {
-    ...page, show,
+    ...page, ...lifecycle, timers,
     setToken(value) {
       token.value = value
       tokenChanged()
@@ -1695,6 +1705,75 @@ function deferredResponse() {
 }
 
 const pendingOrderDetail = { id: '41', orderNo: 'ORDER-1', status: 0, receiverAddress: '模拟地址' }
+
+test('order detail rechecks the Shanghai deadline on tap and still allows cancellation at expiry', async () => {
+  const deadline = Date.parse('2026-06-01T02:00:00Z')
+  let now = deadline - 1
+  const navigations = []
+  const cancellations = []
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (method === 'PUT') cancellations.push(url)
+    else if (!url.endsWith('/after-sale')) {
+      return { code: 200, data: { ...pendingOrderDetail, paymentExpiresAt: '2026-06-01 10:00:00' } }
+    }
+    return { code: 200 }
+  }, { now: () => now, uni: { navigateTo: ({ url }) => navigations.push(url) } })
+
+  page.show()
+  await flush()
+  assert.equal(page.canPay.value, true)
+  page.pay()
+  assert.deepEqual(navigations.splice(0), ['/pages/payment/index?orderNo=ORDER-1'])
+  now = deadline
+  page.pay()
+  assert.deepEqual(navigations, [])
+  assert.equal(page.canPay.value, false)
+  assert.equal(page.canCancel.value, true)
+  await page.cancel()
+  assert.deepEqual(cancellations, ['/api/v1/orders/41/cancel'])
+  assert.equal(page.timers.size, 0)
+})
+
+test('order detail tracks a single visible deadline and disables payment even without a tap', async () => {
+  const paymentExpiresAt = '2026-06-01T10:00:00+08:00'
+  const deadline = Date.parse(paymentExpiresAt)
+  let now = deadline - 2000
+  const page = await createOrderDetailPage(async ({ url }) => ({
+    code: 200, data: url.endsWith('/after-sale') ? {} : { ...pendingOrderDetail, paymentExpiresAt }
+  }), { now: () => now })
+
+  page.show()
+  page.hide()
+  await flush()
+  assert.equal(page.timers.size, 0)
+  page.show()
+  await flush()
+  assert.equal(page.timers.size, 1)
+  page.hide()
+  assert.equal(page.timers.size, 0)
+  now += 500
+  page.show()
+  await flush()
+  assert.equal(page.timers.size, 1)
+  const [timer] = page.timers
+  assert.equal(timer.delay, 1500)
+  now = deadline
+  timer.fire()
+  assert.equal(page.canPay.value, false)
+  assert.equal(page.canCancel.value, true)
+  assert.equal(page.timers.size, 0)
+  page.hide()
+  page.show()
+  await flush()
+  assert.equal(page.canPay.value, false)
+  assert.equal(page.timers.size, 0)
+  now = deadline - 1000
+  page.show()
+  await flush()
+  assert.equal(page.timers.size, 1)
+  page.unload()
+  assert.equal(page.timers.size, 0)
+})
 
 test('session invalidation clears order details and ignores delayed after-sale data', async () => {
   const afterSale = deferredResponse()
