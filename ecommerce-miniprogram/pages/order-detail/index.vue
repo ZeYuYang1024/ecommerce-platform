@@ -62,8 +62,8 @@
     <button v-if="pendingAction || !order" class="btn-cancel" :disabled="recheckDisabled"
       @click="recheckAction">{{ pendingAction ? '重新查询结果' : '重试' }}</button>
     <view v-if="order?.status === 0" class="actions">
-      <button class="btn-primary" :disabled="!canPayOrCancel" @click="pay">去支付</button>
-      <button class="btn-cancel" :disabled="!canPayOrCancel" @click="cancel">{{ cancelling ? '取消中…' : '取消订单' }}</button>
+      <button class="btn-primary" :disabled="!canPay" @click="pay">{{ paymentExpired ? '已超支付时限' : '去支付' }}</button>
+      <button class="btn-cancel" :disabled="!canCancel" @click="cancel">{{ cancelling ? '取消中…' : '取消订单' }}</button>
     </view>
     <view v-if="[2, 3].includes(order?.status)" class="actions">
       <button class="btn-primary" @click="viewLogistics">查看物流</button>
@@ -76,6 +76,7 @@ import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { orderStatusLabel } from '@/utils/orderStatus'
+import { parsePlatformTime } from '@/utils/platformTime'
 import { token } from '@/utils/session'
 import ProductImage from '@/components/ProductImage.vue'
 
@@ -93,7 +94,11 @@ const actionFailure = ref('')
 const pendingAction = ref('')
 const refunding = computed(() => Number(order.value?.status) === 4 && order.value.compensationRefundPending === true)
 const orderActionBusy = computed(() => Boolean(pendingAction.value || cancelling.value || submitting.value))
-const canPayOrCancel = computed(() => Boolean(token.value) && order.value?.status === 0 && !orderActionBusy.value)
+const now = ref(Date.now())
+const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
+const paymentExpired = computed(() => now.value >= expiresAt.value)
+const canCancel = computed(() => Boolean(token.value) && order.value?.status === 0 && !orderActionBusy.value)
+const canPay = computed(() => canCancel.value && !paymentExpired.value)
 const canSubmitAfterSale = computed(() => Boolean(token.value && order.value && afterSale.value?.canApply) &&
   !afterSale.value.application && !orderActionBusy.value)
 const recheckDisabled = computed(() => loading.value || cancelling.value || submitting.value ||
@@ -114,10 +119,26 @@ let statusVersion = 0
 let sessionVersion = 0
 let orderNo = ''
 let visible = false
+let paymentTimer
+
+function syncPaymentClock() {
+  clearTimeout(paymentTimer)
+  now.value = Date.now()
+  const remaining = expiresAt.value - now.value
+  if (visible && order.value?.status === 0 && remaining > 0) {
+    // Longer delays overflow the signed 32-bit timer limit.
+    paymentTimer = setTimeout(syncPaymentClock, Math.min(remaining, 2 ** 31 - 1))
+  }
+}
+
+function setOrder(value) {
+  order.value = value
+  syncPaymentClock()
+}
 
 onLoad(options => { orderNo = options?.orderNo || '' })
-onShow(() => { visible = true; void load() })
-onHide(() => { visible = false })
+onShow(() => { visible = true; syncPaymentClock(); void load() })
+onHide(() => { visible = false; clearTimeout(paymentTimer) })
 onUnload(() => { visible = false; resetOrder() })
 watch(token, () => {
   resetOrder()
@@ -129,7 +150,7 @@ function resetOrder() {
   orderVersion++
   afterSaleVersion++
   statusVersion++
-  order.value = null
+  setOrder(null)
   afterSale.value = null
   loadError.value = ''
   afterSaleError.value = ''
@@ -155,7 +176,7 @@ async function load({ allowCancellationRetry = false } = {}) {
     if (!orderNo) return
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (version !== orderVersion) return
-    order.value = res.code === 200 ? res.data : null
+    setOrder(res.code === 200 ? res.data : null)
     const status = order.value?.status
     if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatusLabel(status) &&
       (status !== 0 || allowCancellationRetry)) {
@@ -203,7 +224,7 @@ async function loadAfterSale() {
 async function refreshOrderStatus() {
   const version = ++statusVersion
   const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}`, timeout: 8000 })
-  if (version === statusVersion && res.code === 200 && res.data) order.value = res.data
+  if (version === statusVersion && res.code === 200 && res.data) setOrder(res.data)
 }
 
 function recheckAction() {
@@ -243,7 +264,8 @@ async function submitAfterSale() {
 }
 
 function pay() {
-  if (!canPayOrCancel.value) return
+  now.value = Date.now()
+  if (!canPay.value) return
   uni.navigateTo({ url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}` })
 }
 
@@ -253,7 +275,7 @@ function viewRefund() {
 }
 
 async function cancel() {
-  if (!canPayOrCancel.value) return
+  if (!canCancel.value) return
   const orderToCancel = order.value
   const session = sessionVersion
   cancelling.value = true
@@ -266,7 +288,7 @@ async function cancel() {
       orderVersion++
       afterSaleVersion++
       statusVersion++
-      order.value = { ...(order.value || orderToCancel), status: 4, statusText: '已取消' }
+      setOrder({ ...(order.value || orderToCancel), status: 4, statusText: '已取消' })
       loadError.value = ''
       loading.value = false
       afterSaleLoading.value = false

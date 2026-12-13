@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
+import { couponOptionLabel } from '../utils/couponDisplay.js'
 import { skuDisplayName } from '../utils/skuDisplay.js'
 
 const checkout = await readFile(new URL('../pages/checkout/index.vue', import.meta.url), 'utf8')
@@ -26,6 +27,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
+    couponOptions, chooseCoupon, discountCents,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
     ref: value => ({ value }),
@@ -39,7 +41,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
-    acceptedCartLines, retainCartSnapshots, skuDisplayName, request,
+    acceptedCartLines, retainCartSnapshots, couponOptionLabel, skuDisplayName, request,
     uni: {
       getStorageSync: key => storage.get(key),
       setStorageSync: (key, value) => storage.set(key, value),
@@ -638,6 +640,44 @@ test('checkout keeps the selected address after edits and selects a new address 
   await creator.saveAddress()
   assert.equal(creates, 1)
   assert.equal(creator.toasts.filter(title => title === '保存成功').length, 1)
+})
+
+test('checkout distinguishes same-name coupons and submits the selected user coupon at its merchant subtotal', async () => {
+  const items = [
+    { skuId: '1', merchantId: '12', price: 40, quantity: 2 },
+    { skuId: '2', merchantId: '13', price: 20, quantity: 1 }
+  ]
+  const flat = { id: '1', userCouponId: '11', name: '春季券', type: 'FLAT', discountAmount: 10, minAmount: 0, status: 0 }
+  const shop = {
+    id: '2', userCouponId: '9007199254740993', name: '春季券', type: 'DISCOUNT',
+    discountRate: 0.85, minAmount: 80, merchantId: 12, status: 0
+  }
+  const submitted = []
+  const page = createCheckout({
+    cart: { items, checkedItems: items, fetchCart: async () => ({ code: 200 }) },
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [
+        flat, shop, { ...shop, userCouponId: '13', minAmount: 81 },
+        { ...flat, userCouponId: '14', status: 1 }, { ...flat, userCouponId: '15', merchantId: 99 }
+      ] }
+      if (params.url === '/api/v1/orders') {
+        submitted.push(params.data.userCouponId)
+        return { code: 409 }
+      }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  assert.deepEqual(Array.from(page.couponOptions.value, option => option.label), [
+    '不使用优惠券', '春季券 · ¥10 · 无门槛 · 平台券', '春季券 · 8.5折 · 满80可用 · 店铺券 #12'
+  ])
+  page.chooseCoupon({ detail: { value: '1' } })
+  assert.equal(page.discountCents.value, 1000)
+  page.chooseCoupon({ detail: { value: '2' } })
+  assert.equal(page.discountCents.value, 1200)
+  await page.submitOrder()
+  assert.deepEqual(submitted, [shop.userCouponId])
 })
 
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {

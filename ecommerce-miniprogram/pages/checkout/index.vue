@@ -95,6 +95,7 @@ import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, retainCartSnapshots } from '@/utils/checkoutSnapshot'
+import { couponOptionLabel } from '@/utils/couponDisplay'
 import { skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
@@ -135,7 +136,7 @@ const couponOptions = computed(() => [
     return Number(coupon.status) === 0 && eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
   }).map(coupon => ({
     id: coupon.userCouponId,
-    label: coupon.merchantId == null ? coupon.name : `${coupon.name} · 店铺券`,
+    label: couponOptionLabel(coupon),
     coupon
   }))
 ])

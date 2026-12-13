@@ -12,31 +12,19 @@
       </button>
     </view>
 
-    <view v-if="tab === 0">
-      <view v-for="t in activeList.rows" :key="t.id" class="coupon-card">
-        <view class="card-left">
-          <text class="amount">{{ discountText(t) }}</text>
-          <text class="condition">{{ conditionText(t) }}</text>
-        </view>
-        <view class="card-right">
-          <text class="name">{{ t.name }}</text>
-          <text class="valid">有效期至 {{ t.endTime ? t.endTime.substring(0, 10) : '' }}</text>
-          <button class="btn-claim" :disabled="t.claimLimitReached || hasPendingClaim(t.id) || claiming !== null || checkingClaims" @click="claim(t.id)">
-            {{ hasPendingClaim(t.id) ? '待确认' : t.claimLimitReached ? '已达领取上限' : claiming === t.id ? '领取中…' : '立即领取' }}
-          </button>
-        </view>
+    <view v-for="c in couponCards" :key="c.key" class="coupon-card" :class="{ used: tab === 1 && c.status !== 0 }">
+      <view v-if="c.display.discount || c.display.condition" class="card-left">
+        <text v-if="c.display.discount" class="amount">{{ c.display.discount }}</text>
+        <text v-if="c.display.condition" class="condition">{{ c.display.condition }}</text>
       </view>
-    </view>
-
-    <view v-else>
-      <view v-for="c in activeList.rows" :key="c.userCouponId" class="coupon-card" :class="{ used: c.status !== 0 }">
-        <view class="card-left">
-          <text class="amount">{{ discountText(c) }}</text>
-        </view>
-        <view class="card-right">
-          <text class="name">{{ c.name }}</text>
-          <text :class="['status', c.status === 0 ? 'active' : '']">{{ ['可使用','已使用','已过期','不可使用'][c.status] || '' }}</text>
-        </view>
+      <view class="card-right">
+        <text class="name">{{ c.display.name }}</text>
+        <text v-if="c.display.scope" class="valid">{{ c.display.scope }}</text>
+        <text class="valid">{{ c.display.validity }}</text>
+        <button v-if="tab === 0" class="btn-claim" :disabled="c.claimLimitReached || hasPendingClaim(c.id) || claiming !== null || checkingClaims" @click="claim(c.id)">
+          {{ hasPendingClaim(c.id) ? '待确认' : c.claimLimitReached ? '已达领取上限' : claiming === c.id ? '领取中…' : '立即领取' }}
+        </button>
+        <text v-else :class="['status', c.status === 0 ? 'active' : '']">{{ ['可使用','已使用','已过期','不可使用'][c.status] || '' }}</text>
       </view>
     </view>
     <view v-if="tab === 1 && !auth.isLogin" class="list-state">
@@ -58,6 +46,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { onHide, onShow, onReachBottom, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { couponDisplay } from '@/utils/couponDisplay'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -67,6 +56,11 @@ const pendingClaims = reactive(new Map())
 const checkingClaims = ref(false)
 const lists = reactive([createList(), createList()])
 const activeList = computed(() => lists[tab.value])
+const couponCards = computed(() => activeList.value.rows.map(coupon => ({
+  ...coupon,
+  key: tab.value === 0 ? `template-${coupon.id}` : `owned-${coupon.userCouponId}`,
+  display: couponDisplay(coupon)
+})))
 const size = 20
 let sessionVersion = 0
 let visible = false
@@ -192,12 +186,6 @@ watch(() => auth.token, () => {
   if (visible) void refreshLists()
 }, { flush: 'sync' })
 
-function discountText(c) {
-  if (c.type === 'FLAT') return `¥${c.discountAmount}`
-  if (c.type === 'DISCOUNT') return `${Number((c.discountRate * 10).toFixed(2))}折`
-  return `¥${c.discountAmount}`
-}
-function conditionText(t) { return t.minAmount > 0 ? `满${t.minAmount}可用` : '无门槛' }
 function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
 async function claim(templateId) {
@@ -244,7 +232,7 @@ async function claim(templateId) {
 .card-left { width: 200rpx; background: linear-gradient(135deg, #FEF3C7, #FDE68A); padding: 24rpx; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .amount { font-size: 40rpx; font-weight: bold; color: #D97706; }
 .condition { font-size: 22rpx; color: #92400E; margin-top: 4rpx; }
-.card-right { flex: 1; padding: 24rpx; }
+.card-right { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 24rpx; }
 .name { font-size: 28rpx; display: block; margin-bottom: 8rpx; }
 .valid { font-size: 22rpx; color: #9CA3AF; display: block; }
 .status { font-size: 22rpx; color: #9CA3AF; }
