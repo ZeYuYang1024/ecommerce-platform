@@ -130,6 +130,7 @@ let countdownTimer: ReturnType<typeof setInterval> | undefined
 let sessionRequestVersion = 0
 const itemPageSize = 20
 const orderRequestTimeout = 5000
+const stockInsufficient = 95010003
 
 onMounted(() => {
   watch([() => auth.token, pendingStorageKey], () => {
@@ -332,6 +333,25 @@ function orderRequestSignal(action: AbortController, timeout = orderRequestTimeo
   return AbortSignal.any([action.signal, AbortSignal.timeout(timeout)])
 }
 
+async function refreshRejectedItemStock(itemId: string) {
+  const version = sessionRequestVersion
+  for (const [sessionId, state] of Object.entries(itemsBySession.value)) {
+    const item = state.records.find(record => String(record.id) === itemId)
+    if (!item) continue
+    item.remainingCount = 0
+    const result = await api.get<{ code: number; data?: { item: Item } }>(
+      `/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`,
+      undefined, { cache: 'no-store', signal: AbortSignal.timeout(orderRequestTimeout) }
+    ).catch(() => null)
+    if (version !== sessionRequestVersion || result?.code !== 200) return
+    const fresh = result.data?.item
+    if (fresh && String(fresh.id) === itemId && /^\d+$/.test(String(fresh.remainingCount))) {
+      item.remainingCount = fresh.remainingCount
+    }
+    return
+  }
+}
+
 async function submitRequest(owner: string, pending: PendingRequest, payload: OrderPayload, action: AbortController) {
   const itemId = String(payload.itemId)
   const storageKey = `${requestPrefix(owner)}${itemId}`
@@ -349,9 +369,10 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
   })
   if (!isCurrentOrderAction(action)) return
   if (response?.code !== 200 || !response.data) {
-    if (response && [95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(response.code)) {
+    if (response && [95010001, 95010002, stockInsufficient, 95010004, 95010005, 95010006, 95010007, 95010009].includes(response.code)) {
       sessionStorage.removeItem(storageKey)
       refreshPendingRequests()
+      if (response.code === stockInsufficient) void refreshRejectedItemStock(itemId)
     }
     throw new Error(response?.message || '秒杀提交结果未确认，请查询原请求')
   }

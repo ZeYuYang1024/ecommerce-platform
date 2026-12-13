@@ -165,6 +165,105 @@ test.describe('PC Cart', () => {
     expect(changes).toEqual([false, true])
   })
 
+  test('同一 SKU 的勾选在写入和回读期间锁定', async ({ page }) => {
+    const item = { skuId: 11, name: '慢响应商品', quantity: 1, price: 12, checked: true }
+    const other = { skuId: 12, name: '其他商品', quantity: 1, price: 20, checked: true }
+    const changes: boolean[] = []
+    let releaseWrite!: () => void
+    let releaseRead!: () => void
+    const write = new Promise<void>(resolve => { releaseWrite = resolve })
+    const read = new Promise<void>(resolve => { releaseRead = resolve })
+    let reading = false
+    await page.route('**/api/v1/cart', async route => {
+      if (changes.length === 1) {
+        reading = true
+        await read
+      }
+      await route.fulfill({ json: { code: 200, data: [item, other] } })
+    })
+    await page.route('**/api/v1/cart/items/11/check', async route => {
+      const { checked } = route.request().postDataJSON()
+      changes.push(checked)
+      await write
+      item.checked = checked
+      await route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.reload()
+    const [checkbox, otherCheckbox] = [page.getByRole('checkbox').first(), page.getByRole('checkbox').last()]
+    const checkout = page.getByRole('button', { name: '去结算' })
+    try {
+      await expect(checkbox).toBeChecked()
+      await checkbox.click()
+      await expect.poll(() => changes).toEqual([false])
+      await expect(checkbox).toBeDisabled()
+      await expect(otherCheckbox).toBeEnabled()
+      await checkbox.dispatchEvent('click')
+      releaseWrite()
+      await expect.poll(() => reading).toBe(true)
+      await expect(checkbox).toBeChecked()
+      await expect(checkbox).toBeDisabled()
+      await expect(checkout).toBeDisabled()
+      await checkbox.dispatchEvent('click')
+    } finally {
+      releaseWrite()
+      releaseRead()
+    }
+    await expect(checkout).toBeEnabled()
+    await expect(checkbox).not.toBeChecked()
+    await checkbox.click()
+    await expect(checkbox).toBeChecked()
+    expect(changes).toEqual([false, true])
+  })
+
+  test('购物车勾选切换会话后释放旧锁并独立等待新会话', async ({ page }) => {
+    const item = { skuId: 11, name: '两会话共有商品', quantity: 1, price: 12, checked: true }
+    const writes: { token: string; checked: boolean }[] = []
+    let releaseOldWrite!: () => void
+    let releaseNewWrite!: () => void
+    const oldWrite = new Promise<void>(resolve => { releaseOldWrite = resolve })
+    const newWrite = new Promise<void>(resolve => { releaseNewWrite = resolve })
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [item] } }))
+    await page.route('**/api/v1/cart/items/11/check', async route => {
+      const token = route.request().headers().authorization
+      const { checked } = route.request().postDataJSON()
+      writes.push({ token, checked })
+      if (token === 'Bearer mock-token') {
+        await oldWrite
+      } else {
+        await newWrite
+        item.checked = checked
+      }
+      await route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.reload()
+    const checkbox = page.getByRole('checkbox')
+    try {
+      await checkbox.click()
+      await expect.poll(() => writes.length).toBe(1)
+      await expect(checkbox).toBeDisabled()
+
+      await page.evaluate(() => {
+        const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+        auth.token = 'next-token'
+      })
+      await expect(checkbox).toBeEnabled()
+      await checkbox.click()
+      await expect.poll(() => writes).toEqual([
+        { token: 'Bearer mock-token', checked: false },
+        { token: 'Bearer next-token', checked: false },
+      ])
+      releaseOldWrite()
+      await expect(checkbox).toBeDisabled()
+    } finally {
+      releaseOldWrite()
+      releaseNewWrite()
+    }
+    await expect(checkbox).not.toBeChecked()
+    await expect(checkbox).toBeEnabled()
+  })
+
   for (const action of ['quantity-adjustment', 'check', 'remove'] as const) {
     test(`${action} 超时后读取服务端结果，队列继续且只写入一次`, async ({ page }) => {
       const item = { skuId: 11, name: '待修改商品', quantity: 1, price: 12, checked: true }
@@ -203,6 +302,7 @@ test.describe('PC Cart', () => {
         await otherPlus.click()
         await expect.poll(() => reconciliationReads, { timeout: 8000 }).toBe(1)
         await expect(checkout).toBeDisabled()
+        if (action === 'check') await expect(control).toBeDisabled()
         expect(other.quantity).toBe(1)
       } finally {
         releaseRead()
@@ -210,7 +310,10 @@ test.describe('PC Cart', () => {
       await expect(checkout).toBeEnabled()
       await expect(page.getByRole('alert')).toHaveText('购物车更新超时，请核对当前购物车')
       if (action === 'quantity-adjustment') await expect(row.getByText('¥24.00', { exact: true })).toBeVisible()
-      if (action === 'check') await expect(row.getByRole('checkbox')).not.toBeChecked()
+      if (action === 'check') {
+        await expect(control).not.toBeChecked()
+        await expect(control).toBeEnabled()
+      }
       if (action === 'remove') await expect(page.getByText(item.name)).toHaveCount(0)
       expect(mutations).toBe(1)
       expect(other.quantity).toBe(2)
