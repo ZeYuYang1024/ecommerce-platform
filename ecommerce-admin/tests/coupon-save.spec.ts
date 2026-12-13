@@ -35,6 +35,63 @@ for (const { label, path, type, initialStatus } of [
       }, type)
     })
 
+    for (const firstEdit of [false, true]) {
+      for (const success of [true, false]) {
+        test(`${firstEdit ? '编辑' : '新建'}保存延迟${success ? '成功' : '失败'}时保留下一份草稿`, async ({ page }) => {
+          let release!: () => void
+          const delayed = new Promise<void>(resolve => { release = resolve })
+          let loads = 0
+          const submissions: string[] = []
+          await page.route(url => listUrl(url) || url.pathname === `${endpoint}/71`, async route => {
+            const request = route.request()
+            if (request.method() === 'GET') {
+              loads++
+              return route.fulfill({ json: { code: 200, data: {
+                records: [{ id: '71', name: `列表券-${loads}` }], total: 1,
+              } } })
+            }
+            submissions.push(request.postDataJSON().name)
+            if (submissions.length === 1) {
+              await delayed
+              if (!success) return route.fulfill({ json: { code: 503, message: '首张券保存失败' } })
+            }
+            return route.fulfill({ json: { code: 200 } })
+          })
+
+          try {
+            await page.goto(path)
+            await expect(page.getByRole('cell', { name: '列表券-1' })).toBeVisible()
+            const open = (edit: boolean) => page.getByRole('button', {
+              name: edit ? '编辑' : '新建优惠券', exact: true,
+            }).click()
+            const dialog = page.getByRole('dialog')
+            const name = dialog.getByLabel('券名称')
+            const save = dialog.getByRole('button', { name: '保存' })
+            await open(firstEdit)
+            await name.fill('首张券')
+            await save.click()
+            await expect.poll(() => submissions).toEqual(['首张券'])
+            await dialog.getByRole('button', { name: '取消' }).click()
+            await open(!firstEdit)
+            await name.fill('下一份草稿')
+
+            release()
+            if (success) {
+              await expect(page.getByText('列表券-2', { exact: true })).toBeVisible()
+            } else {
+              await expect(page.getByText('首张券保存失败', { exact: true })).toBeVisible()
+            }
+            await expect(name).toHaveValue('下一份草稿')
+            await save.click()
+            await expect(dialog).toBeHidden()
+            expect(submissions).toEqual(['首张券', '下一份草稿'])
+          } finally {
+            release()
+          }
+        })
+      }
+    }
+
     test('列表失败时隐藏旧数据，重试当前页', async ({ page }) => {
       const pageTwoQueries: Record<string, string>[] = []
       await page.route(listUrl, route => {

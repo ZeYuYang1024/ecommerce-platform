@@ -199,14 +199,17 @@ async function save() {
   if (saving.value) return
   saving.value = true
   try {
-    const { remainingCount: _remaining, ...payload } = form.value
+    const submittedForm = form.value
+    const { remainingCount: _remaining, ...payload } = submittedForm
     const { data } = editing.value
       ? await axios.put(`${couponUrl.value}/${payload.id}`, payload)
       : await axios.post(couponUrl.value, payload)
     if (data.code !== 200) throw new Error(data.message || '优惠券保存失败')
     ElMessage.success('优惠券已保存')
-    showDialog.value = false
-    resetForm()
+    if (form.value === submittedForm) {
+      showDialog.value = false
+      resetForm()
+    }
     fetchData()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '优惠券保存失败')
