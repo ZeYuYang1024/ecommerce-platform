@@ -1,4 +1,46 @@
 import { expect, test, type Route } from '@playwright/test'
+import { couponTerms } from '../utils/couponDisplay'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+})
+
+test('优惠信息兼容无门槛、缺失模板和不完整的优惠数值', () => {
+  expect(couponTerms({ type: 'FLAT', discountAmount: '5.00', minAmount: null })).toBe('平台券 · 无门槛 立减 ¥5')
+  expect(couponTerms({ type: 'FULL_REDUCTION', discountAmount: 8, minAmount: 60 })).toBe('平台券 · 满 ¥60 减 ¥8')
+  for (const type of ['', 'DISCOUNT', 'FLAT', 'FULL_REDUCTION']) {
+    expect(couponTerms({ type, minAmount: null, discountAmount: null, discountRate: null })).toBe('优惠信息暂不可用')
+  }
+})
+
+test('可领券和我的优惠券显示折扣、立减门槛及适用店铺，缺失模板和截止日期时安全展示', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  const records = [
+    { id: 1, name: '本店折扣', type: 'DISCOUNT', merchantId: '1987654321098765001', discountRate: '0.85', minAmount: '30.00', endTime: '2027-01-31T23:59:59' },
+    { id: 2, name: '平台立减', type: 'FLAT', merchantId: null, discountAmount: 5, minAmount: 10, endTime: null },
+  ]
+  const owned = [
+    ...records.map(c => ({ ...c, userCouponId: c.id, status: 0 })),
+    { userCouponId: 3, name: '', type: '', status: 3, minAmount: null, discountAmount: null },
+  ]
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+    json: { code: 200, data: { records, total: records.length } },
+  }))
+  await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+    json: { code: 200, data: { records: owned, total: owned.length } },
+  }))
+  await page.goto('/coupon')
+  for (const title of ['可领取优惠券', '我的优惠券']) {
+    const section = page.locator('section').filter({ has: page.getByRole('heading', { name: title }) })
+    await expect(section.getByText('店铺券（店铺 ID 1987654321098765001） · 满 ¥30 享 8.5 折')).toBeVisible()
+    await expect(section.getByText('平台券 · 满 ¥10 立减 ¥5')).toBeVisible()
+    await expect(section.getByText(/有效期至/)).toHaveText('有效期至 2027-01-31')
+  }
+  await expect(page.getByText('优惠信息暂不可用')).toBeVisible()
+  await expect(page.getByText('不可使用')).toBeVisible()
+  await expect(page.getByRole('main')).not.toContainText(/null|undefined|NaN/)
+})
 
 test('游客领券会跳转登录并保留返回地址', async ({ page }) => {
   await page.route('**/api/v1/coupons/available?*', route => route.fulfill({

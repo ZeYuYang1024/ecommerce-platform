@@ -46,7 +46,11 @@
           <div>
             <span class="text-lg font-bold text-amber-600">¥{{ order.totalAmount }}</span>
             <template v-if="order.status === 0 && !pendingStatus">
-              <NuxtLink :to="`/payment/${order.orderNo}`" class="ml-4 text-sm px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors">去支付</NuxtLink>
+              <template v-if="paymentExpired(order)">
+                <span class="ml-4 text-sm text-gray-500">已超过支付时限</span>
+                <NuxtLink :to="`/payment/${order.orderNo}`" class="ml-2 text-sm text-amber-700">查询支付结果</NuxtLink>
+              </template>
+              <NuxtLink v-else :to="`/payment/${order.orderNo}`" class="ml-4 text-sm px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg transition-colors">去支付</NuxtLink>
               <button type="button" @click="cancelAndRefresh(order)" class="ml-2 text-sm text-red-400 hover:text-red-500">取消订单</button>
             </template>
             <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="ml-2 text-sm text-amber-700">重新查询订单</button>
@@ -65,6 +69,7 @@ import { isCompensationRefundPending, useOrderCancellation } from '~/composables
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
 const loadedOrders = ref<any[]>([])
+const paymentExpired = usePaymentDeadline(() => loadedOrders.value)
 const loading = ref(true)
 const page = ref(1)
 const size = ref(10)

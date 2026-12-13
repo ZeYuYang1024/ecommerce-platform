@@ -46,6 +46,40 @@ test.describe('PC Product Detail', () => {
     await expect(page.getByRole('button', { name: '加入购物车' })).toBeEnabled()
   })
 
+  test('切换规格保留查询参数和锚点，前进后退不重复加载商品和评价，刷新保留选择', async ({ page }) => {
+    const requests: string[] = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (/\/api\/v1\/products\/1(\/reviews)?$/.test(path)) requests.push(path)
+    })
+    await page.goto('/products/1?sku=101&source=cart#details')
+    const first = page.getByRole('button', { name: /128GB/ })
+    const second = page.getByRole('button', { name: /256GB/ })
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    await second.click()
+    await expect(page).toHaveURL('/products/1?sku=102&source=cart#details')
+    await expect(second).toHaveAttribute('aria-pressed', 'true')
+    await page.goBack()
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    await page.goForward()
+    await expect(second).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByText('暂无评价')).toBeVisible()
+    expect(requests).toEqual(['/api/v1/products/1', '/api/v1/products/1/reviews'])
+    await page.reload()
+    await expect(second).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('返回无效规格链接时清空已选规格', async ({ page }) => {
+    await page.goto('/products/1?sku=999')
+    const choose = page.getByRole('button', { name: '请选择规格' })
+    await expect(choose).toBeDisabled()
+    await page.getByRole('button', { name: /128GB/ }).click()
+    await expect(page.getByRole('button', { name: '加入购物车' })).toBeEnabled()
+    await page.goBack()
+    await expect(choose).toBeDisabled()
+    await expect(page.getByText('已选规格')).toHaveCount(0)
+  })
+
   test('guest login returns to the original selected SKU for confirmation', async ({ page }) => {
     let cartAdds = 0
     await page.route('**/api/v1/auth/login', route => route.fulfill({
@@ -56,13 +90,14 @@ test.describe('PC Product Detail', () => {
       cartAdds++
       return route.fulfill({ json: { code: 200 } })
     })
-    await page.goto('/products/1')
-    await page.getByRole('button', { name: /128GB/ }).click()
+    await page.goto('/products/1?sku=101&source=search#spec')
+    await page.getByRole('button', { name: /256GB/ }).click()
     await page.getByRole('button', { name: '加入购物车' }).click()
     await page.getByPlaceholder('用户名').fill('buyer')
     await page.getByPlaceholder('密码').fill('test-password')
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    await expect(page).toHaveURL(/\/products\/1\?sku=/)
+    await expect(page).toHaveURL('/products/1?sku=102&source=search#spec')
+    await expect(page.getByRole('button', { name: /256GB/ })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByRole('button', { name: '加入购物车' })).toBeEnabled()
     expect(cartAdds).toBe(0)
   })

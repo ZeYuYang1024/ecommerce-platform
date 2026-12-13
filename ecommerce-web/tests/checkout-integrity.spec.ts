@@ -934,7 +934,7 @@ test('店铺券只计算本店金额，空地区字段不会写入订单地址',
       { ...addresses[0], province: null, city: null, district: null, detail: '完整门牌号' }
     ] : path.endsWith('/coupons/mine/summaries') ? [
       { userCouponId: 'discount', merchantId, name: '本店打折券', status: 0, type: 'DISCOUNT', discountRate: '0.80', minAmount: 30 },
-      { userCouponId: 'flat', merchantId, name: '本店抵扣券', status: 0, type: 'FLAT', discountAmount: 50 },
+      { userCouponId: 'flat', merchantId, name: '本店抵扣券', status: 0, type: 'FLAT', discountAmount: 50, minAmount: 20 },
       { userCouponId: 'threshold', merchantId, name: '本店满减券', status: 0, type: 'FULL_REDUCTION', discountAmount: 10, minAmount: 50 },
       { userCouponId: 'unrelated', merchantId: '1987654321098765003', name: '其他店铺券', status: 0, type: 'FLAT', discountAmount: 20 },
       { userCouponId: 'platform', name: '全场通用券', status: 0, type: 'FULL_REDUCTION', discountAmount: 15, minAmount: 90 }
@@ -944,7 +944,12 @@ test('店铺券只计算本店金额，空地区字段不会写入订单地址',
 
   await page.goto('/checkout')
   const select = page.getByLabel('优惠券', { exact: true })
-  await expect(select.locator('option')).toHaveCount(4)
+  await expect(select.locator('option')).toHaveText([
+    '不使用优惠券',
+    `本店打折券 · 店铺券（店铺 ID ${merchantId}） · 满 ¥30 享 8 折`,
+    `本店抵扣券 · 店铺券（店铺 ID ${merchantId}） · 满 ¥20 立减 ¥50`,
+    '全场通用券 · 平台券 · 满 ¥90 减 ¥15',
+  ])
   await select.selectOption('discount')
   await expect(page.getByText('¥94.00', { exact: true })).toBeVisible()
   await select.selectOption('platform')

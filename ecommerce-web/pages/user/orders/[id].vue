@@ -44,7 +44,11 @@
         </div>
         <p v-if="cancellation?.phase === 'rejected'" role="alert" class="mt-4 text-sm text-red-600">{{ cancellation.message }}</p>
         <div v-if="order.status === 0 && !pendingStatus" class="mt-4 flex gap-3">
-          <NuxtLink :to="`/payment/${order.orderNo}`" class="flex-1 text-center py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去支付</NuxtLink>
+          <div v-if="paymentExpired(order)" class="flex-1 py-3 text-sm text-gray-500">
+            已超过支付时限
+            <NuxtLink :to="`/payment/${order.orderNo}`" class="ml-2 text-amber-700">查询支付结果</NuxtLink>
+          </div>
+          <NuxtLink v-else :to="`/payment/${order.orderNo}`" class="flex-1 text-center py-3 bg-amber-500 text-white font-medium rounded-xl hover:bg-amber-600 transition-colors">去支付</NuxtLink>
           <button type="button" @click="cancelOrder(order)" class="px-6 py-3 text-red-400 hover:text-red-500 font-medium">取消订单</button>
         </div>
         <button v-else-if="pendingStatus && cancellation?.phase === 'unconfirmed'" type="button" @click="checkCancellation(order.orderNo)" class="mt-4 text-sm text-amber-700">重新查询订单</button>
@@ -69,6 +73,7 @@ const errorMsg = ref('')
 const canRetryLoad = ref(false)
 const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus } = useOrderCancellation()
 const order = computed(() => loadedOrder.value && applyCancellation(loadedOrder.value))
+const paymentExpired = usePaymentDeadline(() => order.value ? [order.value] : [])
 const cancellation = computed(() => cancellations.value[order.value?.orderNo])
 const pendingStatus = computed(() => order.value ? cancellationStatus(order.value) : '')
 const refundPending = computed(() => order.value && isCompensationRefundPending(order.value))

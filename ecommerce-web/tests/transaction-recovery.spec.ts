@@ -11,6 +11,34 @@ function pendingOrder(items: { id: string; name: string; image?: string }[] = []
   }
 }
 
+test('订单详情恢复可见时已到支付截止点，仍可取消和核对丢失的取消响应', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
+  const order = { ...pendingOrder(), paymentExpiresAt: '2026-06-01 08:30:00' }
+  let lookups = 0
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders/90/cancel')) return route.abort()
+    if (path.endsWith('/orders/no/DEMO')) {
+      if (++lookups === 2) return route.abort()
+      return route.fulfill({ json: { code: 200, data: lookups === 1 ? order : { ...order, status: 4 } } })
+    }
+    return route.fulfill({ json: { code: 200, data: [] } })
+  })
+  await page.goto('/user/orders/DEMO')
+  const pay = page.getByRole('link', { name: '去支付' })
+  await expect(pay).toBeVisible()
+  await page.clock.setFixedTime(new Date('2026-06-01T00:30:00Z'))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByText('已超过支付时限')).toBeVisible()
+  await expect(pay).toHaveCount(0)
+  await expect(page.getByRole('link', { name: '查询支付结果' })).toHaveAttribute('href', '/payment/DEMO')
+  await page.getByRole('button', { name: '取消订单' }).click()
+  await page.getByRole('button', { name: '重新查询订单' }).click()
+  await expect(page.getByText('已取消', { exact: true })).toBeVisible()
+  await expect(pay).toHaveCount(0)
+})
+
 test('详情的取消响应丢失后，返回列表仍可确认同一笔订单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const order = { ...pendingOrder(), statusText: 'PENDING' }

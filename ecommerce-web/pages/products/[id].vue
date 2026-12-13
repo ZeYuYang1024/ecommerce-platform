@@ -35,7 +35,8 @@
             <button
               v-for="sku in product.skus"
               :key="sku.id"
-              @click="selectedSku = sku"
+              :aria-pressed="selectedSku?.id === sku.id"
+              @click="selectSku(sku.id)"
               :class="[
                 'text-left p-4 rounded-xl border-2 transition-all',
                 selectedSku?.id === sku.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200'
@@ -135,12 +136,15 @@ type Review = {
 }
 
 const route = useRoute()
+const router = useRouter()
 const api = useApi()
 const loading = ref(true)
 const loadError = ref('')
 const unavailable = ref(false)
 const product = ref<any>(null)
-const selectedSku = ref<any>(null)
+const selectedSku = computed(() => product.value?.skus.find(
+  (sku: { id: string | number }) => String(sku.id) === route.query.sku,
+))
 const cart = useCartStore()
 const auth = useAuthStore()
 const addition = computed(() => selectedSku.value ? cart.additions[String(selectedSku.value.id)] : undefined)
@@ -176,12 +180,15 @@ function parseSpec(spec: unknown): [string, string][] {
   }
 }
 
+function selectSku(id: string | number) {
+  return router.push({ path: route.path, query: { ...route.query, sku: String(id) }, hash: route.hash })
+}
+
 async function loadProduct() {
   const version = ++loadVersion
   const id = String(route.params.id)
   loading.value = true
   product.value = null
-  selectedSku.value = null
   reviewRequest?.abort()
   reviews.value = []
   loadError.value = ''
@@ -198,7 +205,6 @@ async function loadProduct() {
 
     const skus = (res.data.skus || []).map((sku: any) => ({ ...sku, specEntries: parseSpec(sku.spec) }))
     product.value = { ...res.data, skus }
-    selectedSku.value = skus.find((sku: any) => String(sku.id) === route.query.sku) || null
     void loadReviews()
     recommendation.record([{ type: 'VIEW', spuId: id }])
   } catch (error) {
@@ -243,7 +249,7 @@ onUnmounted(() => {
 async function addToCart() {
   if (addBlocked.value || !selectedSku.value || product.value?.spu.status !== 1) return
   if (!auth.isLoggedIn) {
-    await navigateTo({ path: '/login', query: { product: String(product.value.spu.id), sku: String(selectedSku.value.id) } })
+    await navigateTo({ path: '/login', query: { returnTo: route.fullPath } })
     return
   }
   await cart.addItem({
