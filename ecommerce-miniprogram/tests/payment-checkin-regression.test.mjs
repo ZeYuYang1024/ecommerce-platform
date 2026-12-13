@@ -345,6 +345,30 @@ test('hiding during check-in confirmation discards the stale result and resumes 
   assert.deepEqual(page.toasts, ['今日尚未签到，可以重新签到'])
 })
 
+test('a stale check-in confirmation cannot overwrite the result after returning', async () => {
+  const stale = deferred()
+  let status = notCheckedIn
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    if (url === checkInUrl) return { code: 503 }
+    return status
+  })
+  await showMemberPage(page)
+  status = stale.promise
+  const pending = page.doCheckIn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.checkInStatus.value, 'confirming')
+
+  page.hide()
+  status = checkedInToday
+  await showMemberPage(page)
+  stale.resolve(notCheckedIn)
+  await pending
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, true)
+  assert.deepEqual(page.toasts, ['签到成功 +6积分'])
+})
+
 test('a lost check-in response only permits querying the result until verification succeeds', async () => {
   const submission = deferred()
   const confirmation = deferred()
