@@ -143,9 +143,12 @@ function tick() {
   if (!visible || !auth.isLogin || loading.value || refreshingSessions || loadError.value || submittingItemId.value !== null) return
   const sessionChanged = sessions.value.some(session =>
     sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
-  const refreshActiveList = activeOnly.value && !target.value
-  const checkForNewSessions = refreshActiveList && now.value - sessionsCheckedAt >= sessionRefreshInterval
-  if (sessionChanged || checkForNewSessions) void loadSessions({ background: refreshActiveList })
+  const shouldPoll = target.value
+    ? sessions.value.some(session => sessionPhase(session, now.value) === 'active')
+    : activeOnly.value
+  if (sessionChanged || (shouldPoll && now.value - sessionsCheckedAt >= sessionRefreshInterval)) {
+    void loadSessions({ background: Boolean(target.value) || activeOnly.value })
+  }
 }
 
 function browseSessions(onlyActive) {
@@ -184,13 +187,18 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
       const result = await request({
         url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`
       })
-      if (version !== loadVersion) return
+      if (background ? !canApplyRefresh() : version !== loadVersion) return
       if (result.code !== 200 || !result.data?.session || !result.data?.item) {
-        targetUnavailable.value = [95010001, 95010002].includes(result.code)
-        throw new Error(result.message || '秒杀商品加载失败')
+        const unavailable = [95010001, 95010002].includes(result.code)
+        if (background && !unavailable) return
+        targetUnavailable.value = unavailable
+        itemsBySession.value = {}
+        sessions.value = []
+        loadError.value = result.message || '秒杀商品加载失败'
+        return
       }
       const { session, item } = result.data
-      itemsBySession.value[session.id] = [item]
+      itemsBySession.value = { [session.id]: [item] }
       sessions.value = [session]
       return
     }
