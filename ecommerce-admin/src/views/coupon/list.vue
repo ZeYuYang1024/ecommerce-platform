@@ -16,14 +16,18 @@
       <el-table v-else :data="templates" border stripe v-loading="loading">
         <el-table-column prop="id" label="ID" width="180" />
         <el-table-column prop="name" label="券名称" min-width="180" />
-        <el-table-column label="类型" width="120">
-          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
-        </el-table-column>
-        <el-table-column label="优惠" width="180">
+        <el-table-column label="类型 / 适用范围" width="190">
           <template #default="{ row }">
-            <span v-if="row.type === 'FLAT'">立减 {{ row.discountAmount }}</span>
-            <span v-else-if="row.type === 'DISCOUNT'">{{ Number((Number(row.discountRate || 0) * 10).toFixed(2)) }}折</span>
-            <span v-else>满 {{ row.minAmount }} 减 {{ row.discountAmount }}</span>
+            {{ typeLabel(row.type) }} · {{ row.merchantId == null ? '平台券' : '店铺券' }}
+            <div v-if="row.merchantId != null">商家 ID {{ row.merchantId }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="优惠 / 最低消费" width="180">
+          <template #default="{ row }">
+            <div v-if="row.type === 'DISCOUNT'">{{ Number((Number(row.discountRate || 0) * 10).toFixed(2)) }}折</div>
+            <div v-else>{{ row.type === 'FLAT' ? '立减' : '减' }} {{ row.discountAmount }} 元</div>
+            <span v-if="Number(row.minAmount) > 0">{{ row.merchantId == null ? '订单' : '本店商品' }}满 {{ row.minAmount }} 元可用</span>
+            <span v-else>无门槛</span>
           </template>
         </el-table-column>
         <el-table-column label="剩余/总量" width="120">
@@ -113,7 +117,7 @@ const route = useRoute()
 const isMerchantView = computed(() => route.path.startsWith('/merchant/coupons'))
 const pageDesc = computed(() => (isMerchantView.value
   ? '管理当前商家的优惠券活动'
-  : '管理平台统一优惠券模板'))
+  : '管理平台券和店铺券'))
 const couponUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/coupons' : '/api/v1/admin/coupons'))
 
 const templates = ref([])

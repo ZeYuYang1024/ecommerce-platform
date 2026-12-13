@@ -35,6 +35,40 @@ for (const { label, path, type, initialStatus } of [
       }, type)
     })
 
+    test('列表按适用范围展示最低消费，保存仍使用原始金额和商家 ID', async ({ page }) => {
+      const merchantId = '9223372036854775807'
+      const records = [
+        { id: '1', name: '限额折扣', type: 'DISCOUNT', merchantId, minAmount: 120.5, discountRate: 0.85 },
+        { id: '2', name: '限额立减', type: 'FLAT', merchantId: type === 'merchant' ? merchantId : null, minAmount: '50.25', discountAmount: 5 },
+        { id: '3', name: '零门槛券', type: 'FLAT', merchantId, minAmount: '0.00', discountAmount: 3 },
+        { id: '4', name: '满减测试', type: 'FULL_REDUCTION', merchantId, minAmount: 100, discountAmount: 20 },
+        { id: '5', name: '直接打折', type: 'DISCOUNT', merchantId, minAmount: null, discountRate: 0.9 },
+      ]
+      await page.route(listUrl, route => route.fulfill({ json: { code: 200, data: { records, total: records.length } } }))
+      await page.route(`**${endpoint}/1`, route => route.fulfill({ json: { code: 200 } }))
+      await page.goto(path)
+      const row = (name: string) => page.getByRole('row').filter({ hasText: name })
+      const discount = row('限额折扣')
+      await expect(discount).toContainText('店铺券')
+      await expect(discount).toContainText(merchantId)
+      await expect(discount).toContainText('8.5折')
+      await expect(discount).toContainText('本店商品满 120.5 元可用')
+      await expect(row('限额立减')).toContainText(type === 'merchant' ? '店铺券' : '平台券')
+      await expect(row('限额立减')).toContainText(type === 'merchant' ? '本店商品满 50.25 元可用' : '订单满 50.25 元可用')
+      await expect(row('限额立减')).toContainText('立减 5 元')
+      await expect(row('满减测试')).toContainText('本店商品满 100 元可用')
+      await expect(row('满减测试')).toContainText('减 20 元')
+      await expect(row('零门槛券')).toContainText('无门槛')
+      await expect(row('直接打折')).toContainText('无门槛')
+
+      await discount.getByRole('button', { name: '编辑' }).click()
+      const update = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === `${endpoint}/1`)
+      await page.getByRole('dialog').getByRole('button', { name: '保存' }).click()
+      const payload = (await update).postDataJSON()
+      expect(payload).toMatchObject(records[0])
+      expect(payload).not.toHaveProperty('remainingCount')
+    })
+
     for (const firstEdit of [false, true]) {
       for (const success of [true, false]) {
         test(`${firstEdit ? '编辑' : '新建'}保存延迟${success ? '成功' : '失败'}时保留下一份草稿`, async ({ page }) => {

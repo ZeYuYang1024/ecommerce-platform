@@ -94,8 +94,9 @@
             <div class="card-header">
               <div>
                 <el-select v-model="zoneWarehouseId" placeholder="选择仓库" @change="fetchZones" style="width: 200px">
-                  <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+                  <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
                 </el-select>
+                <WarehouseOptionsStatus :source="warehouses" />
               </div>
               <el-button type="primary" @click="showZoneAddDialog" :disabled="!zoneWarehouseId">新增库区</el-button>
             </div>
@@ -148,8 +149,9 @@
             <div class="card-header">
               <div>
                 <el-select v-model="binWarehouseId" placeholder="选择仓库" @change="fetchBins" style="width: 200px">
-                  <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+                  <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
                 </el-select>
+                <WarehouseOptionsStatus :source="warehouses" />
               </div>
               <el-button type="primary" @click="showBinAddDialog" :disabled="!zoneOptions.length || binLoading">新增库位</el-button>
             </div>
@@ -204,6 +206,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 // ========== 仓库管理 ==========
@@ -216,7 +219,7 @@ const total = ref(0)
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const savingWarehouse = ref(false)
-const warehouseOptions = ref([])
+const warehouses = useWarehouseOptions()
 let latestListRequest = 0
 const form = ref(warehouseForm())
 
@@ -258,15 +261,6 @@ const fetchData = async () => {
   }
 }
 
-const fetchWarehouseOptions = async () => {
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { page: 1, size: 999 } })
-    if (data.code === 200) {
-      warehouseOptions.value = data.data.records || []
-    }
-  } catch { /* ignore */ }
-}
-
 const showAddDialog = () => {
   isEdit.value = false
   form.value = warehouseForm()
@@ -294,7 +288,7 @@ const submitForm = async () => {
     ElMessage.success(isEdit.value ? '编辑成功' : '新增成功')
     dialogVisible.value = false
     fetchData()
-    fetchWarehouseOptions()
+    warehouses.reload()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || '仓库保存失败')
   } finally {
@@ -331,7 +325,7 @@ const deleteEntry = async (url, name, refresh) => {
 
 const deleteWarehouse = (row) => deleteEntry(`/api/v1/admin/warehouses/${row.id}`, row.warehouseName, () => {
   fetchData()
-  fetchWarehouseOptions()
+  warehouses.reload()
 })
 
 // ========== 库区管理 ==========
@@ -490,10 +484,7 @@ const submitBinForm = async () => {
 
 const deleteBin = (row) => deleteEntry(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${row.id}`, row.binName, fetchBins)
 
-onMounted(() => {
-  fetchData()
-  fetchWarehouseOptions()
-})
+onMounted(fetchData)
 </script>
 
 <style scoped>

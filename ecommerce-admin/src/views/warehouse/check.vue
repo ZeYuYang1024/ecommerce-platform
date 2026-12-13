@@ -10,7 +10,7 @@
       <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
@@ -24,6 +24,7 @@
           <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
+      <WarehouseOptionsStatus :source="warehouses" />
 
       <div v-if="loadError">
         <span role="alert">{{ loadError }}</span>
@@ -56,8 +57,9 @@
       <el-form :model="form" label-width="100px" :disabled="creating">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
+          <WarehouseOptionsStatus :source="warehouses" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -123,6 +125,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
@@ -131,7 +134,7 @@ const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
-const warehouseOptions = ref([])
+const warehouses = useWarehouseOptions()
 const query = reactive({ warehouseId: null, status: null })
 let submittedFilters = { ...query }
 
@@ -202,15 +205,6 @@ const fetchData = async () => {
   } finally {
     if (version === listRequestVersion) loading.value = false
   }
-}
-
-const fetchWarehouseOptions = async () => {
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { page: 1, size: 999 } })
-    if (data.code === 200) {
-      warehouseOptions.value = data.data.records || []
-    }
-  } catch { /* ignore */ }
 }
 
 const showCreateDialog = () => {
@@ -319,10 +313,7 @@ async function submitCheckAction(row, action, label, message) {
   } catch (error) { ElMessage.error(error.message || '操作失败') }
 }
 
-onMounted(() => {
-  fetchData()
-  fetchWarehouseOptions()
-})
+onMounted(fetchData)
 </script>
 
 <style scoped>

@@ -156,6 +156,52 @@ test.describe('Product Form', () => {
   })
 
   for (const merchant of [false, true]) {
+    test(`${merchant ? '商家' : '平台'}编辑商品时品牌搜索失败清除旧候选，按原关键词重试并保留草稿`, async ({ page }) => {
+      const path = merchant ? '/merchant/products' : '/products'
+      const api = `/api/v1/admin${path}`
+      const brandId = '9223372036854775807'
+      if (merchant) await page.addInitScript(() => localStorage.setItem('type', 'merchant'))
+      await page.route(url => url.pathname === api, route => route.fulfill({
+        json: { code: 200, data: { records: [], total: 0 } },
+      }))
+      await page.route(`**${api}/1`, route => route.fulfill({ json: { code: 200, data: {
+        ...MOCK_PRODUCT_DETAIL, spu: { ...MOCK_PRODUCT_DETAIL.spu, brandId },
+      } } }))
+      const keywords: string[] = []
+      await page.route(url => url.pathname === `${api}/brand-options`, route => {
+        const keyword = new URL(route.request().url()).searchParams.get('keyword') || ''
+        if (keyword) keywords.push(keyword)
+        if (keyword === '乙' && keywords.length === 2) {
+          return route.fulfill(merchant ? { status: 503 } : { json: { code: 500, message: '品牌服务暂不可用' } })
+        }
+        const data = keyword ? [{ id: keyword === '甲' ? '21' : '22', name: `${keyword}品牌` }] : []
+        return route.fulfill({ json: { code: 200, data } })
+      })
+
+      await page.goto(`${path}/1/edit`)
+      const name = page.getByPlaceholder('请输入商品名称')
+      await name.fill('品牌重试草稿')
+      const brand = page.getByRole('combobox', { name: '品牌' })
+      await page.locator('.product-form').getByText(`原关联品牌 ${brandId}`, { exact: true }).click()
+      await brand.fill('甲')
+      await expect(page.getByRole('option', { name: '甲品牌' })).toBeVisible()
+      await brand.fill('乙')
+      await expect(page.getByRole('alert')).toHaveText(merchant ? '品牌加载失败' : '品牌服务暂不可用')
+      await expect(page.getByRole('option', { name: '甲品牌' })).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载品牌' }).click()
+      const option = page.getByRole('option', { name: '乙品牌' })
+      await expect(option).toBeVisible()
+      expect(keywords).toEqual(['甲', '乙', '乙'])
+      await expect(name).toHaveValue('品牌重试草稿')
+      if (merchant) await option.click()
+      else await brand.press('Escape')
+      const update = page.waitForRequest(request => request.method() === 'PUT' && new URL(request.url()).pathname === `${api}/1`)
+      await page.getByRole('button', { name: '保存修改' }).click()
+      expect((await update).postDataJSON()).toMatchObject({
+        name: '品牌重试草稿', brandId: merchant ? '22' : brandId, clearBrand: false,
+      })
+    })
+
     test(`${merchant ? '商家' : '平台'}新增商品时可重试加载分类并保留草稿`, async ({ page }) => {
       const productsPath = merchant ? '/merchant/products' : '/products'
       const productsApi = merchant ? '/api/v1/admin/merchant/products' : '/api/v1/admin/products'
@@ -194,6 +240,39 @@ test.describe('Product Form', () => {
       await page.waitForURL(`**${productsPath}`)
     })
   }
+
+  test('迟到的品牌搜索结果不能覆盖新关键词的错误', async ({ page }) => {
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    const oldSearch = (url: URL) => url.pathname.endsWith('/brand-options') && url.searchParams.get('keyword') === 'old'
+    await page.route('**/api/v1/admin/products/brand-options?*', async route => {
+      const url = new URL(route.request().url())
+      if (oldSearch(url)) {
+        await delayed
+        return route.fulfill({ json: { code: 200, data: [{ id: '2', name: '过期品牌' }] } })
+      }
+      if (url.searchParams.get('keyword') === 'new') return route.abort()
+      return route.fulfill({ json: { code: 200, data: [] } })
+    })
+
+    try {
+      await gotoCreateForm(page)
+      const brand = page.getByRole('combobox', { name: '品牌' })
+      const request = page.waitForRequest(req => oldSearch(new URL(req.url())))
+      await brand.fill('old')
+      await request
+      await brand.fill('new')
+      await expect(page.getByRole('alert')).toHaveText('品牌加载失败')
+      const response = page.waitForResponse(res => oldSearch(new URL(res.url())))
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(page.getByRole('alert')).toHaveText('品牌加载失败')
+      await expect(page.getByRole('option', { name: '过期品牌' })).toHaveCount(0)
+    } finally {
+      release()
+    }
+  })
 
   test('编辑商品时分类加载失败仍可保留原分类并保存', async ({ page }) => {
     await page.route('**/api/v1/categories', route => route.fulfill({ status: 503 }))

@@ -25,13 +25,14 @@
         <el-select v-model="defaultProviderId" placeholder="选择物流公司" clearable style="width: 220px;" @focus="loadProviders">
           <el-option v-for="p in providers" :key="p.id" :label="p.providerName" :value="p.id" />
         </el-select>
-        <el-select v-model="defaultRoute" placeholder="批量选择发货方式" style="width: 220px" @focus="loadWarehouses">
+        <el-select v-model="defaultRoute" placeholder="批量选择发货方式" style="width: 220px" @focus="warehouses.ensureLoaded">
           <el-option label="自行发货" value="self" />
-          <el-option v-for="warehouse in warehouses" :key="warehouse.id"
+          <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
             :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
         </el-select>
         <el-button type="primary" :loading="parsing" @click="parseInput">解析数据</el-button>
       </div>
+      <WarehouseOptionsStatus :source="warehouses" :managed="true" />
       <div v-if="parseErrors.length && isCurrentPreview" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
         <p>请修正以下行后重新解析</p>
         <ul>
@@ -58,9 +59,9 @@
         </el-table-column>
         <el-table-column label="发货方式" width="200">
           <template #default="{ row }">
-            <el-select v-model="row.route" placeholder="选择发货方式" @focus="loadWarehouses">
+            <el-select v-model="row.route" placeholder="选择发货方式" @focus="warehouses.ensureLoaded">
               <el-option label="自行发货" value="self" />
-              <el-option v-for="warehouse in warehouses" :key="warehouse.id"
+              <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
                 :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
             </el-select>
           </template>
@@ -109,6 +110,7 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElUpload } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
@@ -125,7 +127,7 @@ const rawText = computed({
 })
 const defaultProviderId = ref(null)
 const defaultRoute = ref(null)
-const warehouses = ref([])
+const warehouses = useWarehouseOptions({ lazy: true })
 const parsedItems = ref([])
 const parsedSource = ref(null)
 const currentFileUid = computed(() => importedText.value?.uid ?? null)
@@ -143,17 +145,6 @@ const loadProviders = async () => {
     const { data } = await axios.get('/api/v1/admin/logistics/providers/all')
     if (data.code === 200) providers.value = data.data || []
   } catch { /* ignore */ }
-}
-
-const loadWarehouses = async () => {
-  if (warehouses.value.length > 0) return
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { size: 999 } })
-    if (data.code !== 200) throw new Error(data.message)
-    warehouses.value = (data.data?.records || []).filter(warehouse => warehouse.stockMode === 1 && warehouse.status === 1)
-  } catch {
-    ElMessage.warning('暂时无法加载托管仓，请稍后重试')
-  }
 }
 
 const handleFileChange = (file) => {

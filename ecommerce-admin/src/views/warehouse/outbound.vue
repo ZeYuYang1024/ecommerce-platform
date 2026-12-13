@@ -5,7 +5,7 @@
       <el-form :inline="true" :model="query" @submit.prevent="search">
         <el-form-item label="仓库">
           <el-select v-model="query.warehouseId" placeholder="全部" clearable>
-            <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
@@ -21,6 +21,7 @@
           <el-button type="primary" native-type="submit">查询</el-button>
         </el-form-item>
       </el-form>
+      <WarehouseOptionsStatus :source="warehouses" />
 
       <div v-if="loadError">
         <span role="alert">{{ loadError }}</span>
@@ -46,7 +47,7 @@
         <el-table-column prop="outboundNo" label="出库单号" width="180" />
         <el-table-column label="仓库" width="150">
           <template #default="{ row }">
-            {{ warehouseOptions.find(warehouse => warehouse.id === row.warehouseId)?.warehouseName || row.warehouseId }}
+            {{ warehouses.options.find(warehouse => String(warehouse.id) === String(row.warehouseId))?.warehouseName || row.warehouseId }}
           </template>
         </el-table-column>
         <el-table-column prop="outboundTypeText" label="出库类型" width="100" />
@@ -73,6 +74,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
+import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
@@ -81,7 +83,7 @@ const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
-const warehouseOptions = ref([])
+const warehouses = useWarehouseOptions()
 const query = reactive({ warehouseId: null, status: null })
 const filters = ref({ ...query })
 let requestVersion = 0
@@ -129,15 +131,6 @@ function changePage(page) {
   return fetchData()
 }
 
-const fetchWarehouseOptions = async () => {
-  try {
-    const { data } = await axios.get('/api/v1/admin/warehouses', { params: { page: 1, size: 999 } })
-    if (data.code === 200) {
-      warehouseOptions.value = data.data.records || []
-    }
-  } catch { /* ignore */ }
-}
-
 const updateOutbound = async (row, action, title) => {
   try {
     await ElMessageBox.confirm(`确认出库单 ${row.outboundNo} 执行「${title}」？`, title, { type: 'warning' })
@@ -155,8 +148,5 @@ const updateOutbound = async (row, action, title) => {
 const startPick = row => updateOutbound(row, 'pick', '开始拣货')
 const confirmShip = row => updateOutbound(row, 'ship', '确认发货')
 
-onMounted(() => {
-  fetchData()
-  fetchWarehouseOptions()
-})
+onMounted(fetchData)
 </script>
