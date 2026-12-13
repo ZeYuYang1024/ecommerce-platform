@@ -187,18 +187,18 @@ async function createMemberPage(request) {
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const auth = { token: 'session-a', get isLogin() { return Boolean(this.token) } }
   const toasts = []
-  let show, tokenChanged
+  let show, hide, tokenChanged
   const page = runInNewContext(
     `${setup}\n;({ member, memberStatus, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
     {
       ref: value => ({ value }), computed: get => ({ get value() { return get() } }),
       useAuthStore: () => auth, request,
       watch(_source, callback) { tokenChanged = callback },
-      onShow(callback) { show = callback }, onHide() {},
+      onShow(callback) { show = callback }, onHide(callback) { hide = callback },
       uni: { showToast({ title }) { toasts.push(title) } }
     }
   )
-  return { ...page, auth, show, tokenChanged, toasts }
+  return { ...page, auth, show, hide, tokenChanged, toasts }
 }
 
 test('member profile and check-in status retry independently after an outage', async () => {
@@ -273,6 +273,78 @@ const checkInStatusUrl = `${checkInUrl}/status`
 const notCheckedIn = { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } }
 const checkedInToday = { code: 200, data: { checkedToday: true, pointsAwardedToday: 6 } }
 
+async function showMemberPage(page) {
+  page.show()
+  await new Promise(resolve => setImmediate(resolve))
+}
+
+test('hidden check-in submissions stay silent and defer queries until the page returns', async t => {
+  for (const [name, receipt, status] of [
+    ['success', checkedInToday, checkedInToday],
+    ['rejection', { code: 400, message: '请求无效' }, notCheckedIn],
+    ['unknown', { code: 503 }, checkedInToday]
+  ]) {
+    await t.test(name, async () => {
+      const submission = deferred()
+      const calls = []
+      let currentStatus = notCheckedIn
+      const page = await createMemberPage(async ({ url }) => {
+        calls.push(url)
+        if (url === profileUrl) return { code: 200, data: {} }
+        if (url === checkInUrl) return submission.promise
+        return currentStatus
+      })
+      await showMemberPage(page)
+      const pending = page.doCheckIn()
+      page.hide()
+      submission.resolve(receipt)
+      await pending
+      await page.doCheckIn()
+      assert.deepEqual(page.toasts, [])
+      assert.deepEqual(calls, [profileUrl, checkInStatusUrl, checkInUrl])
+      assert.equal(page.checkInStatus.value, name === 'unknown' ? 'unconfirmed' : 'ready')
+
+      currentStatus = status
+      await showMemberPage(page)
+      assert.equal(page.checkInStatus.value, 'ready')
+      assert.equal(page.checkedIn.value, status.data.checkedToday)
+      assert.deepEqual(page.toasts, name === 'unknown' ? ['签到成功 +6积分'] : [])
+    })
+  }
+})
+
+test('hiding during check-in confirmation discards the stale result and resumes on return', async () => {
+  const confirmation = deferred()
+  let status = notCheckedIn
+  let submissions = 0
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    if (url === checkInUrl) {
+      submissions++
+      return { code: 503 }
+    }
+    return status
+  })
+  await showMemberPage(page)
+  status = confirmation.promise
+  const pending = page.doCheckIn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.checkInStatus.value, 'confirming')
+  page.hide()
+  confirmation.resolve(checkedInToday)
+  await pending
+  assert.deepEqual(page.toasts, [])
+  assert.equal(page.checkInStatus.value, 'unconfirmed')
+
+  status = notCheckedIn
+  page.show()
+  await page.doCheckIn()
+  assert.equal(submissions, 1)
+  assert.equal(page.checkInStatus.value, 'ready')
+  assert.equal(page.checkedIn.value, false)
+  assert.deepEqual(page.toasts, ['今日尚未签到，可以重新签到'])
+})
+
 test('a lost check-in response only permits querying the result until verification succeeds', async () => {
   const submission = deferred()
   const confirmation = deferred()
@@ -287,9 +359,10 @@ test('a lost check-in response only permits querying the result until verificati
     return status
   })
 
-  await Promise.all([page.fetchMember(), page.fetchCheckInStatus()])
+  await showMemberPage(page)
   const submitted = page.doCheckIn()
   assert.equal(page.checkInStatus.value, 'submitting')
+  page.hide()
   page.show()
   const duplicateSubmission = page.doCheckIn()
   status = confirmation.promise
@@ -342,17 +415,17 @@ test('ambiguous check-in receipts require a status query before another submissi
         return notCheckedIn
       })
 
-      await page.fetchCheckInStatus()
+      await showMemberPage(page)
       await page.doCheckIn()
       assert.equal(page.checkedIn.value, false)
       assert.deepEqual(page.toasts, ['今日尚未签到，可以重新签到'])
-      assert.deepEqual(calls, [['GET', checkInStatusUrl], ['POST', checkInUrl], ['GET', checkInStatusUrl]])
+      assert.deepEqual(calls, [['GET', profileUrl], ['GET', checkInStatusUrl], ['POST', checkInUrl], ['GET', checkInStatusUrl]])
 
       await page.doCheckIn()
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(page.checkedIn.value, true)
       assert.equal(page.member.value?.availablePoints, 6)
-      assert.deepEqual(calls.slice(3), [['POST', checkInUrl], ['GET', profileUrl]])
+      assert.deepEqual(calls.slice(4), [['POST', checkInUrl], ['GET', profileUrl]])
     })
   }
 })
@@ -361,17 +434,18 @@ test('a definite check-in rejection shows the server message and permits retry',
   const calls = []
   const page = await createMemberPage(async ({ url, method }) => {
     calls.push([method, url])
+    if (url === profileUrl) return { code: 200, data: {} }
     if (url === checkInStatusUrl) return notCheckedIn
     assert.equal(url, checkInUrl)
     return { code: 400, message: '请求无效' }
   })
 
-  await page.fetchCheckInStatus()
+  await showMemberPage(page)
   await page.doCheckIn()
   assert.equal(page.checkInStatus.value, 'ready')
   assert.equal(page.checkedIn.value, false)
   assert.deepEqual(page.toasts, ['请求无效'])
-  assert.deepEqual(calls, [['GET', checkInStatusUrl], ['POST', checkInUrl]])
+  assert.deepEqual(calls, [['GET', profileUrl], ['GET', checkInStatusUrl], ['POST', checkInUrl]])
 })
 
 test('switching accounts discards pending check-in submissions and confirmations', async t => {
@@ -392,10 +466,11 @@ test('switching accounts discards pending check-in submissions and confirmations
         return notCheckedIn
       })
 
-      await page.fetchCheckInStatus()
+      await showMemberPage(page)
       const pending = page.doCheckIn()
       await new Promise(resolve => setImmediate(resolve))
       assert.equal(page.checkInStatus.value, phase)
+      page.hide()
       page.auth.token = 'session-b'
       page.tokenChanged()
       page.show()
@@ -404,7 +479,7 @@ test('switching accounts discards pending check-in submissions and confirmations
       assert.equal(page.checkInStatus.value, 'ready')
       assert.equal(page.checkedIn.value, false)
       assert.equal(page.member.value.availablePoints, 12)
-      assert.deepEqual(accountsLoaded, ['session-b'])
+      assert.deepEqual(accountsLoaded, ['session-a', 'session-b'])
       assert.deepEqual(page.toasts, [])
     })
   }
@@ -435,10 +510,11 @@ test('live check-in recovers a committed submission and points after losing the 
 
   const calls = []
   let receipt
-  let latestProfile
+  let latestStatus, latestProfile
   const page = await createMemberPage(params => {
     calls.push([params.method, params.url])
     const response = gatewayRequest(params)
+    if (params.url === checkInStatusUrl) latestStatus = response
     if (params.url === profileUrl) latestProfile = response
     if (params.url !== checkInUrl) return response
     return response.then(result => {
@@ -447,7 +523,9 @@ test('live check-in recovers a committed submission and points after losing the 
     })
   })
 
-  await Promise.all([page.fetchMember(), page.fetchCheckInStatus()])
+  page.show()
+  await Promise.all([latestProfile, latestStatus])
+  await new Promise(resolve => setImmediate(resolve))
   assert.equal(page.checkInStatus.value, 'ready')
   assert.equal(page.checkedIn.value, false)
   const before = Number(page.member.value?.availablePoints)
@@ -458,6 +536,7 @@ test('live check-in recovers a committed submission and points after losing the 
   assert.equal(receipt.data.checkedToday, true)
   assert.ok(receipt.data.pointsAwardedToday > 0)
   await latestProfile
+  await new Promise(resolve => setImmediate(resolve))
   await page.doCheckIn()
 
   assert.equal(page.checkInStatus.value, 'ready')

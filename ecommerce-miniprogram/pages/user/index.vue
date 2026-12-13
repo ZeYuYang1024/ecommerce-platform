@@ -142,7 +142,7 @@ async function fetchMember() {
 }
 
 async function fetchCheckInStatus() {
-  if (!auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
+  if (!visible || !auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
   const confirming = checkInStatus.value === 'unconfirmed'
   const version = ++checkInStatusVersion
   checkInStatus.value = confirming ? 'confirming' : 'loading'
@@ -171,7 +171,7 @@ function checkInSuccessMessage(points) {
 }
 
 async function doCheckIn() {
-  if (!auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
+  if (!visible || !auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
   const version = ++checkInStatusVersion
   checkInStatus.value = 'submitting'
   const res = await request({ url: '/api/v1/member/check-in', method: 'POST', timeout: checkInTimeout })
@@ -183,13 +183,14 @@ async function doCheckIn() {
   if (code === alreadyCheckedInCode || (code === 200 && res.data?.checkedToday === true && Number.isFinite(points))) {
     checkedIn.value = true
     checkInStatus.value = 'ready'
+    if (!visible) return
     void fetchMember()
     const title = code === 200 ? checkInSuccessMessage(points) : res.message || '今日已签到'
     uni.showToast({ title, icon: 'none' })
   } else if (Number.isInteger(code) && code >= 400 && (code < 500 || code >= 600) &&
       code !== 408 && code !== 499 && code !== concurrentCheckInCode) {
     checkInStatus.value = 'ready'
-    uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
+    if (visible) uni.showToast({ title: res.message || '签到失败，请重试', icon: 'none' })
   } else {
     checkInStatus.value = 'unconfirmed'
     await fetchCheckInStatus()
@@ -209,6 +210,11 @@ onShow(() => {
 
 onHide(() => {
   visible = false
+  // Keep a pending POST locked, but restart confirmation on the next show.
+  if (checkInStatus.value === 'confirming') {
+    checkInStatusVersion++
+    checkInStatus.value = 'unconfirmed'
+  }
 })
 
 watch(() => auth.token, () => {
