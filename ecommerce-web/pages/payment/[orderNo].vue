@@ -9,10 +9,10 @@
           <div class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</div>
           <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
-              <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="orderItemName(item)" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium truncate">{{ item.name }}</div>
+              <div class="text-sm font-medium break-words">{{ orderItemName(item) }}</div>
               <div class="text-xs text-gray-400">¥{{ item.price }} x {{ item.quantity }}</div>
             </div>
             <div class="text-sm font-medium">¥{{ item.totalPrice }}</div>
@@ -56,6 +56,7 @@
 </template>
 
 <script setup lang="ts">
+import { orderItemName } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
 const route = useRoute()

@@ -37,6 +37,34 @@ test.describe('PC Login', () => {
     await expect(page).toHaveURL(/\/user\/orders\?page=2$/)
   })
 
+  test('从页头登录后恢复搜索条件、分页和锚点', async ({ page }) => {
+    await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/search?*', route => route.fulfill({
+      json: { code: 200, data: { records: [{ id: '1', name: '测试商品' }], total: 13 } },
+    }))
+    const destination = '/search?keyword=A%26B&sort=price_asc&page=2#results'
+    await page.goto(destination)
+    await expect(page.getByText('测试商品')).toBeVisible()
+    await page.getByRole('banner').getByRole('link', { name: '登录' }).click()
+    await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('returnTo') === destination)
+    await page.getByPlaceholder('用户名', { exact: true }).fill('testuser')
+    await page.getByPlaceholder('密码', { exact: true }).fill('123456')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page).toHaveURL(new URL(destination, page.url()).href)
+    await expect(page.getByPlaceholder('搜索商品...')).toHaveValue('A&B')
+  })
+
+  test('登录和注册页的页头仅沿用安全的原始回跳地址', async ({ page }) => {
+    const login = page.getByRole('banner').getByRole('link', { name: '登录' })
+    await expect(login).toHaveAttribute('href', '/login')
+    const destination = '/products/31?sku=9007199254740993#detail'
+    await page.goto('/register?returnTo=' + encodeURIComponent(destination))
+    await login.click()
+    await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('returnTo') === destination)
+    await page.goto('/register?returnTo=%2Flogin')
+    await expect(login).toHaveAttribute('href', '/login')
+  })
+
   test('login rejects external intended destinations', async ({ page }) => {
     await page.goto('/login?returnTo=https%3A%2F%2Fevil.example')
     await page.fill('input[placeholder="用户名"]', 'testuser')
@@ -253,11 +281,15 @@ test.describe('注册后的返回地址', () => {
     }))
     await page.goto('/products/31')
     await page.getByRole('button', { name: /米白款/ }).click()
+    const destination = '/products/31?sku=42'
+    await expect(page).toHaveURL(destination)
+    const headerLogin = page.getByRole('banner').getByRole('link', { name: '登录' })
+    await expect(headerLogin).toHaveAttribute('href', '/login?returnTo=' + destination)
     await page.getByRole('button', { name: '加入购物车' }).click()
     await page.getByRole('link', { name: '立即注册' }).click()
-    await expect(page).toHaveURL(url => url.pathname === '/register' && url.searchParams.get('product') === '31' && url.searchParams.get('sku') === '42')
+    await expect(page).toHaveURL(url => url.pathname === '/register' && url.searchParams.get('returnTo') === destination)
     await register(page)
-    await expect(page).toHaveURL(/\/products\/31\?sku=42$/)
+    await expect(page).toHaveURL(destination)
     await expect(page.getByText('已选规格', { exact: true }).locator('..').getByText('米白', { exact: true })).toBeVisible()
   })
 })
