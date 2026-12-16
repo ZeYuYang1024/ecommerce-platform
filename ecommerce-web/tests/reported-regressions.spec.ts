@@ -9,6 +9,8 @@ liveTest('真实网关允许两个账号依次绑定并清空手机号 @live', a
   const save = page.getByRole('button', { name: '保存', exact: true })
   const saved = page.getByText('保存成功')
   const profilePath = '/api/v1/auth/me'
+  // The second buyer must be able to claim the number released by the first.
+  const number = `139${randomInt(10000000, 100000000)}`
   for (let i = 0; i < 2; i++) {
     const { headers, username } = await registerBuyer(page, baseURL!)
     const saveAndVerify = async (expectedPhone: string | null) => {
@@ -22,7 +24,6 @@ liveTest('真实网关允许两个账号依次绑定并清空手机号 @live', a
     }
     await page.goto('/user/settings')
     await expect(page.getByRole('heading', { name: username })).toBeVisible()
-    const number = `139${randomInt(10000000, 100000000)}`
     await phone.fill(number)
     await saveAndVerify(number)
 
