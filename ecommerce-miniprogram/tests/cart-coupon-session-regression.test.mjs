@@ -9,6 +9,7 @@ const root = new URL('../', import.meta.url)
 const couponSource = await readFile(new URL('pages/coupon/index.vue', root), 'utf8')
 const setup = couponSource.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
 const available = '/api/v1/coupons/available/me?page=1&size=20'
+const secondAvailable = '/api/v1/coupons/available/me?page=2&size=20'
 const mine = '/api/v1/coupons/mine?page=1&size=20'
 const secondMine = '/api/v1/coupons/mine?page=2&size=20'
 const publicCoupons = '/api/v1/coupons/available?page=1&size=20'
@@ -242,7 +243,7 @@ for (const [code, message] of [
     await flush()
 
     assert.deepEqual(queries, [available, mine, mine, claimed, available])
-    assert.deepEqual(page.lists[0].rows, refreshed)
+    assert.deepEqual(Array.from(page.lists[0].rows), refreshed)
     assert.equal(page.lists[1].rows[0].userCouponId, 'owned')
     assert.equal(page.tab.value, 0)
     assert.deepEqual(page.toasts, [message])
@@ -381,6 +382,97 @@ test('coupon pagination cannot confirm a pending claim from an older coupon outs
   assert.equal(page.lists[1].page, 2)
   assert.equal(page.pendingClaims.size, 1)
   assert.deepEqual(page.toasts, [])
+})
+
+test('available pagination replaces an expired template with the shifted last coupon and reschedules expiry', async () => {
+  const coupons = Array.from({ length: 21 }, (_, id) => ({ id }))
+  coupons[0].endTime = '2026-01-02 00:00:00'
+  coupons[20].endTime = '2026-01-02 00:01:00'
+  const responses = [success(coupons.slice(0, 20), 21), success([], 20), success(coupons.slice(1))]
+  const calls = []
+  const page = createCouponPage(async ({ url }) => {
+    calls.push(url)
+    return url === mine ? success([]) : responses.shift()
+  })
+  await page.show()
+  page.clock.now += 1000
+  await page.loadMore()
+  await page.loadMore()
+  assert.deepEqual(Array.from(page.lists[0].rows), coupons.slice(1))
+  assert.equal(page.lists[0].page, 1)
+  assert.equal(page.lists[0].total, 20)
+  assert.deepEqual([...page.clock.timers.values()], [60000])
+  assert.deepEqual(calls, [available, mine, secondAvailable, available])
+})
+
+test('owned pagination rebuilds by userCouponId without treating the rebuilt first page as claim confirmation', async () => {
+  const owned = Array.from({ length: 21 }, (_, userCouponId) => ({ id: 'template', userCouponId }))
+  const first = success(owned.slice(0, 20), 21)
+  const updated = [{ id: 'template', userCouponId: 'new' }, ...owned.slice(0, 20)]
+  const reads = [
+    first, first, first, success([{ id: 'template', userCouponId: '19' }], 21),
+    success(updated.slice(0, 20), 21), success(updated.slice(20), 21)
+  ]
+  const calls = []
+  const page = createCouponPage(async ({ url, method }) => {
+    calls.push(url)
+    if (method === 'POST') return { code: 499 }
+    return url === available ? success([{ id: 'template' }]) : reads.shift()
+  })
+  await page.show()
+  await page.claim('template')
+  page.tab.value = 1
+  await page.loadMore()
+  assert.deepEqual(Array.from(page.lists[1].rows), updated)
+  assert.deepEqual(calls, [available, mine, mine, claimTemplate, available, mine, secondMine, mine, secondMine])
+  assert.equal(page.pendingClaims.size, 1)
+  assert.deepEqual(page.toasts, [])
+})
+
+test('a failed coupon rebuild keeps the previous list and retries only its own tab from page one', async () => {
+  const first = Array.from({ length: 20 }, (_, id) => ({ id }))
+  const updated = [{ id: 21 }, ...first]
+  const responses = [
+    success(first, 21), success([{ id: 19 }], 21), success(updated.slice(0, 20), 21),
+    { code: 503 }, success(updated.slice(0, 20), 21), success(updated.slice(20), 21)
+  ]
+  const calls = []
+  const page = createCouponPage(async ({ url }) => {
+    calls.push(url)
+    return url === mine ? success([]) : responses.shift()
+  })
+  await page.show()
+  await page.loadMore()
+  assert.equal(page.lists[0].failure?.page, 2)
+  assert.equal(page.lists[0].page, 1)
+  assert.deepEqual(Array.from(page.lists[0].rows), first)
+  assert.equal(page.lists[1].failure, null)
+  await page.retryList()
+  assert.deepEqual(calls, [available, mine, secondAvailable, available, secondAvailable, available, secondAvailable])
+  assert.deepEqual(Array.from(page.lists[0].rows), updated)
+  assert.equal(page.lists[0].failure, null)
+})
+
+test('switching accounts discards an in-flight coupon rebuild before it can read another page', async () => {
+  const old = deferred()
+  const first = Array.from({ length: 20 }, (_, id) => ({ id }))
+  const responses = [success(first, 21), success([], 20), old.promise]
+  const calls = []
+  const page = createCouponPage(async ({ url }, token) => {
+    if (url === mine) return success([])
+    calls.push(url)
+    return token === 'first-session' ? responses.shift() : success([{ id: 'current' }])
+  })
+  await page.show()
+  const loading = page.loadMore()
+  await flush()
+  page.changeToken('second-session')
+  old.resolve(success(first, 21))
+  await loading
+  await flush()
+  assert.deepEqual(calls, [available, secondAvailable, available, available])
+  assert.deepEqual(Array.from(page.lists[0].rows), [{ id: 'current' }])
+  assert.equal(page.lists[0].failure, null)
 })
 
 test('a hidden coupon claim lookup does not notify another page', async () => {

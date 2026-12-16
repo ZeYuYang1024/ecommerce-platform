@@ -55,6 +55,7 @@ const loading = ref(false)
 const loadError = ref('')
 const pageSize = 20
 let requestVersion = 0
+let recheckFromStart = false
 const requestState = createPointsRequestState()
 
 onShow(refresh)
@@ -66,16 +67,17 @@ function goLogin() {
 
 function refresh() {
   requestVersion = beginPointsRefresh(requestState)
+  recheckFromStart = false
   loading.value = false
   records.value = []
   page.value = 0
   total.value = 0
   loadError.value = ''
   if (!auth.isLogin) return
-  return loadPage(1, true)
+  return loadPage(1)
 }
 
-async function loadPage(nextPage, replace = false) {
+async function loadPage(nextPage) {
   if (!auth.isLogin || loading.value) return
   const token = auth.token
   const version = ++requestVersion
@@ -84,18 +86,42 @@ async function loadPage(nextPage, replace = false) {
   loading.value = true
   loadError.value = ''
   try {
-    const res = await request({
-      url: `/api/v1/member/points/transactions?page=${nextPage}&size=${pageSize}`
-    })
-    if (version !== requestVersion || token !== auth.token) return
-    if (res.code !== 200 || !res.data) {
-      loadError.value = res.message || '积分明细加载失败，请重试'
-      return
+    // Keep the visible range intact until all pages agree, including on retry.
+    let index = recheckFromStart ? 1 : nextPage
+    const rows = index === 1 ? [] : [...records.value]
+    const ids = new Set(rows.map(record => String(record.id)))
+    let count = total.value
+    while (index <= nextPage) {
+      const res = await request({
+        url: `/api/v1/member/points/transactions?page=${index}&size=${pageSize}`
+      })
+      if (version !== requestVersion || token !== auth.token) return
+      if (res.code !== 200 || !Array.isArray(res.data?.records)) {
+        loadError.value = res.message || '积分明细加载失败，请重试'
+        return
+      }
+      const currentTotal = Number(res.data.total)
+      if (index === 1) count = currentTotal
+      rows.push(...res.data.records)
+      for (const record of res.data.records) ids.add(String(record.id))
+      if (count !== currentTotal || rows.length !== Math.min(index * pageSize, count) || ids.size !== rows.length) {
+        if (recheckFromStart) {
+          loadError.value = '积分明细已变化，请重试'
+          return
+        }
+        recheckFromStart = true
+        index = 1
+        rows.length = 0
+        ids.clear()
+        continue
+      }
+      if (rows.length === count || index === nextPage) break
+      index++
     }
-    const rows = res.data.records || []
-    records.value = replace ? rows : [...records.value, ...rows]
-    page.value = nextPage
-    total.value = Number(res.data.total) || 0
+    records.value = rows
+    page.value = index
+    total.value = count
+    recheckFromStart = false
   } catch {
     if (version === requestVersion && token === auth.token) loadError.value = '积分明细加载失败，请重试'
   } finally {
