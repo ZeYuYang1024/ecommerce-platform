@@ -162,6 +162,32 @@ test.describe('PC User Member', () => {
     expect(checkIns).toBe(1)
   })
 
+  test('恢复可见后同步其他标签页的签到和服务端余额，不重复签到', async ({ page }) => {
+    let checkedToday = false
+    let profiles = 0
+    let writes = 0
+    await page.route('**/api/v1/member/profile', route => {
+      profiles++
+      return route.fulfill({ json: { code: 200, data: { availablePoints: checkedToday ? 48 : 37 } } })
+    })
+    await page.route('**/api/v1/member/check-in/status', route => route.fulfill({
+      json: { code: 200, data: { checkedToday, pointsAwardedToday: checkedToday ? 6 : 0 } },
+    }))
+    await page.route('**/api/v1/member/check-in', route => {
+      writes++
+      return route.abort()
+    })
+    await page.goto('/user')
+    await expect(page.getByText('37', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '每日签到' })).toBeEnabled()
+    checkedToday = true
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await expect(page.getByText('48', { exact: true })).toBeVisible()
+    expect({ profiles, writes }).toEqual({ profiles: 2, writes: 0 })
+  })
+
   test('其他页面已完成签到时重新查询实际奖励', async ({ page }) => {
     let checkedToday = false
     await page.route('**/api/v1/member/profile', route => route.fulfill({

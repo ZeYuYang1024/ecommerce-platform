@@ -1,4 +1,4 @@
-import { expect, test, type Route } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { couponTerms } from '../utils/couponDisplay'
 
 test.beforeEach(async ({ page }) => {
@@ -40,6 +40,74 @@ test('可领券和我的优惠券显示折扣、立减门槛及适用店铺，�
   await expect(page.getByText('优惠信息暂不可用')).toBeVisible()
   await expect(page.getByText('不可使用')).toBeVisible()
   await expect(page.getByRole('main')).not.toContainText(/null|undefined|NaN/)
+})
+
+async function mockExpiringCoupons(page: Page, baseURL: string) {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL }])
+  const coupon = { id: '14', name: '限时券', endTime: '2026-06-01 08:01:00' }
+  const owned = [
+    ...[0, 1, 3].map(status => ({ ...coupon, userCouponId: status, status })),
+    { id: '15', userCouponId: 4, name: '长期券', endTime: null, status: 0 },
+  ]
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+    json: { code: 200, data: { records: [coupon], total: 1 } },
+  }))
+  await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+    json: { code: 200, data: { records: owned, total: owned.length } },
+  }))
+}
+
+test('优惠券在平台截止时刻失效，仅未使用的限时券变为已过期', async ({ page, baseURL }) => {
+  await page.clock.install({ time: new Date('2026-05-31T23:59:00Z') })
+  await page.clock.pauseAt(new Date('2026-06-01T00:00:00Z'))
+  await mockExpiringCoupons(page, baseURL!)
+  await page.goto('/coupon')
+  const usable = page.getByText('可使用', { exact: true })
+  await expect(usable).toHaveCount(2)
+  await page.clock.fastForward(59999)
+  await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
+  await page.clock.fastForward(1)
+  await expect(page.getByRole('button', { name: '已过期' })).toBeDisabled()
+  await expect(page.locator('section').last().getByText('已过期')).toHaveCount(1)
+  await expect(usable).toHaveCount(1)
+  await expect(page.getByText('已使用', { exact: true })).toBeVisible()
+  await expect(page.getByText('不可使用', { exact: true })).toBeVisible()
+})
+
+test('领取前查询持券期间跨过截止时刻，不提交领取', async ({ page, baseURL }) => {
+  await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
+  await mockExpiringCoupons(page, baseURL!)
+  let writes = 0
+  await page.route('**/api/v1/coupons/mine/summaries', async route => {
+    await page.clock.setFixedTime(new Date('2026-06-01T00:01:00Z'))
+    await route.fulfill({ json: { code: 200, data: [] } })
+  })
+  await page.route('**/api/v1/coupons/claim?*', route => {
+    writes++
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.goto('/coupon')
+  await page.getByRole('button', { name: '立即领取' }).click()
+  await expect(page.getByRole('button', { name: '已过期' })).toBeDisabled()
+  expect(writes).toBe(0)
+})
+
+test('恢复可见时过期的待确认券保留核对入口，不能另领一张', async ({ page, baseURL }) => {
+  await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
+  await mockExpiringCoupons(page, baseURL!)
+  await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/claim?*', route => route.abort())
+  await page.goto('/coupon')
+  await page.getByRole('button', { name: '立即领取' }).click()
+  const another = page.getByRole('button', { name: '结束核对并另领一张' })
+  await expect(another).toBeEnabled()
+  await page.clock.setFixedTime(new Date('2026-06-01T00:01:00Z'))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(another).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '结束核对', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '查询领取结果' })).toBeEnabled()
+  await expect(page.getByRole('status')).toContainText('领取结果待确认')
 })
 
 test('游客领券会跳转登录并保留返回地址', async ({ page }) => {

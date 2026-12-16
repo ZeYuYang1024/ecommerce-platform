@@ -96,11 +96,13 @@ interface CheckInStatus {
 
 const member = ref<MemberProfile | null>(null)
 const memberError = ref('')
-const checkedIn = ref<boolean | null>(null)
-const checkInPoints = ref(0)
+const lastStatus = ref<CheckInStatus | null>(null)
+const loadingStatus = ref(false)
 const checkingIn = ref(false)
 const confirmingCheckIn = ref(false)
 const checkInStatusError = ref('')
+const checkedIn = computed(() => loadingStatus.value || checkInStatusError.value ? null : lastStatus.value?.checkedToday ?? null)
+const checkInPoints = computed(() => lastStatus.value?.pointsAwardedToday ?? 0)
 const checkInError = ref('')
 const alreadyCheckedInCode = 10020003
 const concurrentCheckInCode = 10020007
@@ -169,7 +171,7 @@ async function fetchCheckInStatus() {
   const session = sessionVersion
   const version = ++checkInStatusVersion
   const isCurrent = () => session === sessionVersion && version === checkInStatusVersion
-  checkedIn.value = null
+  loadingStatus.value = true
   checkInError.value = ''
   checkInStatusError.value = ''
   try {
@@ -180,17 +182,21 @@ async function fetchCheckInStatus() {
     if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean' || !Number.isFinite(res.data.pointsAwardedToday)) {
       throw new Error('签到状态查询失败')
     }
-    checkedIn.value = res.data.checkedToday
-    checkInPoints.value = res.data.pointsAwardedToday
+    const previous = lastStatus.value
+    lastStatus.value = res.data
+    if (previous && (previous.checkedToday !== res.data.checkedToday || previous.pointsAwardedToday !== res.data.pointsAwardedToday)) {
+      void fetchMember()
+    }
     if (confirmingCheckIn.value) {
       confirmingCheckIn.value = false
-      if (checkedIn.value) void fetchMember()
-      else checkInError.value = '今日尚未签到，可以重新签到'
+      if (!res.data.checkedToday) checkInError.value = '今日尚未签到，可以重新签到'
     }
   } catch {
     if (isCurrent()) {
       checkInStatusError.value = confirmingCheckIn.value ? '签到结果待确认，请重试查询签到状态' : '签到状态查询失败'
     }
+  } finally {
+    if (isCurrent()) loadingStatus.value = false
   }
 }
 
@@ -215,8 +221,7 @@ async function doCheckIn() {
       }))
     if (session !== sessionVersion) return
     if (result?.code === 200 && result.data?.checkedToday === true && Number.isFinite(result.data.pointsAwardedToday)) {
-      checkedIn.value = true
-      checkInPoints.value = result.data.pointsAwardedToday
+      lastStatus.value = result.data
       void fetchMember()
     } else if (isCheckInRejection(result?.code)) {
       checkInError.value = result?.message || '签到失败，请重试'
@@ -241,8 +246,8 @@ onMounted(() => {
     sessionVersion++
     member.value = null
     memberError.value = ''
-    checkedIn.value = null
-    checkInPoints.value = 0
+    lastStatus.value = null
+    loadingStatus.value = false
     checkingIn.value = false
     confirmingCheckIn.value = false
     checkInStatusError.value = ''
