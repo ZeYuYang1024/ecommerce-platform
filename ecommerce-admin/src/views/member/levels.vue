@@ -54,8 +54,9 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="编辑等级" width="520px" destroy-on-close>
-      <el-form v-if="form.id" :model="form" label-width="110px">
+    <el-dialog v-model="dialogVisible" title="编辑等级" width="520px" destroy-on-close
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form v-if="form.id" :model="form" :disabled="saving" label-width="110px">
         <el-form-item label="等级名称">
           <el-input v-model="form.name" />
         </el-form-item>
@@ -88,7 +89,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button :disabled="saving" @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="saveLevel">保存</el-button>
       </template>
     </el-dialog>
@@ -130,13 +131,14 @@ async function fetchData() {
 }
 
 function openEdit(row) {
+  if (saving.value) return
   form.value = { ...row, growthThreshold: String(row.growthThreshold ?? '') }
   growthThresholdError.value = ''
   dialogVisible.value = true
 }
 
 async function saveLevel() {
-  if (saving.value) return
+  if (saving.value || !dialogVisible.value) return
   const growthThreshold = form.value.growthThreshold.trim().replace(/^0+(?=\d)/, '')
   if (growthThreshold !== '0' && !isPositiveLongId(growthThreshold)) {
     growthThresholdError.value = '成长值门槛须为 0 到 9223372036854775807 的整数'

@@ -63,8 +63,9 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="visible" :title="isEdit ? '编辑权限' : '新增权限'" width="520px">
-      <el-form :model="form" label-width="80px">
+    <el-dialog v-model="visible" :title="isEdit ? '编辑权限' : '新增权限'" width="520px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-width="80px">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="权限名称" />
         </el-form-item>
@@ -92,7 +93,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="visible = false">取消</el-button>
+        <el-button :disabled="saving" @click="visible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -196,27 +197,30 @@ async function fetchData() {
 }
 
 function openCreate(parent) {
+  if (saving.value) return
   isEdit.value = false; editId = null
   form.value = { name: '', code: '', type: 'menu', parentId: parent ? parent.id : null, path: '', icon: '', sort: 0 }
   visible.value = true
 }
 
 function openEdit(row) {
+  if (saving.value) return
   isEdit.value = true; editId = row.id
   form.value = { name: row.name, code: row.code, type: row.type || 'menu', parentId: row.parentId, path: row.path || '', icon: row.icon || '', sort: row.sort || 0 }
   visible.value = true
 }
 
 async function save() {
-  if (saving.value) return
+  if (saving.value || !visible.value) return
+  const editing = isEdit.value
   saving.value = true
   try {
     const payload = { ...form.value }
-    const { data } = isEdit.value
+    const { data } = editing
       ? await axios.put(`/api/v1/admin/permissions/${editId}`, payload)
       : await axios.post('/api/v1/admin/permissions', payload)
     if (data?.code !== 200) throw new Error(data?.message || '保存权限失败')
-    ElMessage.success(isEdit.value ? '更新成功' : '创建成功')
+    ElMessage.success(editing ? '更新成功' : '创建成功')
     visible.value = false
     refreshPermissions()
   } catch (error) {

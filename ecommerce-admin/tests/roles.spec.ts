@@ -329,6 +329,85 @@ test('添加单个权限不会授予已勾选子权限的父权限', async ({ pa
   expect((await saved).postDataJSON().permissionIds.sort()).toEqual([...existingIds, addedId])
 })
 
+for (const { path, label } of [
+  { path: '/roles', label: '角色' },
+  { path: '/permissions', label: '权限' },
+]) {
+  test(`${label}保存失败保留草稿，重试期间禁止关闭、切换草稿和重复提交`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+    const records = [
+      { id: '1', name: '订单管理', code: 'orders', type: 'api', permissionIds: ['3'] },
+      { id: '2', name: '商品管理', code: 'products', type: 'api' },
+    ]
+    await page.route(`**/api/v1/admin${path}?*`, route => route.fulfill({
+      json: { code: 200, data: { records, total: records.length } },
+    }))
+    await page.route('**/api/v1/admin/permissions', route => route.fulfill({
+      json: { code: 200, data: [{ id: '3', name: '查看订单' }, { id: '4', name: '修改订单' }] },
+    }))
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const submissions: unknown[] = []
+    await page.route(`**/api/v1/admin${path}/1`, async route => {
+      submissions.push(route.request().postDataJSON())
+      if (submissions.length === 1) return route.fulfill({ json: { code: 409, message: '名称已存在' } })
+      await pending
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto(path)
+    const edit = page.getByRole('button', { name: '编辑', exact: true })
+    await edit.first().click()
+    const dialog = page.getByRole('dialog', { name: `编辑${label}` })
+    const name = dialog.getByPlaceholder(`${label}名称`)
+    const save = dialog.getByRole('button', { name: '保存', exact: true })
+    const cancel = dialog.getByRole('button', { name: '取消' })
+    const extra = dialog.getByRole('treeitem').filter({ hasText: '修改订单' })
+    await name.fill('订单维护')
+    if (path === '/roles') await extra.locator('.el-checkbox__inner').click()
+    await save.click()
+    await expect(page.getByText('名称已存在', { exact: true })).toBeVisible()
+    await expect(name).toHaveValue('订单维护')
+    await expect(cancel).toBeEnabled()
+    if (path === '/roles') {
+      await expect(extra.getByRole('checkbox')).toBeEnabled()
+      await expect(extra.getByRole('checkbox')).toBeChecked()
+    }
+    await name.fill('订单维护组')
+    try {
+      await save.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(save).toBeDisabled()
+      await expect(cancel).toBeDisabled()
+      await expect(name).toBeDisabled()
+      await expect(dialog.locator('.el-dialog__headerbtn')).toBeHidden()
+      if (path === '/roles') {
+        await expect(extra.getByRole('checkbox')).toBeDisabled()
+        await extra.getByText('修改订单').click()
+        await expect(extra.getByRole('checkbox')).toBeChecked()
+      }
+      await page.keyboard.press('Escape')
+      await page.mouse.click(5, 5)
+      await edit.last().dispatchEvent('click')
+      await page.getByRole('button', { name: `新增${label}`, exact: true }).dispatchEvent('click')
+      await expect(dialog).toBeVisible()
+      await expect(name).toHaveValue('订单维护组')
+      await expect.poll(() => submissions.length).toBe(2)
+    } finally {
+      release()
+    }
+    await expect(page.getByText('更新成功', { exact: true })).toBeVisible()
+    await expect(dialog).toBeHidden()
+    const permissions = path === '/roles' ? { permissionIds: ['3', '4'] } : {}
+    expect(submissions).toMatchObject([
+      { name: '订单维护', ...permissions },
+      { name: '订单维护组', ...permissions },
+    ])
+  })
+}
+
 test('分页权限正确显示根级和子级，编辑时可以保留或清空图标', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const root = { id: '1987654321098765431', name: '订单管理', code: 'orders', type: 'api', parentId: '0', icon: 'List' }

@@ -192,6 +192,52 @@ mockTest.describe('会员等级管理', () => {
     }
   })
 
+  mockTest('会员等级保存期间禁止关闭、切换草稿和重复提交', async ({ page }) => {
+    const other = { ...level, id: '2', name: '银卡会员', levelCode: 'SILVER' }
+    await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [level, other] } }))
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const submissions: string[] = []
+    await page.route(`${levelsUrl}/${level.id}`, async route => {
+      submissions.push(route.request().postDataJSON().name)
+      await pending
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto('/member/levels')
+    const edit = page.getByRole('button', { name: '编辑', exact: true })
+    await edit.first().click()
+    const dialog = page.getByRole('dialog', { name: '编辑等级' })
+    const name = dialog.getByRole('textbox', { name: '等级名称' })
+    const save = dialog.getByRole('button', { name: '保存', exact: true })
+    await name.fill('金卡会员升级')
+    try {
+      await save.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(save).toBeDisabled()
+      await expect(name).toBeDisabled()
+      await expect(dialog.getByRole('switch').first()).toBeDisabled()
+      await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+      await expect(dialog.locator('.el-dialog__headerbtn')).toBeHidden()
+      await page.keyboard.press('Escape')
+      await page.mouse.click(5, 5)
+      await edit.last().dispatchEvent('click')
+      await expect(dialog).toBeVisible()
+      await expect(name).toHaveValue('金卡会员升级')
+      await expect.poll(() => submissions.length).toBe(1)
+    } finally {
+      release()
+    }
+    await expect(page.getByText('保存成功', { exact: true })).toBeVisible()
+    await expect(dialog).toBeHidden()
+    expect(submissions).toEqual(['金卡会员升级'])
+    await edit.last().click()
+    await expect(name).toHaveValue(other.name)
+    await expect(name).toBeEnabled()
+  })
+
   mockTest('成长值门槛只接受 Long 范围内的非负十进制整数', async ({ page }) => {
     const thresholds: unknown[] = []
     await page.route(levelsUrl, route => route.fulfill({ json: { code: 200, data: [level] } }))
