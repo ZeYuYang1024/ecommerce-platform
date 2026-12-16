@@ -63,18 +63,39 @@ export function WarehouseOptionsStatus({ source, managed }) {
   ])
 }
 
-// 单笔和批量发货共用同一套回执校验。自行发货的 warehouseId 可能被序列化为 null 或省略。
-export function matchesShipment(request, shipment) {
-  return !!shipment?.id && String(shipment.orderId) === String(request.orderId)
+export function newShippingRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
+}
+
+export function shipmentOutcome(request, shipment) {
+  if (!shipment) return { status: 'unknown', message: '发货结果未知，请重试原发货请求或核对发货单' }
+  // 自行发货的 warehouseId 可能被序列化为 null 或省略。
+  const matches = !!shipment.id && String(shipment.orderId) === String(request.orderId)
     && shipment.trackingNo === request.trackingNo
     && String(shipment.providerId) === String(request.providerId)
     && String(shipment.warehouseId ?? null) === String(request.warehouseId ?? null)
-    && [0, 1, 2, 3, 4, 5, 6].includes(shipment.shippingStatus)
+  if (matches) {
+    if (shipment.shippingStatus === 0) return { status: 'pending' }
+    if ([1, 2, 3, 4, 5, 6].includes(shipment.shippingStatus)) return { status: 'dispatched' }
+    // 仓库取消后先标记 7，订单服务释放发货占用后才可换键重新发货。
+    if (shipment.shippingStatus === 7) {
+      if (shipment.outboundState === 'CANCELLED') return { status: 'cancelled', message: '运单已取消，可重新发货' }
+      if (shipment.outboundState === 'RELEASING_CLAIM') {
+        return { status: 'unknown', message: '运单已取消，正在释放发货占用，请稍后原样重试' }
+      }
+    }
+  }
+  return { status: 'unknown', message: '返回的运单与提交信息不一致，请核对发货单' }
 }
 
 function isClientRejection(status) {
   return status >= 400 && status < 500 && status !== 408 && status !== 499
 }
+
+// createShipping 查不到原幂等键后才会返回这些业务错误。权限拒绝或通用 HTTP 错误无法确认原请求结果。
+const creationRejections = new Set([
+  50020001, 50020004, 50020005, 50020006, 50020011, 50020013, 50020014, 50020020, 50020021
+])
 
 // 只有明确的参数或业务拒绝才允许编辑。连接中断、超时和不完整的响应都可能已经生成运单。
 export async function postShipping(payload, batch = false) {
@@ -86,12 +107,16 @@ export async function postShipping(payload, batch = false) {
     const code = data?.code
     // LogisticsErrorCode 的业务错误码为 5002xxxx。
     if (Number.isInteger(code) && (isClientRejection(code) || (code >= 50020001 && code < 50030000))) {
-      return { rejection: data.message || '发货请求被拒绝' }
+      return { rejection: data.message || '发货请求被拒绝', confirmedRejected: creationRejections.has(code) }
     }
   } catch (error) {
     const status = error.response?.status
     if (isClientRejection(status)) {
-      return { rejection: error.response.data?.message || '发货请求被拒绝' }
+      const data = error.response.data
+      return {
+        rejection: data?.message || '发货请求被拒绝',
+        confirmedRejected: status !== 401 && status !== 403 && creationRejections.has(data?.code)
+      }
     }
   }
   return {}

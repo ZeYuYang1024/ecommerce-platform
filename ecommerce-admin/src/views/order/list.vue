@@ -119,7 +119,7 @@
 import { computed, ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
-import { matchesShipment, postShipping, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
+import { newShippingRequestId, postShipping, shipmentOutcome, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
@@ -259,7 +259,7 @@ const openShipDialog = async (row) => {
   shipForm.providerId = previous?.providerId ?? null
   shipForm.trackingNo = previous?.trackingNo ?? ''
   shipForm.packageWeight = previous?.packageWeight ?? 0
-  shipForm.clientRequestId = previous?.clientRequestId ?? ('ship-' + row.id + '-' + Date.now())
+  shipForm.clientRequestId = previous?.clientRequestId ?? newShippingRequestId()
   shipForm.items = previous?.items ?? (row.items || []).map(item => ({
     orderItemId: item.id, skuId: item.skuId, quantity: item.quantity
   }))
@@ -292,18 +292,26 @@ const submitShip = async () => {
   }
   shipSubmitting.value = true
   try {
-    const { result, rejection } = await postShipping(payload)
+    const { result, rejection, confirmedRejected } = await postShipping(payload)
     if (rejection) {
+      if (confirmedRejected && unconfirmedOrders.delete(payload.orderId)) {
+        shipForm.clientRequestId = newShippingRequestId()
+      }
       ElMessage.error(rejection)
       return
     }
-    if (!matchesShipment(payload, result)) {
-      const message = result ? '返回的运单与提交信息不一致，请核对发货单' : '发货结果未知，请重试原发货请求或核对发货单'
+    const { status, message } = shipmentOutcome(payload, result)
+    if (status === 'unknown') {
       unconfirmedOrders.set(payload.orderId, { payload, message })
       return
     }
     unconfirmedOrders.delete(payload.orderId)
-    const pendingOutbound = result.shippingStatus === 0
+    if (status === 'cancelled') {
+      shipForm.clientRequestId = newShippingRequestId()
+      ElMessage.warning(message)
+      return
+    }
+    const pendingOutbound = status === 'pending'
     if (pendingOutbound) pendingOutboundOrders.add(payload.orderId)
     else dispatchedOrders.add(payload.orderId)
     ElMessage.success(pendingOutbound ? '已提交，等待仓库出库' : '已发货')

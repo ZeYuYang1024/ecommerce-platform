@@ -110,7 +110,7 @@ import { computed, ref } from 'vue'
 import { ElMessage, ElUpload } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
-import { matchesShipment, postShipping, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
+import { newShippingRequestId, postShipping, shipmentOutcome, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
@@ -202,7 +202,7 @@ const parseInput = async () => {
         orderId,
         providerId: providers.value.find(provider => String(provider.id) === String(providerId))?.id ?? providerId,
         route: defaultRoute.value,
-        clientRequestId: newRequestId(),
+        clientRequestId: newShippingRequestId(),
         trackingNo,
         packageWeight
       })
@@ -216,10 +216,6 @@ const parseInput = async () => {
   } finally {
     parsing.value = false
   }
-}
-
-function newRequestId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
 }
 
 function validWeight(weight) {
@@ -264,21 +260,21 @@ const submitBatch = async () => {
     submittedItems.forEach((item, index) => {
       const shipment = Array.isArray(result) ? result[index] : null
       const request = items[index]
-      if (matchesShipment(request, shipment)) {
-        if (shipment.shippingStatus === 0) pendingCount++
+      const { status, message } = shipmentOutcome(request, shipment)
+      if (status === 'pending' || status === 'dispatched') {
+        if (status === 'pending') pendingCount++
         else dispatchedCount++
         return
       }
       // 仅关联到当前订单的明确失败行允许修改，缺失或错位的回执不能当作拒绝。
-      const rejected = !shipment?.id && shipment?.outboundError && String(shipment.orderId) === String(request.orderId)
-      let reason = shipment?.outboundError
-      if (!rejected) {
-        unknownCount++
-        reason = shipment ? '运单与提交信息不一致，请核对发货单' : '发货结果未知，请原样重试或核对发货单'
-      }
-      // 之前结果未知的请求即使本次被明确拒绝，也不能将其幂等键用于修改后的参数。
-      const clientRequestId = rejected && item.unconfirmed ? newRequestId() : item.clientRequestId
-      remaining.push({ ...item, clientRequestId, unconfirmed: rejected ? null : request })
+      const rejected = !shipment?.id && shipment?.shippingStatus == null && shipment?.outboundError
+        && String(shipment.orderId) === String(request.orderId)
+      const editable = rejected || status === 'cancelled'
+      if (!editable) unknownCount++
+      const reason = rejected ? shipment.outboundError : message
+      const renewKey = status === 'cancelled' || (rejected && item.unconfirmed)
+      const clientRequestId = renewKey ? newShippingRequestId() : item.clientRequestId
+      remaining.push({ ...item, clientRequestId, unconfirmed: editable ? null : request })
       errors.push({ lineNumber: item.lineNumber, orderId: item.orderId, reason })
     })
     parsedItems.value = remaining

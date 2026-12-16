@@ -107,6 +107,11 @@ async function toggleStatus(row) {
   try {
     const { data } = await axios.put(`/api/v1/admin/merchant/products/${row.id}/status`, { status: newStatus })
     if (data?.code !== 200) throw new Error(data?.message || '商品状态更新失败')
+    // 翻页请求可能读取了写入前的状态，重新请求当前页并淘汰旧响应。
+    if (loading.value) {
+      await fetchData()
+      return
+    }
     const current = tableData.value.find(item => item.id === row.id)
     if (current) current.status = newStatus
   } catch (error) {
@@ -117,7 +122,10 @@ async function toggleStatus(row) {
 }
 
 onMounted(fetchData)
-onUnmounted(() => { latestListRequest++ })
+onUnmounted(() => {
+  latestListRequest++
+  loading.value = false
+})
 </script>
 
 <style scoped>

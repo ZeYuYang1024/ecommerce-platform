@@ -457,6 +457,80 @@ test('单笔发货断网后重开仍锁定原请求，运单不符时不得报�
   expect(requests).toEqual([requests[0], requests[0], requests[0]])
 })
 
+async function openManagedShipment(page: Page) {
+  await mockOrder(page)
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
+  }))
+  await page.goto('/orders')
+  await page.getByRole('button', { name: '发货', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '订单发货' })
+  await dialog.getByText('选择托管仓或自行发货', { exact: true }).click()
+  await page.getByRole('option', { name: '测试仓（托管仓）' }).click()
+  await dialog.getByText('选择物流公司', { exact: true }).click()
+  await page.getByRole('option', { name: '测试快递' }).click()
+  await dialog.getByPlaceholder('输入运单号').fill('TRACK-101')
+  await dialog.getByRole('button', { name: '确认发货' }).click()
+  return dialog
+}
+
+test('单笔发货断网后原请求明确被拒，修改运单号后使用新幂等键', async ({ page }) => {
+  const requests: Shipment[] = []
+  await page.route('**/api/v1/admin/logistics/shipping', route => {
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) return route.abort('connectionreset')
+    if (requests.length === 2) return route.fulfill({ json: { code: 50020004, message: '运单号重复' } })
+    return route.fulfill({ json: { code: 200, data: receipt(requests[2]) } })
+  })
+  const dialog = await openManagedShipment(page)
+  const tracking = dialog.getByPlaceholder('输入运单号')
+  await expect(dialog.getByRole('alert')).toContainText('发货结果未知')
+  await dialog.getByRole('button', { name: '重试原发货请求' }).click()
+  await expect(page.getByText('运单号重复')).toBeVisible()
+  await expect(tracking).toBeEditable()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await tracking.fill('FIXED')
+  await dialog.getByRole('button', { name: '确认发货' }).click()
+  await expect(dialog).toBeHidden()
+  expect(requests[1]).toEqual(requests[0])
+  expect(requests[2]).toEqual({ ...requests[0], trackingNo: 'FIXED', clientRequestId: expect.any(String) })
+  expect(requests[2].clientRequestId).not.toBe(requests[0].clientRequestId)
+})
+
+test('单笔发货重试遇权限拒绝和占用释放中保持原请求，取消完成后换键', async ({ page }) => {
+  const requests: Shipment[] = []
+  await page.route('**/api/v1/admin/logistics/shipping', route => {
+    const item = route.request().postDataJSON()
+    requests.push(item)
+    if (requests.length === 1) return route.fulfill({ status: 504 })
+    if (requests.length === 2) return route.fulfill({ status: 403, json: { message: '权限不足' } })
+    if (requests.length === 3) return route.fulfill({ json: { code: 50020012, message: '无权访问该运单' } })
+    const data = requests.length <= 5
+      ? { ...receipt(item), shippingStatus: 7, outboundState: requests.length === 4 ? 'RELEASING_CLAIM' : 'CANCELLED' }
+      : receipt(item)
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  const dialog = await openManagedShipment(page)
+  const retry = dialog.getByRole('button', { name: '重试原发货请求' })
+  const tracking = dialog.getByPlaceholder('输入运单号')
+  for (const message of ['权限不足', '无权访问该运单']) {
+    await retry.click()
+    await expect(page.getByText(message)).toBeVisible()
+    await expect(tracking).toBeDisabled()
+  }
+  await retry.click()
+  await expect(dialog.getByRole('alert')).toContainText('释放')
+  await expect(tracking).toBeDisabled()
+  await retry.click()
+  await expect(tracking).toBeEditable()
+  await expect(page.locator('.el-message--warning')).toContainText('已取消')
+  await expect(page.locator('.el-message--success')).toHaveCount(0)
+  await dialog.getByRole('button', { name: '确认发货' }).click()
+  await expect(dialog).toBeHidden()
+  expect(requests.slice(0, 5)).toEqual(Array(5).fill(requests[0]))
+  expect(requests[5].clientRequestId).not.toBe(requests[0].clientRequestId)
+})
+
 test('托管仓待出库订单在提交成功后和重新加载后均不可重复发货', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const paidOrder = {
@@ -717,6 +791,50 @@ test('批量发货超时锁定原请求，部分回执不符或缺失时仅可�
   expect(requests[2]).toEqual([
     { ...requests[0][1], trackingNo: 'CORRECTED', clientRequestId: expect.any(String) },
     ...requests[0].slice(2),
+  ])
+})
+
+test('批量发货仅解锁身份匹配且占用释放完成的取消行', async ({ page }) => {
+  await mockOrder(page)
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ id: '8', warehouseName: '测试仓', stockMode: 1, status: 1 }] } },
+  }))
+  const requests: Shipment[][] = []
+  await page.route('**/api/v1/admin/logistics/shipping/batch', route => {
+    const items: Shipment[] = route.request().postDataJSON().items
+    requests.push(items)
+    if (requests.length === 1) return route.abort('connectionreset')
+    const data = requests.length === 2 ? [
+      { ...receipt(items[0]), shippingStatus: 7, outboundState: 'CANCELLED' },
+      { ...receipt(items[1]), shippingStatus: 7, outboundState: 'RELEASING_CLAIM' },
+      { ...receipt(items[2]), shippingStatus: 7, outboundState: 'CANCELLED', trackingNo: 'OTHER' },
+      { ...receipt(items[3]), shippingStatus: 7 },
+      receipt(items[4]),
+    ] : items.map(receipt)
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/logistics/batch')
+  await page.getByPlaceholder(/^每行一条/).fill([101, 102, 103, 104, 105].map(id => `${id},5,TRACK-${id},150`).join('\n'))
+  await page.getByText('批量选择发货方式', { exact: true }).click()
+  await page.getByRole('option', { name: '测试仓（托管仓）' }).click()
+  await page.getByRole('button', { name: '解析数据' }).click()
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  const summary = page.getByRole('alert').filter({ hasText: '已发货' })
+  await submit.click()
+  await expect(summary).toContainText('待确认 5 条')
+  await submit.click()
+  await expect(summary).toHaveText('已发货 0 条，待出库 1 条，失败 1 条，待确认 3 条')
+  const tracking = page.getByPlaceholder('运单号', { exact: true })
+  await expect(tracking).toHaveCount(4)
+  for (const index of [1, 2, 3]) await expect(tracking.nth(index)).toBeDisabled()
+  await tracking.first().fill('NEW-101')
+  await submit.click()
+  await expect(summary).toHaveText('已发货 0 条，待出库 4 条')
+  expect(requests[1]).toEqual(requests[0])
+  expect(requests[2][0].clientRequestId).not.toBe(requests[0][0].clientRequestId)
+  expect(requests[2]).toEqual([
+    { ...requests[0][0], trackingNo: 'NEW-101', clientRequestId: expect.any(String) },
+    ...requests[0].slice(1, 4),
   ])
 })
 
