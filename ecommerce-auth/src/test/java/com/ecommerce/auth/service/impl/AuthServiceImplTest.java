@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.auth.common.AuthErrorCode;
+import com.ecommerce.auth.controller.AuthController;
 import com.ecommerce.auth.dto.request.LoginRequest;
 import com.ecommerce.auth.dto.request.RegisterRequest;
 import com.ecommerce.auth.dto.response.LoginResponse;
@@ -33,12 +34,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceImplTest {
@@ -87,6 +94,19 @@ class AuthServiceImplTest {
 
     @Nested
     class RegisterTests {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        void register_shouldNotReserveBlankPhone(String phone) {
+            var request = new RegisterRequest();
+            request.setUsername(TEST_USERNAME);
+            request.setPassword(TEST_PASSWORD);
+            request.setPhone(phone);
+
+            authService.register(request);
+
+            verify(userMapper).insert(argThat((User inserted) -> inserted.getPhone() == null));
+        }
 
         @Test
         void register_shouldCreateUserAndReturnToken() {
@@ -473,7 +493,8 @@ class AuthServiceImplTest {
                         """);
                 statement.execute("""
                         INSERT INTO user (id, phone, avatar) VALUES
-                            (1, '13800000001', 'old.png'), (2, '13800000002', 'other.png')
+                            (1, '13800000001', 'old.png'), (2, '13800000002', 'other.png'),
+                            (3, '', 'legacy.png')
                         """);
             }
             service = new AuthServiceImpl(session.getMapper(UserMapper.class), adminUserMapper,
@@ -483,6 +504,26 @@ class AuthServiceImplTest {
         @AfterEach
         void closeSession() {
             session.close();
+        }
+
+        @Test
+        void shouldConfirmUnbindingBothBuyersEvenWithLegacyEmptyPhone() throws Exception {
+            var mvc = MockMvcBuilders.standaloneSetup(new AuthController(service)).build();
+            var unbound = content().json("""
+                    {"code":200,"data":{"phone":null,"avatar":""}}
+                    """);
+            for (long id : List.of(1L, 2L)) {
+                mvc.perform(put("/api/v1/auth/me").header("X-User-Id", id)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {"phone":"","avatar":""}
+                                        """))
+                        .andExpect(status().isOk())
+                        .andExpect(unbound);
+                mvc.perform(get("/api/v1/auth/me").header("X-User-Id", id))
+                        .andExpect(status().isOk())
+                        .andExpect(unbound);
+            }
         }
 
         @ParameterizedTest

@@ -61,7 +61,7 @@ public class AuthServiceImpl implements AuthService {
         user.setId(SnowflakeUtils.nextId());
         user.setUsername(request.getUsername());
         user.setPassword(DigestUtils.md5DigestAsHex(request.getPassword().getBytes(StandardCharsets.UTF_8)));
-        user.setPhone(request.getPhone());
+        user.setPhone(normalizePhone(request.getPhone()));
         userMapper.insert(user);
 
         String token = JwtUtils.generate(user.getId(), user.getUsername(), "user", "user");
@@ -167,8 +167,7 @@ public class AuthServiceImpl implements AuthService {
         if (phone != null || avatar != null) {
             var update = new LambdaUpdateWrapper<User>().eq(User::getId, userId);
             if (phone != null) {
-                // 空白手机号表示解绑，唯一索引允许多个 NULL。
-                update.set(User::getPhone, phone.isBlank() ? null : phone);
+                update.set(User::getPhone, normalizePhone(phone));
             }
             if (avatar != null) {
                 update.set(User::getAvatar, avatar);
@@ -176,5 +175,10 @@ public class AuthServiceImpl implements AuthService {
             userMapper.update(null, update);
         }
         return getProfile(userId);
+    }
+
+    private static String normalizePhone(String phone) {
+        // 未绑定时统一存 NULL，避免多个账号争用唯一索引中的空字符串。
+        return phone == null || phone.isBlank() ? null : phone;
     }
 }

@@ -126,6 +126,9 @@ async function save() {
     if (!res.data || res.data.avatar === undefined || ('phone' in updates && res.data.phone === undefined)) {
       throw new Error('未收到完整保存结果，请先核对个人资料是否已更新')
     }
+    if ('phone' in updates && updates.phone === '' && res.data.phone !== null) {
+      throw new Error('未确认手机号已解绑，请刷新后核对个人资料')
+    }
     profile.value = { ...profile.value, ...res.data }
     confirmedFields.value = { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
   } catch (error) {

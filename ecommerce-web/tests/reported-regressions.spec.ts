@@ -8,24 +8,27 @@ liveTest('真实网关允许两个账号依次绑定并清空手机号 @live', a
   const phone = page.getByPlaceholder('输入手机号')
   const save = page.getByRole('button', { name: '保存', exact: true })
   const saved = page.getByText('保存成功')
+  const profilePath = '/api/v1/auth/me'
   for (let i = 0; i < 2; i++) {
     const { headers, username } = await registerBuyer(page, baseURL!)
-    const readProfile = async () => gatewayData<{ username: string; phone: string | null }>(
-      await page.request.get('/api/v1/auth/me', { headers }),
-    )
+    const saveAndVerify = async (expectedPhone: string | null) => {
+      const expected = { username, phone: expectedPhone }
+      const response = page.waitForResponse(res =>
+        new URL(res.url()).pathname === profilePath && res.request().method() === 'PUT')
+      await save.click()
+      expect(await gatewayData(await response)).toMatchObject(expected)
+      await expect(saved).toBeVisible()
+      expect(await gatewayData(await page.request.get(profilePath, { headers }))).toMatchObject(expected)
+    }
     await page.goto('/user/settings')
     await expect(page.getByRole('heading', { name: username })).toBeVisible()
     const number = `139${randomInt(10000000, 100000000)}`
     await phone.fill(number)
-    await save.click()
-    await expect(saved).toBeVisible()
-    expect(await readProfile()).toMatchObject({ username, phone: number })
+    await saveAndVerify(number)
 
     await phone.clear()
     await expect(saved).toHaveCount(0)
-    await save.click()
-    await expect(saved).toBeVisible()
-    expect(await readProfile()).toMatchObject({ username, phone: null })
+    await saveAndVerify(null)
   }
 })
 
@@ -288,15 +291,19 @@ test('清空已绑定的手机号时规范空白，服务端返回 null 后再�
   expect(saves).toEqual([{ phone: '', avatar: '' }, { avatar: '/new.png' }])
 })
 
-test('解绑回执缺少手机号时不提示保存成功', async ({ page, baseURL }) => {
+test('解绑回执缺少手机号或仍返回空字符串时不提示保存成功', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  const responses = [{ avatar: '' }, { avatar: '', phone: '' }]
   await page.route('**/api/v1/auth/me', route => route.fulfill({
-    json: { code: 200, data: route.request().method() === 'GET' ? { phone: '13800000000' } : { avatar: '' } },
+    json: { code: 200, data: route.request().method() === 'GET' ? { phone: '13800000000' } : responses.shift() },
   }))
   await page.goto('/user/settings')
   await page.getByPlaceholder('输入手机号').clear()
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('未收到完整保存结果')
+  await expect(page.getByText('保存成功')).toHaveCount(0)
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('未确认手机号已解绑')
   await expect(page.getByText('保存成功')).toHaveCount(0)
 })
 
