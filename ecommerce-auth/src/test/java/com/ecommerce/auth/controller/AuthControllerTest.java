@@ -9,13 +9,19 @@ import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class AuthControllerTest {
@@ -86,5 +92,23 @@ class AuthControllerTest {
 
         assertThatThrownBy(() -> controller.validate("Bearer invalid"))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '{"avatar":"new.png"}', , new.png
+            '{"phone":null,"avatar":"new.png"}', , new.png
+            '{"phone":""}', '',
+            '{"phone":"13900001111"}', 13900001111,
+            """)
+    void updateProfile_shouldPreservePhoneIntent(String body, String phone, String avatar) throws Exception {
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(put("/api/v1/auth/me")
+                        .header("X-User-Id", "1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk());
+
+        verify(authService).updateProfile(1L, phone, avatar);
     }
 }

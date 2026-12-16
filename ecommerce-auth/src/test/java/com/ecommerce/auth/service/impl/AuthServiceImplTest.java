@@ -1,5 +1,7 @@
 package com.ecommerce.auth.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.auth.common.AuthErrorCode;
 import com.ecommerce.auth.dto.request.LoginRequest;
@@ -16,10 +18,17 @@ import com.ecommerce.auth.entity.User;
 import com.ecommerce.auth.mapper.AdminUserMapper;
 import com.ecommerce.auth.mapper.UserMapper;
 import com.ecommerce.common.result.BusinessException;
+import org.apache.ibatis.mapping.Environment;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
+import org.h2.jdbcx.JdbcDataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -431,64 +440,92 @@ class AuthServiceImplTest {
         }
 
         @Test
-        void shouldUpdatePhone() {
-            when(userMapper.selectById(1L)).thenReturn(user);
-            when(userMapper.updateById(any(User.class))).thenReturn(1);
+        void shouldSkipUpdateWhenBothFieldsAreNull() {
+            user.setPhone("13800000001");
             when(userMapper.selectById(1L)).thenReturn(user);
 
-            var vo = authService.updateProfile(1L, "13900001111", null);
-            assertThat(vo.getPhone()).isEqualTo("13900001111");
-            assertThat(user.getPhone()).isEqualTo("13900001111");
+            assertThat(authService.updateProfile(1L, null, null).getPhone()).isEqualTo("13800000001");
+            verify(userMapper).selectById(1L);
+            verifyNoMoreInteractions(userMapper);
+        }
+    }
+
+    @Nested
+    class ProfileUpdateTests {
+        private SqlSession session;
+        private AuthServiceImpl service;
+
+        @BeforeEach
+        void setUpProfiles() throws Exception {
+            var dataSource = new JdbcDataSource();
+            dataSource.setURL("jdbc:h2:mem:;MODE=MySQL;NON_KEYWORDS=USER");
+            var configuration = new MybatisConfiguration();
+            configuration.setEnvironment(new Environment("test", new JdbcTransactionFactory(), dataSource));
+            configuration.addMapper(UserMapper.class);
+            session = new MybatisSqlSessionFactoryBuilder().build(configuration).openSession();
+            try (var statement = session.getConnection().createStatement()) {
+                statement.execute("""
+                        CREATE TABLE user (
+                            id BIGINT PRIMARY KEY, username VARCHAR(64), password VARCHAR(256),
+                            phone VARCHAR(20) UNIQUE, avatar VARCHAR(512), status INT,
+                            created_at TIMESTAMP, updated_at TIMESTAMP, deleted INT DEFAULT 0
+                        )
+                        """);
+                statement.execute("""
+                        INSERT INTO user (id, phone, avatar) VALUES
+                            (1, '13800000001', 'old.png'), (2, '13800000002', 'other.png')
+                        """);
+            }
+            service = new AuthServiceImpl(session.getMapper(UserMapper.class), adminUserMapper,
+                    adminUserRoleMapper, rolePermissionMapper, permissionMapper);
+        }
+
+        @AfterEach
+        void closeSession() {
+            session.close();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "   "})
+        void shouldClearMultiplePhonesToSqlNullWithoutUniqueKeyConflicts(String blankPhone) {
+            service.updateProfile(1L, "", null);
+            service.updateProfile(2L, blankPhone, "new.png");
+
+            assertThat(service.getProfile(1L).getPhone()).isNull();
+            assertThat(service.getProfile(1L).getAvatar()).isEqualTo("old.png");
+            assertThat(service.getProfile(2L).getPhone()).isNull();
+            assertThat(service.getProfile(2L).getAvatar()).isEqualTo("new.png");
         }
 
         @Test
-        void shouldUpdateAvatar() {
-            when(userMapper.selectById(1L)).thenReturn(user);
-            when(userMapper.updateById(any(User.class))).thenReturn(1);
-            when(userMapper.selectById(1L)).thenReturn(user);
+        void shouldUpdateOnlyPhone() {
+            var profile = service.updateProfile(1L, "13900001111", null);
 
-            var vo = authService.updateProfile(1L, null, "https://example.com/avatar.png");
-            assertThat(vo.getAvatar()).isEqualTo("https://example.com/avatar.png");
+            assertThat(profile.getPhone()).isEqualTo("13900001111");
+            assertThat(profile.getAvatar()).isEqualTo("old.png");
+        }
+
+        @Test
+        void shouldUpdateOnlyAvatar() {
+            var profile = service.updateProfile(1L, null, "new.png");
+
+            assertThat(profile.getPhone()).isEqualTo("13800000001");
+            assertThat(profile.getAvatar()).isEqualTo("new.png");
         }
 
         @Test
         void shouldUpdateBothPhoneAndAvatar() {
-            when(userMapper.selectById(1L)).thenReturn(user);
-            when(userMapper.updateById(any(User.class))).thenReturn(1);
-            when(userMapper.selectById(1L)).thenReturn(user);
+            var profile = service.updateProfile(1L, "13900001111", "new.png");
 
-            var vo = authService.updateProfile(1L, "13800000000", "https://img.url");
-            assertThat(vo.getPhone()).isEqualTo("13800000000");
-            assertThat(vo.getAvatar()).isEqualTo("https://img.url");
-        }
-
-        @Test
-        void shouldNotChangePhoneWhenNull() {
-            user.setPhone("original");
-            when(userMapper.selectById(1L)).thenReturn(user);
-            when(userMapper.updateById(any(User.class))).thenReturn(1);
-            when(userMapper.selectById(1L)).thenReturn(user);
-
-            var vo = authService.updateProfile(1L, null, "new_avatar");
-            assertThat(vo.getPhone()).isEqualTo("original");
-        }
-
-        @Test
-        void shouldNotChangeAvatarWhenNull() {
-            user.setAvatar("original_avatar");
-            when(userMapper.selectById(1L)).thenReturn(user);
-            when(userMapper.updateById(any(User.class))).thenReturn(1);
-            when(userMapper.selectById(1L)).thenReturn(user);
-
-            var vo = authService.updateProfile(1L, "new_phone", null);
-            assertThat(vo.getAvatar()).isEqualTo("original_avatar");
+            assertThat(profile.getPhone()).isEqualTo("13900001111");
+            assertThat(profile.getAvatar()).isEqualTo("new.png");
         }
 
         @Test
         void shouldThrowWhenUpdateProfileNotFound() {
-            when(userMapper.selectById(999L)).thenReturn(null);
-            assertThatThrownBy(() -> authService.updateProfile(999L, "138", null))
-                    .isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.updateProfile(999L, "138", null))
+                    .isInstanceOfSatisfying(BusinessException.class, failure ->
+                            assertThat(failure.getErrorCode()).isEqualTo(AuthErrorCode.USER_NOT_FOUND));
         }
     }
 
