@@ -51,6 +51,7 @@ const loadError = ref('')
 const confirmedFields = ref<{ phone: string; avatar: string } | null>(null)
 const saved = computed(() => confirmedFields.value?.phone === phone.value && confirmedFields.value?.avatar === avatar.value)
 const saveError = ref('')
+const unconfirmedUnbind = '未确认手机号已解绑，请刷新后核对个人资料'
 let sessionVersion = 0
 let sessionRequests = new AbortController()
 
@@ -113,6 +114,7 @@ async function save() {
   const updates = (profile.value.phone?.trim() ?? '') === submittedFields.phone
     ? { avatar: submittedFields.avatar }
     : submittedFields
+  const unbinding = 'phone' in updates && updates.phone === ''
   saving.value = true
   confirmedFields.value = null
   saveError.value = ''
@@ -126,9 +128,7 @@ async function save() {
     if (!res.data || res.data.avatar === undefined || ('phone' in updates && res.data.phone === undefined)) {
       throw new Error('未收到完整保存结果，请先核对个人资料是否已更新')
     }
-    if ('phone' in updates && updates.phone === '' && res.data.phone !== null) {
-      throw new Error('未确认手机号已解绑，请刷新后核对个人资料')
-    }
+    if (unbinding && res.data.phone !== null) throw new Error(unconfirmedUnbind)
     profile.value = { ...profile.value, ...res.data }
     const confirmedPhone = profile.value.phone ?? ''
     if (!('phone' in updates) && phone.value === submittedFields.phone) {
@@ -137,9 +137,14 @@ async function save() {
     confirmedFields.value = { phone: confirmedPhone, avatar: res.data.avatar ?? '' }
   } catch (error) {
     if (session !== sessionVersion) return
-    saveError.value = signal.aborted
-      ? '保存超时，请先核对个人资料是否已更新，再决定是否重新保存'
-      : error instanceof Error ? error.message : '保存失败，请重试'
+    const status = error instanceof Error && 'status' in error ? error.status : undefined
+    if (signal.aborted) {
+      saveError.value = '保存超时，请先核对个人资料是否已更新，再决定是否重新保存'
+    } else if (unbinding && typeof status === 'number' && status >= 500) {
+      saveError.value = unconfirmedUnbind
+    } else {
+      saveError.value = error instanceof Error ? error.message : '保存失败，请重试'
+    }
   } finally {
     if (session === sessionVersion) saving.value = false
   }

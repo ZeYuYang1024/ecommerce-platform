@@ -311,6 +311,23 @@ test('清空已绑定的手机号时规范空白，服务端返回 null 后再�
   expect(saves).toEqual([{ phone: '', avatar: '' }, { avatar: '/new.png' }])
 })
 
+test('解绑返回 500 时保留草稿并提示核对手机号', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.route('**/api/v1/auth/me', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: { code: 200, data: { phone: '13800000000' } } })
+    : route.fulfill({ status: 500, json: { code: 500, message: 'Internal server error' } }))
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  const avatar = page.getByPlaceholder('输入头像链接')
+  await phone.clear()
+  await avatar.fill('/draft.png')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('未确认手机号已解绑')
+  await expect(page.getByText('保存成功')).toHaveCount(0)
+  await expect(phone).toHaveValue('')
+  await expect(avatar).toHaveValue('/draft.png')
+})
+
 test('解绑回执缺少手机号或仍返回空字符串时不提示保存成功', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   const responses = [{ avatar: '' }, { avatar: '', phone: '' }]
