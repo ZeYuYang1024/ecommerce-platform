@@ -161,6 +161,7 @@ async function fetchCheckInStatus() {
     // Yesterday's confirmation can no longer describe today's check-in.
     void fetchMember()
   }
+  const recovering = checkInStatus.value === 'error'
   const confirming = !newDay && checkInStatus.value === 'unconfirmed'
   scheduleCheckInRefresh(now)
   const version = ++checkInStatusVersion
@@ -179,6 +180,8 @@ async function fetchCheckInStatus() {
     showCheckInResult(checkedIn.value
       ? checkInSuccessMessage(res.data.pointsAwardedToday)
       : '今日尚未签到，可以重新签到')
+  } else if (recovering && checkedIn.value && visible) {
+    await fetchMember()
   }
 }
 

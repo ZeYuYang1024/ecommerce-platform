@@ -102,26 +102,50 @@ async function load(kind, page = 1) {
   const requestId = ++list.requestId
   const isCurrent = () => session === sessionVersion && requestId === list.requestId
   const route = kind === 0 ? (token ? 'available/me' : 'available') : 'mine'
+  const key = kind === 0 ? 'id' : 'userCouponId'
+  let rebuilding = page > 1 && list.failure?.rebuilding === true
   list.loading = true
   list.failure = null
   try {
-    const res = await request({ url: `/api/v1/coupons/${route}?page=${page}&size=${size}`, auth: Boolean(token) })
-    if (!isCurrent()) return
-    if (token && res.code === 401) {
-      auth.logout()
-      return
+    let index = rebuilding ? 1 : page
+    const rows = index === 1 ? [] : [...list.rows]
+    const ids = new Set(rows.map(coupon => String(coupon[key])))
+    let count = list.total
+    while (index <= page) {
+      const res = await request({ url: `/api/v1/coupons/${route}?page=${index}&size=${size}`, auth: Boolean(token) })
+      if (!isCurrent()) return
+      if (token && res.code === 401) {
+        auth.logout()
+        return
+      }
+      if (res.code !== 200) throw new Error(res.message || '优惠券加载失败')
+      const records = res.data?.records
+      if (!Array.isArray(records)) throw new Error('优惠券加载失败')
+      const currentTotal = Number(res.data.total)
+      if (index === 1) count = currentTotal
+      rows.push(...records)
+      for (const coupon of records) ids.add(String(coupon[key]))
+      if (count !== currentTotal || ids.size !== rows.length || rows.length > count ||
+          (!records.length && rows.length < count)) {
+        if (rebuilding) throw new Error('优惠券列表已变化，请重试')
+        rebuilding = true
+        index = 1
+        rows.length = 0
+        ids.clear()
+        continue
+      }
+      if (rows.length === count || index === page) break
+      index++
     }
-    if (res.code !== 200) throw new Error(res.message || '优惠券加载失败')
-    const rows = res.data?.records
-    if (!Array.isArray(rows)) throw new Error('优惠券加载失败')
-    list.rows = page === 1 ? rows : [...list.rows, ...rows]
-    list.page = page
-    list.total = Number(res.data?.total || 0)
+    list.rows = rows
+    list.page = index
+    list.total = count
     syncCouponExpiry()
+    // A pagination rebuild is not a fresh claim lookup, even when it ends on page one.
     if (kind === 1 && page === 1) reconcileClaims(rows)
     return rows
   } catch (error) {
-    if (isCurrent()) list.failure = { page, message: error?.message || '优惠券加载失败' }
+    if (isCurrent()) list.failure = { page, rebuilding, message: error?.message || '优惠券加载失败' }
   } finally {
     if (isCurrent()) list.loading = false
   }

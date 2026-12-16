@@ -298,6 +298,27 @@ async function reachMidnight({ clock }) {
   await new Promise(resolve => setImmediate(resolve))
 }
 
+test('recovering a failed check-in status refreshes the authoritative balance without submitting', async () => {
+  const calls = []
+  let recovered = false
+  const page = await createMemberPage(async ({ url, method }) => {
+    calls.push([method, url])
+    if (url === profileUrl) return { code: 200, data: { availablePoints: recovered ? 43 : 37 } }
+    return recovered ? checkedInToday : { code: 503 }
+  })
+  await showMemberPage(page)
+  assert.equal(page.checkInStatus.value, 'error')
+  assert.equal(page.member.value.availablePoints, 37)
+
+  recovered = true
+  await page.fetchCheckInStatus()
+  await page.doCheckIn()
+  assert.equal(page.checkedIn.value, true)
+  assert.equal(page.member.value.availablePoints, 43)
+  assert.deepEqual(calls, [profileUrl, checkInStatusUrl, checkInStatusUrl, profileUrl].map(url => ['GET', url]))
+  assert.deepEqual(page.toasts, [])
+})
+
 test('check-in refreshes at Shanghai midnight and stops timers on hide, logout and unload', async () => {
   let status = checkedInToday
   let reads = 0
