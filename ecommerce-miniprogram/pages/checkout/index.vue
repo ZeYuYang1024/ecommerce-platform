@@ -83,6 +83,7 @@
             <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="checkoutWithoutCoupon = true">不使用优惠券，继续结算</button>
             <text v-else class="hint">本次结算不使用优惠券</text>
           </view>
+          <text v-if="couponNotice" class="submit-error" role="alert">{{ couponNotice }}</text>
           <text v-if="discountCents > 0" class="hint">优惠券抵扣 ¥{{ (discountCents / 100).toFixed(2) }}</text>
         </view>
         <text v-if="submitError && !pendingOrder" class="submit-error" role="alert">{{ submitError }}</text>
@@ -90,7 +91,7 @@
         <view class="submit-bar">
           <text class="total">应付 ¥{{ ((totalCents - discountCents) / 100).toFixed(2) }}</text>
           <button class="submit-button" :disabled="submitting || !canSubmitCouponChoice || (pendingOrder && !editPending)" @click="submitOrder">
-            {{ submitting ? '处理中…' : editPending ? '提交修改后的订单' : '提交订单' }}
+            {{ submitting ? '处理中…' : couponNotice ? '确认金额并提交' : editPending ? '提交修改后的订单' : '提交订单' }}
           </button>
         </view>
       </template>
@@ -105,6 +106,7 @@ import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '@/utils/checkoutSnapshot'
 import { couponOptionLabel } from '@/utils/couponDisplay'
+import { parsePlatformTime } from '@/utils/platformTime'
 import { skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
@@ -139,11 +141,12 @@ const couponError = ref('')
 const checkoutWithoutCoupon = ref(false)
 const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedCouponId = ref(null)
+const couponNotice = ref('')
 const couponOptions = computed(() => [
   { id: null, label: '不使用优惠券' },
   ...coupons.value.filter(coupon => {
     const eligible = eligibleCouponCents(coupon)
-    return Number(coupon.status) === 0 && eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
+    return eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
   }).map(coupon => ({
     id: coupon.userCouponId,
     label: couponOptionLabel(coupon),
@@ -205,16 +208,40 @@ let pageVersion = 0
 let sessionVersion = 0
 let visible = false
 let buyNow
+let couponTimer
+
+function syncCouponExpiry() {
+  clearTimeout(couponTimer)
+  const now = Date.now()
+  let nextExpiry = Infinity
+  const valid = coupons.value.filter(coupon => {
+    if (Number(coupon.status) !== 0) return false
+    const end = parsePlatformTime(coupon.endTime)
+    if (end <= now) return false
+    if (Number.isFinite(end)) nextExpiry = Math.min(nextExpiry, end)
+    return true
+  })
+  if (valid.length !== coupons.value.length) coupons.value = valid
+  if (visible && Number.isFinite(nextExpiry)) {
+    couponTimer = setTimeout(syncCouponExpiry, Math.min(nextExpiry - now, 2 ** 31 - 1))
+  }
+  if (selectedCouponId.value != null && !valid.some(coupon => coupon.userCouponId === selectedCouponId.value)) {
+    selectedCouponId.value = null
+    couponNotice.value = '所选优惠券已过期或不可用，请重新确认应付金额'
+  }
+}
 
 onLoad(options => {
   if (options?.spuId && options?.skuId) buyNow = { spuId: options.spuId, skuId: options.skuId }
 })
 onShow(() => {
   visible = true
+  syncCouponExpiry()
   void loadCheckout()
 })
 function leaveCheckout() {
   visible = false
+  clearTimeout(couponTimer)
   pageVersion++
   loading.value = false
   couponLoading.value = false
@@ -234,7 +261,9 @@ watch(() => auth.token, () => {
   editPending.value = false
   submitting.value = false
   loading.value = false
+  clearTimeout(couponTimer)
   coupons.value = []
+  couponNotice.value = ''
   selectedCouponId.value = null
   couponsReady.value = false
   couponLoading.value = false
@@ -328,6 +357,7 @@ async function loadCoupons() {
     if (!currentView()) return
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
+      syncCouponExpiry()
       couponsReady.value = true
       checkoutWithoutCoupon.value = false
     } else {
@@ -342,7 +372,9 @@ async function loadCoupons() {
 
 function chooseCoupon(event) {
   if (submitting.value) return
+  couponNotice.value = ''
   selectedCouponId.value = couponOptions.value[Number(event.detail.value)]?.id ?? null
+  syncCouponExpiry()
 }
 
 function fullAddress(item) {
@@ -525,6 +557,9 @@ async function submitOrder() {
   if (!visible || loading.value || error.value || submitting.value || !auth.isLogin || !items.value.length
     || confirmedCheckout.value || !canSubmitCouponChoice.value
     || (pendingOrder.value && !editPending.value)) return
+  const couponId = selectedCouponId.value
+  syncCouponExpiry()
+  if (couponId !== selectedCouponId.value) return
   const recipient = address.value
   if (!recipient) {
     submitError.value = '请选择收货地址后再提交'
@@ -547,6 +582,8 @@ async function submitOrder() {
     if (session !== sessionVersion) return
     submitting.value = false
     if (!confirmed || version !== pageVersion) return
+    syncCouponExpiry()
+    if (couponId !== selectedCouponId.value) return
   }
   const key = checkoutStorageKey()
   const previous = pendingOrder.value
@@ -561,6 +598,7 @@ async function submitOrder() {
     submitError.value = '无法保存本次结算请求，请重试'
     return
   }
+  couponNotice.value = ''
   pendingOrder.value = order
   await resolveOrder(order, order.legacy ? 'retry' : action)
 }
