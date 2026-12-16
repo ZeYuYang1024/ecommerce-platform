@@ -55,8 +55,9 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="visible" :title="isEdit ? '编辑角色' : '新增角色'" width="560px">
-      <el-form :model="form" label-width="80px">
+    <el-dialog v-model="visible" :title="isEdit ? '编辑角色' : '新增角色'" width="560px"
+      :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
+      <el-form :model="form" :disabled="saving" label-width="80px">
         <el-form-item label="名称">
           <el-input v-model="form.name" placeholder="角色名称" />
         </el-form-item>
@@ -76,7 +77,7 @@
             v-else-if="permissionsReady"
             ref="permTreeRef"
             :data="permTree"
-            :props="{ children: 'children', label: 'name' }"
+            :props="{ children: 'children', label: 'name', disabled: data => saving || data.disabled }"
             node-key="id"
             show-checkbox
             check-strictly
@@ -87,7 +88,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="visible = false">取消</el-button>
+        <el-button :disabled="saving" @click="visible = false">取消</el-button>
         <el-button type="primary" :disabled="!permissionsReady" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
@@ -176,6 +177,7 @@ async function fetchPerms() {
 }
 
 function openCreate() {
+  if (saving.value) return
   permissionsChanged.value = false
   isEdit.value = false; editId = null
   form.value = { name: '', code: '', description: '', permissionIds: [] }
@@ -183,6 +185,7 @@ function openCreate() {
 }
 
 function openEdit(row) {
+  if (saving.value) return
   permissionsChanged.value = false
   isEdit.value = true; editId = row.id
   form.value = { name: row.name, code: row.code, description: row.description || '', permissionIds: row.permissionIds || [] }
@@ -190,16 +193,17 @@ function openEdit(row) {
 }
 
 async function save() {
-  if (!permissionsReady.value || !permTreeRef.value || saving.value) return
+  if (saving.value || !visible.value || !permissionsReady.value || !permTreeRef.value) return
+  const editing = isEdit.value
   saving.value = true
   try {
     const permissionIds = permissionsChanged.value ? permTreeRef.value.getCheckedKeys() : form.value.permissionIds
     const payload = { ...form.value, permissionIds }
-    const { data } = isEdit.value
+    const { data } = editing
       ? await axios.put(`/api/v1/admin/roles/${editId}`, payload)
       : await axios.post('/api/v1/admin/roles', payload)
     if (data?.code !== 200) throw new Error(data?.message || '保存角色失败')
-    ElMessage.success(isEdit.value ? '更新成功' : '创建成功')
+    ElMessage.success(editing ? '更新成功' : '创建成功')
     visible.value = false
     fetchRoles()
   } catch (error) {
