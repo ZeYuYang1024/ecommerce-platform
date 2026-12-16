@@ -20,6 +20,7 @@ import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.JwtUtils;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.springframework.stereotype.Service;
 import org.springframework.util.DigestUtils;
 
@@ -163,13 +164,17 @@ public class AuthServiceImpl implements AuthService {
 
     @Override
     public UserVO updateProfile(Long userId, String phone, String avatar) {
-        User user = userMapper.selectById(userId);
-        if (user == null) {
-            throw new BusinessException(AuthErrorCode.USER_NOT_FOUND);
+        if (phone != null || avatar != null) {
+            var update = new LambdaUpdateWrapper<User>().eq(User::getId, userId);
+            if (phone != null) {
+                // 空白手机号表示解绑，唯一索引允许多个 NULL。
+                update.set(User::getPhone, phone.isBlank() ? null : phone);
+            }
+            if (avatar != null) {
+                update.set(User::getAvatar, avatar);
+            }
+            userMapper.update(null, update);
         }
-        if (phone != null) user.setPhone(phone);
-        if (avatar != null) user.setAvatar(avatar);
-        userMapper.updateById(user);
         return getProfile(userId);
     }
 }
