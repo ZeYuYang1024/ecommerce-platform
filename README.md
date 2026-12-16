@@ -500,7 +500,7 @@ PC 和小程序首页都接入「猜你喜欢」。升级已有推荐库时，�
 | 镜像下载成功，但 MinIO 或 RocketMQ 构建超时 | `docker compose --progress plain build minio` 或把最后一个参数换成 `rocketmq-namesrv`。拉镜像和构建时的网络是两条链路；构建还需要访问 GitHub 源码、Go 模块代理与校验服务，或 Apache 下载站。按 [Docker 构建代理文档](https://docs.docker.com/engine/cli/proxy/) 配置，可分别给构建传 `HTTP_PROXY`、`HTTPS_PROXY` 参数。代理地址要能从构建容器访问 |
 | Elasticsearch 提示 `vm.max_map_count` 太低 | Linux Docker 主机可执行 `sudo sysctl -w vm.max_map_count=1048576`。Docker Desktop 或 WSL 2 按 [Elastic 平台说明](https://www.elastic.co/docs/deploy-manage/deploy/self-managed/install-elasticsearch-docker-prod) 在 Docker 所在环境设置 |
 | MySQL 报表不存在、字段不存在 | 检查第 3 步 SQL 和对应 schema，特别是物流、仓储、会员和 Outbox 迁移 |
-| 解绑手机号返回 500，日志出现 `Duplicate entry '' for key 'user.uk_phone'` | 确认网关路由到新版 `ecommerce-auth`，解绑后 PUT 和 GET `/api/v1/auth/me` 都应返回 `phone: null`。若旧实例仍在写入空字符串，可临时应用[兼容触发器](docs/sql/compat/auth-blank-phone.sql)，全部升级后[移除触发器](docs/sql/compat/auth-blank-phone-rollback.sql)。保留手机号唯一索引 |
+| 解绑手机号返回 500，日志出现 `Duplicate entry '' for key 'user.uk_phone'` | 如果解绑 SQL 同时更新了 `username` 和 `password`，网关命中了旧版 `ecommerce-auth`。核对实际运行的 JAR 路径和版本。新版只更新提交的字段，解绑后 PUT 和 GET `/api/v1/auth/me` 都应返回 `phone: null`。新旧版本并存时可临时应用[兼容触发器](docs/sql/compat/auth-blank-phone.sql)，全部升级后[移除触发器](docs/sql/compat/auth-blank-phone-rollback.sql)。保留手机号唯一索引 |
 | Redis 返回 `NOAUTH` | 核对 Redis 密码和 Java 启动参数 `--spring.data.redis.password=root` |
 | 启动时报端口已占用 | 先排查是否有上次残留进程；会员用 8096，物流覆盖为 8098。前端换端口时用终端输出的实际地址 |
 | 知识库提示 Ollama 连不上或模型不存在 | 请求本机 `11434/api/version`，运行 `ollama list`，确认 `bge-m3` 已下载，并通过 `/api/embed` 实测向量 |

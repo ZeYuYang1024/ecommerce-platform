@@ -21,8 +21,9 @@ public class User extends BaseEntity {
     }
 
     public static String normalizePhone(String phone) {
-        // uk_phone 允许多个 NULL。网页 trim() 也会清除 Java isBlank() 忽略的不换行空格。
-        if (phone == null || phone.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+        // 网页 trim() 还会清除不换行空格和 BOM。空白号码统一写 NULL，避免占用 uk_phone。
+        if (phone == null || phone.codePoints().allMatch(c ->
+                Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0xFEFF)) {
             return null;
         }
         return phone;

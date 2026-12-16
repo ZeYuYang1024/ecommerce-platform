@@ -96,7 +96,7 @@ class AuthServiceImplTest {
     class RegisterTests {
 
         @ParameterizedTest
-        @ValueSource(strings = {"", "   ", "\u00a0", "\u202f"})
+        @ValueSource(strings = {"", "   ", "\u00a0", "\u202f", "\ufeff"})
         void register_shouldNotReserveBlankPhone(String phone) {
             var request = new RegisterRequest();
             request.setUsername(TEST_USERNAME);
@@ -550,7 +550,7 @@ class AuthServiceImplTest {
         }
 
         @ParameterizedTest
-        @ValueSource(strings = {"", "   ", "\u00a0", "\u2007", "\u202f"})
+        @ValueSource(strings = {"", "   ", "\u00a0", "\u2007", "\u202f", " \ufeff\t"})
         void shouldClearMultiplePhonesToSqlNullWithoutUniqueKeyConflicts(String blankPhone) {
             service.updateProfile(1L, "", null);
             service.updateProfile(2L, blankPhone, "new.png");
