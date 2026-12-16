@@ -154,6 +154,51 @@ test.describe('Merchant product follow-ups', () => {
     await expect(page.getByRole('switch')).toHaveAttribute('aria-checked', 'false')
   })
 
+  test('商家上架成功后重新加载当前页，迟到的分页响应不能恢复旧状态', async ({ page }) => {
+    let finishUpdate!: () => void
+    let releaseOldPage!: () => void
+    const update = new Promise<void>(resolve => { finishUpdate = resolve })
+    const oldPage = new Promise<void>(resolve => { releaseOldPage = resolve })
+    const endpoint = '/api/v1/admin/merchant/products'
+    const queries: string[] = []
+    const writes: unknown[] = []
+    await page.route(`**${endpoint}/21/status`, async route => {
+      writes.push(route.request().postDataJSON())
+      await update
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route(`**${endpoint}?*`, async route => {
+      const params = new URL(route.request().url()).searchParams
+      queries.push(`${params.get('page')}/${params.get('size')}`)
+      const status = queries.length >= 3 ? 1 : 0
+      if (queries.length === 2) await oldPage
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ id: '21', name: '商家商品', status }], total: 30,
+      } } })
+    })
+    try {
+      await page.goto('/merchant/products')
+      await page.locator('.el-switch__core').dblclick()
+      await expect.poll(() => writes.length).toBe(1)
+      await page.locator('.el-pager').getByText('2', { exact: true }).click()
+      await expect.poll(() => queries.length).toBe(2)
+      await expect(page.getByRole('switch')).toHaveCount(0)
+      finishUpdate()
+      const toggle = page.getByRole('switch')
+      await expect(toggle).toHaveAttribute('aria-checked', 'true')
+      const delayed = page.waitForResponse(`**${endpoint}?*`)
+      releaseOldPage()
+      await (await delayed).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(queries).toEqual(['1/10', '2/10', '2/10'])
+      expect(writes).toEqual([{ status: 1 }])
+    } finally {
+      finishUpdate()
+      releaseOldPage()
+    }
+  })
+
   test('商家翻页失败时移除旧商品操作并按失败页码和页大小重试', async ({ page }) => {
     let releaseSecond!: () => void
     const secondPage = new Promise<void>(resolve => { releaseSecond = resolve })
