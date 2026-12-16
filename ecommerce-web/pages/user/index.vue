@@ -38,7 +38,7 @@
     <div v-if="auth.isLoggedIn" class="mt-3 text-right text-sm">
       <template v-if="checkInStatusError">
         <p role="alert" class="text-red-600">{{ checkInStatusError }}</p>
-        <button type="button" class="mt-2 text-amber-700" @click="fetchCheckInStatus">重试查询签到状态</button>
+        <button type="button" class="mt-2 text-amber-700" @click="refreshCheckIn">重试查询签到状态</button>
       </template>
       <p v-else-if="checkedIn === null" role="status" class="text-gray-500">{{ confirmingCheckIn ? '正在确认签到结果…' : '签到状态查询中…' }}</p>
       <button
@@ -165,7 +165,7 @@ async function fetchMember() {
   }
 }
 
-async function fetchCheckInStatus() {
+async function fetchCheckInStatus(source: 'initial' | 'refresh' = 'refresh') {
   if (!auth.isLoggedIn) return
   scheduleCheckInRefresh()
   const session = sessionVersion
@@ -184,9 +184,11 @@ async function fetchCheckInStatus() {
     }
     const previous = lastStatus.value
     lastStatus.value = res.data
-    if (previous && (previous.checkedToday !== res.data.checkedToday || previous.pointsAwardedToday !== res.data.pointsAwardedToday)) {
-      void fetchMember()
-    }
+    // The initial query already runs alongside a profile read. A later first success may reflect a new check-in.
+    const refreshProfile = previous
+      ? previous.checkedToday !== res.data.checkedToday || previous.pointsAwardedToday !== res.data.pointsAwardedToday
+      : source === 'refresh' && res.data.checkedToday
+    if (refreshProfile) void fetchMember()
     if (confirmingCheckIn.value) {
       confirmingCheckIn.value = false
       if (!res.data.checkedToday) checkInError.value = '今日尚未签到，可以重新签到'
@@ -254,7 +256,7 @@ onMounted(() => {
     checkInError.value = ''
     if (auth.isLoggedIn) {
       void fetchMember()
-      void fetchCheckInStatus()
+      void fetchCheckInStatus('initial')
     }
   }, { immediate: true, flush: 'sync' })
 })
