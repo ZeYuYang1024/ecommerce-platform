@@ -1,6 +1,33 @@
+import { randomInt } from 'node:crypto'
 import { expect, test as liveTest } from '@playwright/test'
 import { MOCK_ORDERS } from './mocks/data'
-import { registerBuyer } from './liveGateway'
+import { gatewayData, registerBuyer } from './liveGateway'
+
+liveTest('真实网关允许两个账号依次绑定并清空手机号 @live', async ({ page, baseURL }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  const phone = page.getByPlaceholder('输入手机号')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  const saved = page.getByText('保存成功')
+  for (let i = 0; i < 2; i++) {
+    const { headers, username } = await registerBuyer(page, baseURL!)
+    const readProfile = async () => gatewayData<{ username: string; phone: string | null }>(
+      await page.request.get('/api/v1/auth/me', { headers }),
+    )
+    await page.goto('/user/settings')
+    await expect(page.getByRole('heading', { name: username })).toBeVisible()
+    const number = `139${randomInt(10000000, 100000000)}`
+    await phone.fill(number)
+    await save.click()
+    await expect(saved).toBeVisible()
+    expect(await readProfile()).toMatchObject({ username, phone: number })
+
+    await phone.clear()
+    await expect(saved).toHaveCount(0)
+    await save.click()
+    await expect(saved).toBeVisible()
+    expect(await readProfile()).toMatchObject({ username, phone: null })
+  }
+})
 
 liveTest('C 端真实网关会话失效后清空旧资料和登录状态', async ({ page, baseURL }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
@@ -227,6 +254,7 @@ test('两名未绑定手机号的用户分别保存头像时省略空手机号',
     await page.goto('/user/settings')
     await expect(page.getByRole('heading', { name: username })).toBeVisible()
     await expect(page.getByPlaceholder('输入手机号')).toHaveValue('')
+    await page.getByPlaceholder('输入手机号').fill('   ')
     await page.getByPlaceholder('输入头像链接').fill(`/${username}.png`)
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await expect(page.getByText('保存成功')).toBeVisible()
@@ -235,6 +263,41 @@ test('两名未绑定手机号的用户分别保存头像时省略空手机号',
     { username: 'buyer-a', avatar: '/buyer-a.png' },
     { username: 'buyer-b', avatar: '/buyer-b.png' },
   ])
+})
+
+test('清空已绑定的手机号时规范空白，服务端返回 null 后再次保存头像不重复解绑', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  const saves: unknown[] = []
+  await page.route('**/api/v1/auth/me', route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: { code: 200, data: { phone: '13800000000' } } })
+    const fields = request.postDataJSON()
+    saves.push(fields)
+    return route.fulfill({ json: { code: 200, data: { phone: null, avatar: fields.avatar } } })
+  })
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await phone.fill('   ')
+  await save.click()
+  await expect(page.getByText('保存成功')).toBeVisible()
+  await expect(phone).toHaveValue('')
+  await page.getByPlaceholder('输入头像链接').fill('/new.png')
+  await save.click()
+  await expect(page.getByText('保存成功')).toBeVisible()
+  expect(saves).toEqual([{ phone: '', avatar: '' }, { avatar: '/new.png' }])
+})
+
+test('解绑回执缺少手机号时不提示保存成功', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.route('**/api/v1/auth/me', route => route.fulfill({
+    json: { code: 200, data: route.request().method() === 'GET' ? { phone: '13800000000' } : { avatar: '' } },
+  }))
+  await page.goto('/user/settings')
+  await page.getByPlaceholder('输入手机号').clear()
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('未收到完整保存结果')
+  await expect(page.getByText('保存成功')).toHaveCount(0)
 })
 
 test('个人资料保存成功仅在当前草稿与确认值一致时显示', async ({ page, baseURL }) => {
@@ -259,7 +322,7 @@ test('个人资料保存成功仅在当前草稿与确认值一致时显示', as
   const save = page.getByRole('button', { name: '保存', exact: true })
   const saved = page.getByText('保存成功')
   try {
-    await phone.fill(first.phone)
+    await phone.fill(` ${first.phone} `)
     await save.click()
     await expect.poll(() => saves).toEqual([first])
     await phone.fill(second.phone)

@@ -30,7 +30,7 @@
             <div class="text-sm text-gray-400 mt-1">{{ couponTerms(t) }}</div>
             <div v-if="t.endTime" class="text-xs text-gray-300 mt-1">有效期至 {{ t.endTime.substring(0,10) }}</div>
           </div>
-          <button :disabled="t.claimLimitReached || claimSession.claiming !== null || !!claimSession.pending[String(t.id)]" @click="claim(String(t.id))"
+          <button :disabled="t.expiresAt <= couponNow || t.claimLimitReached || claimSession.claiming !== null || !!claimSession.pending[String(t.id)]" @click="claim(String(t.id))"
             class="px-5 py-2 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-300 text-white text-sm font-medium rounded-lg">
             {{ claimLabel(t) }}
           </button>
@@ -65,12 +65,37 @@
 
 <script setup lang="ts">
 import { couponTerms } from '~/utils/couponDisplay'
+import { parsePlatformTime } from '~/utils/platformTime'
 
 const auth = useAuthStore()
 const api = useApi()
 const route = useRoute()
 const available = ref<any[]>([])
-const myCoupons = ref<any[]>([])
+const owned = ref<any[]>([])
+const couponNow = ref(Date.now())
+let couponTimer: ReturnType<typeof setTimeout> | undefined
+
+function withExpiry<T extends { endTime?: string | null }>(coupon: T) {
+  return { ...coupon, expiresAt: coupon.endTime == null ? Infinity : parsePlatformTime(coupon.endTime) }
+}
+
+const myCoupons = computed(() => owned.value.map(coupon =>
+  coupon.status === 0 && coupon.expiresAt <= couponNow.value ? { ...coupon, status: 2 } : coupon))
+
+function refreshCouponTime() {
+  clearTimeout(couponTimer)
+  couponNow.value = Date.now()
+  let nextExpiry = Infinity
+  for (const coupon of [...available.value, ...owned.value]) {
+    if (coupon.expiresAt > couponNow.value) nextExpiry = Math.min(nextExpiry, coupon.expiresAt)
+  }
+  if (Number.isFinite(nextExpiry)) {
+    couponTimer = setTimeout(refreshCouponTime, Math.min(nextExpiry - couponNow.value, 2 ** 31 - 1))
+  }
+}
+
+watch([available, owned], refreshCouponTime)
+onMounted(() => document.addEventListener('visibilitychange', refreshCouponTime))
 
 const availablePage = ref(1)
 const availableSize = ref(10)
@@ -92,7 +117,11 @@ type ClaimSession = {
 const newClaimSession = (token: string | null): ClaimSession => ({ token, claiming: null, pending: {}, confirmed: {}, refreshVersion: 0 })
 const claimSession = useState('coupon-claims', () => newClaimSession(null))
 let active = true
-onBeforeUnmount(() => { active = false })
+onBeforeUnmount(() => {
+  active = false
+  clearTimeout(couponTimer)
+  document.removeEventListener('visibilitychange', refreshCouponTime)
+})
 const isCurrentSession = (session: ClaimSession) => session === claimSession.value && session.token === auth.token
 
 const myPage = ref(1)
@@ -106,7 +135,7 @@ let claimRefresh: Promise<void[]> | undefined
 function statusLabel(s: number) { return ['可使用','已使用','已过期','不可使用'][s]||'' }
 
 watch(() => auth.token, () => {
-  myCoupons.value = []
+  owned.value = []
   myTotal.value = 0
   myPage.value = 1
   if (import.meta.client) {
@@ -150,7 +179,7 @@ async function fetchAvailable() {
         return
       }
     }
-    available.value = res.data?.records || []
+    available.value = (res.data?.records || []).map(withExpiry)
   } catch (error) {
     if (isCurrent()) availableError.value = signal.aborted ? '可领取优惠券加载超时' : error instanceof Error ? error.message : '可领取优惠券加载失败'
   } finally {
@@ -170,7 +199,7 @@ async function fetchMy() {
     const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
-    myCoupons.value = res.data?.records || []
+    owned.value = (res.data?.records || []).map(withExpiry)
     myTotal.value = res.data?.total || 0
   } catch (error) {
     if (isCurrent()) {
@@ -183,15 +212,17 @@ async function fetchMy() {
 
 function claimableTemplate(templateId: string) {
   if (availableLoading.value) return
-  return available.value.find(template => String(template.id) === templateId && !template.claimLimitReached)
+  return available.value.find(template => String(template.id) === templateId
+    && !template.claimLimitReached && template.expiresAt > couponNow.value)
 }
 
-function claimLabel(template: { id: string | number; claimLimitReached?: boolean }) {
+function claimLabel(template: { id: string | number; claimLimitReached?: boolean; expiresAt: number }) {
   const id = String(template.id)
   const session = claimSession.value
   if (template.claimLimitReached) return '已达领取上限'
   if (session.claiming === id) return session.pending[id] ? '核对中…' : '领取中…'
   if (session.pending[id]) return '领取结果待确认'
+  if (template.expiresAt <= couponNow.value) return '已过期'
   return session.confirmed[id] ? '再领一张' : '立即领取'
 }
 
@@ -238,16 +269,20 @@ function finishCheck(templateId: string) {
 }
 
 async function claim(templateId: string, another = false) {
+  refreshCouponTime()
+  const template = claimableTemplate(templateId)
+  if (!template) return
   if (!auth.isLoggedIn) { await navigateTo({ path: '/login', query: { returnTo: route.fullPath } }); return }
   const session = claimSession.value
-  const template = claimableTemplate(templateId)
   const pending = session.pending[templateId]
-  if (!isCurrentSession(session) || session.claiming !== null || !template) return
+  if (!isCurrentSession(session) || session.claiming !== null) return
   if (pending && (!another || !pending.checked || !confirm('上次领取仍可能成功。结束核对后，将另外提交一次领取。继续吗？'))) return
   session.claiming = templateId
   try {
     const baseline = await claimHoldings(templateId)
     if (!isCurrentSession(session) || !active) return
+    refreshCouponTime()
+    if (!claimableTemplate(templateId)) return
     if (!baseline) {
       alert('暂时无法核对已持有的优惠券，请重试')
       return

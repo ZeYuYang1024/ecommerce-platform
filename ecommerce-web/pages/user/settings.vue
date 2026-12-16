@@ -107,8 +107,10 @@ async function save() {
   if (!auth.isLoggedIn || !profile.value || saving.value) return
   const session = sessionVersion
   const signal = profileSignal()
+  phone.value = phone.value.trim()
   const submittedFields = { phone: phone.value, avatar: avatar.value }
-  const updates = !profile.value.phone && !submittedFields.phone
+  // An explicit empty phone unbinds the number. Omit it for avatar-only saves without a binding.
+  const updates = !profile.value.phone?.trim() && !submittedFields.phone
     ? { avatar: submittedFields.avatar }
     : submittedFields
   saving.value = true
@@ -121,9 +123,11 @@ async function save() {
     signal.throwIfAborted()
     if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
-    const confirmed = res.data ?? updates
-    profile.value = { ...profile.value, ...confirmed }
-    confirmedFields.value = { phone: profile.value.phone ?? '', avatar: profile.value.avatar ?? '' }
+    if (!res.data || res.data.avatar === undefined || ('phone' in updates && res.data.phone === undefined)) {
+      throw new Error('未收到完整保存结果，请先核对个人资料是否已更新')
+    }
+    profile.value = { ...profile.value, ...res.data }
+    confirmedFields.value = { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
   } catch (error) {
     if (session !== sessionVersion) return
     saveError.value = signal.aborted
