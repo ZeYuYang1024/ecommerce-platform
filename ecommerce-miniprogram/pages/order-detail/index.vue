@@ -38,7 +38,7 @@
         </view>
       </view>
     </template>
-    <view v-if="afterSale?.application || (order && afterSale?.canApply)" class="card">
+    <view v-if="afterSale?.application || canApplyAfterSale" class="card">
       <text class="label">售后</text>
       <template v-if="afterSale.application">
         <text class="after-sale-status">{{ afterSaleStatuses[afterSale.application.status] }}</text>
@@ -115,8 +115,9 @@ const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt
 const paymentExpired = computed(() => now.value >= expiresAt.value)
 const canCancel = computed(() => Boolean(token.value) && order.value?.status === 0 && !orderActionBusy.value)
 const canPay = computed(() => canCancel.value && !paymentExpired.value)
-const canSubmitAfterSale = computed(() => Boolean(token.value && order.value && afterSale.value?.canApply) &&
-  !afterSale.value.application && !orderActionBusy.value)
+const canApplyAfterSale = computed(() => Boolean(token.value) && !loading.value && !afterSaleLoading.value &&
+  order.value?.status === 1 && afterSale.value?.canApply === true && !afterSale.value.application)
+const canSubmitAfterSale = computed(() => canApplyAfterSale.value && !orderActionBusy.value)
 const recheckDisabled = computed(() => loading.value || cancelling.value || submitting.value ||
   (pendingAction.value === 'refund' && afterSaleLoading.value))
 const actionError = computed(() => {
@@ -184,6 +185,7 @@ async function load({ allowCancellationRetry = false } = {}) {
   if (!token.value) return
   const version = ++orderVersion
   afterSaleVersion++
+  if (afterSale.value?.canApply && !afterSale.value.application) afterSale.value = null
   statusVersion++
   afterSaleLoading.value = false
   loading.value = true
@@ -227,7 +229,7 @@ async function loadAfterSale() {
         reason.value = ''
       } else if (!application && typeof result.data?.canApply === 'boolean') {
         pendingAction.value = ''
-        actionFailure.value = result.data.canApply ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
+        actionFailure.value = canApplyAfterSale.value ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
       }
     }
     if (application?.status === 'REFUNDED') void refreshOrderStatus()

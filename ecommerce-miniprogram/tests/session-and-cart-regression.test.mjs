@@ -1238,21 +1238,129 @@ test('an HTTP 408 after a live cart addition checks the receipt without increasi
   assert.equal(restarted.items.find(item => String(item.skuId) === '1')?.quantity, 1)
 })
 
-test('order list clears earlier pages if a load-more request expires the session', async () => {
-  const source = await readSource('../pages/order/list.vue')
-  const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
+async function createOrderListPage(request) {
+  const setup = await readPageScript('../pages/order/list.vue')
   const token = ref('test-token')
+  const lifecycle = {}
   let tokenChanged
+  const page = runInNewContext(`${setup}\n({ orders, total, noMore, loadError, loading, refreshOrders, loadMore, orderQuantity, switchTab })`, {
+    ref, token, request,
+    onLoad(callback) { callback({ status: '0' }) },
+    onShow(callback) { lifecycle.show = callback },
+    onHide() {}, onUnload() {},
+    watch(_source, callback) { tokenChanged = callback }
+  })
+  return { ...page, ...lifecycle, setToken(value) { token.value = value; tokenChanged() } }
+}
+
+function orderPage(start, count, total) {
+  const records = Array.from({ length: count }, (_, index) => ({ id: start + index, items: [{ quantity: 3 }] }))
+  return { code: 200, data: { total, records } }
+}
+
+test('order list replaces a cancelled first row with the last pending order after the total shrinks', async () => {
+  const urls = []
+  const responses = [orderPage(1, 10, 11), orderPage(11, 0, 10), orderPage(2, 10, 10)]
+  const page = await createOrderListPage(({ url }) => {
+    urls.push(url)
+    return responses.shift()
+  })
+  await page.refreshOrders()
+  await page.loadMore()
+  await page.loadMore()
+  assert.deepEqual(urls, [1, 2, 1].map(n => `/api/v1/orders?page=${n}&size=10&status=0`))
+  assert.deepEqual(Array.from(page.orders.value, o => o.id), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  assert.equal(page.total.value, 10)
+  assert.equal(page.noMore.value, true)
+})
+
+test('a growing order list rebuilds through the requested page and can continue paging', async () => {
+  const responses = [orderPage(2, 10, 20), orderPage(12, 10, 21), orderPage(1, 10, 21),
+    orderPage(11, 10, 21), orderPage(21, 1, 21)]
+  const page = await createOrderListPage(() => responses.shift())
+  await page.refreshOrders()
+  await page.loadMore()
+  assert.equal(page.noMore.value, false)
+  await page.loadMore()
+  assert.deepEqual(Array.from(page.orders.value, o => o.id), Array.from({ length: 21 }, (_, i) => i + 1))
+  assert.equal(page.noMore.value, true)
+})
+
+test('overlapping order IDs and unexpected empty pages allow one rebuild per attempt and a manual retry', async () => {
+  const overlap = orderPage(10, 1, 11)
+  overlap.data.records[0].id = '10'
+  const responses = [orderPage(1, 10, 11), overlap, orderPage(2, 10, 11), orderPage(12, 0, 11)]
+  const pages = []
+  const page = await createOrderListPage(({ url }) => {
+    pages.push(Number(new URL(url, 'http://localhost').searchParams.get('page')))
+    return responses.shift()
+  })
+  await page.refreshOrders()
+  await page.loadMore()
+  assert.deepEqual(pages, [1, 2, 1, 2])
+  assert.ok(page.loadError.value)
+  assert.equal(page.orders.value[0].id, 1)
+  assert.equal(page.loading.value, false)
+  responses.push(orderPage(2, 10, 11), orderPage(12, 1, 11))
+  await page.loadMore()
+  assert.deepEqual(pages, [1, 2, 1, 2, 1, 2])
+  assert.equal(page.orders.value[0].id, 2)
+  assert.equal(page.orders.value.at(-1).id, 12)
+  assert.equal(page.loadError.value, '')
+})
+
+test('a failed order recheck keeps the previous pages until a retry replaces the entire range', async () => {
+  const responses = [
+    orderPage(1, 10, 22), orderPage(11, 10, 22), orderPage(22, 1, 21),
+    orderPage(2, 10, 21), { code: 503, message: '查询失败' },
+    orderPage(2, 10, 21), orderPage(12, 10, 21), orderPage(22, 1, 21)
+  ]
+  const page = await createOrderListPage(() => responses.shift())
+  await page.refreshOrders()
+  await page.loadMore()
+  await page.loadMore()
+  assert.equal(page.loadError.value, '查询失败')
+  assert.equal(page.total.value, 22)
+  assert.equal(page.orders.value.length, 20)
+  assert.equal(page.orders.value[0].id, 1)
+  await page.loadMore()
+  assert.equal(page.loadError.value, '')
+  assert.equal(page.total.value, 21)
+  assert.deepEqual(Array.from(page.orders.value, o => o.id), Array.from({ length: 21 }, (_, i) => i + 2))
+})
+
+for (const change of ['buyer', 'tab']) {
+  test(`a delayed order rebuild stops after switching ${change}`, async () => {
+    const delayed = deferredResponse()
+    const responses = [orderPage(1, 10, 11), orderPage(11, 0, 11), delayed.promise, orderPage(42, 1, 1)]
+    const urls = []
+    const page = await createOrderListPage(({ url }) => {
+      urls.push(url)
+      return responses.shift()
+    })
+    page.show()
+    await flush()
+    const more = page.loadMore()
+    await flush()
+    assert.equal(urls.length, 3)
+    if (change === 'buyer') page.setToken('new-session')
+    else await page.switchTab(2)
+    await flush()
+    delayed.resolve(orderPage(2, 10, 11))
+    await more
+    assert.equal(urls.length, 4)
+    assert.equal(urls.at(-1), '/api/v1/orders?page=1&size=10&status=' + (change === 'buyer' ? '0' : '1'))
+    assert.deepEqual(Array.from(page.orders.value, o => o.id), [42])
+    assert.equal(page.loadError.value, '')
+  })
+}
+
+test('order list clears earlier pages if a load-more request expires the session', async () => {
   let queries = 0
-  const page = runInNewContext(`${setup}\n({ orders, refreshOrders, loadMore, orderQuantity })`, {
-    ref, token, onLoad() {}, onShow() {}, onHide() {}, onUnload() {},
-    watch(_source, callback) { tokenChanged = callback },
-    async request() {
-      if (++queries === 1) return { code: 200, data: { total: 11, records: [{ items: [{ quantity: 3 }] }] } }
-      token.value = ''
-      tokenChanged()
-      return { code: 401 }
-    }
+  const page = await createOrderListPage(async () => {
+    if (++queries === 1) return orderPage(1, 10, 11)
+    page.setToken('')
+    return { code: 401 }
   })
   await page.refreshOrders()
   assert.equal(page.orderQuantity(page.orders.value[0]), 3)
@@ -1915,7 +2023,7 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   let tokenChanged
   const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
     applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale, refunding, viewRefund,
-    amountDetails, formatAmount, canPay, canCancel, recheckAction, retryMissingOrder: ${retry} })`, {
+    amountDetails, formatAmount, canPay, canCancel, canSubmitAfterSale, recheckAction, retryMissingOrder: ${retry} })`, {
     ref, computed, token, request, uni, orderStatusLabel, parsePlatformTime, Date: { now },
     setTimeout(callback, delay) {
       const timer = { delay, fire() { timers.delete(timer); callback() } }
@@ -2289,6 +2397,68 @@ test('a cancellation lookup from a previous session cannot update the new order 
 })
 
 const refundApplication = { orderNo: 'ORDER-1', status: 'PENDING', reason: '商品有问题' }
+
+test('refund submission waits for both refreshed responses and rejects stale eligibility after shipment', async () => {
+  const detail = deferredResponse()
+  const eligibility = deferredResponse()
+  const details = [{ code: 200, data: { ...pendingOrderDetail, status: 1 } }, detail.promise]
+  const lookups = [{ code: 200, data: { canApply: true } }, eligibility.promise]
+  const writes = []
+  const page = await createOrderDetailPage(({ url, method }) => {
+    if (method === 'POST') {
+      writes.push(url)
+      return { code: 200, data: refundApplication }
+    }
+    return url.endsWith('/after-sale') ? lookups.shift() : details.shift()
+  })
+  page.show()
+  await flush()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  assert.equal(page.canSubmitAfterSale.value, true)
+  page.hide()
+  page.show()
+  await page.submitAfterSale()
+  assert.equal(page.canSubmitAfterSale.value, false)
+  detail.resolve({ code: 200, data: { ...pendingOrderDetail, status: 2 } })
+  await flush()
+  assert.equal(page.afterSaleLoading.value, true)
+  await page.submitAfterSale()
+  eligibility.resolve({ code: 200, data: { canApply: true } })
+  await flush()
+  await page.submitAfterSale()
+  assert.equal(page.canSubmitAfterSale.value, false)
+  assert.deepEqual(writes, [])
+})
+
+test('a paid order keeps its refund draft but waits for fresh eligibility before submitting', async () => {
+  const delayed = deferredResponse()
+  let queries = 0
+  const writes = []
+  const page = await createOrderDetailPage(({ url, method, data }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    if (method === 'POST') {
+      writes.push(data.reason)
+      return { code: 200, data: refundApplication }
+    }
+    return ++queries === 2 ? delayed.promise : { code: 200, data: { canApply: true } }
+  })
+  page.show()
+  await flush()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  page.hide()
+  page.show()
+  await flush()
+  await page.submitAfterSale()
+  assert.deepEqual(writes, [])
+  delayed.resolve({ code: 200, data: { canApply: true } })
+  await flush()
+  assert.equal(page.applying.value, true)
+  assert.equal(page.reason.value, refundApplication.reason)
+  await page.submitAfterSale()
+  assert.deepEqual(writes, [refundApplication.reason])
+})
 
 test('uncertain refund submission clears the draft and error when the after-sale lookup finds an application', async () => {
   let applied = false

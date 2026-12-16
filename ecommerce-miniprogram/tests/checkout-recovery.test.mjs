@@ -5,6 +5,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
 import { couponOptionLabel } from '../utils/couponDisplay.js'
+import { parsePlatformTime } from '../utils/platformTime.js'
 import { skuDisplayName } from '../utils/skuDisplay.js'
 
 const checkout = await readFile(new URL('../pages/checkout/index.vue', import.meta.url), 'utf8')
@@ -15,7 +16,7 @@ const paymentUrl = '/pages/payment/index?orderNo=ORDER-1'
 const productOptions = { spuId: '42', skuId: '41' }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function createCheckout({ storage = new Map(), options, request, navigate, cart = { fetchCart: async () => {} } }) {
+function createCheckout({ storage = new Map(), options, request, navigate, now = Date.now, showModal, cart = { fetchCart: async () => {} } }) {
   const auth = {
     token: 'first-session',
     userInfo: { userId: 'buyer' },
@@ -23,11 +24,12 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
   }
   const navigations = []
   const lifecycle = {}
+  const timers = new Set()
   let tokenChanged
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    couponOptions, chooseCoupon, discountCents, totalCents, selectedCouponId, submitting, error,
+    couponOptions, chooseCoupon, couponNotice, discountCents, totalCents, selectedCouponId, submitting, error,
     originalSummary, chooseAddress, showAddresses,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
@@ -37,13 +39,21 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
     onLoad: callback => callback(options),
     onShow: callback => { lifecycle.show = callback },
     onHide: callback => { lifecycle.hide = callback },
-    onUnload() {},
+    onUnload: callback => { lifecycle.unload = callback },
+    parsePlatformTime, Date: { now },
+    setTimeout(callback, delay) {
+      const timer = { delay, fire() { timers.delete(timer); callback() } }
+      timers.add(timer)
+      return timer
+    },
+    clearTimeout(timer) { timers.delete(timer) },
     useAuthStore: () => auth,
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
     acceptedCartLines, checkoutSignature, retainCartSnapshots, couponOptionLabel, skuDisplayName, request,
     uni: {
+      showModal,
       getStorageSync: key => storage.get(key),
       setStorageSync: (key, value) => storage.set(key, value),
       removeStorageSync: key => storage.delete(key),
@@ -56,7 +66,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, cart 
     }
   })
   return {
-    ...page, ...lifecycle, navigations,
+    ...page, ...lifecycle, navigations, timers,
     changeSession(token, userId) {
       auth.token = token
       auth.userInfo = { userId }
@@ -826,6 +836,165 @@ test('checkout keeps the selected address after edits and selects a new address 
   await creator.saveAddress()
   assert.equal(creates, 1)
   assert.equal(creator.toasts.filter(title => title === '保存成功').length, 1)
+})
+
+const expiry = Date.parse('2026-06-01T02:00:00Z')
+const timedCoupon = { ...coupon, merchantId: null, endTime: '2026-06-01 10:00:00' }
+
+function timedCheckout({ coupons = [timedCoupon], ...options } = {}) {
+  let now = expiry - 1000
+  const posts = []
+  const storage = new Map()
+  const page = createCheckout({
+    storage, options: productOptions, now: () => now,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: coupons }
+      if (params.url.includes('/orders/checkout/')) return { code: 40010001 }
+      if (params.url === '/api/v1/orders') {
+        posts.push(params.data)
+        return { code: 408 }
+      }
+      return buyNowRequest(params)
+    },
+    ...options
+  })
+  return { ...page, storage, posts, setNow(value) { now = value } }
+}
+
+test('checkout expires coupons at platform time, updates the amount and schedules only the next deadline', async () => {
+  const page = timedCheckout({ coupons: [
+    { ...timedCoupon, userCouponId: 'expired', endTime: '2026-06-01T01:59:59Z' },
+    timedCoupon,
+    { ...timedCoupon, userCouponId: 'later', endTime: '2026-06-01T10:00:03+08:00' },
+    { ...timedCoupon, userCouponId: 'forever', endTime: null }
+  ] })
+  page.show()
+  await flush()
+  assert.deepEqual(Array.from(page.couponOptions.value, o => o.id), [null, coupon.userCouponId, 'later', 'forever'])
+  page.chooseCoupon({ detail: { value: 1 } })
+  assert.equal(page.discountCents.value, 500)
+  const [timer] = page.timers
+  assert.equal(timer.delay, 1000)
+  page.setNow(expiry)
+  timer.fire()
+  assert.equal(page.selectedCouponId.value, null)
+  assert.equal(page.discountCents.value, 0)
+  assert.match(page.couponNotice.value, /过期.*确认.*金额/)
+  assert.deepEqual(Array.from(page.timers, t => t.delay), [3000])
+  page.chooseCoupon({ detail: { value: 2 } })
+  assert.equal(page.couponNotice.value, '')
+  page.setNow(expiry + 3000)
+  Array.from(page.timers)[0].fire()
+  assert.equal(page.selectedCouponId.value, 'forever')
+  assert.equal(page.timers.size, 0)
+})
+
+test('checkout notices a hidden coupon expiry on return before a delayed refresh completes', async () => {
+  const delayed = deferredResponse()
+  let queries = 0
+  const page = timedCheckout({
+    request(params) {
+      if (params.url.endsWith('/summaries')) return ++queries === 1 ? { code: 200, data: [timedCoupon] } : delayed.promise
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  page.hide()
+  assert.equal(page.timers.size, 0)
+  page.setNow(expiry)
+  page.show()
+  assert.equal(page.selectedCouponId.value, null)
+  assert.match(page.couponNotice.value, /过期/)
+  delayed.resolve({ code: 200, data: [timedCoupon] })
+  await flush()
+  assert.equal(page.couponOptions.value.length, 1)
+  assert.equal(page.discountCents.value, 0)
+  assert.equal(page.timers.size, 0)
+})
+
+test('checkout rechecks expiry synchronously before recording a new request if the timer was delayed', async () => {
+  const page = timedCheckout()
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  page.setNow(expiry)
+  await page.submitOrder()
+  assert.equal(page.posts.length, 0)
+  assert.equal(page.storage.has(key), false)
+  assert.equal(page.discountCents.value, 0)
+  assert.match(page.couponNotice.value, /确认.*金额/)
+  await page.submitOrder()
+  assert.deepEqual(page.posts.map(post => post.userCouponId), [null])
+})
+
+test('checkout stops when the selected discount expires during the unavailable-item prompt', async () => {
+  const item = { skuId: 41, price: 10, quantity: 1, checked: true }
+  let confirm
+  const page = timedCheckout({
+    options: undefined,
+    cart: { items: [item, { checked: true, available: false }], checkedItems: [item], fetchCart: () => ({ code: 200 }) },
+    showModal({ success }) { confirm = success }
+  })
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  const submission = page.submitOrder()
+  page.setNow(expiry)
+  Array.from(page.timers)[0].fire()
+  confirm({ confirm: true })
+  await submission
+  assert.equal(page.posts.length, 0)
+  assert.match(page.couponNotice.value, /确认.*金额/)
+})
+
+test('coupon expiry during recovery leaves the original request and its explicit retry intact', async () => {
+  const page = timedCheckout()
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  await page.submitOrder()
+  const saved = JSON.stringify(page.storage.get(key))
+  page.setNow(expiry)
+  Array.from(page.timers)[0].fire()
+  assert.equal(page.selectedCouponId.value, null)
+  assert.equal(JSON.stringify(page.storage.get(key)), saved)
+  await page.resolvePreviousOrder(false)
+  assert.match(page.originalSummary.value.difference, /优惠券/)
+  await page.resolvePreviousOrder(true)
+  assert.equal(page.posts[0].userCouponId, timedCoupon.userCouponId)
+  assert.deepEqual(page.posts[1], page.posts[0])
+})
+
+test('switching buyers clears coupon timers and ignores delayed summaries from the previous session', async () => {
+  const delayed = deferredResponse()
+  let queries = 0
+  const page = timedCheckout({
+    request(params) {
+      if (!params.url.endsWith('/summaries')) return buyNowRequest(params)
+      if (++queries === 2) return delayed.promise
+      return { code: 200, data: queries === 1 ? [timedCoupon] : [
+        { ...timedCoupon, userCouponId: 'other', endTime: '2026-06-01 10:00:03' }
+      ] }
+    }
+  })
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  const old = page.loadCoupons()
+  page.changeSession('other-token', 'other')
+  assert.equal(page.timers.size, 0)
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  page.setNow(expiry)
+  delayed.resolve({ code: 200, data: [timedCoupon] })
+  await old
+  assert.deepEqual(Array.from(page.timers, timer => timer.delay), [4000])
+  assert.equal(page.selectedCouponId.value, 'other')
+  assert.equal(page.couponNotice.value, '')
+  page.unload()
+  assert.equal(page.timers.size, 0)
 })
 
 test('checkout distinguishes same-name coupons and submits the selected user coupon at its merchant subtotal', async () => {

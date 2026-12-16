@@ -71,6 +71,7 @@ const loading = ref(true)
 const loadError = ref('')
 const noMore = ref(false)
 let requestVersion = 0
+let recheckFromStart = false
 let visible = false
 
 onLoad((query = {}) => {
@@ -101,15 +102,38 @@ async function fetchOrderPage(nextPage) {
   try {
     const status = statusMap[activeTab.value]
     const query = status === null ? '' : `&status=${status}`
-    const res = await request({ url: `/api/v1/orders?page=${nextPage}&size=${size}${query}` })
-    if (version !== requestVersion) return
-    if (res.code !== 200) throw new Error(res.message || '订单加载失败，请重试')
-    const records = res.data?.records || []
-    if (nextPage === 1) orders.value = records
-    else orders.value.push(...records)
-    page.value = nextPage
-    total.value = res.data?.total || 0
-    noMore.value = orders.value.length >= total.value
+    // Offset pagination can shift beneath us. Publish only a consistent range,
+    // and restart from page one at most once per load-more attempt.
+    let index = recheckFromStart ? 1 : nextPage
+    let rows = index === 1 ? [] : [...orders.value]
+    let count = total.value
+    const ids = new Set(rows.map(order => String(order.id)))
+    while (index <= nextPage) {
+      const res = await request({ url: `/api/v1/orders?page=${index}&size=${size}${query}` })
+      if (version !== requestVersion) return
+      if (res.code !== 200 || !res.data) throw new Error(res.message || '订单加载失败，请重试')
+      const records = res.data.records || []
+      const currentTotal = Number(res.data.total)
+      if (index === 1) count = currentTotal
+      rows.push(...records)
+      for (const record of records) ids.add(String(record.id))
+      const expectedRows = Math.min(index * size, count)
+      if (count !== currentTotal || rows.length !== expectedRows || ids.size !== rows.length) {
+        if (recheckFromStart) throw new Error('订单列表已变化，请重试')
+        recheckFromStart = true
+        index = 1
+        rows = []
+        ids.clear()
+        continue
+      }
+      if (rows.length >= count || index === nextPage) break
+      index++
+    }
+    orders.value = rows
+    page.value = index
+    total.value = count
+    noMore.value = rows.length >= count
+    recheckFromStart = false
   } catch (error) {
     if (version === requestVersion) loadError.value = error.message || '订单加载失败，请重试'
   } finally {
@@ -124,6 +148,7 @@ function loadMore() {
 
 function resetOrders() {
   requestVersion++
+  recheckFromStart = false
   page.value = 1
   orders.value = []
   total.value = 0
