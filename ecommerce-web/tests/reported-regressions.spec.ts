@@ -268,6 +268,26 @@ test('两名未绑定手机号的用户分别保存头像时省略空手机号',
   ])
 })
 
+test('其他页面解绑后，仅保存头像不会重新绑定旧手机号', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  const saves: unknown[] = []
+  await page.route('**/api/v1/auth/me', route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: { code: 200, data: { phone: '13800000000' } } })
+    const fields = request.postDataJSON()
+    saves.push(fields)
+    return route.fulfill({ json: { code: 200, data: { phone: null, ...fields } } })
+  })
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  await expect(phone).toHaveValue('13800000000')
+  await page.getByPlaceholder('输入头像链接').fill('/new.png')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(page.getByText('保存成功')).toBeVisible()
+  expect(saves).toEqual([{ avatar: '/new.png' }])
+  await expect(phone).toHaveValue('')
+})
+
 test('清空已绑定的手机号时规范空白，服务端返回 null 后再次保存头像不重复解绑', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   const saves: unknown[] = []

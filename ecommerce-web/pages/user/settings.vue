@@ -109,8 +109,8 @@ async function save() {
   const signal = profileSignal()
   phone.value = phone.value.trim()
   const submittedFields = { phone: phone.value, avatar: avatar.value }
-  // An explicit empty phone unbinds the number. Omit it for avatar-only saves without a binding.
-  const updates = !profile.value.phone?.trim() && !submittedFields.phone
+  // An unchanged number may already have been unbound in another tab.
+  const updates = (profile.value.phone?.trim() ?? '') === submittedFields.phone
     ? { avatar: submittedFields.avatar }
     : submittedFields
   saving.value = true
@@ -130,7 +130,11 @@ async function save() {
       throw new Error('未确认手机号已解绑，请刷新后核对个人资料')
     }
     profile.value = { ...profile.value, ...res.data }
-    confirmedFields.value = { phone: res.data.phone ?? '', avatar: res.data.avatar ?? '' }
+    const confirmedPhone = profile.value.phone ?? ''
+    if (!('phone' in updates) && phone.value === submittedFields.phone) {
+      phone.value = confirmedPhone
+    }
+    confirmedFields.value = { phone: confirmedPhone, avatar: res.data.avatar ?? '' }
   } catch (error) {
     if (session !== sessionVersion) return
     saveError.value = signal.aborted

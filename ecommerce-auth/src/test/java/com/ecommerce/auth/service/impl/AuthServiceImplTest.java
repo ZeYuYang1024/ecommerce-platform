@@ -508,6 +508,8 @@ class AuthServiceImplTest {
 
         @Test
         void shouldReportLegacyBlankPhoneAsUnbound() {
+            // The admin user list also reads User directly through the mapper.
+            assertThat(session.getMapper(UserMapper.class).selectById(3L).getPhone()).isNull();
             assertThat(service.getProfile(3L).getPhone()).isNull();
             assertThat(service.updateProfile(3L, null, "new.png").getPhone()).isNull();
         }

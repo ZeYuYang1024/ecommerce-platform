@@ -14,4 +14,14 @@ public class User extends BaseEntity {
     private String phone;
     private String avatar;
     private Integer status;
+
+    public void setPhone(String phone) {
+        // 注册和 MyBatis 读取历史空字符串时使用相同的未绑定值。
+        this.phone = normalizePhone(phone);
+    }
+
+    public static String normalizePhone(String phone) {
+        // 唯一索引 uk_phone 允许多个 NULL，空字符串只能出现一次。
+        return phone == null || phone.isBlank() ? null : phone;
+    }
 }
