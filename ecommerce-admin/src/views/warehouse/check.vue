@@ -32,7 +32,9 @@
       </div>
       <el-table v-else :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="checkNo" label="盘点单号" width="180" />
-        <el-table-column prop="warehouseName" label="仓库" width="150" />
+        <el-table-column label="仓库" min-width="200">
+          <template #default="{ row }">{{ warehouseNames.get(String(row.warehouseId)) || row.warehouseId }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="checkStatusTag(row.status)">{{ checkStatusText(row.status) }}</el-tag>
@@ -70,9 +72,12 @@
 
     <!-- 盘点明细弹窗 -->
     <el-dialog v-model="detailVisible" :title="`盘点明细 - ${currentCheckNo}`" width="800px">
+      <div v-if="detailError">
+        <span role="alert">盘点明细加载失败，{{ detailError }}</span>
+        <el-button link type="primary" @click="loadDetail(currentCheckId)">重试加载明细</el-button>
+      </div>
       <el-table :data="detailItems" v-loading="detailLoading" stripe>
-        <el-table-column prop="skuId" label="SKU ID" width="100" />
-        <el-table-column prop="skuName" label="SKU名称" width="150" />
+        <el-table-column prop="skuId" label="SKU ID" width="200" />
         <el-table-column label="库位" min-width="120">
           <template #default="{ row }">{{ binLabel(row) }}</template>
         </el-table-column>
@@ -94,7 +99,7 @@
         </el-table-column>
         <el-table-column label="操作" width="120">
           <template #default="{ row }">
-            <el-button v-if="currentCheckStatus === 0" size="small" :disabled="detailLoading || recording" @click="showRecordDialog(row)">录入实盘</el-button>
+            <el-button v-if="currentCheckStatus === 0" size="small" :disabled="!canRecord" @click="showRecordDialog(row)">录入实盘</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -104,7 +109,7 @@
     <el-dialog v-model="recordVisible" title="录入实盘数量" width="400px">
       <el-form :model="recordForm" label-width="100px">
         <el-form-item label="SKU">
-          <span>{{ recordForm.skuName || recordForm.skuId }}</span>
+          <span>{{ recordForm.skuId }}</span>
         </el-form-item>
         <el-form-item label="库位"><span>{{ recordForm.bin }}</span></el-form-item>
         <el-form-item label="系统数量">
@@ -123,7 +128,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { computed, ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
 import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -135,6 +140,7 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const warehouses = useWarehouseOptions()
+const warehouseNames = computed(() => new Map(warehouses.options.map(w => [String(w.id), w.warehouseName])))
 const query = reactive({ warehouseId: null, status: null })
 let submittedFilters = { ...query }
 
@@ -144,6 +150,7 @@ const form = reactive({ warehouseId: null })
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
+const detailError = ref('')
 const detailItems = ref([])
 const currentCheckNo = ref('')
 const currentCheckId = ref(null)
@@ -152,9 +159,10 @@ let detailRequestVersion = 0
 
 const recordVisible = ref(false)
 const recording = ref(false)
+const canRecord = computed(() => currentCheckStatus.value === 0 && !detailLoading.value && !detailError.value && !recording.value)
 const recordError = ref('')
 const maxActualQty = 2_147_483_647
-const recordForm = reactive({ checkId: null, itemId: null, skuId: '', skuName: '', bin: '', systemQty: 0, actualQty: 0 })
+const recordForm = reactive({ checkId: null, itemId: null, skuId: '', bin: '', systemQty: 0, actualQty: 0 })
 
 function binLabel(row) {
   return row.binCode || (row.binId != null ? `库位 ID ${row.binId}` : '未分配库位')
@@ -244,14 +252,18 @@ const showDetail = (row) => {
 async function loadDetail(checkId) {
   const version = ++detailRequestVersion
   detailLoading.value = true
+  detailError.value = ''
   try {
     const { data } = await axios.get(`/api/v1/admin/warehouse/checks/${checkId}`)
     if (version !== detailRequestVersion || !detailVisible.value) return
-    if (data.code !== 200) throw new Error(data.message)
-    detailItems.value = data.data?.items || data.data || []
+    if (data?.code !== 200) throw new Error(data?.message)
+    const items = data.data?.items ?? data.data
+    if (!Array.isArray(items)) throw new Error('明细数据不完整')
+    detailItems.value = items
+    currentCheckStatus.value = data.data.status ?? currentCheckStatus.value
   } catch (error) {
     if (version === detailRequestVersion && detailVisible.value) {
-      ElMessage.error(error.response?.data?.message || error.message || '获取明细失败')
+      detailError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '请稍后重试'
     }
   } finally {
     if (version === detailRequestVersion) detailLoading.value = false
@@ -259,13 +271,12 @@ async function loadDetail(checkId) {
 }
 
 const showRecordDialog = (row) => {
-  if (detailLoading.value || recording.value) return
+  if (!canRecord.value) return
   recordError.value = ''
   Object.assign(recordForm, {
     checkId: currentCheckId.value,
     itemId: row.id,
     skuId: row.skuId,
-    skuName: row.skuName,
     bin: binLabel(row),
     systemQty: row.systemQty,
     actualQty: row.actualQty != null ? row.actualQty : row.systemQty
@@ -291,7 +302,9 @@ const submitRecord = async () => {
     ElMessage.success('盘点录入成功')
     recordVisible.value = false
     if (detailVisible.value && currentCheckId.value === checkId) {
-      await loadDetail(checkId)
+      const item = detailItems.value.find(row => row.id === itemId)
+      if (item) item.actualQty = actualQty
+      loadDetail(checkId)
     }
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '录入实盘失败')

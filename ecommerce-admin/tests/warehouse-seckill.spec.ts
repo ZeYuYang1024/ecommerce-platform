@@ -81,6 +81,116 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('实盘保存为零后刷新失败，保留对应库位的数量并重试盘点明细', async ({ page }) => {
+  const warehouse = { id: '9223372036854775806', warehouseName: '盘点仓' }
+  const records = [
+    { id: '1987654321098765431', checkNo: 'CHECK-A', warehouseId: warehouse.id, status: 0 },
+    { id: '1987654321098765432', checkNo: 'CHECK-B', warehouseId: '9223372036854775807', status: 0 },
+  ]
+  const skuId = '1987654321098765433'
+  const items = [
+    { id: '1987654321098765434', skuId, systemQty: 3, binCode: 'A-01' },
+    { id: '1987654321098765435', skuId, systemQty: 3, binId: '1987654321098765436' },
+  ]
+  const checks = '**/api/v1/admin/warehouse/checks'
+  const detailUrl = `${checks}/${records[0].id}`
+  let reads = 0
+  const writes: string[] = []
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [warehouse] } },
+  }))
+  await page.route(`${checks}?*`, route => route.fulfill({ json: { code: 200, data: { records, total: 2 } } }))
+  await page.route(detailUrl, route => {
+    if (++reads === 2) return route.fulfill({ json: { code: 503, message: '明细暂不可用' } })
+    const rows = reads === 1 ? items : [items[0], { ...items[1], actualQty: 0 }]
+    return route.fulfill({ json: { code: 200, data: { items: rows } } })
+  })
+  await page.route(`${checks}/*/items/*`, route => {
+    const request = route.request()
+    const { pathname, search } = new URL(request.url())
+    writes.push(`${request.method()} ${pathname}${search}`)
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/warehouse/check')
+  const check = page.getByRole('row').filter({ hasText: 'CHECK-A' })
+  await expect(check.getByRole('cell', { name: warehouse.warehouseName })).toBeVisible()
+  await expect(page.getByRole('cell', { name: records[1].warehouseId, exact: true })).toBeVisible()
+  await check.getByRole('button', { name: '查看明细' }).click()
+  const detail = page.getByRole('dialog', { name: /盘点明细/ })
+  await expect(detail.getByRole('cell', { name: skuId, exact: true })).toHaveCount(2)
+  await expect(detail.getByText('SKU名称')).toHaveCount(0)
+  const first = detail.getByRole('row').filter({ hasText: 'A-01' })
+  const second = detail.getByRole('row').filter({ hasText: items[1].binId })
+  const edit = second.getByRole('button', { name: '录入实盘' })
+  await edit.click()
+  const dialog = page.getByRole('dialog', { name: '录入实盘数量' })
+  await expect(dialog.getByText(skuId)).toBeVisible()
+  const quantity = dialog.getByLabel('实盘数量')
+  await expect(quantity).toHaveValue('3')
+  await quantity.fill('0')
+  await dialog.getByRole('button', { name: '确认' }).click()
+
+  await expect(detail.getByRole('alert')).toContainText('明细暂不可用')
+  await expect(first.getByText('未盘点')).toBeVisible()
+  await expect(second.getByRole('cell', { name: '0', exact: true })).toBeVisible()
+  await expect(second.getByText('-3')).toBeVisible()
+  await expect(edit).toBeDisabled()
+  await detail.getByRole('button', { name: /重试/ }).click()
+  await expect(detail.getByRole('alert')).toHaveCount(0)
+  await edit.click()
+  await expect(quantity).toHaveValue('0')
+  expect(reads).toBe(3)
+  expect(writes).toEqual([`PUT /api/v1/admin/warehouse/checks/${records[0].id}/items/${items[1].id}?actualQty=0`])
+})
+
+test('切换盘点单后，旧单实盘刷新延迟或失败不影响新单录入', async ({ page }) => {
+  const checks = '**/api/v1/admin/warehouse/checks'
+  const records = ['21', '22'].map(id => ({ id, checkNo: `CHECK-${id}`, status: 0 }))
+  const item = { id: '31', skuId: '88', systemQty: 3, binCode: 'A-01' }
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+  await page.route(`${checks}?*`, route => route.fulfill({ json: { code: 200, data: { records, total: 2 } } }))
+  await page.route(`${checks}/21/items/31?*`, route => route.fulfill({ json: { code: 200 } }))
+  await page.route(`${checks}/21`, async route => {
+    if (++reads === 1) return route.fulfill({ json: { code: 200, data: { items: [item] } } })
+    await delayed
+    return route.fulfill({ status: 503, json: { message: '旧单刷新失败' } })
+  })
+  await page.route(`${checks}/22`, route => route.fulfill({
+    json: { code: 200, data: { items: [{ ...item, id: '32', actualQty: 7 }] } },
+  }))
+
+  await page.goto('/warehouse/check')
+  const open = (id: string) => page.getByRole('row').filter({ hasText: `CHECK-${id}` })
+    .getByRole('button', { name: '查看明细' }).click()
+  const detail = page.getByRole('dialog', { name: /盘点明细/ })
+  const edit = detail.getByRole('button', { name: '录入实盘' })
+  const record = page.getByRole('dialog', { name: '录入实盘数量' })
+  try {
+    await open('21')
+    await edit.click()
+    await record.getByRole('button', { name: '确认' }).click()
+    await expect(record).toBeHidden()
+    await expect.poll(() => reads).toBe(2)
+    await expect(edit).toBeDisabled()
+    await detail.locator('.el-dialog__headerbtn').click()
+    await expect(detail).toBeHidden()
+    await open('22')
+    await expect(edit).toBeEnabled()
+    const oldResponse = page.waitForResponse(`${checks}/21`)
+    release()
+    await (await oldResponse).finished()
+    await edit.click()
+    await expect(record.getByLabel('实盘数量')).toHaveValue('7')
+    await expect(detail.getByRole('alert')).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
 test('库存查询的仓库选项分页失败后完整重试，保留 SKU 和末页仓库 ID', async ({ page }) => {
   const warehouses = [
     { id: '9223372036854775806', warehouseName: '首仓' },
@@ -985,6 +1095,66 @@ test('仓库取消编辑后新增不带旧地址，提交整数枚举且业务�
       address: '一号路', contactName: '张三', contactPhone: '13800000000',
     } },
   ])
+})
+
+test('平台秒杀场次保存期间锁定弹窗，失败后保留输入供修改重试', async ({ page }) => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/seckill/**', async route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      writes.push({ path: new URL(request.url()).pathname, body: request.postDataJSON() })
+      if (writes.length === 1) {
+        await delayed
+        return route.fulfill({ json: { code: 400, message: '场次名称已存在' } })
+      }
+      return route.fulfill({ json: { code: 200 } })
+    }
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+
+  await page.goto('/seckill')
+  const open = page.getByRole('button', { name: '新建场次' })
+  await open.click()
+  const dialog = page.getByRole('dialog', { name: '新建秒杀场次' })
+  const name = dialog.getByLabel('场次名称')
+  const dates = dialog.locator('.el-date-editor input')
+  const draft = { name: '午间场', startTime: '2030-01-01 12:00:00', endTime: '2030-01-01 13:00:00', status: 0 }
+  const save = dialog.getByRole('button', { name: '保存' })
+  const cancel = dialog.getByRole('button', { name: '取消' })
+  try {
+    await name.fill(draft.name)
+    await dates.first().fill(draft.startTime)
+    await dates.first().press('Enter')
+    await dates.last().fill(draft.endTime)
+    await dates.last().press('Enter')
+    await save.click()
+    await expect.poll(() => writes.length).toBe(1)
+    await expect(name).toBeDisabled()
+    await expect(dates.first()).toBeDisabled()
+    await expect(dates.last()).toBeDisabled()
+    await expect(cancel).toBeDisabled()
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.mouse.click(10, 10)
+    await expect(dialog).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('场次名称已存在')).toBeVisible()
+  await expect(cancel).toBeEnabled()
+  await expect(dialog.locator('.el-dialog__headerbtn')).toBeVisible()
+  await expect(name).toHaveValue(draft.name)
+  await expect(dates.first()).toHaveValue(draft.startTime)
+  await expect(dates.last()).toHaveValue(draft.endTime)
+  await name.fill('午间加场')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  const path = '/api/v1/admin/seckill/sessions'
+  expect(writes).toEqual([{ path, body: draft }, { path, body: { ...draft, name: '午间加场' } }])
+  await open.click()
+  await expect(name).toHaveValue('')
 })
 
 test('秒杀商品可选择场次列表第二页的数据并保留完整的 SPU 和 SKU ID', async ({ page }) => {
