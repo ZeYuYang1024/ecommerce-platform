@@ -15,6 +15,53 @@ function makeJwtFromRawPayload(payloadJson) {
 }
 
 test.describe('Merchant auth and shop follow-ups', () => {
+  test('商家入驻校验和提交期间防止重复申请，失败可重试，成功后关闭表单', async ({ page }) => {
+    const submissions: unknown[] = []
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/v1/merchants/register', async route => {
+      submissions.push(route.request().postDataJSON())
+      if (submissions.length === 1) {
+        await delayed
+        return route.fulfill({ json: { code: 503, message: '入驻服务暂不可用' } })
+      }
+      if (submissions.length === 2) return route.abort()
+      return route.fulfill({ json: { code: 200 } })
+    })
+    try {
+      await page.goto('/merchant/register')
+      const submit = page.locator('.register-form .submit-btn')
+      await submit.click()
+      await expect(page.getByText('请输入店铺名称')).toBeVisible()
+      expect(submissions).toHaveLength(0)
+      const name = page.getByPlaceholder('您的店铺叫什么？')
+      await name.fill('测试商店')
+      await page.getByPlaceholder('联系人姓名').fill('张三')
+      await page.getByPlaceholder('手机号码').fill('13800000000')
+      await page.getByPlaceholder('营业执照图片链接').fill('https://cdn.example.com/license.png')
+      await submit.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await expect.poll(() => submissions.length).toBe(1)
+      await expect(submit).toBeDisabled()
+      release()
+      await expect(page.getByText('入驻服务暂不可用')).toBeVisible()
+      await expect(name).toHaveValue('测试商店')
+      await submit.click()
+      await expect(page.getByText('网络错误，请重试')).toBeVisible()
+      await submit.click()
+      await expect(page.getByText('申请已提交')).toBeVisible()
+      await expect(page.locator('.register-form')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '去登录' })).toBeVisible()
+      expect(submissions).toHaveLength(3)
+      expect(submissions[0]).toMatchObject({ name: '测试商店', contactName: '张三', contactPhone: '13800000000' })
+      expect(submissions.slice(1)).toEqual([submissions[0], submissions[0]])
+    } finally {
+      release()
+    }
+  })
+
   test('merchant login should persist merchantId and land on merchant dashboard', async ({ page }) => {
     await page.route('**/api/v1/admin/merchant/products*', async (route) => {
       await route.fulfill({

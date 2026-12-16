@@ -134,14 +134,13 @@ let listRequestVersion = 0
 
 function defaultForm() {
   return {
+    name: '',
     type: 'FULL_REDUCTION',
     minAmount: 0,
     discountAmount: 0,
     discountRate: 1,
     totalCount: 100,
-    remainingCount: 100,
     perUserLimit: 1,
-    status: 1,
     startTime: '',
     endTime: ''
   }
@@ -192,7 +191,11 @@ function typeLabel(type) {
 }
 
 function edit(row) {
-  form.value = { ...defaultForm(), ...row }
+  const fields = defaultForm()
+  for (const key of Object.keys(fields)) {
+    if (Object.hasOwn(row, key)) fields[key] = row[key]
+  }
+  form.value = { id: row.id, merchantId: row.merchantId, ...fields }
   editing.value = true
   showDialog.value = true
 }
@@ -204,10 +207,9 @@ async function save() {
   saving.value = true
   try {
     const submittedForm = form.value
-    const { remainingCount: _remaining, ...payload } = submittedForm
     const { data } = editing.value
-      ? await axios.put(`${couponUrl.value}/${payload.id}`, payload)
-      : await axios.post(couponUrl.value, payload)
+      ? await axios.put(`${couponUrl.value}/${submittedForm.id}`, submittedForm)
+      : await axios.post(couponUrl.value, { ...submittedForm, status: 1 })
     if (data.code !== 200) throw new Error(data.message || '优惠券保存失败')
     ElMessage.success('优惠券已保存')
     if (form.value === submittedForm) {
