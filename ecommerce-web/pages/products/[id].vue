@@ -42,7 +42,7 @@
                 selectedSku?.id === sku.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200'
               ]"
             >
-              <div class="font-medium text-gray-900 text-sm">{{ sku.name }}</div>
+              <div class="font-medium text-gray-900 text-sm">{{ sku.name || (!sku.specEntries.length ? `SKU ${sku.id}` : '') }}</div>
               <!-- Spec tags: parsed JSON → readable -->
               <div v-if="sku.specEntries.length" class="flex flex-wrap gap-1.5 mt-2">
                 <span v-for="[k, v] in sku.specEntries" :key="k" class="text-xs bg-gray-100 text-gray-500 px-2 py-0.5 rounded-md">
@@ -170,14 +170,29 @@ function imageSources(value: unknown): string[] {
   }
 }
 
-function parseSpec(spec: unknown): [string, string][] {
+type Sku = { id: string | number; name?: string | null; specEntries: [string, string][] }
+
+function parseSpec(spec: unknown): Sku['specEntries'] {
   try {
     const parsed = typeof spec === 'string' ? JSON.parse(spec) : spec
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
-    return Object.entries(parsed).map(([key, value]) => [key, String(value)])
+    return Object.entries(parsed)
+      .filter(([, value]) => value != null && typeof value !== 'object' && String(value).trim())
+      .map(([key, value]) => [key.trim(), String(value).trim()])
   } catch {
     return []
   }
+}
+
+function skuLabel(sku: Sku) {
+  const specs = sku.specEntries.map(([key, value]) => key ? `${key}: ${value}` : value)
+  return [sku.name?.trim(), ...specs].filter(Boolean).join(' · ')
+}
+
+function cartItemName(sku: Sku) {
+  const label = skuLabel(sku)
+  const ambiguous = !label || product.value.skus.some((other: Sku) => other.id !== sku.id && skuLabel(other) === label)
+  return [product.value.spu.name, label, ambiguous && `SKU ${sku.id}`].filter(Boolean).join(' - ')
 }
 
 function selectSku(id: string | number) {
@@ -255,7 +270,7 @@ async function addToCart() {
   await cart.addItem({
     skuId: selectedSku.value.id,
     spuId: product.value.spu.id,
-    name: `${product.value.spu.name} - ${selectedSku.value.name}`,
+    name: cartItemName(selectedSku.value),
     image: selectedSku.value.image || product.value.spu.mainImage,
     price: selectedSku.value.price,
     quantity: 1,

@@ -39,7 +39,7 @@
                 :class="['block p-3 rounded-xl border-2 transition-all',
                   selectedAddr?.id === addr.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200']">
                 <label class="flex gap-2 cursor-pointer">
-                  <input type="radio" :value="addr.id" v-model="selectedAddrId" :disabled="submitting || !addressListReady || !addressIsConfirmed(addr)" @change="showAddrList = false" />
+                  <input type="radio" :value="addr.id" :checked="selectedAddrId === addr.id" :disabled="submitting || !addressListReady || !addressIsConfirmed(addr)" @change="selectAddress(addr)" />
                 <div class="flex justify-between">
                   <div>
                     <span class="font-medium text-sm text-gray-900">{{ addr.receiverName }}</span>
@@ -50,14 +50,14 @@
                 </label>
                 <div class="text-xs text-gray-600 mt-1">{{ fullAddress(addr) }}</div>
                 <div class="flex gap-4 mt-2 text-sm text-amber-700">
-                  <button @click="openAddressForm(addr)" :disabled="!canChangeAddress">编辑</button>
+                  <button @click="openAddressForm(addr)" :disabled="!canChangeAddress || selectedAddressDirty">编辑</button>
                   <button @click="deleteAddress(addr)" :disabled="!canChangeAddress">删除</button>
                   <button v-if="!addr.isDefault" @click="setDefaultAddress(addr)" :disabled="!canChangeAddress">设为默认</button>
                 </div>
               </div>
             </div>
 
-            <button @click="showAddressForm ? (showAddressForm = false) : openAddressForm()" :disabled="!canChangeAddress" class="text-sm text-amber-600 hover:text-amber-700 font-medium">
+            <button @click="showAddressForm ? cancelAddressForm() : openAddressForm()" :disabled="!canChangeAddress" class="text-sm text-amber-600 hover:text-amber-700 font-medium">
               {{ showAddressForm ? '取消' : '+ 新建地址' }}
             </button>
 
@@ -78,6 +78,9 @@
               {{ savingAddr ? '保存中...' : '保存地址' }}
             </button>
           </fieldset>
+          <p v-if="selectedAddressDirty && !pendingAddressChange" role="status" class="mt-3 text-sm text-amber-800">
+            所选收货地址有未保存的修改，请保存、取消编辑或选择其他地址后再提交。
+          </p>
           </div> <!-- end showAddrList -->
           <div v-if="addressError || selectionMissing" class="mt-3 text-sm text-red-600">
             <span role="alert">{{ addressError || '暂未查到所选地址，请选择收货地址或重试加载' }}</span>
@@ -121,7 +124,7 @@
         </div>
         <div v-if="auth.isLoggedIn" class="py-3 border-t border-gray-100">
           <label for="checkout-coupon" class="block text-sm text-gray-500 mb-2">优惠券</label>
-          <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting || !cartReady" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
+          <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting || !cartReady" @change="couponReviewRequired = false" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
             <option :value="null">不使用优惠券</option>
             <option v-for="coupon in cartReady ? applicableCoupons : []" :key="coupon.userCouponId" :value="coupon.userCouponId">
               {{ coupon.name || '优惠券' }} · {{ couponTerms(coupon) }}
@@ -133,6 +136,10 @@
             <button type="button" :disabled="submitting" @click="loadCoupons" class="ml-2 text-amber-700">重试优惠券查询</button>
             <button v-if="!checkoutWithoutCoupon" type="button" :disabled="submitting" @click="checkoutWithoutCoupon = true" class="ml-2 text-amber-700">不使用优惠券，继续结算</button>
             <p v-else class="mt-1 text-gray-600" role="status">本次结算不使用优惠券</p>
+          </div>
+          <div v-else-if="couponReviewRequired" class="mt-2 text-sm text-amber-800">
+            <p role="alert">所选优惠券已过期，请重新选券或核对应付金额后确认无券结算。</p>
+            <button type="button" :disabled="submitting || !cartReady" class="mt-1 text-amber-700" @click="couponReviewRequired = false">确认无券结算</button>
           </div>
           <p v-else-if="couponsReady && cartReady && !applicableCoupons.length" class="mt-2 text-xs text-gray-400">当前订单没有可用优惠券</p>
         </div>
@@ -148,6 +155,7 @@
         </button>
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
         <p v-if="pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
+        <p v-if="pendingOrderMissing && pendingCouponInvalid" class="mt-2 text-sm text-amber-800">上次提交的优惠券已失效或无法确认，请核对应付金额后提交修改后的订单。</p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
           <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
@@ -163,6 +171,7 @@
 <script setup lang="ts">
 import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
 import { couponTerms } from '~/utils/couponDisplay'
+import { parsePlatformTime } from '~/utils/platformTime'
 
 const auth = useAuthStore()
 const cart = useCartStore()
@@ -262,6 +271,24 @@ const couponError = ref('')
 const checkoutWithoutCoupon = ref(false)
 const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedUserCouponId = ref<string | number | null>(null)
+const couponReviewRequired = ref(false)
+const couponNow = ref(0)
+let couponTimer: ReturnType<typeof setTimeout> | undefined
+
+function refreshCouponTime() {
+  couponNow.value = Date.now()
+}
+
+watch([coupons, couponNow], () => {
+  clearTimeout(couponTimer)
+  let nextExpiry = Infinity
+  for (const coupon of coupons.value) {
+    if (coupon.expiresAt > couponNow.value) nextExpiry = Math.min(nextExpiry, coupon.expiresAt)
+  }
+  if (Number.isFinite(nextExpiry)) {
+    couponTimer = setTimeout(refreshCouponTime, Math.min(nextExpiry - couponNow.value, 2 ** 31 - 1))
+  }
+})
 
 const checkedItems = computed(() => cart.items.filter(item => item.checked && item.available !== false))
 const unavailableItems = computed(() => cart.items.filter(item => item.checked && item.available === false))
@@ -282,17 +309,21 @@ const merchantSubtotals = computed(() => {
 })
 const eligibleCouponCents = (coupon: { merchantId?: string | number | null }) =>
   coupon.merchantId == null ? totalCents.value : merchantSubtotals.value.get(String(coupon.merchantId))
-const applicableCoupons = computed(() => coupons.value.filter(coupon => {
+const activeCoupons = computed(() => coupons.value.filter(coupon =>
+  Number(coupon.status) === 0 && coupon.expiresAt > couponNow.value))
+const applicableCoupons = computed(() => activeCoupons.value.filter(coupon => {
   const eligible = eligibleCouponCents(coupon)
-  return Number(coupon.status) === 0 && eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
+  return eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
 }))
 const selectedCoupon = computed(() => couponsReady.value
   ? applicableCoupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value) : undefined)
 watch(applicableCoupons, available => {
   if (selectedUserCouponId.value != null && !available.some(coupon => coupon.userCouponId === selectedUserCouponId.value)) {
+    const previous = coupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value)
+    if (previous && previous.expiresAt <= couponNow.value) couponReviewRequired.value = true
     selectedUserCouponId.value = null
   }
-})
+}, { flush: 'sync' })
 const couponDiscountCents = computed(() => {
   const coupon = selectedCoupon.value
   if (!coupon) return 0
@@ -305,6 +336,8 @@ const couponDiscountCents = computed(() => {
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
+const selectedAddressDirty = computed(() => showAddressForm.value && !!editingAddress.value
+  && editingAddress.value.id === selectedAddrId.value && !addressFieldsMatch(editingAddress.value, newAddr))
 const selectedAddressError = computed(() => selectedAddr.value && validateAddress(selectedAddr.value))
 const selectionMissing = computed(() => addressListReady.value && !pendingAddressChange.value
   && selectedAddrId.value != null && !selectedAddr.value)
@@ -313,7 +346,7 @@ const confirmedAddressOption = computed(() => {
   const confirmed = addresses.value.filter(addressIsConfirmed)
   return confirmed.find(address => address.id === selectedAddrId.value) ?? defaultAddress(confirmed)
 })
-const addressReadyForOrder = computed(() => addressListReady.value && (!pendingAddressChange.value
+const addressReadyForOrder = computed(() => addressListReady.value && !selectedAddressDirty.value && (!pendingAddressChange.value
   || (acceptedAddressId.value !== null && selectedAddr.value?.id === acceptedAddressId.value && addressIsConfirmed(selectedAddr.value))))
 const pendingPayload = computed(() => pendingCheckout.value && savedPayload(pendingCheckout.value))
 const savedAddress = computed(() => {
@@ -326,25 +359,34 @@ const savedAddress = computed(() => {
     && address.receiverPhone === payload.receiverPhone && fullAddress(address) === payload.receiverAddress)
 })
 const pendingAddressInvalid = computed(() => addressListReady.value && !savedAddress.value)
+const pendingCouponInvalid = computed(() => {
+  const id = pendingPayload.value?.userCouponId
+  if (id == null || !canSubmitCouponChoice.value) return false
+  return !activeCoupons.value.some(coupon => String(coupon.userCouponId) === String(id))
+})
 const savedAddressReadyForOrder = computed(() => {
   const address = savedAddress.value
-  return addressListReady.value && !selectionMissing.value && !!address
+  return addressListReady.value && !selectionMissing.value && !selectedAddressDirty.value && !!address
     && (!pendingAddressChange.value || acceptedAddressId.value === address.id)
 })
 const canRetryPending = computed(() => pendingOrderMissing.value && !!pendingPayload.value
+  && (pendingPayload.value.userCouponId == null || (couponsReady.value && !pendingCouponInvalid.value))
   && !pendingAddressInvalid.value && !pendingCheckout.value?.reviewRequired)
 const canUpdatePending = computed(() => pendingOrderMissing.value
-  && (pendingAddressInvalid.value || allowPendingCorrection.value || !!pendingCheckout.value?.reviewRequired))
+  && (pendingAddressInvalid.value || pendingCouponInvalid.value || allowPendingCorrection.value || !!pendingCheckout.value?.reviewRequired))
 const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
 
 const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
   && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressReadyForOrder.value
-  && !selectedAddressError.value && canSubmitCouponChoice.value
+  && !selectedAddressError.value && canSubmitCouponChoice.value && !couponReviewRequired.value
   && checkedItems.value.length > 0 && (!unavailableItems.value.length || acceptAvailableItems.value))
 
 watch(() => auth.token, () => { checkoutSession++ }, { flush: 'sync' })
 onMounted(() => {
+  window.addEventListener('pageshow', refreshCouponTime)
+  window.addEventListener('focus', refreshCouponTime)
+  document.addEventListener('visibilitychange', refreshCouponTime)
   if (auth.isLoggedIn) void cart.fetchCart()
   watch([() => auth.token, checkoutStorageKey], () => {
     checkoutSession++
@@ -360,6 +402,7 @@ onMounted(() => {
     couponsLoading.value = false
     couponError.value = ''
     checkoutWithoutCoupon.value = false
+    couponReviewRequired.value = false
     selectedUserCouponId.value = null
     acceptAvailableItems.value = false
     missingAddressIds.clear()
@@ -384,7 +427,13 @@ onMounted(() => {
     void loadCoupons()
   }, { immediate: true })
 })
-onBeforeUnmount(() => { active = false })
+onBeforeUnmount(() => {
+  active = false
+  clearTimeout(couponTimer)
+  window.removeEventListener('pageshow', refreshCouponTime)
+  window.removeEventListener('focus', refreshCouponTime)
+  document.removeEventListener('visibilitychange', refreshCouponTime)
+})
 
 async function loadAddresses(notice = '') {
   const session = checkoutSession
@@ -435,10 +484,21 @@ function addressIsConfirmed(address: Address) {
 
 function useConfirmedAddress() {
   const address = confirmedAddressOption.value
-  if (!address || !addressListReady.value || submitting.value) return
+  if (address) selectAddress(address)
+}
+
+function selectAddress(address: Address) {
+  if (!addressListReady.value || submitting.value || !addressIsConfirmed(address)) return
   selectedAddrId.value = address.id
-  acceptedAddressId.value = address.id
+  if (pendingAddressChange.value) acceptedAddressId.value = address.id
+  cancelAddressForm()
   showAddrList.value = false
+}
+
+function cancelAddressForm() {
+  showAddressForm.value = false
+  editingAddress.value = null
+  if (!pendingAddressChange.value) addressError.value = ''
 }
 
 function openAddressForm(address: Address | null = null) {
@@ -638,11 +698,16 @@ async function loadCoupons() {
     if (response?.code !== 200 || !Array.isArray(response.data)) {
       throw new Error(response?.message || '优惠券加载失败')
     }
-    coupons.value = response.data
+    refreshCouponTime()
+    coupons.value = response.data.map((coupon: { endTime?: string | null }) => ({
+      ...coupon, expiresAt: coupon.endTime == null ? Infinity : parsePlatformTime(coupon.endTime),
+    }))
     couponsReady.value = true
   } catch (error) {
     if (!isCurrent()) return
     coupons.value = []
+    // A failed refresh has its own explicit confirmation for checkout without a coupon.
+    couponReviewRequired.value = false
     couponError.value = signal.aborted ? '优惠券查询超时' : error instanceof Error ? error.message : '优惠券加载失败'
   } finally {
     if (isCurrent()) couponsLoading.value = false
@@ -650,6 +715,7 @@ async function loadCoupons() {
 }
 
 async function submitOrder() {
+  refreshCouponTime()
   const addr = selectedAddr.value
   if (!addr || !canSubmit.value) return
   const previous = pendingCheckout.value
@@ -713,8 +779,9 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
     if (replay) {
       await loadAddresses()
       if (!isCurrent()) return
+      refreshCouponTime()
     }
-    if (isSubmission || (replay && savedAddressReadyForOrder.value)) {
+    if (isSubmission || (replay && savedAddressReadyForOrder.value && !pendingCouponInvalid.value)) {
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)

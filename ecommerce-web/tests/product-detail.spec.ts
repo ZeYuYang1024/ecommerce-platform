@@ -127,6 +127,48 @@ test.describe('PC Product Detail', () => {
   })
 })
 
+test('同名和无名规格加购后可在购物车和结算页区分，保留完整 ID', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
+  const spu = { ...MOCK_PRODUCT_DETAIL.spu, id: '1987654321098765400', name: '上衣' }
+  const skus = [
+    { id: '1987654321098765401', name: 'M', spec: '{"颜色":"红色"}' },
+    { id: '1987654321098765402', name: 'M', spec: { 颜色: '蓝色' } },
+    { id: '1987654321098765403', name: null, spec: { 颜色: '白色' } },
+    { id: '1987654321098765404', name: '', spec: 'invalid' },
+    { id: '1987654321098765405', name: '', spec: { 颜色: null } },
+  ].map(sku => ({ ...sku, price: '20.00' }))
+  const rows: { skuId: string; name: string; clientRequestId: string }[] = []
+  await page.route('**/api/v1/products/1', route => route.fulfill({ json: { code: 200, data: { spu, skus } } }))
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: rows } }))
+  await page.route('**/api/v1/cart/items', route => {
+    rows.push({ ...route.request().postDataJSON(), checked: true })
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.route('**/api/v1/users/addresses', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
+
+  await page.goto('/products/1')
+  for (const [index, sku] of skus.entries()) {
+    await page.locator('button[aria-pressed]').nth(index).click()
+    await expect(page).toHaveURL(`/products/1?sku=${sku.id}`)
+    await page.getByRole('button', { name: '加入购物车', exact: true }).click()
+    await expect(page.getByText('已加入购物车')).toBeVisible()
+    expect(rows[index]).toMatchObject({
+      skuId: sku.id, spuId: spu.id, quantity: 1, clientRequestId: expect.stringMatching(/^[a-zA-Z0-9_-]{1,64}$/),
+    })
+  }
+  expect(new Set(rows.map(row => row.clientRequestId)).size).toBe(skus.length)
+  expect(rows.map(row => row.name)).toEqual([
+    '上衣 - M · 颜色: 红色', '上衣 - M · 颜色: 蓝色', '上衣 - 颜色: 白色',
+    `上衣 - SKU ${skus[3].id}`, `上衣 - SKU ${skus[4].id}`,
+  ])
+  await page.getByRole('link', { name: '购物车', exact: true }).click()
+  for (const row of rows) await expect(page.getByText(row.name, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '去结算' }).click()
+  await expect(page.getByRole('heading', { name: '确认订单' })).toBeVisible()
+  for (const row of rows) await expect(page.getByText(row.name, { exact: true })).toBeVisible()
+})
+
 test('加购请求未返回时重复点击只发出一次请求', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
@@ -269,7 +311,8 @@ test('不同规格并发加购时各自保留请求，确认一个规格后仍�
   await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   let releaseFirstAddition!: () => void
   const firstAddition = new Promise<void>(resolve => { releaseFirstAddition = resolve })
-  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  const items: unknown[] = []
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: items } }))
   await page.route(receiptRoute, route => route.fulfill({ json: { code: 200, data: false } }))
   await page.route('**/api/v1/cart/items', async route => {
     const skuId = Number(route.request().postDataJSON().skuId)
@@ -277,6 +320,7 @@ test('不同规格并发加购时各自保留请求，确认一个规格后仍�
       await firstAddition
       return route.abort()
     }
+    items.push(route.request().postDataJSON())
     return route.fulfill({ json: { code: 200 } })
   })
   await page.goto('/products/1?sku=101')
@@ -300,7 +344,7 @@ test('加购超时且首次核对失败时阻止重复提交，直到取得回�
   await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   let submissions = 0
   let lookups = 0
-  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: lookups === 3 ? [MOCK_CART_ITEMS[0]] : [] } }))
   await page.route(receiptRoute, route => {
     if (++lookups === 1) return route.fulfill({ status: 503 })
     return route.fulfill({ json: { code: 200, data: lookups === 3 } })

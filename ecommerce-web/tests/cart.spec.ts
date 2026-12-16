@@ -1,6 +1,53 @@
 import { test, expect } from '@playwright/test'
 import { gatewayData, registerBuyer } from './liveGateway'
-import { MOCK_CART_ITEMS } from './mocks/data'
+import { MOCK_CART_ITEMS, MOCK_PRODUCT_DETAIL } from './mocks/data'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+})
+
+test('删除商品并回读后返回详情清理成功提示，保留另一规格待核对的请求', async ({ page, baseURL }) => {
+  const token = `mock.${Buffer.from(JSON.stringify({ sub: '71' })).toString('base64url')}.signature`
+  await page.context().addCookies([{ name: 'token', value: token, url: baseURL! }])
+  let inCart = false
+  let pendingId = ''
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/cart/items')) {
+      const payload = request.postDataJSON()
+      if (payload.skuId === 102) {
+        pendingId = payload.clientRequestId
+        return route.abort()
+      }
+      inCart = true
+    }
+    if (pathname.endsWith('/cart/items/101') && request.method() === 'DELETE') inCart = false
+    const data = pathname.endsWith('/products/1') ? { ...MOCK_PRODUCT_DETAIL, spu: { ...MOCK_PRODUCT_DETAIL.spu, mainImage: '' } }
+      : pathname.endsWith('/cart') && inCart ? [{ ...MOCK_CART_ITEMS[0], skuId: '101' }]
+      : pathname.includes('/cart/add-requests/') ? false : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/products/1?sku=102')
+  const add = page.getByRole('button', { name: '加入购物车', exact: true })
+  await add.click()
+  await expect(page.getByText('加购结果待确认')).toBeVisible()
+  await page.getByRole('button', { name: /128GB/ }).click()
+  await add.click()
+  await expect(page.getByText('已加入购物车')).toBeVisible()
+  await page.getByRole('link', { name: '购物车', exact: true }).click()
+  await page.locator('button').filter({ has: page.locator('svg path[d^="M19 7l"]') }).click()
+  await expect(page.getByText('购物车是空的')).toBeVisible()
+  await page.goBack()
+  await expect(add).toBeEnabled()
+  await expect(page.getByText('已加入购物车')).toHaveCount(0)
+  await page.getByRole('button', { name: /256GB/ }).click()
+  await expect(page.getByText('加购结果待确认')).toBeVisible()
+  await expect(add).toBeDisabled()
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('pending-cart-additions:buyer:71') || '{}'))
+  expect(saved['102'].payload.clientRequestId).toBe(pendingId)
+})
 
 test.describe('PC Cart', () => {
 
