@@ -19,8 +19,10 @@ function fulfillList(route: Route, records: typeof MOCK_MERCHANTS, total = recor
 }
 
 test.describe('Merchant List', () => {
+  let accountRequests: unknown[]
 
   test.beforeEach(async ({ page }) => {
+    accountRequests = []
     await page.addInitScript(() => {
       localStorage.setItem('token', 'mock-token')
       localStorage.setItem('username', 'admin')
@@ -42,11 +44,14 @@ test.describe('Merchant List', () => {
       })
     })
 
-    await page.route('**/api/v1/admin/merchants/*/audit', async (route) => {
-      await route.fulfill({
-        status: 200, contentType: 'application/json',
-        body: JSON.stringify({ code: 200, message: 'success', data: {} })
-      })
+    await page.route('**/api/v1/admin/merchants/*/audit', route => {
+      const status = route.request().postDataJSON().action
+      return route.fulfill({ json: { code: 200, data: { ...MOCK_MERCHANTS[0], status } } })
+    })
+
+    await page.route('**/api/v1/admin/merchant-account', route => {
+      accountRequests.push(route.request().postDataJSON())
+      return route.fulfill({ json: { code: 200, data: { username: 'm_1', created: false } } })
     })
 
     await page.route('**/api/v1/admin/merchants/*', async (route) => {
@@ -88,9 +93,8 @@ test.describe('Merchant List', () => {
   test('P0: approve merchant', async ({ page }) => {
     await page.locator('button:has-text("审核")').first().click()
     await page.locator('.el-dialog button:has-text("通过")').click()
-    await page.waitForTimeout(300)
-    // 弹窗应该关闭 / dialog should close
-    await expect(page.locator('.el-dialog')).not.toBeVisible({ timeout: 3000 })
+    await expect(page.getByRole('dialog', { name: '商家审核' })).toBeHidden()
+    expect(accountRequests).toEqual([{ merchantId: '1' }])
   })
 
   test('P0: reject merchant', async ({ page }) => {
@@ -105,6 +109,65 @@ test.describe('Merchant List', () => {
     await reject.click()
     expect((await auditRequest).postDataJSON()).toEqual({ action: 2, comment: '申请资料不全' })
     await expect(dialog).not.toBeVisible()
+    expect(accountRequests).toEqual([])
+  })
+
+  test('审核请求期间切换账号，不用新身份开通商家账号', async ({ page }) => {
+    await page.route('**/api/v1/admin/merchants/1/audit', async route => {
+      await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+      return route.fulfill({ json: { code: 200, data: { ...MOCK_MERCHANTS[0], status: 1 } } })
+    })
+    await page.getByRole('button', { name: '审核', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '商家审核' })
+    await dialog.getByRole('button', { name: '通过', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await expect(page.getByText(/审核已通过.*账号/)).toBeVisible()
+    expect(accountRequests).toEqual([])
+  })
+
+  test('审核弹窗打开后切换账号，阻止提交原账号的审核', async ({ page }) => {
+    let audits = 0
+    await page.route('**/api/v1/admin/merchants/1/audit', route => {
+      audits++
+      return route.fallback()
+    })
+    await page.getByRole('button', { name: '审核', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '商家审核' })
+    await expect(dialog).toBeVisible()
+    await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+    await dialog.getByRole('button', { name: '通过', exact: true }).click()
+    await expect(page.getByText(/登录身份已变更/)).toBeVisible()
+    expect(audits).toBe(0)
+    expect(accountRequests).toEqual([])
+  })
+
+  test('审核返回其他商家时不开通账号', async ({ page }) => {
+    await page.route('**/api/v1/admin/merchants/1/audit', route =>
+      route.fulfill({ json: { code: 200, data: MOCK_MERCHANTS[1] } }))
+    await page.getByRole('button', { name: '审核', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '通过', exact: true }).click()
+    await expect(page.getByText(/商家信息不匹配/)).toBeVisible()
+    expect(accountRequests).toEqual([])
+  })
+
+  test('并发开户返回 HTTP 500 时只重试一次开户，不重复审核', async ({ page }) => {
+    let audits = 0
+    await page.route('**/api/v1/admin/merchants/1/audit', route => {
+      audits++
+      return route.fallback()
+    })
+    await page.route('**/api/v1/admin/merchant-account', route => {
+      accountRequests.push(route.request().postDataJSON())
+      if (accountRequests.length === 1) return route.fulfill({ status: 500 })
+      return route.fulfill({ json: { code: 200, data: { username: 'm_1', created: false } } })
+    })
+    await page.getByRole('button', { name: '审核', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '商家审核' })
+    await dialog.getByRole('button', { name: '通过', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    expect(audits).toBe(1)
+    expect(accountRequests).toEqual([{ merchantId: '1' }, { merchantId: '1' }])
+    await expect(page.getByText(/审核已通过.*账号/)).toHaveCount(0)
   })
 
   // P1 主要交互 / P1 main interactions
@@ -141,6 +204,30 @@ test.describe('Merchant List', () => {
     await page.waitForTimeout(300)
     await expect(page.locator('button:has-text("审核")')).toHaveCount(0)
   })
+})
+
+test('详情审核通过后按原始商家 ID 开通账号，开通失败仍保留审核结果', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const id = '2132242464185126913'
+  const merchant = { ...MOCK_MERCHANTS[0], id }
+  const path = `**/api/v1/admin/merchants/${id}`
+  const calls: unknown[] = []
+  await page.route(path, route => route.fulfill({ json: { code: 200, data: merchant } }))
+  await page.route(`${path}/audit`, route => {
+    calls.push('audit')
+    return route.fulfill({ json: { code: 200, data: { ...merchant, status: 1, statusText: '已通过' } } })
+  })
+  await page.route('**/api/v1/admin/merchant-account', route => {
+    calls.push(route.request().postDataJSON())
+    return route.fulfill({ json: { code: 500, message: '账号服务暂不可用' } })
+  })
+  await page.goto(`/merchants/${id}`)
+  const approve = page.getByRole('button', { name: '通过审核' })
+  await approve.click()
+  await expect(page.getByText('已通过', { exact: true })).toBeVisible()
+  await expect(approve).toBeHidden()
+  expect(calls).toEqual(['audit', { merchantId: id }])
+  await expect(page.getByText(/审核已通过.*账号/)).toBeVisible()
 })
 
 test('营业商家关停失败保留弹窗，成功才更新列表', async ({ page }) => {

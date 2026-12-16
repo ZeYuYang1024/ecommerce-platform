@@ -46,6 +46,7 @@ import { ref, watch, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { auditMerchant } from './audit'
 
 const route = useRoute()
 const loading = ref(false)
@@ -54,6 +55,7 @@ const merchant = ref(null)
 const auditComment = ref('')
 const auditing = ref(false)
 let loadVersion = 0
+let auditToken
 
 function statusType(status) {
   const map = { 0: 'warning', 1: 'success', 2: 'danger', 3: 'info' }
@@ -64,6 +66,7 @@ async function loadDetail() {
   const version = ++loadVersion
   const id = route.params.id
   if (!id) return
+  auditToken = localStorage.getItem('token')
   loading.value = true
   loadError.value = ''
   merchant.value = null
@@ -73,6 +76,7 @@ async function loadDetail() {
     const { data } = await axios.get(`/api/v1/admin/merchants/${encodeURIComponent(id)}`)
     if (version !== loadVersion) return
     if (data?.code !== 200 || !data.data) throw new Error(data?.message || '商家详情加载失败')
+    if (String(data.data.id) !== id) throw new Error('商家详情与当前商家不匹配')
     merchant.value = data.data
   } catch (error) {
     if (version !== loadVersion) return
@@ -92,10 +96,11 @@ async function doAudit(action) {
   auditing.value = true
   const version = loadVersion
   try {
-    const { data } = await axios.put(`/api/v1/admin/merchants/${encodeURIComponent(route.params.id)}/audit`, { action, comment })
+    const { merchant: audited, warning } = await auditMerchant(route.params.id, action, comment, auditToken)
     if (version !== loadVersion) return
-    if (data.code !== 200) throw new Error(data.message)
-    merchant.value = data.data ?? { ...merchant.value, status: action, reason: comment }
+    if (warning) ElMessage.warning(warning)
+    if (!audited && action === 1) return loadDetail()
+    merchant.value = audited ?? { ...merchant.value, status: action, reason: comment }
     auditComment.value = ''
   } catch (error) {
     if (version === loadVersion) ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')

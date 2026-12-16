@@ -112,6 +112,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { auditMerchant } from './audit'
 
 const loading = ref(false)
 const loadFailed = ref(false)
@@ -141,6 +142,8 @@ const auditVisible = ref(false)
 const auditing = ref(false)
 const auditForm = ref({})
 const auditComment = ref('')
+let listToken
+let auditToken
 
 const banVisible = ref(false)
 const banTarget = ref(null)
@@ -184,6 +187,7 @@ function statusType(status) {
 
 async function fetchData() {
   const request = ++latestRequest
+  const token = localStorage.getItem('token')
   loading.value = true
   loadFailed.value = false
   tableData.value = []
@@ -204,6 +208,7 @@ async function fetchData() {
       await updateQuery(statusFilter.value, lastPage, size.value)
       return
     }
+    listToken = token
     tableData.value = records
     total.value = recordTotal
   } catch {
@@ -214,6 +219,7 @@ async function fetchData() {
 }
 
 function openAudit(row) {
+  auditToken = listToken
   auditForm.value = { ...row }
   auditComment.value = ''
   auditVisible.value = true
@@ -228,8 +234,8 @@ async function doAudit(action) {
   }
   auditing.value = true
   try {
-    const { data } = await axios.put(`/api/v1/admin/merchants/${auditForm.value.id}/audit`, { action, comment })
-    if (data.code !== 200) throw new Error(data.message)
+    const { warning } = await auditMerchant(auditForm.value.id, action, comment, auditToken)
+    if (warning) ElMessage.warning(warning)
     auditVisible.value = false
     void fetchData()
   } catch (error) {
