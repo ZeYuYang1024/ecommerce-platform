@@ -289,6 +289,21 @@ test('其他页面解绑后，仅保存头像不会重新绑定旧手机号', as
   await expect(phone).toHaveValue('')
 })
 
+test('仅含分隔符和换行符的手机号按解绑提交', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.route('**/api/v1/auth/me', route => route.fulfill({
+    json: { code: 200, data: { phone: route.request().method() === 'GET' ? '13800000000' : null, avatar: '' } },
+  }))
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  await phone.fill('\u001c\u0085')
+  const update = page.waitForRequest(req => req.url().endsWith('/api/v1/auth/me') && req.method() === 'PUT')
+  await page.getByRole('button', { name: '保存', exact: true }).click()
+  expect((await update).postDataJSON().phone).toBe('')
+  await expect(page.getByText('保存成功')).toBeVisible()
+  await expect(phone).toHaveValue('')
+})
+
 test('清空已绑定的手机号时规范空白，服务端返回 null 后再次保存头像不重复解绑', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   const saves: unknown[] = []

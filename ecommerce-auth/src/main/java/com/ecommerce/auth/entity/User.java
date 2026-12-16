@@ -21,9 +21,9 @@ public class User extends BaseEntity {
     }
 
     public static String normalizePhone(String phone) {
-        // 网页 trim() 还会清除不换行空格和 BOM。空白号码统一写 NULL，避免占用 uk_phone。
+        // MySQL 的 [:space:] 包含 NEL，网页 trim() 还会清除 BOM。
         if (phone == null || phone.codePoints().allMatch(c ->
-                Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0xFEFF)) {
+                Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85 || c == 0xFEFF)) {
             return null;
         }
         return phone;

@@ -59,6 +59,11 @@ function profileSignal() {
   return AbortSignal.any([sessionRequests.signal, AbortSignal.timeout(5000)])
 }
 
+function normalizePhone(value?: string | null) {
+  // Java also treats U+001C–U+001F as whitespace, and MySQL includes NEL.
+  return !value || /^[\s\u001c-\u001f\u0085]*$/u.test(value) ? '' : value.trim()
+}
+
 async function loadProfile() {
   if (!auth.isLoggedIn) return
   const session = sessionVersion
@@ -108,10 +113,10 @@ async function save() {
   if (!auth.isLoggedIn || !profile.value || saving.value) return
   const session = sessionVersion
   const signal = profileSignal()
-  phone.value = phone.value.trim()
+  phone.value = normalizePhone(phone.value)
   const submittedFields = { phone: phone.value, avatar: avatar.value }
   // An unchanged number may already have been unbound in another tab.
-  const updates = (profile.value.phone?.trim() ?? '') === submittedFields.phone
+  const updates = normalizePhone(profile.value.phone) === submittedFields.phone
     ? { avatar: submittedFields.avatar }
     : submittedFields
   const unbinding = 'phone' in updates && updates.phone === ''
