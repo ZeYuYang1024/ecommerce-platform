@@ -29,12 +29,12 @@
             <span v-else-if="refundPending" role="status" class="text-sm text-amber-700">退款中</span>
             <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
           </div>
-          <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
+          <div v-for="{ item, displayName } in orderItemsForDisplay(order.items)" :key="item.id" class="flex items-center gap-4 py-2 border-b border-gray-50 last:border-0">
             <div class="w-14 h-14 bg-gray-50 rounded-lg overflow-hidden">
-              <ResolvedImage :source="item.image" :alt="orderItemName(item)" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="displayName" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium break-words">{{ orderItemName(item) }}</div>
+              <div class="text-sm font-medium break-words">{{ displayName }}</div>
               <div class="text-xs text-gray-400">¥{{ item.price }} × {{ item.quantity }}</div>
             </div>
             <div class="text-sm font-medium">¥{{ item.totalPrice }}</div>
@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import { orderItemName } from '~/utils/orderItemDisplay'
+import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { isCompensationRefundPending, useOrderCancellation } from '~/composables/useApi'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
