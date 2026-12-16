@@ -51,6 +51,7 @@ const loadError = ref('')
 const loadMoreError = ref('')
 const noMore = computed(() => products.value.length >= total.value)
 let requestVersion = 0
+let recheckFromStart = false
 
 onShow(loadCategories)
 
@@ -87,6 +88,7 @@ async function loadCategories() {
 async function selectCat(id) {
   const version = ++requestVersion
   activeId.value = id
+  recheckFromStart = false
   page.value = 0
   products.value = []
   total.value = 0
@@ -100,17 +102,48 @@ async function selectCat(id) {
 }
 
 async function loadPage(nextPage, version) {
-  const res = await request({ url: `/api/v1/products?categoryId=${encodeURIComponent(activeId.value)}&page=${nextPage}&size=${size}` })
-  if (version !== requestVersion) return
-  if (res.code !== 200) {
+  // Rebuild a shifted range once, keeping the visible list intact until all pages agree.
+  let index = recheckFromStart ? 1 : nextPage
+  const rows = index === 1 ? [] : [...products.value]
+  const ids = new Set(rows.map(product => String(product.id)))
+  let count = total.value
+  try {
+    while (index <= nextPage) {
+      const res = await request({ url: `/api/v1/products?categoryId=${encodeURIComponent(activeId.value)}&page=${index}&size=${size}` })
+      if (version !== requestVersion) return
+      if (res.code !== 200 || !Array.isArray(res.data?.records)) throw new Error(res.message || '商品加载失败')
+      const records = res.data.records
+      const currentTotal = Number(res.data.total ?? (rows.length + records.length))
+      if (index === 1) count = currentTotal
+      const duplicate = records.some(product => {
+        if (product.id == null) return false
+        const id = String(product.id)
+        if (ids.has(id)) return true
+        ids.add(id)
+        return false
+      })
+      if (duplicate || currentTotal !== count || rows.length + records.length > count ||
+          (!records.length && rows.length < count)) {
+        if (recheckFromStart) throw new Error('商品列表已变化，请重试')
+        recheckFromStart = true
+        rows.length = 0
+        ids.clear()
+        index = 1
+        continue
+      }
+      rows.push(...records)
+      if (rows.length === count || index === nextPage) break
+      index++
+    }
+    products.value = rows
+    total.value = count
+    page.value = index
+    recheckFromStart = false
+  } catch (cause) {
+    if (version !== requestVersion) return
     const error = nextPage === 1 ? loadError : loadMoreError
-    error.value = res.message || '商品加载失败'
-    return
+    error.value = cause?.message || '商品加载失败'
   }
-  const records = res.data?.records || []
-  products.value.push(...records)
-  total.value = Number(res.data?.total ?? products.value.length)
-  page.value = nextPage
 }
 
 async function loadMore() {

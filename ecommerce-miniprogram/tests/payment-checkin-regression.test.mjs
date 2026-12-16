@@ -190,19 +190,26 @@ async function createMemberPage(request) {
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const auth = { token: 'session-a', get isLogin() { return Boolean(this.token) } }
   const toasts = []
+  const clock = { now: Date.parse('2026-01-01T15:59:59Z'), timers: new Map() }
   let show, hide, unload, tokenChanged
   const page = runInNewContext(
     `${setup}\n;({ member, memberStatus, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
     {
       ref: value => ({ value }), computed: get => ({ get value() { return get() } }),
       useAuthStore: () => auth, request,
+      Date: { now: () => clock.now },
+      setTimeout(callback, delay) {
+        clock.timers.set(callback, delay)
+        return callback
+      },
+      clearTimeout: timer => clock.timers.delete(timer),
       watch(_source, callback) { tokenChanged = callback },
       onShow(callback) { show = callback }, onHide(callback) { hide = callback },
       onUnload(callback) { unload = callback },
       uni: { showToast({ title }) { toasts.push(title) } }
     }
   )
-  return { ...page, auth, show, hide, unload, tokenChanged, toasts }
+  return { ...page, auth, show, hide, unload, tokenChanged, toasts, clock }
 }
 
 test('member profile and check-in status retry independently after an outage', async () => {
@@ -281,6 +288,119 @@ async function showMemberPage(page) {
   page.show()
   await new Promise(resolve => setImmediate(resolve))
 }
+
+async function reachMidnight({ clock }) {
+  assert.deepEqual([...clock.timers.values()], [1000])
+  clock.now += 1000
+  const [refresh] = clock.timers.keys()
+  clock.timers.delete(refresh)
+  refresh()
+  await new Promise(resolve => setImmediate(resolve))
+}
+
+test('check-in refreshes at Shanghai midnight and stops timers on hide, logout and unload', async () => {
+  let status = checkedInToday
+  let reads = 0
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    if (url === checkInUrl) return checkedInToday
+    reads++
+    return status
+  })
+  await showMemberPage(page)
+  assert.equal(page.checkedIn.value, true)
+  status = notCheckedIn
+  await reachMidnight(page)
+  assert.equal(reads, 2)
+  assert.equal(page.checkedIn.value, false)
+  assert.deepEqual([...page.clock.timers.values()], [86400000])
+  await page.doCheckIn()
+  assert.equal(page.checkedIn.value, true)
+  page.hide()
+  assert.equal(page.clock.timers.size, 0)
+  page.clock.now += 86400000
+  await showMemberPage(page)
+  assert.equal(page.checkedIn.value, false)
+  assert.equal(reads, 3)
+  page.auth.token = ''
+  page.tokenChanged()
+  assert.equal(page.clock.timers.size, 0)
+  page.auth.token = 'session-b'
+  page.tokenChanged()
+  assert.deepEqual([...page.clock.timers.values()], [86400000])
+  page.unload()
+  assert.equal(page.clock.timers.size, 0)
+})
+
+for (const phase of ['submitting', 'confirming']) {
+  test(`check-in ${phase} across midnight cannot apply yesterday's result or submit twice`, async () => {
+    const old = deferred()
+    let posts = 0
+    let reads = 0
+    let points = 0
+    const page = await createMemberPage(async ({ url }) => {
+      if (url === profileUrl) return { code: 200, data: { availablePoints: points } }
+      if (url === checkInUrl) {
+        posts++
+        return phase === 'submitting' ? old.promise : { code: 503 }
+      }
+      reads++
+      return phase === 'confirming' && reads === 2 ? old.promise : notCheckedIn
+    })
+    await showMemberPage(page)
+    const pending = page.doCheckIn()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(page.checkInStatus.value, phase)
+    points = 6
+    await reachMidnight(page)
+    if (phase === 'submitting') {
+      assert.equal(reads, 1)
+      await page.doCheckIn()
+    }
+    old.resolve(checkedInToday)
+    await pending
+    assert.equal(posts, 1)
+    assert.equal(reads, phase === 'submitting' ? 2 : 3)
+    assert.equal(page.member.value.availablePoints, 6)
+    assert.equal(page.checkedIn.value, false)
+    assert.equal(page.checkInStatus.value, 'ready')
+    assert.deepEqual([...page.clock.timers.values()], [86400000])
+    assert.deepEqual(page.toasts, [])
+  })
+}
+
+test('returning before a successful check-in receipt keeps the midnight refresh scheduled', async () => {
+  const receipt = deferred()
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    return url === checkInUrl ? receipt.promise : notCheckedIn
+  })
+  await showMemberPage(page)
+  const pending = page.doCheckIn()
+  page.hide()
+  await showMemberPage(page)
+  receipt.resolve(checkedInToday)
+  await pending
+  assert.equal(page.checkedIn.value, true)
+  await reachMidnight(page)
+  assert.equal(page.checkedIn.value, false)
+})
+
+test('a check-in status arriving after midnight before the timer fires is re-read', async () => {
+  const old = deferred()
+  let reads = 0
+  const page = await createMemberPage(async ({ url }) => {
+    if (url === profileUrl) return { code: 200, data: {} }
+    return ++reads === 1 ? old.promise : notCheckedIn
+  })
+  page.show()
+  page.clock.now += 1000
+  old.resolve(checkedInToday)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(reads, 2)
+  assert.equal(page.checkedIn.value, false)
+  assert.deepEqual([...page.clock.timers.values()], [86400000])
+})
 
 test('hidden check-in submissions stay silent and defer queries until the page returns', async t => {
   for (const [name, receipt, hiddenState, status, expectedToasts] of [

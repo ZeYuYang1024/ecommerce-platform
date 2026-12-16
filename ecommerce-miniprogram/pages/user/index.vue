@@ -90,6 +90,8 @@ const checkInTimeout = 5000
 let checkInStatusVersion = 0
 let memberVersion = 0
 let visible = false
+let checkInTimer
+let nextCheckInDay = 0
 
 const orderLinks = [
   { icon: '💳', label: '待付款', status: 0 },
@@ -141,28 +143,43 @@ async function fetchMember() {
   if (version === memberVersion) memberStatus.value = 'error'
 }
 
+function scheduleCheckInRefresh(now) {
+  clearTimeout(checkInTimer)
+  // The platform day starts at midnight in Shanghai, regardless of device timezone.
+  const day = 24 * 60 * 60 * 1000
+  const delay = day - (now + 8 * 60 * 60 * 1000) % day
+  nextCheckInDay = now + delay
+  checkInTimer = setTimeout(fetchCheckInStatus, delay)
+}
+
 async function fetchCheckInStatus() {
-  if (!visible || !auth.isLogin || checkInStatus.value === 'submitting' || checkInStatus.value === 'confirming') return
-  const confirming = checkInStatus.value === 'unconfirmed'
+  if (!visible || !auth.isLogin || checkInStatus.value === 'submitting') return
+  const now = Date.now()
+  const newDay = now >= nextCheckInDay
+  if (checkInStatus.value === 'confirming') {
+    if (!newDay) return
+    // Yesterday's confirmation can no longer describe today's check-in.
+    void fetchMember()
+  }
+  const confirming = !newDay && checkInStatus.value === 'unconfirmed'
+  scheduleCheckInRefresh(now)
   const version = ++checkInStatusVersion
   checkInStatus.value = confirming ? 'confirming' : 'loading'
-  try {
-    const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET', timeout: checkInTimeout })
-    if (version !== checkInStatusVersion) return
-    if (res?.code === 200 && typeof res.data?.checkedToday === 'boolean') {
-      checkedIn.value = res.data.checkedToday
-      checkInStatus.value = 'ready'
-      if (confirming) {
-        showCheckInResult(checkedIn.value
-          ? checkInSuccessMessage(res.data.pointsAwardedToday)
-          : '今日尚未签到，可以重新签到')
-      }
-      return
-    }
-  } catch {
-    // Network failures use the same retry state as failed responses.
+  const res = await request({ url: '/api/v1/member/check-in/status', method: 'GET', timeout: checkInTimeout })
+    .catch(() => null)
+  if (version !== checkInStatusVersion) return
+  if (Date.now() >= nextCheckInDay) return fetchCheckInStatus()
+  if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean') {
+    checkInStatus.value = confirming ? 'unconfirmed' : 'error'
+    return
   }
-  if (version === checkInStatusVersion) checkInStatus.value = confirming ? 'unconfirmed' : 'error'
+  checkedIn.value = res.data.checkedToday
+  checkInStatus.value = 'ready'
+  if (confirming) {
+    showCheckInResult(checkedIn.value
+      ? checkInSuccessMessage(res.data.pointsAwardedToday)
+      : '今日尚未签到，可以重新签到')
+  }
 }
 
 function checkInSuccessMessage(points) {
@@ -177,12 +194,22 @@ function showCheckInResult(title) {
 
 async function doCheckIn() {
   if (!visible || !auth.isLogin || checkInStatus.value !== 'ready' || checkedIn.value) return
+  if (Date.now() >= nextCheckInDay) return fetchCheckInStatus()
   const version = ++checkInStatusVersion
   checkInStatus.value = 'submitting'
   const res = await request({ url: '/api/v1/member/check-in', method: 'POST', timeout: checkInTimeout })
     .catch(() => null)
   if (version !== checkInStatusVersion) return
+  const now = Date.now()
+  if (now >= nextCheckInDay) {
+    // Wait for the write to settle before querying the new day.
+    checkInStatus.value = 'loading'
+    if (visible) void fetchMember()
+    return fetchCheckInStatus()
+  }
 
+  // The page may have been hidden and shown again while the POST was locked.
+  if (visible) scheduleCheckInRefresh(now)
   const code = res?.code
   const points = res?.data?.pointsAwardedToday
   if (code === alreadyCheckedInCode || (code === 200 && res.data?.checkedToday === true && Number.isFinite(points))) {
@@ -212,6 +239,7 @@ onShow(() => {
 
 onHide(() => {
   visible = false
+  clearTimeout(checkInTimer)
   // Keep a pending POST locked, but restart confirmation on the next show.
   if (checkInStatus.value === 'confirming') {
     checkInStatusVersion++
@@ -221,11 +249,14 @@ onHide(() => {
 
 onUnload(() => {
   visible = false
+  clearTimeout(checkInTimer)
   checkInStatusVersion++
   memberVersion++
 })
 
 watch(() => auth.token, () => {
+  clearTimeout(checkInTimer)
+  nextCheckInDay = 0
   memberVersion++
   checkInStatusVersion++
   member.value = null

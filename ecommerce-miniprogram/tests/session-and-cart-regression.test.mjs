@@ -169,7 +169,7 @@ async function createSearchPage(request) {
   const source = await readSource('../pages/search/index.vue')
   const setup = withoutImports(source.match(/<script setup>([\s\S]+?)<\/script>/)[1])
   const retry = source.match(/<button class="retry" @click="(\w+)">重试<\/button>/)[1]
-  return runInNewContext(`${setup}\n;({ keyword, submittedKeyword, products, error, doSearch, retry: ${retry} })`, {
+  return runInNewContext(`${setup}\n;({ keyword, submittedKeyword, products, total, page, error, doSearch, loadMore, retryMore, retry: ${retry} })`, {
     ref, computed, request
   })
 }
@@ -220,13 +220,97 @@ async function createCategoryPage(request) {
   const retry = source.match(/<button class="retry" @click="(\w+)">重试<\/button>/)[1]
   const storage = new Map()
   let show
-  const page = runInNewContext(`${setup}\n;({ products, activeId, categoryError, loadError, loadMoreError, selectCat, loadMore,
+  const page = runInNewContext(`${setup}\n;({ products, total, page, activeId, categoryError, loadError, loadMoreError, selectCat, loadMore,
     retryMore, retry: ${retry} })`, {
     ref, computed, request,
     onShow(callback) { show = callback },
     uni: { getStorageSync: key => storage.get(key), removeStorageSync: key => storage.delete(key) }
   })
   return { ...page, show, storage }
+}
+
+for (const kind of ['search', 'category']) {
+  async function openProducts(read) {
+    const queries = []
+    const request = ({ url }) => {
+      const params = new URL(url, 'http://ecommerce.test').searchParams
+      const index = Number(params.get('page'))
+      queries.push(index)
+      return read(index, queries.length)
+    }
+    const page = kind === 'search' ? await createSearchPage(request) : await createCategoryPage(request)
+    function select(key) {
+      if (kind === 'category') return page.selectCat(key)
+      page.keyword.value = key
+      return page.doSearch()
+    }
+    await select('1')
+    return { ...page, select, queries, ids: () => Array.from(page.products.value, p => p.id) }
+  }
+
+  const initial = Array.from({ length: 21 }, (_, i) => i + 1)
+  const result = (ids, total = ids.length) => ({ code: 200, data: { records: ids.map(id => ({ id })), total } })
+  for (const [change, updated] of [
+    ['insert', [0, ...initial]],
+    ['delete', initial.slice(1)],
+    ['duplicate across pages', [0, ...initial.slice(0, 19), '20']]
+  ]) {
+    test(`${kind} rechecks shifted product pages after a leading ${change}`, async () => {
+      const page = await openProducts((index, attempt) => {
+        const ids = attempt === 1 ? initial : updated
+        return result(ids.slice((index - 1) * 20, index * 20), ids.length)
+      })
+      await page.loadMore()
+      await page.loadMore()
+      assert.deepEqual(page.ids(), updated)
+      assert.equal(page.total.value, updated.length)
+      assert.deepEqual(page.queries, updated.length === 20 ? [1, 2, 1] : [1, 2, 1, 2])
+    })
+  }
+
+  test(`${kind} keeps the original page after one inconsistent recheck and retries from the start`, async () => {
+    const responses = [result([1], 2), result([], 2), result([2], 2), result(['2'], 2), result([3])]
+    const page = await openProducts(() => responses.shift())
+    await page.loadMore()
+    await page.loadMore()
+    assert.deepEqual(page.queries, [1, 2, 1, 2])
+    assert.deepEqual(page.ids(), [1])
+    assert.equal(page.page.value, 1)
+    assert.equal(page.total.value, 2)
+    assert.ok((page.error ?? page.loadMoreError).value)
+    await page.retryMore()
+    assert.deepEqual(page.ids(), [3])
+    assert.deepEqual(page.queries, [1, 2, 1, 2, 1])
+  })
+
+  test(`${kind} recovers from a failed page during recheck without showing partial results`, async () => {
+    const responses = [result([1], 2), result([2], 3), result([3], 3), { code: 503, message: '加载失败' },
+      result([3], 3), result([1, 2], 3)]
+    const page = await openProducts(() => responses.shift())
+    await page.loadMore()
+    assert.equal((page.error ?? page.loadMoreError).value, '加载失败')
+    assert.deepEqual(page.ids(), [1])
+    assert.equal(page.total.value, 2)
+    await page.retryMore()
+    assert.deepEqual(page.queries, [1, 2, 1, 2, 1, 2])
+    assert.deepEqual(page.ids(), [3, 1, 2])
+    assert.equal(page.total.value, 3)
+  })
+
+  test(`${kind} ignores an old recheck after switching results`, async () => {
+    const old = deferredResponse()
+    const responses = [result([1], 2), result([2], 3), old.promise, result([4])]
+    const page = await openProducts(() => responses.shift())
+    const pending = page.loadMore()
+    await flush()
+    assert.deepEqual(page.queries, [1, 2, 1])
+    await page.select('2')
+    old.resolve(result([3], 3))
+    await pending
+    assert.deepEqual(page.queries, [1, 2, 1, 1])
+    assert.deepEqual(page.ids(), [4])
+    assert.equal((page.error ?? page.loadMoreError).value, '')
+  })
 }
 
 test('a category tab refreshes its cached tree and retains the home target for retry', async () => {

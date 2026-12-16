@@ -47,6 +47,7 @@ const loadingMore = ref(false)
 const error = ref('')
 const noMore = computed(() => products.value.length >= total.value)
 let requestVersion = 0
+let recheckFromStart = false
 
 function doSearch() {
   const query = keyword.value.trim()
@@ -60,6 +61,7 @@ function doSearch() {
 
 async function loadFirstPage() {
   const version = ++requestVersion
+  recheckFromStart = false
   page.value = 0
   products.value = []
   total.value = 0
@@ -71,15 +73,46 @@ async function loadFirstPage() {
 }
 
 async function loadPage(nextPage, version) {
-  const res = await request({ url: `/api/v1/search?keyword=${encodeURIComponent(submittedKeyword.value)}&page=${nextPage}&size=${size}` })
-  if (version !== requestVersion) return
-  if (res.code !== 200) {
-    error.value = res.message || '搜索失败，请重试'
-    return
+  // Rebuild a shifted range once, keeping the visible list intact until all pages agree.
+  let index = recheckFromStart ? 1 : nextPage
+  const rows = index === 1 ? [] : [...products.value]
+  const ids = new Set(rows.map(product => String(product.id)))
+  let count = total.value
+  try {
+    while (index <= nextPage) {
+      const res = await request({ url: `/api/v1/search?keyword=${encodeURIComponent(submittedKeyword.value)}&page=${index}&size=${size}` })
+      if (version !== requestVersion) return
+      if (res.code !== 200 || !Array.isArray(res.data?.records)) throw new Error(res.message || '搜索失败，请重试')
+      const records = res.data.records
+      const currentTotal = Number(res.data.total ?? (rows.length + records.length))
+      if (index === 1) count = currentTotal
+      const duplicate = records.some(product => {
+        if (product.id == null) return false
+        const id = String(product.id)
+        if (ids.has(id)) return true
+        ids.add(id)
+        return false
+      })
+      if (duplicate || currentTotal !== count || rows.length + records.length > count ||
+          (!records.length && rows.length < count)) {
+        if (recheckFromStart) throw new Error('商品列表已变化，请重试')
+        recheckFromStart = true
+        rows.length = 0
+        ids.clear()
+        index = 1
+        continue
+      }
+      rows.push(...records)
+      if (rows.length === count || index === nextPage) break
+      index++
+    }
+    products.value = rows
+    total.value = count
+    page.value = index
+    recheckFromStart = false
+  } catch (cause) {
+    if (version === requestVersion) error.value = cause?.message || '搜索失败，请重试'
   }
-  products.value.push(...(res.data?.records || []))
-  total.value = Number(res.data?.total ?? products.value.length)
-  page.value = nextPage
 }
 
 async function loadMore() {
@@ -91,8 +124,9 @@ async function loadMore() {
 }
 
 function retryMore() {
+  if (!error.value) return
   error.value = ''
-  loadMore()
+  return loadMore()
 }
 
 const goDetail = id => uni.navigateTo({ url: `/pages/product/detail?id=${encodeURIComponent(id)}` })

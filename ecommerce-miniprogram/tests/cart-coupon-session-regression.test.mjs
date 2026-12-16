@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { parsePlatformTime } from '../utils/platformTime.js'
 import { couponDisplay } from '../utils/couponDisplay.js'
 
 const root = new URL('../', import.meta.url)
@@ -23,6 +24,7 @@ function deferred() {
 
 function createCouponPage(request) {
   const lifecycle = {}
+  const clock = { now: Date.parse('2026-01-01T15:59:59Z'), timers: new Map() }
   const toasts = []
   let tokenChanged
   function changeToken(token) {
@@ -35,7 +37,13 @@ function createCouponPage(request) {
     logout: () => changeToken('')
   }
   const page = runInNewContext(`${setup}\n({ tab, lists, couponCards, retryList, claiming, claim, pendingClaims, checkingClaims, retryClaimResults })`, {
-    couponDisplay,
+    couponDisplay, parsePlatformTime,
+    Date: { now: () => clock.now },
+    setTimeout(callback, delay) {
+      clock.timers.set(callback, delay)
+      return callback
+    },
+    clearTimeout: timer => clock.timers.delete(timer),
     ref: value => ({ value }),
     computed: get => ({ get value() { return get() } }),
     reactive: value => value,
@@ -51,8 +59,81 @@ function createCouponPage(request) {
     request: options => request(options, auth.token),
     uni: { showToast: ({ title }) => toasts.push(title) }
   })
-  return { ...page, ...lifecycle, toasts, changeToken }
+  return { ...page, ...lifecycle, toasts, changeToken, clock }
 }
+
+test('coupon expiry updates both tabs at Shanghai time and leaves pending claims and perpetual coupons intact', async () => {
+  const dated = { id: 'limited', endTime: '2026-01-02 00:00:00' }
+  const perpetual = { id: 'always', endTime: null }
+  const posts = []
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') { posts.push(url); return { code: 408 } }
+    if (url === available) return success([dated, perpetual])
+    return success([
+      { ...dated, status: 0, userCouponId: '1' },
+      { ...dated, status: 1, userCouponId: '2' },
+      { ...perpetual, status: 0, userCouponId: '3' }
+    ])
+  })
+  await page.show()
+  assert.equal(page.couponCards.value[0].expired, false)
+  await page.claim('limited')
+  const { clock } = page
+  assert.deepEqual([...clock.timers.values()], [1000])
+  clock.now += 1000
+  const [expire] = clock.timers.keys()
+  expire()
+  assert.equal(clock.timers.size, 0)
+  assert.equal(page.couponCards.value[0].expired, true)
+  assert.equal(page.pendingClaims.has('limited'), true)
+  page.tab.value = 1
+  assert.deepEqual(Array.from(page.couponCards.value, c => c.status), [2, 1, 0])
+  page.tab.value = 0
+  await page.claim('always')
+  assert.deepEqual(posts, ['/api/v1/coupons/claim?templateId=limited', '/api/v1/coupons/claim?templateId=always'])
+})
+
+test('a coupon expiring during the owned query or before the timer fires cannot be claimed', async () => {
+  const baseline = deferred()
+  const calls = []
+  const page = createCouponPage(async ({ url }) => {
+    calls.push(url)
+    if (url === available) return success([{ id: '42', endTime: '2026-01-01T16:00:00Z' }])
+    return calls.length === 2 ? success([]) : baseline.promise
+  })
+  await page.show()
+  const pending = page.claim(42)
+  page.clock.now += 1000
+  baseline.resolve(success([]))
+  await pending
+  await page.claim('42')
+  assert.deepEqual(calls, [available, mine, mine])
+  assert.equal(page.claiming.value, null)
+  assert.equal(page.couponCards.value[0].expired, true)
+})
+
+test('coupon expiry timers stop when hidden, signed out or unloaded and resume with current time', async () => {
+  const page = createCouponPage(async ({ url }) => url === available ? success([
+    { id: 'first', endTime: '2026-01-02 00:00:00' },
+    { id: 'later', endTime: '2026-01-02 00:01:00' }
+  ]) : success([]))
+  await page.show()
+  const { clock } = page
+  assert.deepEqual([...clock.timers.values()], [1000])
+  page.hide()
+  assert.equal(clock.timers.size, 0)
+  clock.now += 1000
+  await page.show()
+  assert.equal(page.couponCards.value[0].expired, true)
+  assert.deepEqual([...clock.timers.values()], [60000])
+  page.changeToken('')
+  assert.equal(clock.timers.size, 0)
+  page.changeToken('new')
+  await flush()
+  assert.deepEqual([...clock.timers.values()], [60000])
+  page.unload()
+  assert.equal(clock.timers.size, 0)
+})
 
 test('coupon cards show the same terms on both tabs and preserve owned status without a template', async () => {
   const template = {
