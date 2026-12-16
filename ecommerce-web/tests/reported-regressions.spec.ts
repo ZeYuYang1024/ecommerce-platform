@@ -33,6 +33,14 @@ liveTest('真实网关允许两个账号依次绑定并清空手机号 @live', a
   }
 })
 
+liveTest('真实网关注册时空手机号不占用唯一索引 @live', async ({ page, baseURL }) => {
+  for (const phone of ['', ' \u00a0\uFEFF']) {
+    const { headers, username } = await registerBuyer(page, baseURL!, phone)
+    const profile = await gatewayData(await page.request.get('/api/v1/auth/me', { headers }))
+    expect(profile).toMatchObject({ username, phone: null })
+  }
+})
+
 liveTest('C 端真实网关会话失效后清空旧资料和登录状态', async ({ page, baseURL }) => {
   await page.route('https://fonts.googleapis.com/**', route => route.abort())
   const { username } = await registerBuyer(page, baseURL!)
