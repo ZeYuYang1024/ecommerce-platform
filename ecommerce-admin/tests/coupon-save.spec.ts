@@ -69,6 +69,43 @@ for (const { label, path, type, initialStatus } of [
       expect(payload).not.toHaveProperty('remainingCount')
     })
 
+    test('另一标签页切换启停状态后，保存旧草稿只更新券资料', async ({ page, context }) => {
+      const coupon = { id: '71', name: '原名称', status: initialStatus, remainingCount: 9, totalCount: 10 }
+      const updates: unknown[] = []
+      await context.route(listUrl, route => route.fulfill({ json: { code: 200, data: {
+        records: [coupon], total: 1,
+      } } }))
+      await context.route(url => url.pathname === `${endpoint}/71/status`, route => {
+        coupon.status = Number(new URL(route.request().url()).searchParams.get('status'))
+        return route.fulfill({ json: { code: 200 } })
+      })
+      await context.route(`**${endpoint}/71`, route => {
+        const payload = route.request().postDataJSON()
+        updates.push(payload)
+        Object.assign(coupon, payload)
+        return route.fulfill({ json: { code: 200 } })
+      })
+      await page.goto(path)
+      await page.getByRole('button', { name: '编辑' }).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByLabel('券名称').fill('新名称')
+
+      const other = await context.newPage()
+      await other.goto(path)
+      const action = initialStatus ? '禁用' : '启用'
+      const nextAction = initialStatus ? '启用' : '禁用'
+      await other.getByRole('button', { name: action }).click()
+      await expect(other.getByRole('button', { name: nextAction })).toBeVisible()
+      await other.close()
+
+      await dialog.getByRole('button', { name: '保存' }).click()
+      await expect(page.getByRole('cell', { name: '新名称' })).toBeVisible()
+      expect(updates).toMatchObject([{ name: '新名称', totalCount: 10 }])
+      expect(updates[0]).not.toHaveProperty('status')
+      expect(updates[0]).not.toHaveProperty('remainingCount')
+      await expect(page.getByRole('button', { name: nextAction })).toBeVisible()
+    })
+
     for (const firstEdit of [false, true]) {
       for (const success of [true, false]) {
         test(`${firstEdit ? '编辑' : '新建'}保存延迟${success ? '成功' : '失败'}时保留下一份草稿`, async ({ page }) => {
@@ -76,6 +113,7 @@ for (const { label, path, type, initialStatus } of [
           const delayed = new Promise<void>(resolve => { release = resolve })
           let loads = 0
           const submissions: string[] = []
+          const creations: unknown[] = []
           await page.route(url => listUrl(url) || url.pathname === `${endpoint}/71`, async route => {
             const request = route.request()
             if (request.method() === 'GET') {
@@ -84,6 +122,7 @@ for (const { label, path, type, initialStatus } of [
                 records: [{ id: '71', name: `列表券-${loads}` }], total: 1,
               } } })
             }
+            if (request.method() === 'POST') creations.push(request.postDataJSON())
             submissions.push(request.postDataJSON().name)
             if (submissions.length === 1) {
               await delayed
@@ -119,6 +158,8 @@ for (const { label, path, type, initialStatus } of [
             await save.click()
             await expect(dialog).toBeHidden()
             expect(submissions).toEqual(['首张券', '下一份草稿'])
+            expect(creations).toMatchObject([{ status: 1 }])
+            expect(creations[0]).not.toHaveProperty('remainingCount')
           } finally {
             release()
           }

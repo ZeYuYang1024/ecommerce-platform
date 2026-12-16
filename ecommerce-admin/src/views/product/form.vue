@@ -146,7 +146,6 @@
                       placeholder="属性名"
                       class="spec-key"
                       size="small"
-                      @change="syncSpec(idx)"
                     />
                     <span class="spec-sep">:</span>
                     <el-input
@@ -154,14 +153,13 @@
                       placeholder="属性值"
                       class="spec-val"
                       size="small"
-                      @change="syncSpec(idx)"
                     />
                     <el-button
                       v-if="sku.specPairs.length > 1"
                       text
                       type="danger"
                       size="small"
-                      @click="removeSpecPair(idx, pi)"
+                      @click="sku.specPairs.splice(pi, 1)"
                     >
                       <el-icon><Delete /></el-icon>
                     </el-button>
@@ -175,10 +173,10 @@
               <el-input v-model="sku.name" placeholder="SKU 名称，例如 128GB 黑色" class="sku-name" />
 
               <div class="price-row">
-                <el-input v-model="sku.price" placeholder="售价" type="number" aria-required="true" class="price-inp">
+                <el-input v-model="sku.price" placeholder="售价" inputmode="decimal" aria-required="true" class="price-inp">
                   <template #prepend>售价</template>
                 </el-input>
-                <el-input v-model="sku.originalPrice" placeholder="原价" type="number" class="price-inp">
+                <el-input v-model="sku.originalPrice" placeholder="原价" inputmode="decimal" class="price-inp">
                   <template #prepend>原价</template>
                 </el-input>
               </div>
@@ -256,30 +254,15 @@ const uploadingImages = computed(() => uploadingTargets.has(form.spu) || form.sk
 let nextSkuKey = 0
 
 function emptySku() {
-  return { formKey: ++nextSkuKey, name: '', spec: '{}', specPairs: [{ key: '', value: '' }], price: '', originalPrice: '', image: '' }
+  return { formKey: ++nextSkuKey, name: '', specPairs: [{ key: '', value: '' }], price: '', originalPrice: '', image: '' }
 }
 
 function addSku() {
   form.skus.push(emptySku())
 }
 
-function syncSpec(idx) {
-  const pairs = form.skus[idx].specPairs
-  const obj = {}
-  for (const { key, value } of pairs) {
-    const name = key.trim()
-    if (name) obj[name] = typeof value === 'string' ? value.trim() : value
-  }
-  form.skus[idx].spec = JSON.stringify(obj)
-}
-
 function addSpecPair(idx) {
   form.skus[idx].specPairs.push({ key: '', value: '' })
-}
-
-function removeSpecPair(idx, pi) {
-  form.skus[idx].specPairs.splice(pi, 1)
-  syncSpec(idx)
 }
 
 async function uploadImage(file, target, field) {
@@ -387,15 +370,18 @@ async function loadProduct() {
     }
     form.skus = skus.map(sku => {
       let pairs = []
+      let unparsedSpec
       try {
         const spec = typeof sku.spec === 'string' ? JSON.parse(sku.spec) : (sku.spec || {})
         pairs = Object.entries(spec).map(([key, value]) => ({ key, value }))
-      } catch { /* 旧规格可能包含无效 JSON */ }
+      } catch {
+        unparsedSpec = sku.spec
+      }
       return {
         formKey: ++nextSkuKey,
         id: sku.id,
         name: sku.name || '',
-        spec: typeof sku.spec === 'string' ? sku.spec : JSON.stringify(sku.spec || {}),
+        unparsedSpec,
         specPairs: pairs.length ? pairs : [{ key: '', value: '' }],
         price: sku.price ?? '',
         originalPrice: sku.originalPrice ?? '',
@@ -422,15 +408,55 @@ function isEmptyPrice(price) {
   return price == null || price === ''
 }
 
+function priceError(price, label) {
+  if (Number(price) < 0) return `${label}不能为负数`
+  // 按输入文本检查 DECIMAL(10,2)，避免浮点转换抹去多余的小数位。
+  const text = String(price)
+  const [integer, fraction = ''] = text.split('.')
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text) ||
+      integer.replace(/^0+/, '').length > 8 || /[1-9]/.test(fraction.slice(2))) {
+    return `${label}应在 0 到 99999999.99 之间，最多保留两位小数`
+  }
+}
+
+function buildSku(sku, index) {
+  const label = `SKU #${index + 1}`
+  if (isEmptyPrice(sku.price)) return { error: `请输入 ${label} 的售价` }
+  const error = priceError(sku.price, `${label} 的售价`) ||
+    (!isEmptyPrice(sku.originalPrice) && priceError(sku.originalPrice, `${label} 的原价`))
+  if (error) return { error }
+
+  const spec = Object.create(null)
+  for (const [i, pair] of sku.specPairs.entries()) {
+    const key = pair.key.trim()
+    const value = typeof pair.value === 'string' ? pair.value.trim() : pair.value
+    if (!key && (value == null || value === '')) continue
+    if (!key) return { error: `请输入 ${label} 第 ${i + 1} 行的属性名` }
+    if (Object.hasOwn(spec, key)) return { error: `${label} 第 ${i + 1} 行属性名“${key}”重复` }
+    spec[key] = value
+  }
+
+  return { data: {
+    id: sku.id,
+    name: sku.name,
+    spec: sku.unparsedSpec && !Object.keys(spec).length ? sku.unparsedSpec : JSON.stringify(spec),
+    price: sku.price,
+    originalPrice: isEmptyPrice(sku.originalPrice) ? null : sku.originalPrice,
+    image: sku.image
+  } }
+}
+
 async function submit() {
   if (saving.value || uploadingImages.value || loadingProduct.value || productLoadError.value) return
   if (!form.spu.name.trim()) return ElMessage.warning('请输入商品名称')
   if (form.spu.categoryId == null || form.spu.categoryId === '') return ElMessage.warning('请选择商品分类')
   if (!form.skus.length) return ElMessage.warning('商品至少需要一个 SKU')
-  const missingPriceIndex = form.skus.findIndex(sku => isEmptyPrice(sku.price))
-  if (missingPriceIndex !== -1) return ElMessage.warning(`请输入 SKU #${missingPriceIndex + 1} 的售价`)
-  const negativePriceIndex = form.skus.findIndex(sku => Number(sku.price) < 0)
-  if (negativePriceIndex !== -1) return ElMessage.warning(`SKU #${negativePriceIndex + 1} 的售价不能为负数`)
+  const skus = []
+  for (const [index, sku] of form.skus.entries()) {
+    const { error, data } = buildSku(sku, index)
+    if (error) return ElMessage.warning(error)
+    skus.push(data)
+  }
 
   const version = productVersion
   saving.value = true
@@ -445,14 +471,7 @@ async function submit() {
         images: form.spu.images,
         detail: form.spu.detail
       },
-      skus: form.skus.map((s) => ({
-        id: s.id,
-        name: s.name,
-        spec: s.spec,
-        price: s.price,
-        originalPrice: isEmptyPrice(s.originalPrice) ? null : s.originalPrice,
-        image: s.image
-      }))
+      skus
     }
 
     const { data } = isEdit.value
