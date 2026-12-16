@@ -156,7 +156,8 @@ public class AuthServiceImpl implements AuthService {
         UserVO vo = new UserVO();
         vo.setId(user.getId());
         vo.setUsername(user.getUsername());
-        vo.setPhone(user.getPhone());
+        // 兼容旧版解绑时写入空字符串的账号。
+        vo.setPhone(normalizePhone(user.getPhone()));
         vo.setAvatar(user.getAvatar());
         vo.setCreatedAt(user.getCreatedAt());
         return vo;

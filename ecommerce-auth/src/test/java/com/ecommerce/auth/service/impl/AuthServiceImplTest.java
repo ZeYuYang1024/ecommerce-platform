@@ -507,12 +507,28 @@ class AuthServiceImplTest {
         }
 
         @Test
+        void shouldReportLegacyBlankPhoneAsUnbound() {
+            assertThat(service.getProfile(3L).getPhone()).isNull();
+            assertThat(service.updateProfile(3L, null, "new.png").getPhone()).isNull();
+        }
+
+        @Test
         void shouldConfirmUnbindingBothBuyersEvenWithLegacyEmptyPhone() throws Exception {
             var mvc = MockMvcBuilders.standaloneSetup(new AuthController(service)).build();
             var unbound = content().json("""
                     {"code":200,"data":{"phone":null,"avatar":""}}
                     """);
             for (long id : List.of(1L, 2L)) {
+                // The next buyer must be able to bind the number released by the previous one.
+                mvc.perform(put("/api/v1/auth/me").header("X-User-Id", id)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {"phone":"13900001111"}
+                                        """))
+                        .andExpect(status().isOk())
+                        .andExpect(content().json("""
+                                {"code":200,"data":{"phone":"13900001111"}}
+                                """));
                 mvc.perform(put("/api/v1/auth/me").header("X-User-Id", id)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("""
@@ -523,6 +539,11 @@ class AuthServiceImplTest {
                 mvc.perform(get("/api/v1/auth/me").header("X-User-Id", id))
                         .andExpect(status().isOk())
                         .andExpect(unbound);
+            }
+            try (var statement = session.getConnection().createStatement();
+                 var rows = statement.executeQuery("SELECT COUNT(*) FROM user WHERE id IN (1, 2) AND phone IS NULL")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(2);
             }
         }
 
