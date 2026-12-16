@@ -42,7 +42,7 @@
                 selectedSku?.id === sku.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200'
               ]"
             >
-              <div class="font-medium text-gray-900 text-sm">{{ sku.name || (!sku.specEntries.length ? `SKU ${sku.id}` : '') }}</div>
+              <div v-if="sku.displayName" class="break-words font-medium text-gray-900 text-sm">{{ sku.displayName }}</div>
               <!-- Spec tags: parsed JSON → readable -->
               <div v-if="sku.specEntries.length" class="flex flex-wrap gap-1.5 mt-2">
                 <span v-for="[k, v] in sku.specEntries" :key="k" class="text-xs bg-gray-100 text-gray-500 px-2 py-0.5 rounded-md">
@@ -60,11 +60,11 @@
         <div v-if="selectedSku" class="mt-6 p-4 bg-amber-50 rounded-xl border border-amber-200">
           <div class="text-sm font-medium text-gray-700 mb-2">已选规格</div>
           <div class="flex flex-wrap gap-2">
+            <span v-if="selectedSku.displayName" class="break-words text-sm font-medium">{{ selectedSku.displayName }}</span>
             <span v-for="[k, v] in selectedSku.specEntries" :key="k" class="text-sm">
               <span class="text-gray-400">{{ k }}:</span>
               <span class="text-gray-900 font-medium ml-1">{{ v }}</span>
             </span>
-            <span v-if="!selectedSku.specEntries.length" class="text-gray-400 text-sm">默认规格</span>
           </div>
         </div>
 
@@ -189,10 +189,22 @@ function skuLabel(sku: Sku) {
   return [sku.name?.trim(), ...specs].filter(Boolean).join(' · ')
 }
 
-function cartItemName(sku: Sku) {
-  const label = skuLabel(sku)
-  const ambiguous = !label || product.value.skus.some((other: Sku) => other.id !== sku.id && skuLabel(other) === label)
-  return [product.value.spu.name, label, ambiguous && `SKU ${sku.id}`].filter(Boolean).join(' - ')
+function prepareSkus(skus: (Omit<Sku, 'specEntries'> & { spec?: unknown })[]) {
+  const counts = new Map<string, number>()
+  const parsed = skus.map(sku => {
+    const item = { ...sku, specEntries: parseSpec(sku.spec) }
+    const label = skuLabel(item)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+    return { ...item, label }
+  })
+  return parsed.map(sku => {
+    const identifier = !sku.label || counts.get(sku.label)! > 1 ? `SKU ${sku.id}` : ''
+    return {
+      ...sku,
+      displayName: [sku.name?.trim(), identifier].filter(Boolean).join(' - '),
+      cartLabel: [sku.label, identifier].filter(Boolean).join(' - '),
+    }
+  })
 }
 
 function selectSku(id: string | number) {
@@ -218,7 +230,7 @@ async function loadProduct() {
     }
     if (res.code !== 200 || !res.data?.spu) throw new Error(res.message || '商品详情加载失败')
 
-    const skus = (res.data.skus || []).map((sku: any) => ({ ...sku, specEntries: parseSpec(sku.spec) }))
+    const skus = prepareSkus(res.data.skus || [])
     product.value = { ...res.data, skus }
     void loadReviews()
     recommendation.record([{ type: 'VIEW', spuId: id }])
@@ -270,7 +282,7 @@ async function addToCart() {
   await cart.addItem({
     skuId: selectedSku.value.id,
     spuId: product.value.spu.id,
-    name: cartItemName(selectedSku.value),
+    name: [product.value.spu.name, selectedSku.value.cartLabel].filter(Boolean).join(' - '),
     image: selectedSku.value.image || product.value.spu.mainImage,
     price: selectedSku.value.price,
     quantity: 1,

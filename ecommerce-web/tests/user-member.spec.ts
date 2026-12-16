@@ -162,6 +162,31 @@ test.describe('PC User Member', () => {
     expect(checkIns).toBe(1)
   })
 
+  test('首次签到状态查询失败后重试发现已签到，重新读取服务端余额且不提交签到', async ({ page }) => {
+    let profiles = 0
+    let statusReads = 0
+    let writes = 0
+    await page.route('**/api/v1/member/profile', route => route.fulfill({
+      json: { code: 200, data: { availablePoints: ++profiles === 1 ? 37 : 48 } },
+    }))
+    await page.route('**/api/v1/member/check-in/status', route => {
+      if (++statusReads === 1) return route.abort()
+      return route.fulfill({ json: { code: 200, data: { checkedToday: true, pointsAwardedToday: 6 } } })
+    })
+    await page.route('**/api/v1/member/check-in', route => {
+      writes++
+      return route.abort()
+    })
+
+    await page.goto('/user')
+    await expect(page.getByText('37', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '重试查询签到状态' }).click()
+    await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+    await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+    await expect(page.getByText('48', { exact: true })).toBeVisible()
+    expect({ profiles, statusReads, writes }).toEqual({ profiles: 2, statusReads: 2, writes: 0 })
+  })
+
   test('恢复可见后同步其他标签页的签到和服务端余额，不重复签到', async ({ page }) => {
     let checkedToday = false
     let profiles = 0

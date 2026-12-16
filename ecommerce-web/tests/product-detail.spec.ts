@@ -127,7 +127,7 @@ test.describe('PC Product Detail', () => {
   })
 })
 
-test('同名和无名规格加购后可在购物车和结算页区分，保留完整 ID', async ({ page, baseURL }) => {
+test('重复和空规格在选择、刷新、加购和结算时均可区分，保留完整 ID', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
   const spu = { ...MOCK_PRODUCT_DETAIL.spu, id: '1987654321098765400', name: '上衣' }
   const skus = [
@@ -136,6 +136,8 @@ test('同名和无名规格加购后可在购物车和结算页区分，保留�
     { id: '1987654321098765403', name: null, spec: { 颜色: '白色' } },
     { id: '1987654321098765404', name: '', spec: 'invalid' },
     { id: '1987654321098765405', name: '', spec: { 颜色: null } },
+    { id: '1987654321098765406', name: 'M', spec: '{"颜色":"蓝色"}' },
+    { id: '1987654321098765407', name: '均码', spec: {} },
   ].map(sku => ({ ...sku, price: '20.00' }))
   const rows: { skuId: string; name: string; clientRequestId: string }[] = []
   await page.route('**/api/v1/products/1', route => route.fulfill({ json: { code: 200, data: { spu, skus } } }))
@@ -147,10 +149,21 @@ test('同名和无名规格加购后可在购物车和结算页区分，保留�
   await page.route('**/api/v1/users/addresses', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
 
-  await page.goto('/products/1')
+  const optionNames = [
+    '红色', `SKU ${skus[1].id}`, '白色', `SKU ${skus[3].id}`, `SKU ${skus[4].id}`, `SKU ${skus[5].id}`, '均码',
+  ]
+  await page.goto(`/products/1?sku=${skus[5].id}`)
+  const selected = page.getByText('已选规格', { exact: true }).locator('..')
+  await expect(page.getByRole('button', { name: `SKU ${skus[5].id}`, pressed: true })).toBeVisible()
+  await expect(selected).toContainText(`SKU ${skus[5].id}`)
+  await expect(selected).toContainText('蓝色')
   for (const [index, sku] of skus.entries()) {
-    await page.locator('button[aria-pressed]').nth(index).click()
+    const option = page.getByRole('button', { name: optionNames[index] })
+    await option.click()
     await expect(page).toHaveURL(`/products/1?sku=${sku.id}`)
+    await expect(option).toHaveAttribute('aria-pressed', 'true')
+    await expect(selected).toContainText(optionNames[index])
+    if (sku.name) await expect(selected).toContainText(sku.name)
     await page.getByRole('button', { name: '加入购物车', exact: true }).click()
     await expect(page.getByText('已加入购物车')).toBeVisible()
     expect(rows[index]).toMatchObject({
@@ -159,8 +172,9 @@ test('同名和无名规格加购后可在购物车和结算页区分，保留�
   }
   expect(new Set(rows.map(row => row.clientRequestId)).size).toBe(skus.length)
   expect(rows.map(row => row.name)).toEqual([
-    '上衣 - M · 颜色: 红色', '上衣 - M · 颜色: 蓝色', '上衣 - 颜色: 白色',
+    '上衣 - M · 颜色: 红色', `上衣 - M · 颜色: 蓝色 - SKU ${skus[1].id}`, '上衣 - 颜色: 白色',
     `上衣 - SKU ${skus[3].id}`, `上衣 - SKU ${skus[4].id}`,
+    `上衣 - M · 颜色: 蓝色 - SKU ${skus[5].id}`, '上衣 - 均码',
   ])
   await page.getByRole('link', { name: '购物车', exact: true }).click()
   for (const row of rows) await expect(page.getByText(row.name, { exact: true })).toBeVisible()
