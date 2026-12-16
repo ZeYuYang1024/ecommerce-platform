@@ -43,6 +43,7 @@ function readPendingAdditions(key: string): Record<string, PendingAddition> {
 
 export const useCartStore = defineStore('cart', () => {
   const items = ref<any[]>([])
+  const cartSkuIds = computed(() => new Set(items.value.map(item => String(item.skuId))))
   const count = computed(() => items.value.reduce((sum, item) => sum + item.quantity, 0))
   const ready = ref(false)
   const loading = ref(false)
@@ -115,6 +116,9 @@ export const useCartStore = defineStore('cart', () => {
       if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error('购物车加载失败')
       if (sequence === fetchSequence) {
         items.value = res.data
+        for (const [skuId, addition] of Object.entries(additions.value)) {
+          if (addition?.phase === 'added' && !cartSkuIds.value.has(skuId)) delete additions.value[skuId]
+        }
         ready.value = true
       }
       return res.data
@@ -158,10 +162,12 @@ export const useCartStore = defineStore('cart', () => {
   }
 
   async function confirmAddition(operation: AddOperation) {
-    await fetchCart()
+    const refreshed = await fetchCart()
     if (operation.session !== sessionVersion) return
     forgetAddition(operation)
-    additions.value[String(operation.payload.skuId)] = { phase: 'added' }
+    const skuId = String(operation.payload.skuId)
+    if (refreshed && !cartSkuIds.value.has(skuId)) delete additions.value[skuId]
+    else additions.value[skuId] = { phase: 'added' }
   }
 
   async function verifyAddition(operation: AddOperation, retry = false) {

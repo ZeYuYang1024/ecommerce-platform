@@ -803,6 +803,54 @@ test('删除地址结果待确认时可明确选用另一条服务端地址继�
   expect({ addressReads, deletes }).toEqual({ addressReads: 3, deletes: 1 })
 })
 
+test('所选地址修改未保存或校验失败时禁止下单，取消或切换地址后恢复，编辑备用地址不影响原选择', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const submissions: { receiverName: string }[] = []
+  let writes = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (request.method() === 'PUT') writes++
+    if (pathname.endsWith('/orders')) {
+      submissions.push(request.postDataJSON())
+      return route.fulfill({ json: { code: 400, message: '结束测试' } })
+    }
+    const data = pathname.endsWith('/addresses') ? addresses.slice(0, 2) : pathname.endsWith('/cart') ? [cartRow(41, '商品')] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/checkout')
+  const manage = page.getByRole('button', { name: '管理地址' })
+  const edit = page.getByRole('button', { name: '编辑', exact: true }).first()
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  const detail = page.getByPlaceholder(/详细地址/)
+  await manage.click()
+  await edit.click()
+  await expect(submit).toBeEnabled()
+  await detail.fill('新门牌号')
+  await expect(submit).toBeDisabled()
+  await detail.fill('')
+  await page.getByRole('button', { name: '保存地址' }).click()
+  await expect(page.getByRole('alert')).toContainText('请填写收货人')
+  await expect(submit).toBeDisabled()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(submit).toBeEnabled()
+  await edit.click()
+  await expect(detail).toHaveValue(addresses[0].detail)
+  await detail.fill('尚未保存')
+  await page.getByRole('radio', { name: /收货人 2/ }).click()
+  await expect(submit).toBeEnabled()
+  await manage.click()
+  await expect(detail).toHaveCount(0)
+  await edit.click()
+  await detail.fill('')
+  await page.getByRole('button', { name: '保存地址' }).click()
+  await expect(page.getByRole('alert')).toContainText('请填写收货人')
+  await submit.click()
+  await expect.poll(() => submissions).toMatchObject([{ receiverName: '收货人 2' }])
+  expect(writes).toBe(0)
+})
+
 test('地址编辑明确被拒绝后可以修正，响应丢失时使用查询到的新地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const address = { ...addresses[0] }
@@ -829,9 +877,12 @@ test('地址编辑明确被拒绝后可以修正，响应丢失时使用查询�
   await page.getByRole('button', { name: '管理地址' }).click()
   await page.getByRole('button', { name: '编辑', exact: true }).click()
   const save = page.getByRole('button', { name: '保存地址' })
+  await page.getByPlaceholder(/详细地址/).fill('待修正的门牌号')
   await save.click()
   await expect(page.getByRole('alert')).toHaveText('请修正详细地址')
   await expect(save).toBeEnabled()
+  await expect(page.getByRole('button', { name: '提交订单', exact: true })).toBeDisabled()
+  expect(receiverAddress).toBeUndefined()
   await page.getByPlaceholder(/详细地址/).fill('修正后的地址')
   await save.click()
   await expect(page.getByText(/修正后的地址/)).toBeVisible()
@@ -991,6 +1042,134 @@ for (const { label, suffix } of missingAddressActions) {
     }
   })
 }
+
+for (const trigger of ['停留到期', '页面恢复', '提交前复核'] as const) {
+  test(`优惠券${trigger}时取消抵扣，重新确认金额前不提交`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    const start = new Date('2026-06-01T00:00:00Z')
+    if (trigger === '停留到期') await page.clock.install({ time: start })
+    else await page.clock.setFixedTime(start)
+    const submissions: { userCouponId: string | null }[] = []
+    const coupon = { name: '限时券', status: 0, type: 'FLAT', discountAmount: 5 }
+    await page.route('**/api/v1/**', route => {
+      const { pathname } = new URL(route.request().url())
+      if (pathname.endsWith('/orders')) {
+        submissions.push(route.request().postDataJSON())
+        return route.fulfill({ json: { code: 400, message: '结束测试' } })
+      }
+      const data = pathname.endsWith('/cart') ? [cartRow(41, '商品')] : pathname.endsWith('/addresses') ? [addresses[0]]
+        : pathname.endsWith('/coupons/mine/summaries') ? [
+          { ...coupon, userCouponId: 'past', endTime: '2026-06-01T00:00:00Z' },
+          { ...coupon, userCouponId: 'selected', endTime: '2026-06-01 08:01:00' },
+          { ...coupon, userCouponId: 'other', endTime: '2026-06-01T10:00:00+08:00', name: '备用券' },
+        ] : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/checkout')
+    const select = page.getByLabel('优惠券', { exact: true })
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    const total = page.getByText('商品应付金额').locator('..')
+    await expect(select.locator('option')).toHaveCount(3)
+    await select.selectOption('selected')
+    await expect(total).toHaveText('商品应付金额¥15.00')
+    if (trigger === '停留到期') {
+      await page.clock.fastForward(60_000)
+    } else {
+      await page.clock.setFixedTime(new Date('2026-06-01T00:01:00Z'))
+      if (trigger === '页面恢复') await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+      else await submit.click()
+    }
+    await expect(page.getByRole('alert')).toContainText('所选优惠券已过期')
+    await expect(select.locator('option')).toHaveCount(2)
+    await expect(select.locator('option:checked')).toHaveText('不使用优惠券')
+    await expect(page.getByText('优惠券抵扣')).toHaveCount(0)
+    await expect(total).toHaveText('商品应付金额¥20.00')
+    await expect(submit).toBeDisabled()
+    expect(submissions).toHaveLength(0)
+    if (trigger === '页面恢复') await select.selectOption('other')
+    else await page.getByRole('button', { name: '确认无券结算' }).click()
+    await submit.click()
+    await expect.poll(() => submissions).toMatchObject([{ userCouponId: trigger === '页面恢复' ? 'other' : null }])
+  })
+}
+
+test('提交途中券到期且后端拒绝后刷新失败，明确选择无券后仍可提交', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
+  const submitted: (string | null)[] = []
+  await page.route('**/api/v1/**', async route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/orders')) {
+      submitted.push(route.request().postDataJSON().userCouponId)
+      if (submitted.length > 1) return route.fulfill({ json: { code: 400, message: '结束测试' } })
+      await page.clock.setFixedTime(new Date('2026-06-01T00:01:00Z'))
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      return route.fulfill({ json: { code: 70010004, message: '优惠券已过期' } })
+    }
+    if (pathname.endsWith('/coupons/mine/summaries') && submitted.length) return route.fulfill({ status: 503 })
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '商品')] : pathname.endsWith('/addresses') ? [addresses[0]]
+      : pathname.endsWith('/coupons/mine/summaries') ? [
+        { userCouponId: 'original', name: '限时券', status: 0, type: 'FLAT', discountAmount: 5, endTime: '2026-06-01 08:01:00' },
+      ] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await page.getByLabel('优惠券').selectOption('original')
+  await submit.click()
+  await page.getByRole('button', { name: '不使用优惠券，继续结算' }).click()
+  await expect(submit).toBeEnabled()
+  await submit.click()
+  await expect.poll(() => submitted).toEqual(['original', null])
+})
+
+test('重试上次提交时校验未保存的地址和回读期间到期的券，核对后沿用原请求 ID', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  await page.clock.setFixedTime(new Date('2026-06-01T00:00:00Z'))
+  const submissions: { clientRequestId: string; userCouponId: string | null }[] = []
+  let lookups = 0
+  await page.route('**/api/v1/**', async route => {
+    const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/orders')) {
+      submissions.push(route.request().postDataJSON())
+      return route.abort()
+    }
+    if (pathname.includes('/orders/checkout/')) {
+      expect(pathname).toBe(`/api/v1/orders/checkout/${submissions[0].clientRequestId}`)
+      if (++lookups === 2) await page.clock.setFixedTime(new Date('2026-06-01T00:01:00Z'))
+      return route.fulfill({ json: { code: 40010001 } })
+    }
+    const data = pathname.endsWith('/cart') ? [cartRow(41, '商品')] : pathname.endsWith('/addresses') ? [addresses[0]]
+      : pathname.endsWith('/coupons/mine/summaries') ? [
+        { userCouponId: 'original', name: '限时券', status: 0, type: 'FLAT', discountAmount: 5, endTime: '2026-06-01 08:01:00' },
+      ] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  await page.getByLabel('优惠券').selectOption('original')
+  await page.getByRole('button', { name: '提交订单', exact: true }).click()
+  await page.getByRole('button', { name: '查询上次订单' }).click()
+  const retry = page.getByRole('button', { name: '重试上次提交' })
+  await expect(retry).toBeEnabled()
+  await page.getByRole('button', { name: '管理地址' }).click()
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  await page.getByPlaceholder('手机号').fill('13800000001')
+  await expect(retry).toBeDisabled()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  await retry.click()
+  await expect(page.getByText(/上次提交的优惠券已失效/)).toBeVisible()
+  await expect(retry).toHaveCount(0)
+  expect(submissions).toHaveLength(1)
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('pending-checkout:buyer')!))
+  expect(saved.payload.userCouponId).toBe('original')
+  await page.getByRole('button', { name: '确认无券结算' }).click()
+  await page.getByRole('button', { name: '提交修改后的订单' }).click()
+  await expect.poll(() => submissions).toHaveLength(2)
+  expect(submissions[1]).toEqual({ ...submissions[0], userCouponId: null })
+})
 
 test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
