@@ -21,8 +21,8 @@
         <text class="name">{{ c.display.name }}</text>
         <text v-if="c.display.scope" class="valid">{{ c.display.scope }}</text>
         <text class="valid">{{ c.display.validity }}</text>
-        <button v-if="tab === 0" class="btn-claim" :disabled="c.claimLimitReached || hasPendingClaim(c.id) || claiming !== null || checkingClaims" @click="claim(c.id)">
-          {{ hasPendingClaim(c.id) ? '待确认' : c.claimLimitReached ? '已达领取上限' : claiming === c.id ? '领取中…' : '立即领取' }}
+        <button v-if="tab === 0" class="btn-claim" :disabled="c.expired || c.claimLimitReached || hasPendingClaim(c.id) || claiming !== null || checkingClaims" @click="claim(c.id)">
+          {{ hasPendingClaim(c.id) ? '待确认' : c.expired ? '已过期' : c.claimLimitReached ? '已达领取上限' : claiming === c.id ? '领取中…' : '立即领取' }}
         </button>
         <text v-else :class="['status', c.status === 0 ? 'active' : '']">{{ ['可使用','已使用','已过期','不可使用'][c.status] || '' }}</text>
       </view>
@@ -46,6 +46,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { onHide, onShow, onReachBottom, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { parsePlatformTime } from '@/utils/platformTime'
 import { couponDisplay } from '@/utils/couponDisplay'
 import { useAuthStore } from '@/stores/auth'
 
@@ -56,15 +57,38 @@ const pendingClaims = reactive(new Map())
 const checkingClaims = ref(false)
 const lists = reactive([createList(), createList()])
 const activeList = computed(() => lists[tab.value])
-const couponCards = computed(() => activeList.value.rows.map(coupon => ({
-  ...coupon,
-  key: tab.value === 0 ? `template-${coupon.id}` : `owned-${coupon.userCouponId}`,
-  display: couponDisplay(coupon)
-})))
+const now = ref(Date.now())
+const couponCards = computed(() => activeList.value.rows.map(coupon => {
+  const expired = parsePlatformTime(coupon.endTime) <= now.value
+  return {
+    ...coupon,
+    expired,
+    status: expired && coupon.status === 0 ? 2 : coupon.status,
+    key: tab.value === 0 ? `template-${coupon.id}` : `owned-${coupon.userCouponId}`,
+    display: couponDisplay(coupon)
+  }
+}))
 const size = 20
 let sessionVersion = 0
 let visible = false
 let ownedFirstPage
+let expiryTimer
+
+function syncCouponExpiry() {
+  clearTimeout(expiryTimer)
+  if (!visible) return
+  now.value = Date.now()
+  let nextExpiry = Infinity
+  for (const list of lists) {
+    for (const coupon of list.rows) {
+      const end = parsePlatformTime(coupon.endTime)
+      if (end > now.value) nextExpiry = Math.min(nextExpiry, end)
+    }
+  }
+  if (Number.isFinite(nextExpiry)) {
+    expiryTimer = setTimeout(syncCouponExpiry, Math.min(nextExpiry - now.value, 2 ** 31 - 1))
+  }
+}
 
 function createList() {
   return { rows: [], page: 0, total: 0, loading: false, failure: null, requestId: 0 }
@@ -93,6 +117,7 @@ async function load(kind, page = 1) {
     list.rows = page === 1 ? rows : [...list.rows, ...rows]
     list.page = page
     list.total = Number(res.data?.total || 0)
+    syncCouponExpiry()
     if (kind === 1 && page === 1) reconcileClaims(rows)
     return rows
   } catch (error) {
@@ -162,11 +187,16 @@ async function checkClaimResults() {
 
 onShow(() => {
   visible = true
+  syncCouponExpiry()
   return refreshLists()
 })
-onHide(() => { visible = false })
+onHide(() => {
+  visible = false
+  clearTimeout(expiryTimer)
+})
 onUnload(() => {
   visible = false
+  clearTimeout(expiryTimer)
   sessionVersion++
 })
 onReachBottom(() => {
@@ -177,6 +207,7 @@ onReachBottom(() => {
 })
 
 watch(() => auth.token, () => {
+  clearTimeout(expiryTimer)
   sessionVersion++
   lists[0] = createList()
   lists[1] = createList()
@@ -188,10 +219,17 @@ watch(() => auth.token, () => {
 
 function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
 
+function claimBlocked(template) {
+  now.value = Date.now()
+  return template?.claimLimitReached || parsePlatformTime(template?.endTime) <= now.value
+}
+
 async function claim(templateId) {
   if (!auth.isLogin) { goLogin(); return }
-  if (!visible || claiming.value !== null || checkingClaims.value || hasPendingClaim(templateId) ||
-    lists[0].rows.find(template => String(template.id) === String(templateId))?.claimLimitReached) return
+  if (!visible || claiming.value !== null || checkingClaims.value || hasPendingClaim(templateId)) return
+  const findTemplate = () => lists[0].rows.find(template => String(template.id) === String(templateId))
+  const template = findTemplate()
+  if (claimBlocked(template)) return
   const session = sessionVersion
   claiming.value = templateId
   try {
@@ -201,6 +239,8 @@ async function claim(templateId) {
       uni.showToast({ title: '我的券加载失败，请重试领取', icon: 'none' })
       return
     }
+    const current = findTemplate()
+    if ((template && !current) || claimBlocked(current)) return
     const previousIds = new Set(couponIdsForTemplate(ownedCoupons, templateId))
     const res = await request({ url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`, method: 'POST' })
       .catch(() => ({ code: -1 }))
