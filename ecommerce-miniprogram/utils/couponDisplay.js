@@ -27,3 +27,21 @@ export function couponOptionLabel(coupon) {
   const { name, discount, condition, scope } = couponDisplay(coupon)
   return [name, discount, condition, scope].filter(Boolean).join(' · ')
 }
+
+function extendDuplicateLabels(options, suffix) {
+  const counts = new Map()
+  for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1)
+  for (const option of options) {
+    if (counts.get(option.label) > 1) option.label += ' · ' + suffix(option.coupon)
+  }
+}
+
+export function buildCouponOptions(coupons) {
+  const options = coupons.map(coupon => ({ id: coupon.userCouponId, label: couponOptionLabel(coupon), coupon }))
+  extendDuplicateLabels(options, coupon => {
+    const end = coupon.endTime?.trim()
+    return end ? '有效期至 ' + end.replace('T', ' ') : couponDisplay(coupon).validity
+  })
+  extendDuplicateLabels(options, coupon => '#' + coupon.userCouponId)
+  return options
+}

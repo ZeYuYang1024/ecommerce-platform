@@ -37,16 +37,24 @@ async function createPaymentPage(request) {
   const source = await readFile(new URL('../pages/payment/index.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const ref = value => ({ value })
-  let show
+  let show, tokenChanged
+  const token = ref('session-a')
   const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, error, paymentUnknown })`, {
     ...paymentRequests, ref, computed: get => ({ get value() { return get() } }),
-    token: ref('session-a'), parsePlatformTime: Date.parse, request,
-    watch() {}, onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
+    token, parsePlatformTime: Date.parse, request,
+    watch(_source, callback) { tokenChanged = callback },
+    onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
     onShow(callback) { show = callback }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {}
   })
   show()
   await new Promise(resolve => setImmediate(resolve))
-  return page
+  return {
+    ...page,
+    logout() {
+      token.value = ''
+      tokenChanged()
+    }
+  }
 }
 
 const orderData = status => ({
@@ -83,6 +91,80 @@ test('an HTTP 499 payment stays pending when the first lookup misses a late comm
     ['GET', '/api/v1/orders/no/ORDER-1'],
     ['GET', '/api/v1/payment/orders/ORDER-1']
   ])
+})
+
+async function paymentConflict(readOrder, readPayment) {
+  let submissions = 0
+  const page = await createPaymentPage(async ({ url }) => {
+    if (url === '/api/v1/payment/pay') {
+      submissions++
+      return { code: 50010002 }
+    }
+    if (url === '/api/v1/payment/orders/ORDER-1') return submissions ? readPayment() : { code: 50010001 }
+    assert.equal(url, '/api/v1/orders/no/ORDER-1')
+    return submissions ? readOrder() : { code: 200, data: orderData(0) }
+  })
+  return { ...page, submissions: () => submissions }
+}
+
+test('payment conflict checks compensation before reporting success and tracks completed refunds', async () => {
+  const recheck = deferred()
+  let status = 1
+  const page = await paymentConflict(() => recheck.promise, () => ({ code: 200, data: { status } }))
+  const attempt = page.pay()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.paid.value, false)
+  assert.equal(page.payable.value, false)
+  await page.pay()
+  recheck.resolve({ code: 200, data: { ...orderData(4), compensationRefundPending: true } })
+  await attempt
+  assert.equal(page.submissions(), 1)
+  assert.equal(page.paid.value, false)
+  assert.equal(page.refunding.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.error.value, '')
+  status = 3
+  await page.load()
+  assert.equal(page.refunded.value, true)
+  assert.equal(page.refunding.value, false)
+})
+
+test('payment conflict remains unconfirmed when reads fail or disagree and never posts again', async () => {
+  let order = { code: 503 }
+  let payment = { code: 200, data: { status: 1 } }
+  const page = await paymentConflict(() => order, () => payment)
+  await page.pay()
+  for (const code of [503, 50010001, 200]) {
+    assert.equal(page.paid.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    assert.equal(page.payable.value, false)
+    assert.match(page.error.value, /继续查询/)
+    await page.pay()
+    order = { code: 200, data: orderData(0) }
+    payment = { code, data: { status: 1 } }
+    await page.load()
+  }
+  assert.equal(page.paid.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.submissions(), 1)
+})
+
+test('payment conflict cannot restore an old session after a delayed payment lookup', async () => {
+  const lookup = deferred()
+  const page = await paymentConflict(
+    () => ({ code: 200, data: { ...orderData(4), compensationRefundPending: true } }),
+    () => lookup.promise
+  )
+  const attempt = page.pay()
+  await new Promise(resolve => setImmediate(resolve))
+  page.logout()
+  lookup.resolve({ code: 200, data: { status: 1 } })
+  await attempt
+  assert.equal(page.order.value, null)
+  assert.equal(page.paid.value, false)
+  assert.equal(page.refunding.value, false)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.match(page.error.value, /登录/)
 })
 
 test('payment rejection for an order cancelled elsewhere refreshes the order and blocks a second submission', async () => {
