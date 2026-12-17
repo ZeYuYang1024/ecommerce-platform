@@ -36,6 +36,53 @@ test('退款响应丢失后重开弹窗仍查询并重试原请求', async ({ pa
   expect(submissions[1]).toEqual(submissions[0])
 })
 
+test('另一标签页已确认部分退款后，重试只核对原请求，重新打开才能继续退款', async ({ page, context }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const submissions: { clientRequestId: string }[] = []
+  const checks: string[] = []
+  let resolved = false
+  await context.route('**/api/v1/admin/payment?*', route => route.fulfill({
+    json: { code: 200, data: { total: 1, records: [
+      { paymentNo: 'PAY-1', orderNo: 'ORD-1', amount: 100, status: 1, statusText: '已支付' },
+    ] } },
+  }))
+  await context.route('**/api/v1/admin/payment/ORD-1/refund', route => {
+    submissions.push(route.request().postDataJSON())
+    return route.abort()
+  })
+  await context.route('**/api/v1/admin/payment/ORD-1/refund-requests/**', route => {
+    checks.push(new URL(route.request().url()).pathname.split('/').pop()!)
+    return route.fulfill({ json: { code: 200, data: { status: resolved ? 'SUCCESS' : 'UNKNOWN' } } })
+  })
+  await page.goto('/payments')
+  await page.getByRole('button', { name: '退款', exact: true }).click()
+  const first = page.getByRole('dialog')
+  await first.getByLabel('退款金额').fill('20')
+  await first.getByPlaceholder('必填').fill('退差价')
+  await first.getByRole('button', { name: '确认退款' }).click()
+  await expect(first.getByRole('status')).toContainText('暂无法确认')
+
+  const other = await context.newPage()
+  await other.goto('/payments')
+  await other.getByRole('button', { name: '查看退款' }).click()
+  const dialog = other.getByRole('dialog')
+  await expect(dialog.getByRole('status')).toContainText('暂未确认')
+  resolved = true
+  await first.getByRole('button', { name: '查询退款结果' }).click()
+  await expect(first.getByRole('status')).toContainText('退款成功')
+  await expect(page.evaluate(() => localStorage.getItem('pending-refund:/api/v1/admin/payment::ORD-1'))).resolves.toBeNull()
+  await dialog.getByRole('button', { name: '重试原退款' }).click()
+  await expect(dialog.getByRole('status')).toContainText('退款成功')
+  expect(submissions).toHaveLength(1)
+  expect(checks).toEqual(Array(3).fill(submissions[0].clientRequestId))
+  await expect(dialog.getByRole('button', { name: /确认退款|重试原退款/ })).toHaveCount(0)
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await other.getByRole('button', { name: '退款', exact: true }).click()
+  await expect(dialog.getByLabel('退款金额')).toBeEditable()
+  await expect(dialog.getByLabel('退款金额')).toHaveValue('')
+  await expect(dialog.getByRole('button', { name: '确认退款' })).toBeEnabled()
+})
+
 test('重新查询时服务端明确拒绝的退款可以编辑金额', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')

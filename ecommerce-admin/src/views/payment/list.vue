@@ -94,7 +94,7 @@
         </div>
         <div class="refund-row">
           <span class="refund-label">退款方式</span>
-          <el-select v-model="refundMode" :disabled="Boolean(refundAttempt) || refunding" aria-label="退款方式">
+          <el-select v-model="refundMode" :disabled="refundLocked" aria-label="退款方式">
             <el-option label="发货前退款" value="refund" />
             <el-option v-if="!isMerchantView" label="发货后人工退款" value="refund-after-shipment" />
           </el-select>
@@ -102,17 +102,17 @@
       </div>
       <div style="margin-top: 16px">
         <label for="refund-amount">退款金额</label>
-        <el-input id="refund-amount" v-model.trim="refundAmount" :disabled="Boolean(refundAttempt) || refunding" placeholder="留空退剩余金额，最多两位小数" />
+        <el-input id="refund-amount" v-model.trim="refundAmount" :disabled="refundLocked" placeholder="留空退剩余金额，最多两位小数" />
       </div>
       <div style="margin-top: 16px">
         <label style="font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: block">退款原因</label>
-        <el-input v-model="refundReason" :disabled="Boolean(refundAttempt) || refunding" type="textarea" :rows="2" maxlength="256" placeholder="必填" />
+        <el-input v-model="refundReason" :disabled="refundLocked" type="textarea" :rows="2" maxlength="256" placeholder="必填" />
       </div>
       <p v-if="refundMessage" role="status">{{ refundMessage }}</p>
       <template #footer>
         <el-button :disabled="refunding" @click="refundVisible = false">关闭</el-button>
         <el-button v-if="refundAttempt" :disabled="refunding" @click="checkRefund">查询退款结果</el-button>
-        <el-button v-if="refundAttempt || refundForm.status === 1" type="danger" :loading="refunding" @click="doRefund">
+        <el-button v-if="canSubmitRefund" type="danger" :loading="refunding" @click="doRefund">
           {{ refundAttempt ? '重试原退款' : '确认退款' }}
         </el-button>
       </template>
@@ -143,6 +143,9 @@ const refundAmount = ref('')
 const refundMode = ref('refund')
 const refunding = ref(false)
 const refundAttempt = ref(null)
+const refundSucceeded = ref(false)
+const refundLocked = computed(() => refunding.value || refundSucceeded.value || Boolean(refundAttempt.value))
+const canSubmitRefund = computed(() => !refundSucceeded.value && (Boolean(refundAttempt.value) || refundForm.value.status === 1))
 const refundMessage = ref('')
 const refundStorageVersion = ref(0)
 
@@ -203,8 +206,14 @@ function savedRefund(orderNo) {
   }
 }
 
-function forgetRefund(key) {
-  localStorage.removeItem(key)
+function matchesSavedRefund(orderNo, attempt) {
+  const saved = savedRefund(orderNo)
+  return saved?.id === attempt.id && saved.mode === attempt.mode
+    && saved.amount === attempt.amount && saved.reason === attempt.reason
+}
+
+function forgetRefund(orderNo, attempt) {
+  if (matchesSavedRefund(orderNo, attempt)) localStorage.removeItem(refundStorageKey(orderNo))
   refundStorageVersion.value++
   refundAttempt.value = null
 }
@@ -212,6 +221,7 @@ function forgetRefund(key) {
 function openRefund(row) {
   if (refunding.value) return
   refundForm.value = { ...row }
+  refundSucceeded.value = false
   const saved = savedRefund(row.orderNo)
   refundReason.value = saved?.reason || ''
   refundAmount.value = saved?.amount || ''
@@ -243,11 +253,9 @@ async function loadRefundResult(orderNo, attempt) {
       ? '退款已受理，可继续查询结果' : '退款结果暂未确认，可继续查询或重试原退款'
     return false
   }
-  forgetRefund(refundStorageKey(orderNo))
-  refundReason.value = ''
-  refundAmount.value = ''
-  refundMode.value = 'refund'
-  refundMessage.value = data.data.status === 'SUCCESS'
+  forgetRefund(orderNo, attempt)
+  refundSucceeded.value = data.data.status === 'SUCCESS'
+  refundMessage.value = refundSucceeded.value
     ? `退款成功${data.data.refundNo ? '，退款单号 ' + data.data.refundNo : ''}`
     : data.data.failureReason || '退款失败'
   void fetchData()
@@ -255,10 +263,15 @@ async function loadRefundResult(orderNo, attempt) {
 }
 
 async function doRefund() {
-  if (refunding.value) return
+  if (refunding.value || !canSubmitRefund.value) return
   const orderNo = refundForm.value.orderNo
-  const key = refundStorageKey(orderNo)
-  const saved = savedRefund(orderNo)
+  // A retry belongs to the request shown in this dialog, even if another tab changed storage.
+  const saved = refundAttempt.value
+  if (!saved && savedRefund(orderNo)) {
+    refundStorageVersion.value++
+    refundMessage.value = '已有待确认的退款，请关闭弹窗后查看退款'
+    return
+  }
   const reason = refundReason.value.trim()
   const amount = refundAmount.value || null
   if (!saved && (!reason || (amount && (!/^\d{1,8}(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0)))) {
@@ -276,17 +289,21 @@ async function doRefund() {
   refunding.value = true
   try {
     if (!saved) {
-      localStorage.setItem(key, JSON.stringify(attempt))
+      localStorage.setItem(refundStorageKey(orderNo), JSON.stringify(attempt))
       refundStorageVersion.value++
     }
     refundAttempt.value = attempt
     if (saved && await loadRefundResult(orderNo, attempt)) return
+    if (!matchesSavedRefund(orderNo, attempt)) {
+      refundMessage.value = '退款记录已变更，请继续查询原退款结果'
+      return
+    }
     const { data } = await axios.post(`${refundBaseUrl.value}/${encodeURIComponent(orderNo)}/${attempt.mode}`, {
       reason: attempt.reason, amount: attempt.amount, clientRequestId: attempt.id
     })
     if (data.code !== 200) {
       if (data.code === 50010005 || (!saved && [400, 40010023, 40010024, 50010001, 50010003].includes(data.code))) {
-        forgetRefund(key)
+        forgetRefund(orderNo, attempt)
       } else if (data.code === 40010023 && await loadRefundResult(orderNo, attempt)) {
         return
       }
@@ -295,7 +312,7 @@ async function doRefund() {
     }
     await loadRefundResult(orderNo, attempt)
   } catch (error) {
-    if (!saved && error.response?.status === 400) forgetRefund(key)
+    if (!saved && error.config?.method === 'post' && error.response?.status === 400) forgetRefund(orderNo, attempt)
     refundMessage.value = refundAttempt.value ? '退款结果暂无法确认，请查询或重试原退款'
       : error.response?.data?.message || error.message || '提交退款失败'
   } finally {

@@ -67,11 +67,15 @@
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty :description="emptyDescription" />
+          <div v-if="loadError">
+            <span role="alert">{{ loadError }}</span>
+            <el-button text type="primary" @click="fetchData">重试</el-button>
+          </div>
+          <el-empty v-else-if="!loading" :description="emptyDescription" />
         </template>
       </el-table>
 
-      <div class="pagination-row">
+      <div v-if="!loadError" class="pagination-row">
         <el-pagination
           :current-page="criteria.page"
           :page-size="criteria.size"
@@ -124,6 +128,7 @@ const emptyDescription = computed(() => (isMerchantView.value
   : '暂无库存记录'))
 
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const total = ref(0)
 const pageSizes = [10, 20, 50, 100]
@@ -185,11 +190,13 @@ async function fetchData() {
   const requestedRoute = route.name
   const params = criteria.value
   loading.value = true
+  loadError.value = ''
   try {
     const { data } = await axios.get(inventoryUrl.value, { params })
     if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
-    if (data.code !== 200) throw new Error(data.message)
-    const records = data.data?.records || []
+    if (data?.code !== 200) throw new Error(data?.message)
+    const records = data.data?.records
+    if (!Array.isArray(records)) throw new Error('库存加载失败')
     const recordTotal = Number(data.data?.total ?? records.length)
     const lastPage = Math.max(1, Math.ceil(recordTotal / params.size))
     if (params.page > lastPage) {
@@ -202,7 +209,7 @@ async function fetchData() {
     if (requestId !== latestInventoryRequest || requestedRoute !== route.name) return
     tableData.value = []
     total.value = 0
-    ElMessage.error(error.message || '库存加载失败')
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '库存加载失败'
   } finally {
     if (requestId === latestInventoryRequest) loading.value = false
   }
