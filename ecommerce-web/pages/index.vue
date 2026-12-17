@@ -22,11 +22,11 @@
         <h2 class="text-2xl font-bold text-gray-900">最新上架</h2>
         <NuxtLink to="/products" class="text-sm text-amber-600 hover:text-amber-700 font-medium">查看全部 →</NuxtLink>
       </div>
-      <div v-if="loading" class="grid grid-cols-2 md:grid-cols-4 gap-6">
+      <div v-if="loading" role="status" aria-label="正在加载商品" class="grid grid-cols-2 md:grid-cols-4 gap-6">
         <div v-for="i in 4" :key="i" class="bg-white rounded-2xl border border-gray-100 aspect-square animate-pulse" />
       </div>
       <div v-else-if="homepageError" class="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">
-        <p class="text-sm text-amber-900">{{ homepageError }}</p>
+        <p role="alert" class="text-sm text-amber-900">{{ homepageError }}</p>
         <button type="button" class="mt-3 rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-white hover:bg-amber-600" @click="loadProducts">重试加载商品</button>
       </div>
       <div v-else-if="products.length" class="grid grid-cols-2 md:grid-cols-4 gap-6">
@@ -55,7 +55,8 @@ import type { RecommendationFeed } from '~/composables/useRecommendation'
 
 const keyword = ref('')
 const products = ref<any[]>([])
-const loading = ref(false)
+const loading = ref(true)
+let productRequest: AbortController | undefined
 const homepageError = ref('')
 const api = useApi()
 const router = useRouter()
@@ -66,6 +67,10 @@ const recommendationSection = ref<HTMLElement>()
 let request: AbortController | undefined
 let observer: IntersectionObserver | undefined
 
+function isProductList(items: unknown) {
+  return Array.isArray(items) && items.every(item => item?.id != null)
+}
+
 async function refreshRecommendations() {
   request?.abort()
   observer?.disconnect()
@@ -75,7 +80,7 @@ async function refreshRecommendations() {
   const timeout = window.setTimeout(() => currentRequest.abort(), 2800)
   try {
     const result = await recommendation.load(currentRequest.signal)
-    if (currentRequest.signal.aborted || request !== currentRequest || !result) return
+    if (currentRequest.signal.aborted || request !== currentRequest || !result || !isProductList(result.items)) return
     feed.value = result
     await nextTick()
     if (!result.requestId || request !== currentRequest || !recommendationSection.value) return
@@ -108,22 +113,35 @@ onMounted(() => {
 })
 
 async function loadProducts() {
-  if (loading.value) return
+  if (productRequest) return
+  const controller = new AbortController()
+  productRequest = controller
+  const timeout = window.setTimeout(() => controller.abort(), 5000)
   loading.value = true
   homepageError.value = ''
   const failureMessage = '商品加载失败，请重试'
   try {
-    const res: any = await api.get('/products?page=1&size=12')
-    if (res?.code === 200) products.value = res.data?.records || []
-    else homepageError.value = res?.message || failureMessage
+    const res: any = await api.get('/products?page=1&size=12', undefined, { signal: controller.signal })
+    if (productRequest !== controller) return
+    if (res?.code !== 200) homepageError.value = res?.message || failureMessage
+    else if (!isProductList(res.data?.records)) homepageError.value = failureMessage
+    else products.value = res.data.records
   } catch {
-    homepageError.value = failureMessage
+    if (productRequest === controller) {
+      homepageError.value = controller.signal.aborted ? '商品加载超时，请重试' : failureMessage
+    }
   } finally {
-    loading.value = false
+    window.clearTimeout(timeout)
+    if (productRequest === controller) {
+      productRequest = undefined
+      loading.value = false
+    }
   }
 }
 
 onBeforeUnmount(() => {
+  productRequest?.abort()
+  productRequest = undefined
   request?.abort()
   observer?.disconnect()
 })

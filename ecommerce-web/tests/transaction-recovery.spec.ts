@@ -316,10 +316,10 @@ test('图片重签期间仍可支付，第二个签名失效时显示占位图',
     }
     if (pathname.endsWith('/payment/pay')) {
       payments++
-      return route.fulfill({ json: { code: 200, data: { status: 1 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'DEMO', status: 1 } } })
     }
     if (pathname.endsWith('/payment/orders/DEMO')) {
-      return route.fulfill({ json: payments ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      return route.fulfill({ json: payments ? { code: 200, data: { orderNo: 'DEMO', status: 1 } } : { code: 50010001 } })
     }
     const data = pathname.endsWith('/orders/no/DEMO')
       ? pendingOrder([{ id: '1', name: '待支付商品', image: 'payment-item.jpg' }]) : []
@@ -356,7 +356,7 @@ test('支付响应丢失后查询实际支付结果', async ({ page, baseURL }) 
       return route.abort()
     }
     if (pathname.endsWith('/payment/orders/DEMO')) {
-      return route.fulfill({ json: paid ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      return route.fulfill({ json: paid ? { code: 200, data: { orderNo: 'DEMO', status: 1 } } : { code: 50010001 } })
     }
     const data = pathname.endsWith('/orders/no/DEMO') ? pendingOrder() : []
     return route.fulfill({ json: { code: 200, data } })
@@ -381,7 +381,7 @@ test('支付提交超时且首次查无记录时仍需继续查询', async ({ pa
       return route.abort()
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      const responses = [{ code: 50010001 }, { code: 50010001 }, { code: 200, data: { status: 1 } }]
+      const responses = [{ code: 50010001 }, { code: 50010001 }, { code: 200, data: { orderNo: 'DEMO', status: 1 } }]
       return route.fulfill({ json: responses[lookups++] })
     }
     const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
@@ -441,7 +441,7 @@ for (const [scenario, rejectionCode] of [
         return route.fulfill({ json: { code: rejectionCode } })
       }
       if (path.endsWith('/payment/orders/DEMO')) {
-        const json = !rejectionCode || submitted ? { code: 200, data: { status: 3 } } : { code: 50010001 }
+        const json = !rejectionCode || submitted ? { code: 200, data: { orderNo: 'DEMO', status: 3 } } : { code: 50010001 }
         return route.fulfill({ json })
       }
       const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
@@ -463,7 +463,7 @@ for (const orderStatus of [1, 2, 3]) {
     await page.route('**/api/v1/**', route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/payment/orders/DEMO')) {
-        return route.fulfill({ json: { code: 200, data: { status: 3 } } })
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'DEMO', status: 3 } } })
       }
       const data = path.endsWith('/orders/no/DEMO') ? { ...pendingOrder(), status: orderStatus } : []
       return route.fulfill({ json: { code: 200, data } })
@@ -488,7 +488,7 @@ for (const { status, compensationRefundPending, label } of [
       const data = path.endsWith('/orders') ? { records: [order], total: 1 }
         : path.endsWith('/orders/no/DEMO') ? order
         : path.endsWith('/after-sale') ? { canApply: false }
-        : path.endsWith('/payment/orders/DEMO') ? { status: 2 } : []
+        : path.endsWith('/payment/orders/DEMO') ? { orderNo: 'DEMO', status: 2 } : []
       return route.fulfill({ json: { code: 200, data } })
     })
 
@@ -554,10 +554,10 @@ test('取消订单等待补偿退款时，在已支付记录和查询失败后�
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let lookups = 0
   const responses = [
-    { json: { code: 200, data: { status: 1 } } },
+    { json: { code: 200, data: { orderNo: 'DEMO', status: 1 } } },
     { status: 503 },
-    { json: { code: 200, data: { status: 2 } } },
-    { json: { code: 200, data: { status: 3 } } },
+    { json: { code: 200, data: { orderNo: 'DEMO', status: 2 } } },
+    { json: { code: 200, data: { orderNo: 'DEMO', status: 3 } } },
   ]
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -614,7 +614,7 @@ for (const scenario of ['支付冲突', '支付回执丢失']) {
         return scenario === '支付冲突' ? route.fulfill({ json: { code: 50010002 } }) : route.abort()
       }
       if (path.endsWith('/payment/orders/DEMO')) {
-        return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+        return route.fulfill({ json: submissions ? { code: 200, data: { orderNo: 'DEMO', status: 1 } } : { code: 50010001 } })
       }
       const data = path.endsWith('/orders/no/DEMO') ? {
         ...pendingOrder(), status: submissions ? (refunded ? 5 : 4) : 0, compensationRefundPending: !!submissions,
@@ -652,7 +652,7 @@ test('支付回执丢失后核对超时、查无记录或订单号不匹配时�
     }
     if (path.endsWith('/payment/orders/DEMO')) {
       const missing = [1, 3].includes(++lookups)
-      return route.fulfill({ json: missing ? { code: 50010001 } : { code: 200, data: { status: 1 } } })
+      return route.fulfill({ json: missing ? { code: 50010001 } : { code: 200, data: { orderNo: 'DEMO', status: 1 } } })
     }
     if (submissions && path.endsWith('/orders/no/DEMO')) {
       if (++checks === 1) return
@@ -692,7 +692,7 @@ test('切换会话后忽略迟到的支付核对结果', async ({ page, baseURL 
       return route.abort()
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      return route.fulfill({ json: old && submitted ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      return route.fulfill({ json: old && submitted ? { code: 200, data: { orderNo: 'DEMO', status: 1 } } : { code: 50010001 } })
     }
     if (path.endsWith('/orders/no/DEMO')) {
       if (old && submitted) await delayed
@@ -741,7 +741,7 @@ test('支付冲突后核对失败或订单不匹配时只能查询，确认同�
       return route.fulfill({ status: 409, json: { code: 50010002 } })
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      return route.fulfill({ json: submissions ? { code: 200, data: { orderNo: 'DEMO', status: 1 } } : { code: 50010001 } })
     }
     if (path.endsWith('/orders/no/DEMO')) {
       return route.fulfill(submissions ? checks.shift()! : { json: { code: 200, data: pendingOrder() } })
@@ -776,7 +776,7 @@ test('支付提示订单不可支付后刷新订单可继续追踪补偿退款',
       return route.fulfill({ json: { code: 50010003 } })
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      const json = ++lookups === 3 ? { code: 200, data: { status: 3 } } : { code: 50010001 }
+      const json = ++lookups === 3 ? { code: 200, data: { orderNo: 'DEMO', status: 3 } } : { code: 50010001 }
       return route.fulfill({ json })
     }
     const data = path.endsWith('/orders/no/DEMO') ? {
@@ -854,4 +854,88 @@ test('支付状态查询返回 401 时清空已显示的订单', async ({ page, 
   } finally {
     releaseLookup()
   }
+})
+
+test('支付查询忽略其他订单和不完整的回执，直到同一订单状态得到确认', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const invalid = [
+    { orderNo: 'OTHER', status: 1 },
+    { orderNo: 'OTHER', status: 2 },
+    { orderNo: 'OTHER', status: 3 },
+    { status: 1 },
+    { orderNo: 'DEMO' },
+    { orderNo: 'DEMO', status: '1' },
+  ]
+  let lookups = 0
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    const data = path.endsWith('/payment/orders/DEMO') ? invalid[lookups++] ?? { orderNo: 'DEMO', status: 1 }
+      : path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/payment/DEMO')
+  for (let attempt = 1; attempt <= invalid.length; attempt++) {
+    await expect(page.getByText('支付结果待确认', { exact: true })).toBeVisible()
+    expect(lookups).toBe(attempt)
+    await expect(page.getByRole('button', { name: '确认支付', exact: true })).toHaveCount(0)
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await page.getByRole('button', { name: '查询支付结果' }).click()
+  }
+  await expect(page.getByText('支付成功！')).toBeVisible()
+})
+
+for (const receipt of [{ orderNo: 'OTHER', status: 1 }, { status: 1 }, { orderNo: 'DEMO', status: 99 }]) {
+  test(`支付提交回执 ${JSON.stringify(receipt)} 需重新核对且不可直接重付`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    let submissions = 0
+    let lookups = 0
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/payment/pay')) {
+        submissions++
+        return route.fulfill({ json: { code: 200, data: receipt } })
+      }
+      if (path.endsWith('/payment/orders/DEMO')) {
+        const json = ++lookups < 3 ? { code: 50010001 } : { code: 200, data: { orderNo: 'DEMO', status: 3 } }
+        return route.fulfill({ json })
+      }
+      const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/payment/DEMO')
+    const pay = page.getByRole('button', { name: '确认支付', exact: true })
+    await pay.click()
+    await expect(page.getByText('支付结果待确认', { exact: true })).toBeVisible()
+    await expect(pay).toHaveCount(0)
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await page.getByRole('button', { name: '查询支付结果' }).click()
+    await expect(page.getByText('已退款', { exact: true })).toBeVisible()
+    expect(submissions).toBe(1)
+  })
+}
+
+test('提交回执为退款中时可继续核对退款，不显示支付成功', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submitted = false
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/payment/pay')) {
+      submitted = true
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'DEMO', status: 2 } } })
+    }
+    if (path.endsWith('/payment/orders/DEMO')) {
+      const json = submitted ? { code: 200, data: { orderNo: 'DEMO', status: 3 } } : { code: 50010001 }
+      return route.fulfill({ json })
+    }
+    const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/payment/DEMO')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  await pay.click()
+  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+  await expect(page.getByText('支付成功！')).toHaveCount(0)
+  await expect(pay).toHaveCount(0)
+  await page.getByRole('button', { name: '查询支付结果' }).click()
+  await expect(page.getByText('已退款', { exact: true })).toBeVisible()
 })

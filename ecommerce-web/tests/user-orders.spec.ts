@@ -147,6 +147,91 @@ test.describe('PC User Orders', () => {
     expect(requests).toBe(2)
   })
 
+  test('订单分页在刷新、前进后退和详情返回时按地址各加载一次', async ({ page }) => {
+    const queries: string[] = []
+    await page.route('**/api/v1/orders?*', route => {
+      const url = new URL(route.request().url())
+      queries.push(url.search)
+      const order = { ...MOCK_ORDERS[0], orderNo: 'PAGE-' + url.searchParams.get('page'), items: [] }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: 61 } } })
+    })
+    await page.route('**/api/v1/orders/no/PAGE-3', route => route.fulfill({
+      json: { code: 200, data: { ...MOCK_ORDERS[0], orderNo: 'PAGE-3', items: [] } },
+    }))
+    await page.route('**/api/v1/orders/no/PAGE-3/after-sale', route => route.fulfill({ json: { code: 200, data: [] } }))
+    const verifyPage = async (number: number) => {
+      await expect(page.getByText('订单号: PAGE-' + number)).toBeVisible()
+      await expect(page.getByRole('combobox')).toHaveValue('20')
+      await expect(page.locator('.page-btn.active')).toHaveText(String(number))
+      expect(new URL(page.url()).searchParams.get('page')).toBe(String(number))
+      expect(new URL(page.url()).searchParams.get('size')).toBe('20')
+    }
+    await page.goto('/user/orders?page=2&size=20')
+    await verifyPage(2)
+    await page.reload()
+    await verifyPage(2)
+    await page.getByRole('button', { name: '3', exact: true }).click()
+    await verifyPage(3)
+    await page.goBack()
+    await verifyPage(2)
+    await page.goForward()
+    await verifyPage(3)
+    await page.getByRole('link', { name: /订单号: PAGE-3/ }).click()
+    await expect(page.getByRole('heading', { name: '订单详情' })).toBeVisible()
+    await page.getByRole('link', { name: '返回订单列表' }).click()
+    await verifyPage(3)
+    expect(queries).toEqual([2, 2, 3, 2, 3, 3].map(number => `?page=${number}&size=20`))
+    await page.getByRole('combobox').selectOption('10')
+    await expect(page.getByText('订单号: PAGE-1')).toBeVisible()
+    await expect(page).toHaveURL(/\/user\/orders$/)
+    expect(queries.slice(6)).toEqual(['?page=1&size=10'])
+  })
+
+  test('翻页请求未完成时后退，迟到的越界响应不能改写已恢复的页码', async ({ page }) => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const queries: string[] = []
+    await page.route('**/api/v1/orders?*', async route => {
+      const number = new URL(route.request().url()).searchParams.get('page')!
+      queries.push(number)
+      if (number === '4') {
+        await pending
+        return route.fulfill({ json: { code: 200, data: { records: [], total: 1 } } })
+      }
+      const order = { ...MOCK_ORDERS[0], orderNo: 'RESULT-' + queries.length, items: [] }
+      return route.fulfill({ json: { code: 200, data: { records: [order], total: 40 } } })
+    })
+    await page.goto('/user/orders?page=2')
+    const slow = page.waitForRequest('**/api/v1/orders?page=4&size=10')
+    const lateResponse = page.waitForResponse('**/api/v1/orders?page=4&size=10')
+    try {
+      await page.getByRole('button', { name: '4', exact: true }).click()
+      await slow
+      await page.goBack()
+      await expect(page.getByText('RESULT-3')).toBeVisible()
+    } finally {
+      release()
+    }
+    await (await lateResponse).finished()
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page).toHaveURL(/orders\?page=2$/)
+    await expect(page.getByText('RESULT-3')).toBeVisible()
+    expect(queries).toEqual(['2', '4', '2'])
+  })
+
+  test('订单分页拒绝溢出、重复和非整数字段，保留独立的合法参数', async ({ page }) => {
+    const queries: string[] = []
+    await page.route('**/api/v1/orders?*', route => {
+      queries.push(new URL(route.request().url()).search)
+      return route.fulfill({ json: { code: 200, data: { records: [MOCK_ORDERS[0]], total: 61 } } })
+    })
+    for (const query of ['page=2147483648&size=30', 'page=2&page=3&size=12', 'page=2&size=2e1']) {
+      await page.goto('/user/orders?' + query)
+      await expect(page.getByRole('article')).toBeVisible()
+    }
+    expect(queries).toEqual(['?page=1&size=10', '?page=1&size=12', '?page=2&size=10'])
+  })
+
   test('订单分页请求遇到业务失败后按原页码和页大小重试', async ({ page }) => {
     const queries: Record<string, string>[] = []
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
@@ -226,6 +311,7 @@ test.describe('PC User Orders', () => {
       total = remainingTotal
       await page.getByRole('button', { name: '4', exact: true }).click()
 
+      await expect(page).toHaveURL(remainingTotal > 0 ? /orders\?size=20&page=2$/ : /orders\?size=20$/)
       if (remainingTotal > 0) {
         await expect(page.getByText('PAGE-2-SIZE-20')).toBeVisible()
         await expect(page.getByText('共 21 条')).toBeVisible()
@@ -293,6 +379,7 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText('ACCOUNT-A-ORDER')).toHaveCount(0)
     await expect(page.getByText('ACCOUNT-B-ORDER')).toBeVisible()
     await expect(page.getByRole('button', { name: '<', exact: true })).toBeDisabled()
+    await expect(page).toHaveURL(/\/user\/orders$/)
     expect(accountBQueries).toEqual([{ page: '1', size: '10' }])
   })
 

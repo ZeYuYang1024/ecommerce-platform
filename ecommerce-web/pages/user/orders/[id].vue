@@ -1,6 +1,6 @@
 <template>
   <div class="max-w-3xl mx-auto px-4 py-8">
-    <NuxtLink to="/user/orders" class="text-sm text-gray-400 hover:text-amber-600 mb-6 inline-block">← 返回订单列表</NuxtLink>
+    <NuxtLink :to="{ path: '/user/orders', query: { page: route.query.page, size: route.query.size } }" class="text-sm text-gray-400 hover:text-amber-600 mb-6 inline-block">← 返回订单列表</NuxtLink>
     <h1 class="text-2xl font-bold text-gray-900">订单详情</h1>
     <div v-if="!auth.isLoggedIn" class="mt-8 text-center py-16 text-gray-500">
       <p>请登录后查看订单详情</p>

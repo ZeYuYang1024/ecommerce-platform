@@ -22,7 +22,7 @@
     <div v-else class="mt-8 space-y-4">
       <p v-if="orders.length === 0" class="py-16 text-center text-gray-400">当前页暂无订单</p>
       <article v-for="{ order, cancellation, pendingStatus, refundPending } in orders" :key="order.id" class="bg-white rounded-2xl border border-gray-100 p-6 hover:shadow-md transition-shadow">
-        <NuxtLink :to="`/user/orders/${order.orderNo}`" class="block">
+        <NuxtLink :to="{ path: `/user/orders/${encodeURIComponent(order.orderNo)}`, query: paginationQuery(page, size) }" class="block">
           <div class="flex justify-between items-center mb-4">
             <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
             <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
@@ -59,7 +59,7 @@
         </div>
       </article>
 
-      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="fetchOrders" />
+      <Pagination v-model:page="page" v-model:size="size" :total="total" @change="changePage" />
     </div>
   </div>
 </template>
@@ -79,6 +79,7 @@ const loadError = ref('')
 const api = useApi()
 const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
 const { cancellations, cancelOrder, checkCancellation, applyCancellation, cancellationStatus } = useOrderCancellation()
 const orders = computed(() => loadedOrders.value.map(loaded => {
   const order = applyCancellation(loaded)
@@ -90,19 +91,57 @@ const orders = computed(() => loadedOrders.value.map(loaded => {
   }
 }))
 let latestOrderRequest = 0
-let observedAccountToken = auth.token
 let active = true
 
-watch(() => auth.token, token => {
-  observedAccountToken = token
-  latestOrderRequest += 1
-  loadedOrders.value = []
-  total.value = 0
-  page.value = 1
-  loadError.value = ''
-  loading.value = !!token
-  if (import.meta.client && token) void fetchOrders()
-}, { flush: 'sync' })
+function queryNumber(value: unknown) {
+  return typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : 0
+}
+
+const routePage = computed(() => {
+  const value = queryNumber(route.query.page)
+  return value > 0 && value <= 2147483647 ? value : 1
+})
+const routeSize = computed(() => {
+  const value = queryNumber(route.query.size)
+  return [10, 12, 20, 50, 100].includes(value) ? value : 10
+})
+
+function paginationQuery(nextPage: number, nextSize: number) {
+  return {
+    page: nextPage === 1 ? undefined : String(nextPage),
+    size: nextSize === 10 ? undefined : String(nextSize),
+  }
+}
+
+function listLocation(nextPage: number) {
+  return { query: { ...route.query, ...paginationQuery(nextPage, size.value) }, hash: route.hash }
+}
+
+function changePage() {
+  return router.push(listLocation(page.value))
+}
+
+onMounted(() => {
+  watch([routePage, routeSize], ([nextPage, nextSize]) => {
+    // A zero total already answers the request for the corrected first page.
+    const correctedEmpty = nextPage === 1 && nextSize === size.value && !loading.value
+      && !loadError.value && total.value === 0
+    page.value = nextPage
+    size.value = nextSize
+    if (!correctedEmpty) void fetchOrders()
+  }, { immediate: true })
+
+  watch(() => auth.sessionVersion, () => {
+    latestOrderRequest++
+    loadedOrders.value = []
+    total.value = 0
+    loadError.value = ''
+    loading.value = auth.isLoggedIn
+    if (!auth.isLoggedIn) return
+    if (routePage.value !== 1) void router.replace(listLocation(1))
+    else void fetchOrders()
+  }, { flush: 'sync' })
+})
 
 function statusClass(status: number) {
   const map: Record<number, string> = { 0: 'text-amber-600', 1: 'text-green-600', 2: 'text-blue-600', 3: 'text-gray-400', 4: 'text-red-400' }
@@ -116,11 +155,10 @@ function orderQuantity(order: { items?: { quantity?: string | number }[] }) {
 async function fetchOrders(): Promise<void> {
   if (!auth.isLoggedIn) return
   const requestId = ++latestOrderRequest
-  const token = auth.token
   const requestedPage = page.value
   const pageSize = size.value
   const signal = AbortSignal.timeout(5000)
-  const isCurrent = () => requestId === latestOrderRequest && token === auth.token && token === observedAccountToken
+  const isCurrent = () => requestId === latestOrderRequest
   loading.value = true
   loadError.value = ''
   try {
@@ -131,8 +169,11 @@ async function fetchOrders(): Promise<void> {
     const orderTotal = Number(res.data?.total || 0)
     const lastPage = Math.max(1, Math.ceil(orderTotal / pageSize))
     if (records.length === 0 && requestedPage > lastPage) {
-      page.value = lastPage
-      if (orderTotal > 0) return fetchOrders()
+      if (orderTotal > 0) {
+        await router.replace(listLocation(lastPage))
+        return
+      }
+      void router.replace(listLocation(1))
     }
     loadedOrders.value = records
     total.value = orderTotal
@@ -152,7 +193,6 @@ async function cancelAndRefresh(order: { id: string | number; orderNo: string; s
   }
 }
 
-onMounted(() => fetchOrders())
 onBeforeUnmount(() => {
   active = false
   latestOrderRequest++
