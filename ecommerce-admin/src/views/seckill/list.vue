@@ -14,7 +14,11 @@
     <el-tabs v-model="activeTab">
       <el-tab-pane label="秒杀场次" name="session">
         <el-card shadow="never" class="table-card">
-          <el-table :data="sessionList.records" border stripe v-loading="sessionList.loading">
+          <div v-if="sessionList.error">
+            <span role="alert">{{ sessionList.error }}</span>
+            <el-button link type="primary" :loading="sessionList.loading" @click="!sessionList.loading && fetchSessions()">重试</el-button>
+          </div>
+          <el-table v-else :data="sessionList.records" border stripe v-loading="sessionList.loading">
             <el-table-column prop="id" label="ID" width="180" />
             <el-table-column prop="name" label="场次名称" min-width="180" />
             <el-table-column label="时间" width="320">
@@ -29,7 +33,7 @@
             </el-table-column>
           </el-table>
 
-          <div class="pagination-row">
+          <div v-if="!sessionList.error" class="pagination-row">
             <el-pagination
               v-model:current-page="sessionList.page"
               v-model:page-size="sessionList.size"
@@ -45,7 +49,11 @@
 
       <el-tab-pane label="秒杀商品" name="item">
         <el-card shadow="never" class="table-card">
-          <el-table :data="itemList.records" border stripe v-loading="itemList.loading">
+          <div v-if="itemList.error">
+            <span role="alert">{{ itemList.error }}</span>
+            <el-button link type="primary" :loading="itemList.loading" @click="!itemList.loading && fetchItems()">重试</el-button>
+          </div>
+          <el-table v-else :data="itemList.records" border stripe v-loading="itemList.loading">
             <el-table-column prop="id" label="ID" width="180" />
             <el-table-column prop="name" label="商品名称" min-width="180" />
             <el-table-column label="原价/秒杀价" width="180">
@@ -62,7 +70,7 @@
             </el-table-column>
           </el-table>
 
-          <div class="pagination-row">
+          <div v-if="!itemList.error" class="pagination-row">
             <el-pagination
               v-model:current-page="itemList.page"
               v-model:page-size="itemList.size"
@@ -100,10 +108,21 @@
       :show-close="!savingItem" :close-on-click-modal="!savingItem" :close-on-press-escape="!savingItem">
       <el-form :model="itemForm" label-width="90px" :disabled="savingItem">
         <el-form-item label="场次">
-          <el-select v-model="itemForm.sessionId" :loading="sessionOptions.loading" placeholder="请选择场次" style="width: 100%">
+          <el-select
+            v-model="itemForm.sessionId"
+            :loading="sessionOptions.loading"
+            :disabled="savingItem || !!sessionOptions.error"
+            placeholder="请选择场次"
+            style="width: 100%"
+          >
             <el-option v-for="session in sessionOptions.records" :key="session.id" :label="session.name" :value="session.id" />
           </el-select>
+          <div v-if="sessionOptions.error">
+            <span role="alert">{{ sessionOptions.error }}</span>
+            <el-button link type="primary" :loading="sessionOptions.loading" @click="!sessionOptions.loading && fetchSessionOptions()">重试</el-button>
+          </div>
           <el-pagination
+            v-else
             v-model:current-page="sessionOptions.page"
             :disabled="savingItem"
             :page-size="sessionOptions.size"
@@ -157,7 +176,7 @@ const sessionUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchan
 const itemUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/seckill/items' : '/api/v1/admin/seckill/items'))
 
 function createPageState() {
-  return reactive({ page: 1, size: 10, total: 0, records: [], loading: false, requestId: 0 })
+  return reactive({ page: 1, size: 10, total: 0, records: [], loading: false, error: '', requestId: 0 })
 }
 
 const sessionList = createPageState()
@@ -228,13 +247,15 @@ async function fetchPage(state, url, errorMessage) {
       params: { page: state.page, size: state.size }
     })
     if (requestId !== state.requestId) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message || errorMessage)
+    state.error = ''
     state.records = data.data?.records || []
     state.total = Number(data.data?.total) || state.records.length
   } catch (error) {
     if (requestId === state.requestId) {
       state.records = []
-      ElMessage.error(error.response?.data?.message || error.message || errorMessage)
+      state.total = 0
+      state.error = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || errorMessage
     }
   } finally {
     if (requestId === state.requestId) state.loading = false
@@ -257,6 +278,7 @@ function openItemDialog() {
   sessionOptions.page = 1
   sessionOptions.total = 0
   sessionOptions.records = []
+  sessionOptions.error = ''
   showItemDialog.value = true
   fetchSessionOptions()
 }

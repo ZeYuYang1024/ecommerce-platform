@@ -1458,6 +1458,114 @@ test('秒杀场次和商品分页分别使用各自的页码和每页条数', as
   }
 })
 
+test('后台加载秒杀商品失败后切换标签仍可重试，场次列表不受影响', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/admin/seckill/**', route => {
+    const url = new URL(route.request().url())
+    const isItem = url.pathname.endsWith('/items')
+    if (isItem) {
+      queries.push(Object.fromEntries(url.searchParams))
+      if (queries.length === 1) return route.fulfill({ status: 503 })
+    }
+    return route.fulfill({ json: { code: 200, data: {
+      records: [{ id: '1', name: isItem ? '恢复商品' : '正常场次' }], total: 1,
+    } } })
+  })
+  await page.goto('/seckill')
+  const row = page.getByRole('cell', { name: '正常场次' })
+  await expect(row).toBeVisible()
+  await expect.poll(() => queries.length).toBe(1)
+  await page.getByRole('tab', { name: '秒杀商品' }).click()
+  const items = page.getByRole('tabpanel', { name: '秒杀商品' })
+  await expect(items.getByRole('alert')).toHaveText('秒杀商品加载失败')
+  await expect(items.locator('.el-pagination, .el-table')).toHaveCount(0)
+  await items.getByRole('button', { name: '重试' }).click()
+  await expect(items.getByRole('cell', { name: '恢复商品' })).toBeVisible()
+  await expect(items.getByRole('alert')).toHaveCount(0)
+  expect(queries).toEqual(Array(2).fill({ page: '1', size: '10' }))
+  await page.getByRole('tab', { name: '秒杀场次' }).click()
+  await expect(row).toBeVisible()
+})
+
+test('秒杀场次翻页失败时隐藏旧分页，连续重试只请求一次原页', async ({ page }) => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const queries: Record<string, string>[] = []
+  await page.route('**/api/v1/admin/seckill/**', async route => {
+    const url = new URL(route.request().url())
+    const current = url.searchParams.get('page')
+    if (url.pathname.endsWith('/sessions')) {
+      queries.push(Object.fromEntries(url.searchParams))
+      if (queries.length === 2) return route.fulfill({ json: { code: 503, message: '场次查询暂不可用' } })
+      if (queries.length === 3) await delayed
+    }
+    return route.fulfill({ json: { code: 200, data: {
+      records: [{ id: current, name: `场次-${current}` }], total: 21,
+    } } })
+  })
+  await page.goto('/seckill')
+  const sessions = page.getByRole('tabpanel', { name: '秒杀场次' })
+  await sessions.locator('.el-pager').getByText('2', { exact: true }).click()
+  await expect(sessions.getByRole('alert')).toHaveText('场次查询暂不可用')
+  await expect(sessions.locator('.el-pagination, .el-table')).toHaveCount(0)
+  const retry = sessions.getByRole('button', { name: '重试' })
+  try {
+    await retry.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expect.poll(() => queries.length).toBe(3)
+    await expect(retry).toBeDisabled()
+    await expect(sessions.locator('.el-pagination')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(sessions.getByRole('cell', { name: '场次-2' })).toBeVisible()
+  await expect(sessions.locator('.el-pager .is-active')).toHaveText('2')
+  await expect(sessions.getByRole('alert')).toHaveCount(0)
+  expect(queries).toEqual(['1', '2', '2'].map(page => ({ page, size: '10' })))
+})
+
+for (const lateFailure of [false, true]) {
+  test(`秒杀商品迟到的${lateFailure ? '失败' : '成功'}响应不会覆盖当前页`, async ({ page }) => {
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    const secondPage = (url: URL) => url.pathname.endsWith('/items') && url.searchParams.get('page') === '2'
+    await page.route('**/api/v1/admin/seckill/**', async route => {
+      const url = new URL(route.request().url())
+      const current = url.searchParams.get('page')
+      if (secondPage(url)) {
+        await delayed
+        if (lateFailure) return route.fulfill({ status: 503 })
+      }
+      if (!lateFailure && current === '3') return route.fulfill({ json: { code: 503, message: '第三页不可用' } })
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ id: current, name: `商品-${current}` }], total: 21,
+      } } })
+    })
+    try {
+      await page.goto('/seckill')
+      await page.getByRole('tab', { name: '秒杀商品' }).click()
+      const items = page.getByRole('tabpanel', { name: '秒杀商品' })
+      const pager = items.locator('.el-pager')
+      const request = page.waitForRequest(req => secondPage(new URL(req.url())))
+      await pager.getByText('2', { exact: true }).click()
+      await request
+      await pager.getByText('3', { exact: true }).click()
+      const current = lateFailure ? items.getByRole('cell', { name: '商品-3' }) : items.getByRole('alert')
+      const text = lateFailure ? '商品-3' : '第三页不可用'
+      await expect(current).toHaveText(text)
+      const response = page.waitForResponse(res => secondPage(new URL(res.url())))
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(current).toHaveText(text)
+    } finally {
+      release()
+    }
+  })
+}
+
 test('秒杀列表按开放时间展示未开始、进行中和已结束', async ({ page }) => {
   const now = Date.now()
   const session = (id: number, name: string, start: number, end: number) => ({

@@ -85,7 +85,7 @@ test.describe('Merchant marketing tenant routes', () => {
     ])
   })
 
-  test('商家秒杀场次列表和商品弹窗分别从商家接口分页', async ({ page }) => {
+  test('商家秒杀场次列表和商品弹窗独立分页，选项重试保留商品草稿并只请求商家接口', async ({ page }) => {
     const merchantSessionPages: number[] = []
     let merchantItemsHit = 0
     let platformSessionsHit = 0
@@ -94,6 +94,9 @@ test.describe('Merchant marketing tenant routes', () => {
     await page.route('**/api/v1/admin/merchant/seckill/sessions*', async (route) => {
       const pageNumber = Number(new URL(route.request().url()).searchParams.get('page'))
       merchantSessionPages.push(pageNumber)
+      if (pageNumber === 2 && merchantSessionPages.length === 3) {
+        return route.fulfill({ status: 503, json: { message: '商家场次暂不可用' } })
+      }
       await route.fulfill({ json: { code: 200, data: {
         records: [{ id: String(pageNumber), name: `商家场次-${pageNumber}` }], total: 11,
       } } })
@@ -130,13 +133,24 @@ test.describe('Merchant marketing tenant routes', () => {
     await expect(page.getByRole('cell', { name: '商家场次-1', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '添加商品' }).click()
     const dialog = page.getByRole('dialog', { name: '添加秒杀商品' })
+    const name = dialog.getByLabel('商品名称')
+    const session = dialog.getByRole('combobox', { name: '场次' })
+    await name.fill('未保存的商品')
     await dialog.locator('.el-pager').getByText('2', { exact: true }).click()
-    await dialog.getByRole('combobox', { name: '场次' }).press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveText('商家场次暂不可用')
+    await expect(session).toBeDisabled()
+    await expect(dialog.locator('.el-pagination')).toHaveCount(0)
+    await expect(page.getByRole('cell', { name: '商家场次-1', exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: '重试' }).click()
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(name).toHaveValue('未保存的商品')
+    await expect(session).toBeEnabled()
+    await session.press('Enter')
     await page.getByRole('option', { name: '商家场次-2' }).click()
     await expect(dialog.getByText('商家场次-2', { exact: true })).toBeVisible()
     await expect(page.getByRole('cell', { name: '商家场次-1', exact: true })).toBeVisible()
 
-    expect(merchantSessionPages).toEqual([1, 1, 2])
+    expect(merchantSessionPages).toEqual([1, 1, 2, 2])
     expect(merchantItemsHit).toBeGreaterThan(0)
     expect(platformSessionsHit).toBe(0)
     expect(platformItemsHit).toBe(0)
