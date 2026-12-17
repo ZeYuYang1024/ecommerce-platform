@@ -56,11 +56,21 @@ test.describe('PC Login', () => {
   }
 
   test('login returns to a safe same-site intended destination', async ({ page }) => {
-    await page.goto('/login?returnTo=%2Fuser%2Forders%3Fpage%3D2')
+    const queries: string[] = []
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route('**/api/v1/orders?*', route => {
+      queries.push(new URL(route.request().url()).search)
+      return route.fulfill({ json: { code: 200, data: {
+        records: [{ id: '21', orderNo: 'RETURN-21', items: [], status: 1 }], total: 21,
+      } } })
+    })
+    await page.goto('/login?returnTo=%2Fuser%2Forders%3Fpage%3D2%26size%3D20')
     await page.fill('input[placeholder="用户名"]', 'testuser')
     await page.fill('input[placeholder="密码"]', '123456')
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    await expect(page).toHaveURL(/\/user\/orders\?page=2$/)
+    await expect(page).toHaveURL(/\/user\/orders\?page=2&size=20$/)
+    await expect(page.getByText('订单号: RETURN-21')).toBeVisible()
+    expect(queries).toEqual(['?page=2&size=20'])
   })
 
   test('从页头登录后恢复搜索条件、分页和锚点', async ({ page }) => {

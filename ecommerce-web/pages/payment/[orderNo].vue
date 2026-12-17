@@ -60,6 +60,18 @@ import type { OrderStatus } from '~/composables/useApi'
 import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
+type PaymentResponse = {
+  code: number
+  message?: string
+  data?: { orderNo: string; status: number }
+}
+
+function receiptStatus(response: PaymentResponse | null, orderNo: string) {
+  if (response?.code !== 200 || response.data?.orderNo !== orderNo) return
+  const status = response.data.status
+  if (status === 1 || status === 2 || status === 3) return status
+}
+
 const route = useRoute()
 const api = useApi()
 const auth = useAuthStore()
@@ -155,12 +167,12 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   checkingPayment.value = true
   errorMsg.value = ''
 
-  const res = await api.get<{ code: number; data?: { status: number } }>(
+  const res = await api.get<PaymentResponse>(
     `/payment/orders/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
   ).catch(() => null)
   if (context !== paymentContext) return
 
-  const status = res?.code === 200 ? res.data?.status : undefined
+  const status = receiptStatus(res, order.value.orderNo)
   const notFound = res?.code === paymentNotFoundCode
   // A later missing record must not re-enable payment after a successful charge.
   if (status === 1 || status === 2) paymentRecorded = true
@@ -205,7 +217,7 @@ async function doPay() {
   paying.value = true
   errorMsg.value = ''
   try {
-    const res = await api.post<{ code: number; message?: string }>('/payment/pay', {
+    const res = await api.post<PaymentResponse>('/payment/pay', {
       orderNo: order.value.orderNo,
       orderId: order.value.id,
       amount: order.value.totalAmount,
@@ -220,7 +232,18 @@ async function doPay() {
     if (context !== paymentContext) return
     const code = res?.code
     if (code === 200) {
-      paid.value = true
+      const status = receiptStatus(res, order.value.orderNo)
+      if (status === 1) {
+        paid.value = true
+      } else if (status === 2) {
+        paymentRecorded = true
+        refunding.value = true
+        paymentUnknown.value = true
+      } else if (status === 3) {
+        order.value.status = 5
+      } else {
+        await checkPaymentResult('automatic')
+      }
     } else if (code === paymentExpiredCode) {
       expiredByServer.value = true
     } else if (code === alreadyPaidCode || code === orderNotPayableCode) {
