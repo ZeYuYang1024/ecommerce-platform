@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 
 type Credentials = { username: string; password: string }
-type AuthResponse = { code: number; message?: string; data: { token: string; username: string } }
+type AuthResponse = { code: number; message?: string; data?: { token: string; username: string } | null }
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
@@ -41,7 +41,12 @@ export const useAuthStore = defineStore('auth', () => {
       if (action === 'register') throw new Error(response?.message || '注册失败，请重试')
       return { errorCode: response?.code }
     }
-    startSession(response.data)
+    const data = response.data
+    if (typeof data?.token !== 'string' || !data.token.trim()
+      || typeof data.username !== 'string' || !data.username.trim()) {
+      return { invalidSession: true }
+    }
+    startSession(data)
     return { sessionVersion: version + 1 }
   }
 

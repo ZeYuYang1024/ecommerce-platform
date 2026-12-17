@@ -324,6 +324,121 @@ for (const { path, failure, message } of [
   })
 }
 
+for (const path of ['/products', '/search']) {
+  test(`${path} 分页响应异常时允许重试，仅有效空数组显示空态，长商品 ID 保持精度`, async ({ page }) => {
+    const invalid = [null, {}, { records: {} }, { records: [null] }, { records: [{}] },
+      ...['  ', false, {}, 0, -1, 1.5, '../cart'].map(id => ({ records: [{ id }] }))]
+    const id = '9007199254740993'
+    const responses = [...invalid, { records: [], total: 0 }, { records: [{ id, name: '长编号商品' }], total: 1 }]
+    let calls = 0
+    await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route(`**/api/v1${path}?*`, route => route.fulfill({
+      json: { code: 200, message: '成功', data: responses[calls++] },
+    }))
+
+    await page.goto(path)
+    const empty = page.getByText('未找到相关商品')
+    for (let index = 0; index < invalid.length; index++) {
+      await expect(page.getByRole('alert')).toHaveText(path === '/products' ? '商品加载失败，请重试' : '搜索失败，请重试')
+      await expect(empty).toHaveCount(0)
+      expect(calls).toBe(index + 1)
+      await page.getByRole('button', { name: '重试', exact: true }).click()
+    }
+    await expect(empty).toBeVisible()
+    await page.getByPlaceholder('搜索商品...').press('Enter')
+    await expect(page.getByRole('link', { name: /长编号商品/ })).toHaveAttribute('href', '/products/' + id)
+  })
+
+  test(`${path} 新查询取消旧商品请求，离开页面取消剩余请求`, async ({ page }) => {
+    const categoryPath = '**/api/v1/categories'
+    const productPath = `**/api/v1${path}?*`
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    for (const pattern of [categoryPath, productPath]) {
+      await page.route(pattern, async route => {
+        await pending
+        return route.abort()
+      })
+    }
+    try {
+      const [category, old] = await Promise.all([
+        page.waitForRequest(categoryPath),
+        page.waitForRequest(productPath),
+        page.goto(path + '?keyword=old', { waitUntil: 'domcontentloaded' }),
+      ])
+      const input = page.getByPlaceholder('搜索商品...')
+      await input.fill('new')
+      const [current] = await Promise.all([
+        page.waitForRequest(productPath),
+        page.waitForEvent('requestfailed', { predicate: request => request === old, timeout: 3000 }),
+        input.press('Enter'),
+      ])
+      expect(new URL(current.url()).searchParams.get('keyword')).toBe('new')
+      await Promise.all([
+        ...[category, current].map(target =>
+          page.waitForEvent('requestfailed', { predicate: request => request === target, timeout: 3000 })),
+        page.getByRole('banner').getByRole('link', { name: '登录' }).click(),
+      ])
+      await page.waitForURL(url => url.pathname === '/login', { waitUntil: 'domcontentloaded' })
+    } finally {
+      release()
+    }
+  })
+
+  test(`${path} 分类和商品请求超时后分别取消并重试，保留筛选、分页和草稿`, async ({ page }) => {
+    test.setTimeout(25000)
+    const search = path === '/search'
+    const common = { keyword: '已提交', page: '2', size: '20' }
+    const filters = { ...common, categoryId: '2', ...(search ? { sort: 'rating' } : {}) }
+    const categoryPath = '**/api/v1/categories'
+    const productPath = `**/api/v1${path}?*`
+    const queries: Record<string, string>[] = []
+    let categories = 0
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route(categoryPath, async route => {
+      if (++categories === 1) {
+        await pending
+        return route.abort()
+      }
+      return route.fulfill({ json: { code: 200, data: [{ id: '2', name: '父分类', children: [{ id: '3', name: '子分类' }] }] } })
+    })
+    await page.route(productPath, async route => {
+      queries.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+      if (queries.length === 1) {
+        await pending
+        return route.abort()
+      }
+      return route.fulfill({ json: { code: 200, data: { records: [{ id: 31, name: '恢复商品' }], total: 21 } } })
+    })
+    const cancelled: string[] = []
+    page.on('requestfailed', request => cancelled.push(new URL(request.url()).pathname))
+    try {
+      await page.goto(path + '?' + new URLSearchParams(filters))
+      const input = page.getByPlaceholder('搜索商品...')
+      await expect(input).toHaveValue('已提交')
+      await input.fill('尚未提交')
+      await expect(page.getByText('分类加载超时，请重试')).toBeVisible({ timeout: 8000 })
+      await expect.poll(() => cancelled).toContain('/api/v1/categories')
+      if (search) expect(queries).toHaveLength(0)
+      await expect(page.getByText('未找到相关商品')).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载分类' }).click()
+      await expect(page.getByRole('combobox', { name: '商品分类' })).toHaveValue('2')
+      await expect(page.getByRole('alert')).toHaveText(search ? '搜索超时，请重试' : '商品加载超时，请重试', { timeout: 8000 })
+      await expect.poll(() => cancelled).toContain('/api/v1' + path)
+      await page.getByRole('button', { name: '重试', exact: true }).click()
+      await expect(page.getByText('恢复商品')).toBeVisible()
+      await expect(input).toHaveValue('尚未提交')
+      const expected = search ? { ...common, sort: 'rating', categoryIds: '2,3' } : filters
+      expect(queries).toEqual([expected, expected])
+      expect(categories).toBe(2)
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual(filters)
+    } finally {
+      release()
+    }
+  })
+}
+
 test('父分类搜索可以重试分类加载，并支持选择子分类', async ({ page }) => {
   let categoryRequests = 0
   await page.route('**/api/v1/categories', route => {
