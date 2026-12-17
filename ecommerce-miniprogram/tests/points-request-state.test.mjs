@@ -31,21 +31,36 @@ const source = await readFile(new URL('../pages/user/points.vue', import.meta.ur
 const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
 
 function createPointsPage(responses) {
-  const auth = { token: 'first', isLogin: true }
+  let token = 'first', tokenChanged
+  const auth = {
+    get isLogin() { return Boolean(token) },
+    get token() { return token },
+    set token(value) {
+      token = value
+      tokenChanged?.()
+    }
+  }
   const queries = []
-  let show, loadMore
+  let show, hide, unload, loadMore
   const state = runInNewContext(`${setup}\n;({ records, page, total, loading, loadError })`, {
     createPointsRequestState, beginPointsRefresh,
     ref: value => ({ value }),
     useAuthStore: () => auth,
+    watch(source, callback, options) {
+      assert.equal(source(), auth.token)
+      assert.equal(options.flush, 'sync')
+      tokenChanged = callback
+    },
     onShow(callback) { show = callback },
+    onHide(callback) { hide = callback },
+    onUnload(callback) { unload = callback },
     onReachBottom(callback) { loadMore = callback },
     async request({ url }) {
       queries.push(Number(new URL(url, 'https://example.test').searchParams.get('page')))
       return responses.shift()
     }
   })
-  return { ...state, auth, show, loadMore, queries }
+  return { ...state, auth, show, hide, unload, loadMore, queries }
 }
 
 const transactions = count => Array.from({ length: count }, (_, i) => ({ id: count - i }))
@@ -108,5 +123,48 @@ test('an old points rebuild cannot continue or unlock a new account refresh', as
   await refreshing
   assert.deepEqual(page.queries, [1, 2, 1, 1])
   assert.equal(page.records.value[0].id, 99)
+  assert.equal(page.loading.value, false)
+})
+
+test('points switch accounts in place without mixing pages or accepting late data after logout', async () => {
+  const fresh = deferred()
+  const next = deferred()
+  const page = createPointsPage([success(transactions(21).slice(0, 20), 21), fresh.promise, next.promise])
+  await page.show()
+  page.auth.token = 'second'
+  assert.equal(page.records.value.length, 0)
+  assert.equal(page.total.value, 0)
+  assert.equal(page.page.value, 0)
+  await page.loadMore()
+  assert.deepEqual(page.queries, [1, 1])
+  fresh.resolve(success(transactions(41).slice(0, 20), 41))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.records.value[0].id, 41)
+  const loadingMore = page.loadMore()
+  page.auth.token = ''
+  assert.equal(page.records.value.length, 0)
+  assert.equal(page.loading.value, false)
+  next.resolve(success(transactions(41).slice(20, 40), 41))
+  await loadingMore
+  assert.equal(page.records.value.length, 0)
+  assert.equal(page.loadError.value, '')
+  assert.deepEqual(page.queries, [1, 1, 2])
+})
+
+test('hidden points page clears immediately and fetches once on login return', async () => {
+  const late = deferred()
+  const page = createPointsPage([success([{ id: 1 }], 1), late.promise])
+  await page.show()
+  page.hide()
+  page.auth.token = ''
+  page.auth.token = 'second'
+  assert.equal(page.records.value.length, 0)
+  assert.deepEqual(page.queries, [1])
+  const refreshing = page.show()
+  assert.deepEqual(page.queries, [1, 1])
+  page.unload()
+  late.resolve(success([{ id: 2 }], 1))
+  await refreshing
+  assert.equal(page.records.value.length, 0)
   assert.equal(page.loading.value, false)
 })

@@ -367,6 +367,40 @@ test('a category tab refreshes its cached tree and retains the home target for r
   assert.deepEqual(queries, ['10', '20'])
 })
 
+for (const outcome of ['success', 'failure', 'already failed']) {
+  test(`manual category selection supersedes a home target during refresh (${outcome})`, async () => {
+    const refresh = deferredResponse()
+    const queries = []
+    const tree = { code: 200, data: [{ id: 10 }, { id: 20 }, { id: 30 }] }
+    const failure = { code: 503, message: '分类暂不可用' }
+    let treeLoads = 0
+    const page = await createCategoryPage(async ({ url }) => {
+      if (url === '/api/v1/categories') return ++treeLoads === 1 ? tree : refresh.promise
+      const id = new URL(url, 'http://ecommerce.test').searchParams.get('categoryId')
+      queries.push(id)
+      return { code: 200, data: { records: [{ id }], total: 1 } }
+    })
+    await page.show()
+    page.storage.set('browseCategoryId', '20')
+    const loading = page.show()
+    if (outcome === 'already failed') {
+      refresh.resolve(failure)
+      await loading
+      assert.ok(page.categoryError.value)
+    }
+    await page.selectCat('30')
+    refresh.resolve(outcome === 'success' ? tree : failure)
+    await loading
+    assert.equal(page.storage.has('browseCategoryId'), false)
+    assert.equal(page.categoryError.value, '')
+    await page.show()
+    assert.equal(page.activeId.value, '30')
+    assert.equal(page.products.value[0].id, '30')
+    assert.deepEqual(queries, ['10', '30'])
+    assert.equal(treeLoads, 2)
+  })
+}
+
 test('returning to the same category preserves loaded products and retries the failed page once', async () => {
   const queries = []
   let pageTwoAttempts = 0

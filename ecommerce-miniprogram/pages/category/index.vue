@@ -64,17 +64,20 @@ function flattenCategories(nodes, depth = 0) {
 async function loadCategories() {
   if (loadingCategories.value) return
   if (!categories.value.length || categoryError.value || uni.getStorageSync('browseCategoryId')) {
+    const version = requestVersion
     loadingCategories.value = true
     categoryError.value = ''
     try {
       const res = await request({ url: '/api/v1/categories' })
+      if (version !== requestVersion) return
       if (res.code !== 200) throw new Error(res.message || '分类加载失败')
       categories.value = flattenCategories(res.data || [])
     } catch (error) {
+      if (version !== requestVersion) return
       categoryError.value = error.message || '分类加载失败'
       return
     } finally {
-      loadingCategories.value = false
+      if (version === requestVersion) loadingCategories.value = false
     }
   }
   const selectedId = uni.getStorageSync('browseCategoryId')
@@ -82,10 +85,18 @@ async function loadCategories() {
   const selected = categories.value.find(item => item.id === String(selectedId))
   const active = categories.value.find(item => item.id === activeId.value)
   const id = selected?.id ?? active?.id ?? categories.value[0]?.id ?? null
-  if (id !== activeId.value || loadError.value) await selectCat(id)
+  if (id !== activeId.value || loadError.value) await loadCategoryProducts(id)
 }
 
-async function selectCat(id) {
+function selectCat(id) {
+  // A tap supersedes any pending home navigation, including a failed tree refresh.
+  uni.removeStorageSync('browseCategoryId')
+  loadingCategories.value = false
+  categoryError.value = ''
+  return loadCategoryProducts(id)
+}
+
+async function loadCategoryProducts(id) {
   const version = ++requestVersion
   activeId.value = id
   recheckFromStart = false

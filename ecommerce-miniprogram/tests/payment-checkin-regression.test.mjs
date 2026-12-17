@@ -103,7 +103,9 @@ test('a hidden ambiguous payment waits for return and a second negative query be
   let posts = 0
   let lookups = 0
   const page = await createPaymentPage(async ({ url }) => {
-    if (url === '/api/v1/payment/pay') return ++posts === 1 ? response.promise : { code: 200 }
+    if (url === '/api/v1/payment/pay') {
+      return ++posts === 1 ? response.promise : { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
+    }
     if (url === '/api/v1/payment/orders/ORDER-1') {
       lookups++
       return { code: 50010001 }
@@ -129,6 +131,109 @@ test('a hidden ambiguous payment waits for return and a second negative query be
   assert.equal(posts, 2)
   assert.equal(page.paid.value, true)
   assert.equal(page.error.value, '')
+})
+
+test('invalid payment success receipts require matching confirmation and never unlock a second POST', async () => {
+  for (const data of [null, { orderNo: 'OTHER', status: 1 }, { orderNo: 'ORDER-1' },
+    { orderNo: 'ORDER-1', status: 0 }, { orderNo: 'ORDER-1', status: true }]) {
+    let posts = 0
+    let orderStatus = 0
+    let lookup = { code: 50010001 }
+    const page = await createPaymentPage(async ({ url }) => {
+      if (url.endsWith('/pay')) {
+        posts++
+        return { code: 200, data }
+      }
+      if (url.includes('/payment/orders/')) return lookup
+      return { code: 200, data: orderData(orderStatus) }
+    })
+    await page.pay()
+    assert.equal(page.paid.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    orderStatus = 1
+    await page.load()
+    assert.equal(page.paid.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    orderStatus = 0
+    await page.load()
+    assert.equal(page.payable.value, false)
+    await page.pay()
+    assert.equal(posts, 1)
+    lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
+    await page.load()
+    assert.equal(page.paid.value, true)
+    assert.equal(page.paymentUnknown.value, false)
+  }
+})
+
+for (const [status, flag] of [[1, 'paid'], [2, 'refunding'], [3, 'refunded']]) {
+  test(`payment keeps confirmed ${flag} through stale reads and resets on account switch`, async () => {
+    let lookup = { code: 200, data: { orderNo: 'ORDER-1', status } }
+    let posts = 0
+    const page = await createPaymentPage(async ({ url }) => {
+      if (url.endsWith('/pay')) posts++
+      if (url.includes('/payment/orders/')) return lookup
+      return { code: 200, data: orderData(0) }
+    })
+    assert.equal(page[flag].value, true)
+    page.hide()
+    lookup = { code: 50010001 }
+    page.show()
+    await new Promise(resolve => setImmediate(resolve))
+    for (const stale of [{ code: 503 }, { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }]) {
+      assert.equal(page.payable.value, false)
+      await page.pay()
+      lookup = stale
+      await page.load()
+      assert.equal(page[flag].value, true)
+    }
+    assert.equal(posts, 0)
+    lookup = { code: 50010001 }
+    page.switchAccount()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(page[flag].value, false)
+    assert.equal(page.payable.value, true)
+  })
+}
+
+test('matching payment receipts preserve paid and refund states across missing lookups', async () => {
+  for (const [status, flag] of [[1, 'paid'], [2, 'refunding'], [3, 'refunded']]) {
+    let posts = 0
+    const page = await createPaymentPage(async ({ url }) => {
+      if (url.endsWith('/pay')) {
+        posts++
+        return { code: 200, data: { orderNo: 'ORDER-1', status } }
+      }
+      if (url.includes('/payment/orders/')) return { code: 50010001 }
+      return { code: 200, data: orderData(0) }
+    })
+    await page.pay()
+    assert.equal(page[flag].value, true)
+    assert.equal(page.paid.value, status === 1)
+    await page.load()
+    assert.equal(page[flag].value, true)
+    assert.equal(page.payable.value, false)
+    await page.pay()
+    assert.equal(posts, 1)
+  }
+})
+
+test('a late payment receipt after a hidden account switch cannot confirm the new order', async () => {
+  const receipt = deferred()
+  const page = await createPaymentPage(async ({ url }) => {
+    if (url.endsWith('/pay')) return receipt.promise
+    if (url.includes('/payment/orders/')) return { code: 50010001 }
+    return { code: 200, data: orderData(0) }
+  })
+  const submitting = page.pay()
+  page.hide()
+  page.switchAccount()
+  page.show()
+  await new Promise(resolve => setImmediate(resolve))
+  receipt.resolve({ code: 200, data: { orderNo: 'ORDER-1', status: 1 } })
+  await submitting
+  assert.equal(page.paid.value, false)
+  assert.equal(page.payable.value, true)
 })
 
 async function paymentConflict(readOrder, readPayment, submitCode = 50010002) {

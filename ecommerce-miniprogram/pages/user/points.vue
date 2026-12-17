@@ -41,8 +41,8 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import { onReachBottom, onShow } from '@dcloudio/uni-app'
+import { ref, watch } from 'vue'
+import { onHide, onReachBottom, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { useAuthStore } from '@/stores/auth'
 import { createPointsRequestState, beginPointsRefresh } from '@/utils/pointsRequestState'
@@ -58,14 +58,26 @@ let requestVersion = 0
 let recheckFromStart = false
 const requestState = createPointsRequestState()
 
-onShow(refresh)
+let visible = false
+let firstPageRequest
+onShow(() => {
+  if (visible && loading.value && !page.value) return firstPageRequest
+  visible = true
+  return refresh()
+})
+onHide(() => { visible = false })
+onUnload(() => {
+  visible = false
+  resetRecords()
+})
 onReachBottom(loadMore)
+watch(() => auth.token, refresh, { flush: 'sync' })
 
 function goLogin() {
   uni.navigateTo({ url: '/pages/login/index' })
 }
 
-function refresh() {
+function resetRecords() {
   requestVersion = beginPointsRefresh(requestState)
   recheckFromStart = false
   loading.value = false
@@ -73,8 +85,13 @@ function refresh() {
   page.value = 0
   total.value = 0
   loadError.value = ''
-  if (!auth.isLogin) return
-  return loadPage(1)
+}
+
+function refresh() {
+  resetRecords()
+  if (!visible || !auth.isLogin) return
+  firstPageRequest = loadPage(1)
+  return firstPageRequest
 }
 
 async function loadPage(nextPage) {
@@ -133,7 +150,7 @@ async function loadPage(nextPage) {
 }
 
 function loadMore() {
-  if (loading.value || !auth.isLogin || records.value.length >= total.value) return
+  if (!visible || loading.value || !auth.isLogin || records.value.length >= total.value) return
   return loadPage(page.value + 1)
 }
 
