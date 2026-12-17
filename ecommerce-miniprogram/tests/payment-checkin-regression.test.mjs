@@ -37,19 +37,23 @@ async function createPaymentPage(request) {
   const source = await readFile(new URL('../pages/payment/index.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const ref = value => ({ value })
-  let show, tokenChanged
+  let show, hide, tokenChanged
   const token = ref('session-a')
   const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, error, paymentUnknown })`, {
     ...paymentRequests, ref, computed: get => ({ get value() { return get() } }),
     token, parsePlatformTime: Date.parse, request,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
-    onShow(callback) { show = callback }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {}
+    onShow(callback) { show = callback }, onHide(callback) { hide = callback }, onUnload() {}, setInterval() {}, clearInterval() {}
   })
   show()
   await new Promise(resolve => setImmediate(resolve))
   return {
-    ...page,
+    ...page, hide, show,
+    switchAccount() {
+      token.value = 'session-b'
+      tokenChanged()
+    },
     logout() {
       token.value = ''
       tokenChanged()
@@ -80,25 +84,60 @@ test('an HTTP 499 payment stays pending when the first lookup misses a late comm
   assert.equal(page.error.value, '暂未确认支付结果，请继续查询')
   await page.pay()
 
-  lookup = { code: 200, data: { status: 1 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
   await page.load()
   assert.equal(page.paid.value, true)
   assert.equal(page.paymentUnknown.value, false)
   assert.equal(page.payable.value, false)
   assert.deepEqual(calls.slice(2), [
     ['POST', '/api/v1/payment/pay'],
+    ['GET', '/api/v1/orders/no/ORDER-1'],
     ['GET', '/api/v1/payment/orders/ORDER-1'],
     ['GET', '/api/v1/orders/no/ORDER-1'],
     ['GET', '/api/v1/payment/orders/ORDER-1']
   ])
 })
 
-async function paymentConflict(readOrder, readPayment) {
+test('a hidden ambiguous payment waits for return and a second negative query before manual retry', async () => {
+  const response = deferred()
+  let posts = 0
+  let lookups = 0
+  const page = await createPaymentPage(async ({ url }) => {
+    if (url === '/api/v1/payment/pay') return ++posts === 1 ? response.promise : { code: 200 }
+    if (url === '/api/v1/payment/orders/ORDER-1') {
+      lookups++
+      return { code: 50010001 }
+    }
+    return { code: 200, data: orderData(0) }
+  })
+  const attempt = page.pay()
+  page.hide()
+  response.resolve({ code: 499 })
+  await attempt
+  assert.equal(lookups, 1)
+  assert.equal(page.payable.value, false)
+  page.show()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(lookups, 2)
+  assert.equal(page.paymentUnknown.value, true)
+  await page.pay()
+  await page.load()
+  assert.equal(lookups, 3)
+  assert.equal(page.payable.value, true)
+  assert.equal(posts, 1)
+  await page.pay()
+  assert.equal(posts, 2)
+  assert.equal(page.paid.value, true)
+  assert.equal(page.error.value, '')
+})
+
+async function paymentConflict(readOrder, readPayment, submitCode = 50010002) {
   let submissions = 0
   const page = await createPaymentPage(async ({ url }) => {
     if (url === '/api/v1/payment/pay') {
       submissions++
-      return { code: 50010002 }
+      if (submitCode === -1) throw new Error('network disconnected')
+      return { code: submitCode }
     }
     if (url === '/api/v1/payment/orders/ORDER-1') return submissions ? readPayment() : { code: 50010001 }
     assert.equal(url, '/api/v1/orders/no/ORDER-1')
@@ -107,10 +146,93 @@ async function paymentConflict(readOrder, readPayment) {
   return { ...page, submissions: () => submissions }
 }
 
+for (const code of [-1, 408, 499, 503]) {
+  test(`ambiguous payment (${code}) checks the cancelled order before reporting success`, async () => {
+    const order = deferred()
+    let status = 1
+    const page = await paymentConflict(() => order.promise, () => ({
+      code: 200, data: { orderNo: 'ORDER-1', status }
+    }), code)
+    const payment = page.pay()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(page.paid.value, false)
+    assert.equal(page.payable.value, false)
+    await page.pay()
+    order.resolve({ code: 200, data: { ...orderData(4), compensationRefundPending: true } })
+    await payment
+    assert.equal(page.paid.value, false)
+    assert.equal(page.refunding.value, true)
+    assert.equal(page.error.value, '')
+    status = 3
+    await page.load()
+    assert.equal(page.refunded.value, true)
+    assert.equal(page.refunding.value, false)
+    assert.equal(page.submissions(), 1)
+  })
+}
+
+test('ambiguous payment requires matching reads and accepts a paid record while order status catches up', async () => {
+  let order = { code: 503 }
+  let paymentOrderNo = 'ORDER-1'
+  const page = await paymentConflict(() => order, () => ({ code: 200, data: { orderNo: paymentOrderNo, status: 1 } }), 499)
+  await page.pay()
+  assert.equal(page.paymentUnknown.value, true)
+  for (const [orderNo, recordOrderNo] of [['OTHER', 'ORDER-1'], ['ORDER-1', 'OTHER']]) {
+    order = { code: 200, data: { ...orderData(0), orderNo } }
+    paymentOrderNo = recordOrderNo
+    await page.load()
+    assert.equal(page.paid.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    assert.equal(page.payable.value, false)
+    await page.pay()
+  }
+  paymentOrderNo = 'ORDER-1'
+  await page.load()
+  assert.equal(page.paid.value, true)
+  assert.equal(page.submissions(), 1)
+})
+
+test('payment rejection stays query-only across repeated pending reads and a hidden return', async () => {
+  let status = 0
+  const page = await paymentConflict(() => ({ code: 200, data: orderData(status) }), () => ({ code: 50010001 }), 50010003)
+  await page.pay()
+  assert.equal(page.payable.value, false)
+  assert.equal(page.paymentUnknown.value, true)
+  page.hide()
+  page.show()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(page.paymentUnknown.value, true)
+  assert.equal(page.payable.value, false)
+  await page.pay()
+  status = 4
+  await page.load()
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.error.value, '')
+  assert.equal(page.submissions(), 1)
+})
+
+test('account switch discards a late payment rejection recheck and permits a fresh payment', async () => {
+  const delayed = deferred()
+  let read = 0
+  const page = await paymentConflict(
+    () => ++read === 1 ? delayed.promise : { code: 200, data: orderData(0) },
+    () => ({ code: 50010001 }), 50010003
+  )
+  const attempt = page.pay()
+  await new Promise(resolve => setImmediate(resolve))
+  page.switchAccount()
+  await new Promise(resolve => setImmediate(resolve))
+  delayed.resolve({ code: 200, data: { ...orderData(4), compensationRefundPending: true } })
+  await attempt
+  assert.equal(page.payable.value, true)
+  assert.equal(page.refunding.value, false)
+  assert.equal(page.paymentUnknown.value, false)
+})
+
 test('payment conflict checks compensation before reporting success and tracks completed refunds', async () => {
   const recheck = deferred()
   let status = 1
-  const page = await paymentConflict(() => recheck.promise, () => ({ code: 200, data: { status } }))
+  const page = await paymentConflict(() => recheck.promise, () => ({ code: 200, data: { orderNo: 'ORDER-1', status } }))
   const attempt = page.pay()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(page.paid.value, false)
@@ -131,7 +253,7 @@ test('payment conflict checks compensation before reporting success and tracks c
 
 test('payment conflict remains unconfirmed when reads fail or disagree and never posts again', async () => {
   let order = { code: 503 }
-  let payment = { code: 200, data: { status: 1 } }
+  let payment = { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
   const page = await paymentConflict(() => order, () => payment)
   await page.pay()
   for (const code of [503, 50010001, 200]) {
@@ -141,7 +263,7 @@ test('payment conflict remains unconfirmed when reads fail or disagree and never
     assert.match(page.error.value, /继续查询/)
     await page.pay()
     order = { code: 200, data: orderData(0) }
-    payment = { code, data: { status: 1 } }
+    payment = { code, data: { orderNo: 'ORDER-1', status: 1 } }
     await page.load()
   }
   assert.equal(page.paid.value, true)
@@ -158,7 +280,7 @@ test('payment conflict cannot restore an old session after a delayed payment loo
   const attempt = page.pay()
   await new Promise(resolve => setImmediate(resolve))
   page.logout()
-  lookup.resolve({ code: 200, data: { status: 1 } })
+  lookup.resolve({ code: 200, data: { orderNo: 'ORDER-1', status: 1 } })
   await attempt
   assert.equal(page.order.value, null)
   assert.equal(page.paid.value, false)
@@ -211,7 +333,7 @@ test('refund status takes precedence while the order service catches up', async 
   assert.equal(page.paymentUnknown.value, false)
   assert.equal(page.payable.value, false)
 
-  lookup = { code: 200, data: { status: 2 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 2 } }
   for (const status of [0, 1]) {
     orderStatus = status
     await page.load()
@@ -220,7 +342,7 @@ test('refund status takes precedence while the order service catches up', async 
     assert.equal(page.payable.value, false)
   }
 
-  lookup = { code: 200, data: { status: 3 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 3 } }
   for (const status of [1, 2, 3, 4]) {
     orderStatus = status
     await page.load()
@@ -238,11 +360,11 @@ test('refund status takes precedence while the order service catches up', async 
 
 test('a cancelled order retains refund tracking until the payment lookup confirms the refund', async () => {
   const responses = [
-    { code: 200, data: { status: 1 } },
+    { code: 200, data: { orderNo: 'ORDER-1', status: 1 } },
     { code: 503 },
     { code: 50010001 },
-    { code: 200, data: { status: 2 } },
-    { code: 200, data: { status: 3 } }
+    { code: 200, data: { orderNo: 'ORDER-1', status: 2 } },
+    { code: 200, data: { orderNo: 'ORDER-1', status: 3 } }
   ]
   const page = await createPaymentPage(async ({ url }) => {
     if (url === '/api/v1/payment/orders/ORDER-1') return responses.shift()

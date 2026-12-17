@@ -57,7 +57,7 @@ let orderNo = ''
 let clock
 let visible = false
 let reloadAfterPayment = false
-let alreadyPaidReported = false
+let paymentCheckReason = ''
 const requestState = createPaymentRequestState()
 
 onLoad(options => {
@@ -92,7 +92,7 @@ watch(token, () => {
   submitting.value = false
   loading.value = false
   reloadAfterPayment = false
-  alreadyPaidReported = false
+  paymentCheckReason = ''
   error.value = token.value ? '' : '请先登录后查看订单'
   if (visible && token.value) void load()
 }, { flush: 'sync' })
@@ -104,6 +104,7 @@ function stopClock() {
 async function checkPayment() {
   try {
     const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
+    if (result.code === 200 && result.data?.orderNo !== orderNo) return 'unknown'
     const status = Number(result.data?.status)
     if (result.code === 200 && status === 1) return 'paid'
     if (result.code === 200 && status === 2) return 'refunding'
@@ -123,11 +124,17 @@ function applyPaymentStatus(status) {
   if (paymentUnknown.value) error.value = paymentUnknownMessage
 }
 
+function schedulePaymentCheck(reason) {
+  paymentCheckReason = reason
+  applyPaymentStatus('unknown')
+  reloadAfterPayment = true
+}
+
 async function load() {
   if (submitting.value) return
   const requestId = beginPaymentRequest(requestState)
   const wasUnknown = paymentUnknown.value
-  if (!alreadyPaidReported) order.value = null
+  if (!wasUnknown && !paymentCheckReason) order.value = null
   paid.value = false
   refunding.value = false
   loading.value = true
@@ -143,8 +150,8 @@ async function load() {
     }
     const result = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (!isCurrentPaymentRequest(requestState, requestId)) return
-    if (result.code !== 200 || !result.data) {
-      if (alreadyPaidReported) applyPaymentStatus('unknown')
+    if (result.code !== 200 || result.data?.orderNo !== orderNo) {
+      if (order.value) applyPaymentStatus('unknown')
       else error.value = result.message || '订单加载失败'
       return
     }
@@ -154,8 +161,12 @@ async function load() {
     order.value = result.data
     const compensationRefundPending = loadedStatus === 4 && result.data.compensationRefundPending === true
     const paymentStatus = compensationRefundPending && lookupStatus !== 'refunded' ? 'refunding' : lookupStatus
-    // A missing payment record cannot undo an explicit already-paid response.
-    if (alreadyPaidReported && (paymentStatus === 'unpaid' || paymentStatus === 'unknown')) {
+    // An ambiguous POST may still commit. Only a later query can allow another attempt.
+    const firstCheck = paymentCheckReason === 'uncertain'
+    if (firstCheck) paymentCheckReason = ''
+    const unconfirmedPayment = paymentCheckReason === 'alreadyPaid' && (paymentStatus === 'unpaid' || paymentStatus === 'unknown')
+    const retryBlocked = loadedStatus === 0 && paymentStatus === 'unpaid' && (firstCheck || paymentCheckReason === 'notPayable')
+    if (unconfirmedPayment || retryBlocked) {
       applyPaymentStatus('unknown')
     } else if (loadedStatus === 0 || paymentStatus === 'refunding' || paymentStatus === 'refunded') {
       applyPaymentStatus(paymentStatus)
@@ -168,7 +179,7 @@ async function load() {
     }
   } catch {
     if (!isCurrentPaymentRequest(requestState, requestId)) return
-    if (alreadyPaidReported) applyPaymentStatus('unknown')
+    if (order.value) applyPaymentStatus('unknown')
     else error.value = '订单加载失败，请重试'
   } finally {
     finishPaymentRequest(requestState, requestId)
@@ -193,16 +204,11 @@ async function pay() {
     if (result.code === 200) {
       applyPaymentStatus('paid')
     } else if (result.code === paymentAlreadyPaidCode) {
-      alreadyPaidReported = true
-      applyPaymentStatus('unknown')
-      reloadAfterPayment = true
+      schedulePaymentCheck('alreadyPaid')
     } else if (result.code === paymentOrderNotPayableCode) {
-      reloadAfterPayment = true
+      schedulePaymentCheck('notPayable')
     } else if (result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)) {
-      const status = await checkPayment()
-      if (!isCurrentPaymentRequest(requestState, requestId)) return
-      // The original request may still commit after an immediate lookup.
-      applyPaymentStatus(status === 'unpaid' ? 'unknown' : status)
+      schedulePaymentCheck('uncertain')
     } else {
       if (result.code === paymentExpiredCode) expiredByServer.value = true
       error.value = result.message || '支付失败，请刷新订单'
