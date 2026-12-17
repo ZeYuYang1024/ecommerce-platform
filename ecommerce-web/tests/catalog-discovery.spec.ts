@@ -573,6 +573,58 @@ test('商品分类子类直接打开自己的商品目录', async ({ page }) => 
   await expect(page.getByText('测试电视', { exact: true })).toBeVisible()
 })
 
+test('秒杀提交前校验默认收货信息及拼接后的地址长度，不保存无效请求', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const valid = { receiverName: '买'.repeat(64), receiverPhone: '+(1) 2-3', province: '广东省', detail: '路'.repeat(251) + '🏠' }
+  let address = valid
+  const posts: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/seckill/order')) {
+      posts.push(route.request().postDataJSON())
+      return route.fulfill({ json: { code: 95010004, message: '已提交' } })
+    }
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '秒杀商品', remainingCount: 1 }] }
+      : path.endsWith('/users/addresses') ? [valid, { ...address, isDefault: 1 }] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/seckill')
+  const buy = page.getByRole('button', { name: '立即秒杀' })
+  const edit = page.getByRole('link', { name: '前往结算页修改收货地址' })
+  for (const [fields, error] of [
+    [{ receiverName: '  ' }, '收货人'],
+    [{ receiverName: valid.receiverName + '家' }, '收货人'],
+    [{ receiverPhone: '12345' }, '电话'],
+    [{ receiverPhone: '12345x' }, '电话'],
+    [{ receiverPhone: '      ' }, '电话'],
+    [{ receiverPhone: '1'.repeat(21) }, '电话'],
+    [{ province: '', detail: '  ' }, '完整收货地址'],
+    [{ detail: valid.detail + '号' }, '完整收货地址'],
+  ] as const) {
+    address = { ...valid, ...fields }
+    await buy.click()
+    await expect(buy).toBeEnabled()
+    await expect(page.getByRole('alert')).toContainText(error)
+    await expect(edit).toHaveAttribute('href', '/checkout')
+    expect(await page.evaluate(() => sessionStorage.getItem('seckill-request:name:buyer:42'))).toBeNull()
+  }
+  expect(posts).toEqual([])
+  address = valid
+  await buy.click()
+  await expect(page.getByRole('alert')).toHaveText('已提交')
+  await expect(edit).toHaveCount(0)
+  expect(posts).toMatchObject([{
+    receiverName: valid.receiverName, receiverPhone: valid.receiverPhone, receiverAddress: valid.province + valid.detail,
+  }])
+})
+
 test('秒杀地址校验拒绝后从最新地址创建新请求', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'mock-token', url: baseURL! },
@@ -580,8 +632,8 @@ test('秒杀地址校验拒绝后从最新地址创建新请求', async ({ page,
   ])
   const submissions: { clientRequestId: string; receiverPhone: string; receiverAddress: string }[] = []
   const orderNo = 'SK-UPDATED-ADDRESS'
-  const message = 'receiverPhone: must match "[0-9+() -]{6,20}"'
-  let address = { receiverName: '买家', receiverPhone: 'invalid', detail: '旧地址' }
+  const message = '收货信息校验失败，请重新提交'
+  let address = { receiverName: '买家', receiverPhone: '123456', detail: '旧地址' }
   let addressReads = 0
   await page.route('**/api/v1/**', route => {
     const request = route.request()
@@ -616,7 +668,7 @@ test('秒杀地址校验拒绝后从最新地址创建新请求', async ({ page,
   await expect(page).toHaveURL(`/payment/${orderNo}`)
   expect(addressReads).toBe(2)
   expect(submissions).toMatchObject([
-    { receiverPhone: 'invalid', receiverAddress: '旧地址' },
+    { receiverPhone: '123456', receiverAddress: '旧地址' },
     { receiverPhone: '13800000000', receiverAddress: '新地址' },
   ])
   expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)

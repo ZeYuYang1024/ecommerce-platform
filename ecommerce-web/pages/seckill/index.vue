@@ -76,8 +76,8 @@
     </div>
 
     <p v-if="actionMessage" role="alert" class="mb-4 text-center text-sm text-red-600">{{ actionMessage }}</p>
-    <NuxtLink v-if="needsAddress" to="/checkout" class="mb-4 block text-center text-sm text-amber-700">
-      前往结算页添加收货地址
+    <NuxtLink v-if="addressAction" to="/checkout" class="mb-4 block text-center text-sm text-amber-700">
+      前往结算页{{ addressAction }}收货地址
     </NuxtLink>
     <Pagination v-if="auth.isLoggedIn" v-model:page="page" v-model:size="size" :total="total" @change="fetchData" />
   </div>
@@ -113,7 +113,7 @@ const total = ref(0)
 const now = ref(Date.now())
 const submittingItemId = ref<string | null>(null)
 const actionMessage = ref('')
-const needsAddress = ref(false)
+const addressAction = ref<'添加' | '修改' | null>(null)
 const pendingOrders = ref<Record<string, string>>({})
 const pendingRequests = ref<Record<string, PendingRequest>>({})
 const unconfirmedRequests = computed(() => Object.fromEntries(
@@ -145,7 +145,7 @@ onMounted(() => {
     orderAction = undefined
     submittingItemId.value = null
     actionMessage.value = ''
-    needsAddress.value = false
+    addressAction.value = null
     pendingOrders.value = readPendingOrders(pendingStorageKey.value)
     refreshPendingRequests()
     retryableRequests.value = {}
@@ -344,7 +344,7 @@ function startOrderAction(itemId: string) {
   orderAction = action
   submittingItemId.value = itemId
   actionMessage.value = ''
-  needsAddress.value = false
+  addressAction.value = null
   return action
 }
 
@@ -422,6 +422,15 @@ async function defaultReceiver(action: AbortController) {
     receiverPhone: address.receiverPhone,
     receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
   }
+}
+
+function receiverError({ receiverName, receiverPhone, receiverAddress }: Omit<OrderPayload, 'itemId'>) {
+  if (!receiverName?.trim() || receiverName.length > 64) return '收货人不能为空且不能超过 64 个字符'
+  if (!receiverPhone?.trim() || !/^[0-9+() -]{6,20}$/.test(receiverPhone)) {
+    return '收货电话应为 6 至 20 位，仅支持数字、加号、括号、空格和短横线'
+  }
+  if (!receiverAddress.trim() || receiverAddress.length > 256) return '完整收货地址不能为空且不能超过 256 个字符'
+  return ''
 }
 
 function receiverText(payload: OrderPayload) {
@@ -505,8 +514,14 @@ async function placeOrder(item: SeckillItem, session: Session) {
     const receiver = await defaultReceiver(action)
     if (!isCurrentOrderAction(action)) return
     if (!receiver) {
-      needsAddress.value = true
+      addressAction.value = '添加'
       actionMessage.value = '参加秒杀前请先添加收货地址。'
+      return
+    }
+    const invalidReceiver = receiverError(receiver)
+    if (invalidReceiver) {
+      addressAction.value = '修改'
+      actionMessage.value = invalidReceiver
       return
     }
 

@@ -39,7 +39,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (request !== authRequest || request.signal.aborted || sessionVersion.value !== version) return
     if (response?.code !== 200) {
       if (action === 'register') throw new Error(response?.message || '注册失败，请重试')
-      return false
+      return { errorCode: response?.code }
     }
     startSession(response.data)
     return { sessionVersion: version + 1 }

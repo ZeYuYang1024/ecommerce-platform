@@ -127,8 +127,8 @@
           <label for="checkout-coupon" class="block text-sm text-gray-500 mb-2">优惠券</label>
           <select v-if="couponsReady" id="checkout-coupon" v-model="selectedUserCouponId" :disabled="submitting || !cartReady" @change="couponReviewRequired = false" class="w-full h-10 px-3 rounded-lg border border-gray-200 text-sm">
             <option :value="null">不使用优惠券</option>
-            <option v-for="coupon in cartReady ? applicableCoupons : []" :key="coupon.userCouponId" :value="coupon.userCouponId">
-              {{ coupon.name || '优惠券' }} · {{ couponTerms(coupon) }}
+            <option v-for="coupon in couponOptions" :key="coupon.userCouponId" :value="coupon.userCouponId">
+              {{ coupon.label }}
             </option>
           </select>
           <p v-if="couponsLoading" class="mt-2 text-xs text-gray-500" role="status">正在加载优惠券…</p>
@@ -171,7 +171,7 @@
 
 <script setup lang="ts">
 import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
-import { couponTerms } from '~/utils/couponDisplay'
+import { checkoutCouponOptions } from '~/utils/couponDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
 const auth = useAuthStore()
@@ -316,6 +316,7 @@ const applicableCoupons = computed(() => activeCoupons.value.filter(coupon => {
   const eligible = eligibleCouponCents(coupon)
   return eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
 }))
+const couponOptions = computed(() => cartReady.value ? checkoutCouponOptions(applicableCoupons.value) : [])
 const selectedCoupon = computed(() => couponsReady.value
   ? applicableCoupons.value.find(coupon => coupon.userCouponId === selectedUserCouponId.value) : undefined)
 watch(applicableCoupons, available => {
