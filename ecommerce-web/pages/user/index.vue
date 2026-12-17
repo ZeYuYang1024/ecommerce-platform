@@ -106,7 +106,7 @@ const checkInPoints = computed(() => lastStatus.value?.pointsAwardedToday ?? 0)
 const checkInError = ref('')
 const alreadyCheckedInCode = 10020003
 const concurrentCheckInCode = 10020007
-const checkInTimeout = 5000
+const memberRequestTimeout = 5000
 let memberVersion = 0
 let checkInStatusVersion = 0
 let sessionVersion = 0
@@ -149,9 +149,11 @@ const progressPercent = computed(() => {
 async function fetchMember() {
   if (!auth.isLoggedIn) return
   const version = ++memberVersion
+  const signal = AbortSignal.timeout(memberRequestTimeout)
+  member.value = null
   memberError.value = ''
   try {
-    const res = await api.get<{ code: number; data?: MemberProfile }>('/member/profile', undefined, { cache: 'no-store' })
+    const res = await api.get<{ code: number; data?: MemberProfile }>('/member/profile', undefined, { cache: 'no-store', signal })
     if (version !== memberVersion) return
     if (res?.code !== 200 || res.data?.availablePoints == null) {
       throw new Error('会员资料加载失败')
@@ -159,8 +161,7 @@ async function fetchMember() {
     member.value = res.data
   } catch {
     if (version === memberVersion) {
-      member.value = null
-      memberError.value = '会员资料加载失败'
+      memberError.value = signal.aborted ? '会员资料加载超时' : '会员资料加载失败'
     }
   }
 }
@@ -176,7 +177,7 @@ async function fetchCheckInStatus(source: 'initial' | 'refresh' = 'refresh') {
   checkInStatusError.value = ''
   try {
     const res = await api.get<{ code: number; data?: CheckInStatus }>('/member/check-in/status', undefined, {
-      cache: 'no-store', signal: AbortSignal.timeout(checkInTimeout),
+      cache: 'no-store', signal: AbortSignal.timeout(memberRequestTimeout),
     })
     if (!isCurrent()) return
     if (res?.code !== 200 || typeof res.data?.checkedToday !== 'boolean' || !Number.isFinite(res.data.pointsAwardedToday)) {
@@ -216,7 +217,7 @@ async function doCheckIn() {
   checkingIn.value = true
   checkInError.value = ''
   try {
-    const result = await api.post<CheckInResult>('/member/check-in', undefined, { signal: AbortSignal.timeout(checkInTimeout) })
+    const result = await api.post<CheckInResult>('/member/check-in', undefined, { signal: AbortSignal.timeout(memberRequestTimeout) })
       .catch((error: { status?: number; body?: CheckInResult; message?: string }): CheckInResult => ({
         code: error.body?.code ?? error.status,
         message: error.message,

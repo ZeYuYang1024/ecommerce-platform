@@ -162,6 +162,44 @@ test.describe('PC User Member', () => {
     expect(checkIns).toBe(1)
   })
 
+  for (const afterCheckIn of [false, true]) {
+    test(`${afterCheckIn ? '签到后刷新' : '首次加载'}会员资料超时后可独立重试，保留签到状态`, async ({ page }) => {
+      let reads = 0
+      let writes = 0
+      let statusReads = 0
+      await page.route('**/api/v1/member/profile', route => {
+        if (++reads === (afterCheckIn ? 2 : 1)) return
+        return route.fulfill({ json: { code: 200, data: { availablePoints: writes ? 43 : 37 } } })
+      })
+      await page.route('**/api/v1/member/check-in/status', route => {
+        statusReads++
+        return route.fulfill({ json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } } })
+      })
+      await page.route('**/api/v1/member/check-in', route => {
+        writes++
+        return route.fulfill({ json: { code: 200, data: { checkedToday: true, pointsAwardedToday: 6 } } })
+      })
+
+      await page.goto('/user')
+      const checkIn = page.getByRole('button', { name: '每日签到', exact: true })
+      await expect(checkIn).toBeEnabled()
+      if (afterCheckIn) {
+        await expect(page.getByText('37', { exact: true })).toBeVisible()
+        await checkIn.click()
+        await expect(page.getByText('今日签到获得 6 积分')).toBeVisible()
+      }
+      await expect(page.getByText('会员资料加载中…')).toBeVisible()
+      await expect(page.getByRole('alert')).toHaveText('会员资料加载超时', { timeout: 7000 })
+      await expect(page.getByText('可用积分')).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载会员资料' }).click()
+      await expect(page.getByText(afterCheckIn ? '43' : '37', { exact: true })).toBeVisible()
+      if (afterCheckIn) await expect(page.getByRole('button', { name: '今日已签到' })).toBeDisabled()
+      else await expect(checkIn).toBeEnabled()
+      expect(writes).toBe(afterCheckIn ? 1 : 0)
+      expect(statusReads).toBe(1)
+    })
+  }
+
   test('首次签到状态查询失败后重试发现已签到，重新读取服务端余额且不提交签到', async ({ page }) => {
     let profiles = 0
     let statusReads = 0

@@ -19,15 +19,16 @@
     </div>
 
     <div v-else class="mt-8 space-y-4">
-      <div v-for="item in cart.items" :key="item.skuId" class="bg-white rounded-2xl border border-gray-100 p-4 grid grid-cols-[auto_auto_1fr_auto] items-center gap-3 sm:flex sm:gap-4">
+      <div v-for="{ item, displayName } in displayItems" :key="item.skuId" role="group" :aria-label="displayName"
+        class="bg-white rounded-2xl border border-gray-100 p-4 grid grid-cols-[auto_auto_1fr_auto] items-center gap-3 sm:flex sm:gap-4">
         <input type="checkbox" :checked="item.checked && item.available !== false"
           :disabled="item.available === false || cart.pendingChecks.has(String(item.skuId))"
           @click.prevent="cart.setChecked(item.skuId, !item.checked)" class="w-5 h-5 accent-amber-500" />
         <div class="w-20 h-20 bg-gray-50 rounded-xl overflow-hidden flex-shrink-0">
-          <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
+          <ResolvedImage :source="item.image" :alt="displayName" class="w-full h-full object-cover" />
         </div>
         <div class="col-span-2 flex-1 min-w-0">
-          <div class="font-medium text-gray-900 break-words">{{ item.name }}</div>
+          <div class="font-medium text-gray-900 break-words">{{ displayName }}</div>
           <div v-if="item.available === false" class="text-sm text-red-600 mt-1">当前不可购买</div>
           <div v-else class="text-sm text-gray-400 mt-1">¥{{ item.price }}</div>
         </div>
@@ -37,7 +38,7 @@
           <button @click="cart.changeQuantity(item.skuId, 1)" :disabled="item.available === false" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">+</button>
         </div>
         <div class="text-lg font-bold text-amber-600 sm:w-24 text-right">¥{{ (item.price * item.quantity).toFixed(2) }}</div>
-        <button @click="cart.removeItem(item.skuId)" class="text-gray-300 hover:text-red-400 transition-colors">
+        <button aria-label="删除" @click="cart.removeItem(item.skuId)" class="text-gray-300 hover:text-red-400 transition-colors">
           <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
         </button>
       </div>
@@ -54,9 +55,12 @@
 </template>
 
 <script setup lang="ts">
+import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
+
 const auth = useAuthStore()
 const cart = useCartStore()
 const route = useRoute()
+const displayItems = computed(() => orderItemsForDisplay(cart.items))
 
 onMounted(() => { if (auth.isLoggedIn) void cart.fetchCart() })
 const canCheckout = computed(() => cart.ready && !cart.pendingMutations

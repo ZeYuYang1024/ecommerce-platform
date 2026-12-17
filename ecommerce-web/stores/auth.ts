@@ -6,7 +6,11 @@ type AuthResponse = { code: number; message?: string; data: { token: string; use
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<any>(null)
   const token = useCookie('token')
-  const username = useCookie('username')
+  // Keep literal names like "Null" and "undefined". Nuxt also encodes deletions for other tabs.
+  const username = useCookie<string | null | undefined>('username', {
+    encode: value => encodeURIComponent(value ?? ''),
+    decode: value => value ? decodeURIComponent(value) : null,
+  })
   const sessionVersion = ref(0)
   let authRequest: AbortController | undefined
 

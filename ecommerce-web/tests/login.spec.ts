@@ -29,6 +29,32 @@ test.describe('PC Login', () => {
     await expect(page).toHaveURL(new URL('/', page.url()).href)
   })
 
+  for (const username of ['Null', 'undefined']) {
+    test(`用户名 ${username} 在刷新和跨标签页登录后保留原文，退出时清除`, async ({ page, context }) => {
+      await context.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
+      await page.route('**/api/v1/auth/login', route => route.fulfill({
+        json: { code: 200, data: { token: 'mock-token', username } },
+      }))
+      const other = await context.newPage()
+      await other.route('https://fonts.googleapis.com/**', route => route.abort())
+      await other.goto('/login')
+      await expect(other.getByRole('button', { name: '登录' })).toBeEnabled()
+
+      await page.getByPlaceholder('用户名', { exact: true }).fill(username)
+      await page.getByPlaceholder('密码', { exact: true }).fill('123456')
+      await page.getByRole('button', { name: '登录', exact: true }).click()
+      await expect(page).toHaveURL(new URL('/', page.url()).href)
+      await expect(other.getByRole('banner').getByRole('link', { name: username, exact: true })).toHaveAttribute('href', '/user')
+      expect((await context.cookies()).find(cookie => cookie.name === 'username')?.value).toBe(username)
+      await page.reload()
+      await expect(page.getByRole('banner').getByRole('link', { name: username, exact: true })).toHaveAttribute('href', '/user')
+
+      await page.getByRole('button', { name: '退出' }).click()
+      await expect(other.getByRole('banner').getByRole('link', { name: '登录' })).toBeVisible()
+      expect((await context.cookies()).some(cookie => cookie.name === 'username')).toBe(false)
+    })
+  }
+
   test('login returns to a safe same-site intended destination', async ({ page }) => {
     await page.goto('/login?returnTo=%2Fuser%2Forders%3Fpage%3D2')
     await page.fill('input[placeholder="用户名"]', 'testuser')
