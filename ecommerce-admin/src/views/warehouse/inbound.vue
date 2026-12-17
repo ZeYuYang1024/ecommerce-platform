@@ -175,6 +175,7 @@ function changePage(page) {
 
 const fetchData = async () => {
   const version = ++listRequestVersion
+  ++shelvingRequestVersion
   const requestedPage = currentPage.value
   loading.value = true
   loadError.value = ''
@@ -258,7 +259,7 @@ const confirmReceive = async (row) => {
 }
 
 const confirmShelve = async (row) => {
-  if (shelving.value) return
+  if (loading.value || shelving.value) return
   const version = ++shelvingRequestVersion
   shelvingVisible.value = false
   try {

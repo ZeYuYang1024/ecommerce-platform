@@ -83,7 +83,7 @@
           <el-input-number v-model="form.discountAmount" :min="0" :precision="2" style="width: 100%" />
         </el-form-item>
         <el-form-item v-if="form.type === 'DISCOUNT'" label="折扣率">
-          <el-input-number v-model="form.discountRate" :min="0" :max="1" :step="0.05" :precision="2" style="width: 100%" />
+          <el-input-number v-model="form.discountRate" :min="0" :step="0.05" :precision="2" style="width: 100%" />
         </el-form-item>
         <el-form-item label="总量">
           <el-input-number v-model="form.totalCount" :min="1" style="width: 100%" />
@@ -204,9 +204,23 @@ const saving = ref(false)
 
 async function save() {
   if (saving.value) return
+  const submittedForm = form.value
+  const { type, discountAmount, discountRate, startTime, endTime } = submittedForm
+  if (type === 'DISCOUNT') {
+    if (!(discountRate > 0 && discountRate <= 1)) {
+      ElMessage.warning('折扣率必须大于 0 且不超过 1')
+      return
+    }
+  } else if (!Number.isFinite(Number(discountAmount)) || Number(discountAmount) <= 0) {
+    ElMessage.warning('减免金额必须大于 0')
+    return
+  }
+  if (startTime && endTime && formatDateTime(endTime) <= formatDateTime(startTime)) {
+    ElMessage.warning('结束时间必须晚于开始时间')
+    return
+  }
   saving.value = true
   try {
-    const submittedForm = form.value
     const { data } = editing.value
       ? await axios.put(`${couponUrl.value}/${submittedForm.id}`, submittedForm)
       : await axios.post(couponUrl.value, { ...submittedForm, status: 1 })

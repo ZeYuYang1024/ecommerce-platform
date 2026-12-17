@@ -12,6 +12,8 @@ test('快速重复点击保存只创建一张优惠券', async ({ page }) => {
   await page.getByRole('button', { name: '新建优惠券' }).click()
   const dialog = page.getByRole('dialog', { name: '新建优惠券' })
   await dialog.getByLabel('券名称').fill('单张测试券')
+  await dialog.getByLabel('减免金额').fill('5')
+  await dialog.getByLabel('减免金额').blur()
   await dialog.getByRole('button', { name: '保存' }).evaluate((button: HTMLButtonElement) => {
     button.click()
     button.click()
@@ -33,6 +35,48 @@ for (const { label, path, type, initialStatus } of [
         localStorage.setItem('token', 'mock-token')
         localStorage.setItem('type', userType)
       }, type)
+    })
+
+    test('新建时拦截无效减免金额、折扣率和非递增有效期，修正后可保存', async ({ page }) => {
+      const writes: unknown[] = []
+      await page.route(listUrl, route => {
+        if (route.request().method() === 'POST') writes.push(route.request().postDataJSON())
+        return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+      })
+      await page.goto(path)
+      await page.getByRole('button', { name: '新建优惠券' }).click()
+      const dialog = page.getByRole('dialog', { name: '新建优惠券' })
+      const save = dialog.getByRole('button', { name: '保存' })
+      await dialog.getByLabel('券名称').fill('折扣测试券')
+      await save.click()
+      await expect(page.getByText('减免金额必须大于 0')).toBeVisible()
+      await dialog.getByRole('combobox', { name: '类型' }).press('Enter')
+      await page.getByRole('option', { name: '折扣' }).click()
+      const rate = dialog.getByLabel('折扣率')
+      for (const invalid of ['0', '1.01']) {
+        await rate.fill(invalid)
+        await save.click()
+        await expect(page.getByText('折扣率必须大于 0 且不超过 1').last()).toBeVisible()
+        await expect(dialog).toBeVisible()
+      }
+      await rate.fill('1')
+      const dates = dialog.locator('.el-date-editor input')
+      const startTime = '2030-01-01 12:00:00'
+      const endTime = '2030-01-01 12:00:01'
+      await dates.first().fill(startTime)
+      await dates.first().press('Enter')
+      for (const invalid of ['2030-01-01 11:59:59', startTime]) {
+        await dates.last().fill(invalid)
+        await dates.last().press('Enter')
+        await save.click()
+        await expect(page.getByText('结束时间必须晚于开始时间').last()).toBeVisible()
+      }
+      expect(writes).toEqual([])
+      await dates.last().fill(endTime)
+      await dates.last().press('Enter')
+      await save.click()
+      await expect(dialog).toBeHidden()
+      expect(writes).toMatchObject([{ type: 'DISCOUNT', discountRate: 1, startTime, endTime }])
     })
 
     test('列表按适用范围展示最低消费，保存仍使用原始金额和商家 ID', async ({ page }) => {
@@ -70,7 +114,7 @@ for (const { label, path, type, initialStatus } of [
     })
 
     test('另一标签页切换启停状态后，保存旧草稿只更新券资料', async ({ page, context }) => {
-      const coupon = { id: '71', name: '原名称', status: initialStatus, remainingCount: 9, totalCount: 10 }
+      const coupon = { id: '71', name: '原名称', type: 'FLAT', discountAmount: 5, status: initialStatus, remainingCount: 9, totalCount: 10 }
       const updates: unknown[] = []
       await context.route(listUrl, route => route.fulfill({ json: { code: 200, data: {
         records: [coupon], total: 1,
@@ -119,7 +163,7 @@ for (const { label, path, type, initialStatus } of [
             if (request.method() === 'GET') {
               loads++
               return route.fulfill({ json: { code: 200, data: {
-                records: [{ id: '71', name: `列表券-${loads}` }], total: 1,
+                records: [{ id: '71', name: `列表券-${loads}`, type: 'FULL_REDUCTION', discountAmount: 5 }], total: 1,
               } } })
             }
             if (request.method() === 'POST') creations.push(request.postDataJSON())
@@ -142,11 +186,13 @@ for (const { label, path, type, initialStatus } of [
             const save = dialog.getByRole('button', { name: '保存' })
             await open(firstEdit)
             await name.fill('首张券')
+            if (!firstEdit) await dialog.getByLabel('减免金额').fill('3')
             await save.click()
             await expect.poll(() => submissions).toEqual(['首张券'])
             await dialog.getByRole('button', { name: '取消' }).click()
             await open(!firstEdit)
             await name.fill('下一份草稿')
+            if (firstEdit) await dialog.getByLabel('减免金额').fill('3')
 
             release()
             if (success) {
@@ -158,7 +204,7 @@ for (const { label, path, type, initialStatus } of [
             await save.click()
             await expect(dialog).toBeHidden()
             expect(submissions).toEqual(['首张券', '下一份草稿'])
-            expect(creations).toMatchObject([{ status: 1 }])
+            expect(creations).toMatchObject([{ status: 1, discountAmount: 3 }])
             expect(creations[0]).not.toHaveProperty('remainingCount')
           } finally {
             release()

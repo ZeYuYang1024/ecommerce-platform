@@ -10,33 +10,33 @@ test.describe('Merchant marketing tenant routes', () => {
     })
   })
 
-  test('merchant coupon page should use merchant coupon endpoint', async ({ page }) => {
-    let merchantCouponsHit = 0
-    let platformCouponsHit = 0
-
-    await page.route('**/api/v1/admin/merchant/coupons*', async (route) => {
-      merchantCouponsHit += 1
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: { records: [], total: 0, current: 1, size: 10 } })
-      })
-    })
-
-    await page.route('**/api/v1/admin/coupons*', async (route) => {
-      platformCouponsHit += 1
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ code: 200, data: { records: [], total: 0, current: 1, size: 10 } })
-      })
+  test('商家编辑立减券时拦截空金额，修正后只请求商家接口', async ({ page }) => {
+    const endpoint = '/api/v1/admin/merchant/coupons'
+    const coupon = { id: '71', name: '店铺立减券', type: 'FLAT', discountAmount: 5 }
+    const requests: string[] = []
+    await page.route(/\/api\/v1\/admin\/(merchant\/)?coupons/, route => {
+      const request = route.request()
+      requests.push(`${request.method()} ${new URL(request.url()).pathname}`)
+      if (request.method() === 'PUT') {
+        coupon.discountAmount = request.postDataJSON().discountAmount
+        return route.fulfill({ json: { code: 200 } })
+      }
+      return route.fulfill({ json: { code: 200, data: { records: [coupon], total: 1 } } })
     })
 
     await page.goto('/merchant/coupons')
-    await page.waitForTimeout(300)
-
-    expect(merchantCouponsHit).toBeGreaterThan(0)
-    expect(platformCouponsHit).toBe(0)
+    await page.getByRole('button', { name: '编辑' }).click()
+    const dialog = page.getByRole('dialog')
+    const amount = dialog.getByLabel('减免金额')
+    const save = dialog.getByRole('button', { name: '保存' })
+    await amount.clear()
+    await save.click()
+    await expect(page.getByText('减免金额必须大于 0')).toBeVisible()
+    expect(requests).toEqual([`GET ${endpoint}`])
+    await amount.fill('0.01')
+    await save.click()
+    await expect(page.getByText('立减 0.01 元')).toBeVisible()
+    expect(requests).toEqual([`GET ${endpoint}`, `PUT ${endpoint}/71`, `GET ${endpoint}`])
   })
 
   test('商家秒杀场次保存期间禁止关闭，成功后只刷新商家场次', async ({ page }) => {
