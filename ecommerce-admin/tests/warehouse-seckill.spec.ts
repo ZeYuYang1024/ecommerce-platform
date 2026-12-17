@@ -1097,6 +1097,45 @@ test('仓库取消编辑后新增不带旧地址，提交整数枚举且业务�
   ])
 })
 
+test('新建秒杀场次拒绝空白名称、缺失时间及非递增时间，修正后可保存', async ({ page }) => {
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/seckill/**', route => {
+    if (route.request().method() === 'POST') writes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '新建场次' }).click()
+  const dialog = page.getByRole('dialog', { name: '新建秒杀场次' })
+  const name = dialog.getByLabel('场次名称')
+  const dates = dialog.locator('.el-date-editor input')
+  const save = dialog.getByRole('button', { name: '保存' })
+  const startTime = '2030-01-01 12:00:00'
+  const endTime = '2030-01-01 12:00:01'
+  await name.fill('   ')
+  await save.click()
+  await expect(page.getByText('请输入场次名称')).toBeVisible()
+  await name.fill(' 午间场 ')
+  await save.click()
+  await expect(page.getByText('请选择开始时间')).toBeVisible()
+  await dates.first().fill(startTime)
+  await dates.first().press('Enter')
+  await save.click()
+  await expect(page.getByText('请选择结束时间')).toBeVisible()
+  for (const invalidEnd of ['2030-01-01 11:59:59', startTime]) {
+    await dates.last().fill(invalidEnd)
+    await dates.last().press('Enter')
+    await save.click()
+    await expect(page.getByText('结束时间必须晚于开始时间').last()).toBeVisible()
+    await expect(dates.last()).toHaveValue(invalidEnd)
+  }
+  expect(writes).toEqual([])
+  await dates.last().fill(endTime)
+  await dates.last().press('Enter')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toEqual([{ name: '午间场', startTime, endTime, status: 0 }])
+})
+
 test('平台秒杀场次保存期间锁定弹窗，失败后保留输入供修改重试', async ({ page }) => {
   let release!: () => void
   const delayed = new Promise<void>(resolve => { release = resolve })
@@ -1198,6 +1237,65 @@ test('秒杀商品可选择场次列表第二页的数据并保留完整的 SPU 
   expect(submitted).toMatchObject({
     sessionId: '1987654321098765431', spuId: '1987654321098765432', skuId: '9223372036854775807',
   })
+})
+
+test('秒杀商品保存期间锁定表单和场次分页，失败后保留草稿并按新库存重试', async ({ page }) => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  const writes: unknown[] = []
+  const draft = {
+    sessionId: '1987654321098765431', name: '测试商品', spuId: '1987654321098765432',
+    skuId: '9223372036854775807', originalPrice: 99, seckillPrice: 39, stockCount: 20,
+  }
+  await page.route('**/api/v1/admin/seckill/sessions?*', route => route.fulfill({ json: {
+    code: 200, data: { records: [{ id: draft.sessionId, name: '午间场' }], total: 11 },
+  } }))
+  await page.route('**/api/v1/admin/seckill/items*', async route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().postDataJSON())
+      if (writes.length === 1) {
+        await delayed
+        return route.fulfill({ json: { code: 400, message: '可用库存不足' } })
+      }
+    }
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '添加商品' }).click()
+  const dialog = page.getByRole('dialog', { name: '添加秒杀商品' })
+  const session = dialog.getByRole('combobox', { name: '场次' })
+  const next = dialog.locator('.btn-next')
+  const save = dialog.getByRole('button', { name: '保存' })
+  const stock = dialog.getByRole('spinbutton', { name: '库存' })
+  await session.press('Enter')
+  await page.getByRole('option', { name: '午间场' }).click()
+  await dialog.getByLabel('商品名称').fill(draft.name)
+  await dialog.getByLabel('SPU ID').fill(draft.spuId)
+  await dialog.getByLabel('SKU ID').fill(draft.skuId)
+  await dialog.getByRole('spinbutton', { name: '原价' }).fill(String(draft.originalPrice))
+  await dialog.getByRole('spinbutton', { name: '秒杀价' }).fill(String(draft.seckillPrice))
+  await stock.fill(String(draft.stockCount))
+  await expect(next).toBeEnabled()
+  try {
+    await save.click()
+    await expect.poll(() => writes.length).toBe(1)
+    await expect(session).toBeDisabled()
+    await expect(dialog.locator('form input:enabled')).toHaveCount(0)
+    await expect(next).toBeDisabled()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('可用库存不足')).toBeVisible()
+  await expect(session).toBeEnabled()
+  await expect(next).toBeEnabled()
+  await expect(stock).toHaveValue('20')
+  await stock.fill('10')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toMatchObject([
+    { ...draft, remainingCount: 20 },
+    { ...draft, stockCount: 10, remainingCount: 10 },
+  ])
 })
 
 test('秒杀场次和商品分页分别使用各自的页码和每页条数', async ({ page }) => {
