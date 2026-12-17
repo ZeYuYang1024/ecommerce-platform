@@ -4345,3 +4345,197 @@ test('seckill recovery retries an outage and preserves a confirmed order if navi
   assert.equal(page.recoveryMessage.value, '订单已生成，打开失败，请重试')
   assert.equal(page.pendingRequests.value['20'].orderNo, 'SK1')
 })
+
+const seckillAddress = { receiverName: '买家', receiverPhone: '13812345678', detail: '街道 1 号' }
+const seckillPendingKey = 'pending-seckill-order:41:20'
+const retryableStatus = { code: 200, data: { orderNo: 'SK1', reserved: false, canRetry: true } }
+
+for (const [queryCount, stage] of ['before recovery', 'during status lookup', 'during order lookup'].entries()) {
+  test(`seckill stops a replay after the original POST is rejected ${stage}`, async () => {
+    const original = deferredResponse()
+    const lookup = deferredResponse()
+    let queries = 0
+    let posts = 0
+    const page = await createSeckillPurchasePage(async ({ url, method }) => {
+      if (url.endsWith('/addresses')) return { code: 200, data: [seckillAddress] }
+      if (url.includes('/sessions?')) return { code: 200, data: { records: [], total: 0 } }
+      if (method === 'POST') {
+        posts++
+        return original.promise
+      }
+      queries++
+      if (url.includes('/order-requests/')) return stage === 'during status lookup' ? lookup.promise : retryableStatus
+      return lookup.promise
+    })
+    const purchase = page.buy()
+    await flush()
+    page.hide()
+    page.show()
+    const recovery = stage === 'before recovery' ? null : page.recoverRequest('20', true)
+    await flush()
+    original.resolve({ code: 400, message: '收货信息错误' })
+    await purchase
+    lookup.resolve(stage === 'during status lookup' ? retryableStatus : { code: 40010001 })
+    await (recovery || page.recoverRequest('20', true))
+    assert.equal(queries, queryCount)
+    assert.equal(posts, 1)
+    assert.equal(page.storage.has(seckillPendingKey), false)
+    assert.equal(page.pendingRequests.value['20'], undefined)
+    assert.equal(page.submittingItemId.value, null)
+  })
+}
+
+for (const replacement of [{ id: 'original', orderNo: 'SK2' }, { id: 'new-request' }]) {
+  test(`seckill ignores retry permission when storage changes to ${replacement.orderNo || replacement.id}`, async () => {
+    const lookup = deferredResponse()
+    let posts = 0
+    const page = await createSeckillPurchasePage(async ({ url, method }) => {
+      if (method === 'POST') {
+        posts++
+        return { code: 200, data: 'SK1' }
+      }
+      if (url.includes('/order-requests/')) return retryableStatus
+      return lookup.promise
+    })
+    page.storage.set(seckillPendingKey, { id: 'original', payload: { itemId: '20', ...seckillAddress } })
+    page.changeSession()
+    const recovery = page.recoverRequest('20', true)
+    await flush()
+    page.storage.set(seckillPendingKey, replacement)
+    lookup.resolve({ code: 40010001 })
+    await recovery
+    assert.equal(posts, 0)
+    assert.equal(page.storage.get(seckillPendingKey), replacement)
+    assert.equal(page.pendingRequests.value['20'], replacement)
+  })
+}
+
+test('seckill polling cannot navigate to a superseded order or overwrite its replacement', async () => {
+  const order = deferredResponse()
+  const navigations = []
+  const page = await createSeckillPurchasePage(() => order.promise, {
+    navigateTo({ url }) { navigations.push(url) }
+  })
+  page.storage.set(seckillPendingKey, { id: 'original', orderNo: 'SK1' })
+  page.changeSession()
+  const recovery = page.recoverRequest('20')
+  const replacement = { id: 'original', orderNo: 'SK2' }
+  page.storage.set(seckillPendingKey, replacement)
+  order.resolve({ code: 200, data: { orderNo: 'SK1' } })
+  await recovery
+  assert.deepEqual(navigations, [])
+  assert.equal(page.storage.get(seckillPendingKey), replacement)
+  assert.equal(page.pendingRequests.value['20'], replacement)
+})
+
+test('seckill preserves a pending request created while fetching the address', async () => {
+  const address = deferredResponse()
+  let posts = 0
+  const page = await createSeckillPurchasePage(async ({ method }) => {
+    if (method === 'POST') posts++
+    return address.promise
+  })
+  const purchase = page.buy()
+  const newer = { id: 'new-request' }
+  page.storage.set(seckillPendingKey, newer)
+  address.resolve({ code: 200, data: [seckillAddress] })
+  await purchase
+  assert.equal(posts, 0)
+  assert.equal(page.pendingRequests.value['20'], newer)
+})
+
+for (const outcome of ['restocked', 'failed', 'buyer changed']) {
+  test(`seckill stock rejection disables the all-sessions card until detail is verified (${outcome})`, async () => {
+    const detail = deferredResponse()
+    const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+    const details = []
+    let posts = 0
+    const page = await createSeckillPurchasePage(async ({ url, method }) => {
+      if (url.includes('/sessions?')) return { code: 200, data: { total: 1, records: [session] } }
+      if (url.includes('/items?')) return { code: 200, data: { total: 1, records: [{ id: '20', remainingCount: 1 }] } }
+      if (url.endsWith('/addresses')) return { code: 200, data: [seckillAddress] }
+      if (method === 'POST') {
+        posts++
+        return { code: 95010003, message: '库存不足' }
+      }
+      details.push(url)
+      return detail.promise
+    })
+    page.browseSessions(false)
+    await flush()
+    const card = page.itemsBySession.value['10'][0]
+    const purchase = page.placeOrder(card, session)
+    await flush()
+    assert.equal(card.remainingCount, 0)
+    assert.deepEqual(details, ['/api/v1/seckill/sessions/10/items/20'])
+    assert.equal(page.storage.has(seckillPendingKey), false)
+    if (outcome === 'buyer changed') page.setBuyer('session-b', 42)
+    detail.resolve(outcome === 'failed' ? { code: 503 } :
+      { code: 200, data: { session, item: { id: '20', remainingCount: 3 } } })
+    await purchase
+    await flush()
+    assert.equal(card.remainingCount, outcome === 'restocked' ? 3 : 0)
+    if (outcome === 'failed') {
+      assert.equal(page.purchaseLabel(session, card), '已售罄')
+      await page.placeOrder(card, session)
+      assert.equal(posts, 1)
+    }
+  })
+}
+
+test('seckill verifies stock independently for two rejected items in the same session', async () => {
+  const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+  const cards = ['20', '21'].map(id => ({ id, remainingCount: 1 }))
+  const details = cards.map(() => deferredResponse())
+  const page = await createSeckillPurchasePage(async ({ url, method }) => {
+    if (url.endsWith('/addresses')) return { code: 200, data: [seckillAddress] }
+    if (method === 'POST') return { code: 95010003 }
+    return details[cards.findIndex(card => url.endsWith('/items/' + card.id))].promise
+  })
+  page.itemsBySession.value[session.id] = cards
+  for (const card of cards) await page.placeOrder(card, session)
+  assert.deepEqual(cards.map(card => card.remainingCount), [0, 0])
+  details[1].resolve({ code: 200, data: { session, item: { id: '21', remainingCount: 2 } } })
+  details[0].resolve({ code: 200, data: { session, item: { id: '20', remainingCount: 3 } } })
+  await flush()
+  assert.deepEqual(cards.map(card => card.remainingCount), [3, 2])
+})
+
+test('seckill never replays a saved payload for a different item', async () => {
+  const queries = []
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    queries.push(url)
+    if (url.includes('/order-requests/')) return retryableStatus
+    return { code: 40010001 }
+  })
+  page.storage.set(seckillPendingKey, { id: 'mismatched', payload: { ...seckillAddress, itemId: '21' } })
+  page.changeSession()
+  await page.recoverRequest('20', true)
+  assert.deepEqual(queries, [])
+  assert.equal(page.submittingItemId.value, null)
+})
+
+for (const first of ['pagination', 'stock rejection']) {
+  test(`seckill uses the newest stock when pagination overlaps a detail check (${first} first)`, async () => {
+    const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+    const detail = deferredResponse()
+    const list = deferredResponse()
+    const page = await createSeckillPurchasePage(async ({ url, method }) => {
+      if (url.endsWith('/addresses')) return { code: 200, data: [seckillAddress] }
+      if (method === 'POST') return { code: 95010003 }
+      if (url.includes('/items?')) return list.promise
+      return detail.promise
+    })
+    const card = { id: '20', remainingCount: 1 }
+    page.itemsBySession.value['10'] = [card]
+    const loading = first === 'pagination' && page.loadItems('10')
+    await page.placeOrder(card, session)
+    const refresh = loading || page.loadItems('10')
+    list.resolve({ code: 200, data: { total: 1, records: [{ id: '20', remainingCount: 4 }] } })
+    await refresh
+    assert.equal(card.remainingCount, first === 'pagination' ? 0 : 4)
+    detail.resolve({ code: 200, data: { session, item: { id: '20', remainingCount: 2 } } })
+    await flush()
+    assert.equal(card.remainingCount, first === 'pagination' ? 2 : 4)
+  })
+}

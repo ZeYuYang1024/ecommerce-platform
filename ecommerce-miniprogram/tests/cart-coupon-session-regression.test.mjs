@@ -773,6 +773,25 @@ test('an HTTP 401 on refresh clears account coupons and ignores delayed personal
 test('a coupon API response with code 401 also clears account coupons', () =>
   checkUnauthorizedRefresh({ http401: false }))
 
+test('a coupon claim business 401 clears private coupons and reloads public offers', async () => {
+  const page = createCouponPage(async ({ url }) => {
+    if (url === available) return success([{ id: 'template' }])
+    if (url === mine) return success([{ userCouponId: 'private' }])
+    if (url === summaries) return snapshot([])
+    if (url === publicCoupons) return success([{ id: 'public' }])
+    assert.equal(url, claimTemplate)
+    return { code: 401 }
+  })
+  await page.show()
+  await page.claim('template')
+  await flush()
+  assert.equal(page.lists[0].rows[0].id, 'public')
+  assert.equal(page.lists[1].rows.length, 0)
+  assert.equal(page.pendingClaims.size, 0)
+  assert.equal(page.claiming.value, null)
+  assert.deepEqual(page.toasts, [])
+})
+
 async function checkClaimSessionSwitch(previousResponse) {
   const previousClaim = deferred()
   const currentClaim = deferred()
@@ -821,3 +840,5 @@ test('switching accounts ignores an old private response and a successful claim'
   checkClaimSessionSwitch({ code: 200 }))
 test('switching accounts ignores an old claim rejection without refreshing the new list', () =>
   checkClaimSessionSwitch({ code: 70010005, message: '优惠券尚不可领取' }))
+test('a late coupon claim 401 cannot log out the next buyer', () =>
+  checkClaimSessionSwitch({ code: 401 }))
