@@ -77,8 +77,9 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="showSessionDialog" title="新建秒杀场次" width="520px">
-      <el-form :model="sessionForm" label-width="90px">
+    <el-dialog v-model="showSessionDialog" title="新建秒杀场次" width="520px"
+      :show-close="!savingSession" :close-on-click-modal="!savingSession" :close-on-press-escape="!savingSession">
+      <el-form :model="sessionForm" label-width="90px" :disabled="savingSession">
         <el-form-item label="场次名称">
           <el-input v-model="sessionForm.name" />
         </el-form-item>
@@ -90,7 +91,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showSessionDialog = false">取消</el-button>
+        <el-button :disabled="savingSession" @click="showSessionDialog = false">取消</el-button>
         <el-button type="primary" :loading="savingSession" @click="saveSession">保存</el-button>
       </template>
     </el-dialog>
