@@ -602,22 +602,64 @@ test('普通取消订单无需查询支付状态且不能再支付', async ({ pa
   expect(paymentRequests).toBe(0)
 })
 
-test('支付冲突后按最新订单追踪补偿退款，即使支付记录仍为已支付', async ({ page, baseURL }) => {
+for (const scenario of ['支付冲突', '支付回执丢失']) {
+  test(`${scenario}后按最新订单追踪补偿退款，即使支付记录仍为已支付`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    let submissions = 0
+    let refunded = false
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/payment/pay')) {
+        submissions++
+        return scenario === '支付冲突' ? route.fulfill({ json: { code: 50010002 } }) : route.abort()
+      }
+      if (path.endsWith('/payment/orders/DEMO')) {
+        return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      }
+      const data = path.endsWith('/orders/no/DEMO') ? {
+        ...pendingOrder(), status: submissions ? (refunded ? 5 : 4) : 0, compensationRefundPending: !!submissions,
+      } : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/payment/DEMO')
+    const pay = page.getByRole('button', { name: '确认支付', exact: true })
+    const query = page.getByRole('button', { name: '查询支付结果' })
+    await pay.click()
+    await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    refunded = true
+    await query.click()
+    await expect(page.getByText('已退款', { exact: true })).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await expect(query).toHaveCount(0)
+    expect(submissions).toBe(1)
+  })
+}
+
+test('支付回执丢失后核对超时、查无记录或订单号不匹配时只能查询，直到确认已退款', async ({ page, baseURL }) => {
+  test.setTimeout(20000)
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let submissions = 0
-  let refunded = false
+  let checks = 0
+  let lookups = 0
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/payment/pay')) {
       submissions++
-      return route.fulfill({ json: { code: 50010002 } })
+      return route.abort()
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+      const missing = [1, 3].includes(++lookups)
+      return route.fulfill({ json: missing ? { code: 50010001 } : { code: 200, data: { status: 1 } } })
     }
-    const data = path.endsWith('/orders/no/DEMO') ? {
-      ...pendingOrder(), status: submissions ? (refunded ? 5 : 4) : 0, compensationRefundPending: !!submissions,
-    } : []
+    if (submissions && path.endsWith('/orders/no/DEMO')) {
+      if (++checks === 1) return
+      const data = checks === 2 ? { orderNo: 'OTHER', status: 1 } : { orderNo: 'DEMO', status: 5 }
+      return route.fulfill({ json: { code: 200, data } })
+    }
+    const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
     return route.fulfill({ json: { code: 200, data } })
   })
 
@@ -625,15 +667,62 @@ test('支付冲突后按最新订单追踪补偿退款，即使支付记录仍�
   const pay = page.getByRole('button', { name: '确认支付', exact: true })
   const query = page.getByRole('button', { name: '查询支付结果' })
   await pay.click()
-  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
-  await expect(page.getByText('支付成功！')).toHaveCount(0)
-  await expect(pay).toHaveCount(0)
-  refunded = true
-  await query.click()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(query).toBeEnabled({ timeout: 8000 })
+    await expect(page.getByText('支付结果待确认')).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    await query.click()
+  }
   await expect(page.getByText('已退款', { exact: true })).toBeVisible()
-  await expect(page.getByText('支付成功！')).toHaveCount(0)
   await expect(query).toHaveCount(0)
   expect(submissions).toBe(1)
+})
+
+test('切换会话后忽略迟到的支付核对结果', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'old-token', url: baseURL! }])
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let submitted = false
+  await page.route('**/api/v1/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    const old = route.request().headers().authorization === 'Bearer old-token'
+    if (path.endsWith('/payment/pay')) {
+      submitted = true
+      return route.abort()
+    }
+    if (path.endsWith('/payment/orders/DEMO')) {
+      return route.fulfill({ json: old && submitted ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+    }
+    if (path.endsWith('/orders/no/DEMO')) {
+      if (old && submitted) await delayed
+      const data = pendingOrder([{ id: '1', name: old ? '旧商品' : '新商品' }])
+      return route.fulfill({ json: { code: 200, data } })
+    }
+    return route.fulfill({ json: { code: 200, data: [] } })
+  })
+
+  await page.goto('/payment/DEMO')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  await expect(pay).toBeEnabled()
+  const check = page.waitForRequest('**/api/v1/orders/no/DEMO')
+  try {
+    await pay.click()
+    await check
+    await page.evaluate(() => {
+      const app = (document.getElementById('__nuxt') as any).__vue_app__
+      app.config.globalProperties.$pinia._s.get('auth').token = 'new-token'
+    })
+    await expect(page.getByText('新商品')).toBeVisible()
+    await expect(pay).toBeEnabled()
+  } finally {
+    release()
+  }
+  const oldResponse = await (await check).response()
+  await oldResponse!.finished()
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await expect(pay).toBeEnabled()
+  await expect(page.getByText('支付成功！')).toHaveCount(0)
 })
 
 test('支付冲突后核对失败或订单不匹配时只能查询，确认同一订单后才显示成功', async ({ page, baseURL }) => {

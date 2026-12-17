@@ -105,12 +105,12 @@
             <input type="checkbox" v-model="acceptAvailableItems" />
             {{ unavailableItems.length }} 件已选商品无法购买，我要继续结算其余商品
           </label>
-          <div v-for="item in cartReady ? checkedItems : []" :key="item.skuId" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
+          <div v-for="{ item, displayName } in orderItemsForDisplay(cartReady ? checkedItems : [])" :key="item.skuId" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
-              <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="displayName" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium break-words">{{ item.name }}</div>
+              <div class="text-sm font-medium break-words">{{ displayName }}</div>
               <div class="text-xs text-gray-400">¥{{ item.price }} x {{ item.quantity }}</div>
             </div>
             <div class="text-sm font-medium">¥{{ (item.price * item.quantity).toFixed(2) }}</div>
@@ -155,6 +155,11 @@
           {{ submitting ? '处理中…' : !hasAddress ? '请选择收货地址' : canUpdatePending ? '提交修改后的订单' : '提交订单' }}
         </button>
         <p v-if="orderError" class="mt-2 text-sm text-red-500 text-center">{{ orderError }}</p>
+        <section v-if="pendingSummary && !submitting" aria-labelledby="pending-title" class="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-gray-800">
+          <h3 id="pending-title" class="font-medium">上次提交内容</h3>
+          <p class="mt-1 whitespace-pre-line break-words">{{ pendingSummary }}</p>
+          <p v-if="canRetryPending && retryNotice" class="mt-2 text-amber-800">{{ retryNotice }}重试将使用上次提交的内容。</p>
+        </section>
         <p v-if="pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
         <p v-if="pendingOrderMissing && pendingCouponInvalid" class="mt-2 text-sm text-amber-800">上次提交的优惠券已失效或无法确认，请核对应付金额后提交修改后的订单。</p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
@@ -170,8 +175,9 @@
 </template>
 
 <script setup lang="ts">
-import { acceptedCartLines, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
+import { acceptedCartLines, checkoutSignature, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
 import { checkoutCouponOptions } from '~/utils/couponDisplay'
+import { orderItemName, orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
 const auth = useAuthStore()
@@ -193,6 +199,8 @@ type CartLine = CheckoutPayload['items'][number] & { lineId: string; addedCount:
 type PendingCheckout = {
   id: string
   payload?: CheckoutPayload
+  itemNames?: (string | null)[]
+  couponLabel?: string
   addressId?: Address['id']
   signature?: string
   cartLines?: CartLine[]
@@ -380,6 +388,27 @@ const canUpdatePending = computed(() => pendingOrderMissing.value
   && (pendingAddressInvalid.value || pendingCouponInvalid.value || allowPendingCorrection.value || !!pendingCheckout.value?.reviewRequired))
 const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
+const pendingSummary = computed(() => {
+  const pending = pendingCheckout.value
+  const payload = pendingPayload.value
+  if (!pending || !payload) return ''
+  const coupon = payload.userCouponId == null ? '不使用优惠券'
+    : `${pending.couponLabel || '优惠券'}（券 ID ${payload.userCouponId}）`
+  return [
+    `${payload.receiverName} ${payload.receiverPhone}`, payload.receiverAddress,
+    ...payload.items.map(({ skuId, quantity }, index) =>
+      `${orderItemName({ skuId, name: pending.itemNames?.[index] }, true)} × ${quantity}`),
+    coupon,
+  ].join('\n')
+})
+const retryNotice = computed(() => {
+  const addr = selectedAddr.value
+  const payload = pendingPayload.value
+  if (!addr || addr.id !== savedAddress.value?.id) return '当前收货地址与上次提交不同。'
+  if (!cartReady.value) return '暂时无法核对当前购物车。'
+  return payload && checkoutSignature(currentPayload(addr)) !== checkoutSignature(payload)
+    ? '当前商品或优惠券与上次提交不同。' : ''
+})
 
 const canSubmit = computed(() => !submitting.value && (!pendingCheckout.value || canUpdatePending.value)
   && auth.isLoggedIn && !cart.pendingMutations && cartReady.value && hasAddress.value && addressReadyForOrder.value
@@ -718,22 +747,28 @@ async function loadCoupons() {
   }
 }
 
+function currentPayload(addr: Address): CheckoutPayload {
+  return {
+    receiverName: addr.receiverName,
+    receiverPhone: addr.receiverPhone,
+    receiverAddress: fullAddress(addr),
+    items: checkedItems.value.map(({ skuId, quantity }) => ({ skuId, quantity })),
+    userCouponId: selectedCoupon.value?.userCouponId ?? null
+  }
+}
+
 async function submitOrder() {
   refreshCouponTime()
   const addr = selectedAddr.value
   if (!addr || !canSubmit.value) return
   const previous = pendingCheckout.value
   const currentItems = checkedItems.value
-  const payload: CheckoutPayload = {
-    receiverName: addr.receiverName,
-    receiverPhone: addr.receiverPhone,
-    receiverAddress: fullAddress(addr),
-    items: currentItems.map(({ skuId, quantity }) => ({ skuId, quantity })),
-    userCouponId: selectedCoupon.value?.userCouponId ?? null
-  }
+  const payload = currentPayload(addr)
   const pending: PendingCheckout = {
     id: previous?.id ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''),
     payload,
+    itemNames: currentItems.map(item => item.name),
+    couponLabel: couponOptions.value.find(option => option.userCouponId === payload.userCouponId)?.label,
     addressId: addr.id,
     ...retainCartSnapshots(previous, previous ? savedPayload(previous) : undefined, payload, previous && !previous.cartSnapshots?.length && !previous.cartLines ? [] : currentItems.map(item => ({
       skuId: item.skuId, quantity: item.quantity, lineId: item.lineId ?? '', addedCount: item.addedCount ?? 0
@@ -779,11 +814,15 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
     let result = isSubmission ? null : await lookup()
     let matchedSubmission = false
     if (!isCurrent()) return
-    const replay = action === 'retry' && result?.code === orderNotFound
+    let replay = action === 'retry' && result?.code === orderNotFound
     if (replay) {
       await loadAddresses()
       if (!isCurrent()) return
       refreshCouponTime()
+      if (savedAddressReadyForOrder.value && !pendingCouponInvalid.value && retryNotice.value) {
+        replay = window.confirm(`${retryNotice.value}确认使用上次提交的内容重试吗？\n\n${pendingSummary.value}`)
+        refreshCouponTime()
+      }
     }
     if (isSubmission || (replay && savedAddressReadyForOrder.value && !pendingCouponInvalid.value)) {
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')

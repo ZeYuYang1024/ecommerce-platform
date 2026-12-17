@@ -279,6 +279,29 @@ test('从购物车进入结算时等待最新商品，刷新失败后可重试',
   await expect.poll(() => submittedItems).toEqual([{ skuId: 41, quantity: 3 }])
 })
 
+test('结算时同名同价规格和空名称保留完整 SKU、图片替代文字和提交数量', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const items = [
+    { ...cartRow(1, '衬衫'), skuId: '9007199254740993123', quantity: 2 },
+    { ...cartRow(2, ' 衬衫 '), skuId: '9007199254740993124', quantity: 3 },
+    { ...cartRow(3, '  '), skuId: '9007199254740993125', quantity: 4 },
+  ]
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders')) return route.abort()
+    const data = path.endsWith('/cart') ? items : path.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  for (const name of ['衬衫 - SKU 9007199254740993123', '衬衫 - SKU 9007199254740993124', 'SKU 9007199254740993125']) {
+    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await expect(page.getByRole('img', { name, exact: true })).toBeVisible()
+  }
+  const submission = page.waitForRequest('**/api/v1/orders')
+  await page.getByRole('button', { name: '提交订单' }).click()
+  expect((await submission).postDataJSON().items).toEqual(items.map(({ skuId, quantity }) => ({ skuId, quantity })))
+})
+
 test('结算商品图片重签期间可以提交订单', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const item = { ...cartRow(41, '结算商品'), image: 'checkout-item.jpg' }
@@ -1417,13 +1440,66 @@ for (const code of [null, 408, 499]) {
     await page.reload()
     await page.getByRole('button', { name: '管理地址' }).click()
     await page.getByRole('radio', { name: '收货人 213800000000', exact: true }).click()
-    await page.getByRole('button', { name: '重试上次提交' }).click()
+    const snapshot = page.getByRole('region', { name: '上次提交内容' })
+    await expect(snapshot).toContainText('收货人 1')
+    await expect(snapshot).toContainText('13800000000')
+    await expect(snapshot).toContainText('北京市北京市朝阳区 测试地址 1')
+    await expect(snapshot).toContainText('在售商品 - SKU 41 × 1')
+    await expect(snapshot).toContainText('不使用优惠券')
+    await expect(snapshot).toContainText('当前收货地址与上次提交不同')
+    const retry = page.getByRole('button', { name: '重试上次提交' })
+    const dismissed = page.waitForEvent('dialog').then(async dialog => {
+      await dialog.dismiss()
+      return dialog.message()
+    })
+    await retry.click()
+    expect(await dismissed).toContain('北京市北京市朝阳区 测试地址 1')
+    await expect(retry).toBeEnabled()
+    expect(submissions).toHaveLength(1)
+    page.once('dialog', dialog => dialog.accept())
+    await retry.click()
     await expect(page).toHaveURL(/\/payment\/ORDER-RETRIED$/)
     expect(submissions).toEqual([submissions[0], submissions[0]])
     const lookup = `/api/v1/orders/checkout/${submissions[0].clientRequestId}`
-    expect(lookups).toEqual([lookup, lookup])
+    expect(lookups).toEqual([lookup, lookup, lookup])
   })
 }
+
+test('重试上次提交时商品数量已变化，核对原规格数量后才可重发', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const submissions: unknown[] = []
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders')) {
+      submissions.push(route.request().postDataJSON())
+      return route.abort()
+    }
+    if (path.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
+    const data = path.endsWith('/cart') ? [{
+      ...cartRow(1, submissions.length ? '改名商品' : '原商品'), skuId: '9007199254740993123', quantity: submissions.length ? 3 : 2,
+    }] : path.endsWith('/addresses') ? addresses : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect(page.getByRole('button', { name: '查询上次订单' })).toBeEnabled()
+  await page.reload()
+  await expect(page.getByText('改名商品', { exact: true })).toBeVisible()
+  const original = '原商品 - SKU 9007199254740993123 × 2'
+  await expect(page.getByRole('region', { name: '上次提交内容' })).toContainText(original)
+  let message = ''
+  page.once('dialog', dialog => {
+    message = dialog.message()
+    return dialog.accept()
+  })
+  await page.getByRole('button', { name: '重试上次提交' }).click()
+  await expect.poll(() => submissions).toHaveLength(2)
+  expect(message).toContain(original)
+  expect(submissions[1]).toEqual(submissions[0])
+})
 
 for (const change of ['删除', '编辑'] as const) {
   test(`原地址${change}后只能用相同请求 ID 提交核对后的地址`, async ({ page, baseURL }) => {
@@ -1550,9 +1626,18 @@ test('下单、查询和购物车清理无响应后可继续恢复同一订单',
   await query.click()
   await expect(retry).toBeEnabled()
   await coupon.selectOption({ label: '不使用优惠券' })
+  const snapshot = page.getByRole('region', { name: '上次提交内容' })
+  await expect(snapshot).toContainText('测试券')
+  await expect(snapshot).toContainText(userCouponId)
+  let confirmation = ''
+  page.once('dialog', dialog => {
+    confirmation = dialog.message()
+    return dialog.accept()
+  })
   const cleanupRequest = page.waitForRequest('**/cart-cleanup')
   await retry.click()
   await cleanupRequest
+  expect(confirmation).toContain(userCouponId)
   await expect(page.getByRole('button', { name: '处理中…', exact: true })).toBeDisabled()
   await expect(confirmed).toBeHidden()
   await expect(query).toBeEnabled({ timeout: 8000 })

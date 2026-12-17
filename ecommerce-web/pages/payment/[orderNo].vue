@@ -77,6 +77,7 @@ const paymentExpiredCode = 50010020
 const now = ref(0)
 const expiredByServer = ref(false)
 let paymentRejection: number | undefined
+let paymentRecorded = false
 const orderStatus = computed(() => order.value?.status)
 const compensationRefundPending = computed(() => orderStatus.value === 4 && order.value.compensationRefundPending === true)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
@@ -106,7 +107,7 @@ onBeforeUnmount(() => {
 onMounted(() => {
   now.value = Date.now()
   paymentClock = setInterval(() => { now.value = Date.now() }, 1000)
-  watch([() => auth.token, () => route.params.orderNo], loadOrder, { immediate: true, flush: 'sync' })
+  watch([() => auth.sessionVersion, () => route.params.orderNo], loadOrder, { immediate: true, flush: 'sync' })
 })
 
 async function loadOrder() {
@@ -118,6 +119,7 @@ async function loadOrder() {
   paymentUnknown.value = false
   refunding.value = false
   paymentRejection = undefined
+  paymentRecorded = false
   expiredByServer.value = false
   errorMsg.value = ''
   loadError.value = ''
@@ -137,7 +139,7 @@ async function loadOrder() {
     code: error?.body?.code, message: error?.body?.message,
   }))
   if (context !== paymentContext) return
-  if (res?.code === 200 && res.data) {
+  if (res?.code === 200 && res.data?.orderNo === orderNo) {
     order.value = res.data
     if (compensationRefundPending.value || [0, 1, 2, 3].includes(res.data.status)) await checkPaymentResult('initial')
   } else {
@@ -160,17 +162,22 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
 
   const status = res?.code === 200 ? res.data?.status : undefined
   const notFound = res?.code === paymentNotFoundCode
-  // A payment record can outlive an order cancelled for stock compensation.
-  let orderConfirmed = !paymentRejection
+  // A later missing record must not re-enable payment after a successful charge.
+  if (status === 1 || status === 2) paymentRecorded = true
+  // Only the initial lookup already has a fresh order. Compensation can follow a charge.
+  let orderConfirmed = mode === 'initial'
   if (status === 3) {
     order.value.status = 5
-  } else if (paymentRejection) {
+  } else if (paymentRejection || (status === 1 && !orderConfirmed)) {
     const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
       `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
     ).catch(() => null)
     if (context !== paymentContext) return
     const current = latest?.code === 200 ? latest.data : undefined
-    if (current && current.orderNo === order.value.orderNo && [1, 2, 3, 4, 5].includes(current.status)) {
+    // A pending order may lag the payment event, but cannot resolve an explicit conflict.
+    if (current && current.orderNo === order.value.orderNo
+      && ([1, 2, 3, 4, 5].includes(current.status) || (!paymentRejection && current.status === 0))
+      && (!compensationRefundPending.value || current.status === 5)) {
       order.value.status = current.status
       order.value.compensationRefundPending = current.compensationRefundPending
       orderConfirmed = true
@@ -180,7 +187,7 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   paid.value = status === 1 && orderConfirmed && !closed
   refunding.value = status === 2 && !closed
   // The original submission may still commit after the automatic lookup.
-  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection
+  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection && !paymentRecorded
   paymentUnknown.value = !paid.value && !closed && !noPayment
   now.value = Date.now()
   if (paymentUnknown.value && !refunding.value) {
