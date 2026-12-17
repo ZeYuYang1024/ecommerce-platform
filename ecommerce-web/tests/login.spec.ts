@@ -207,6 +207,46 @@ test('登录和注册仅保留有效的站内回跳地址和商品规格', () =>
   expect(authDestination({ product: '../coupon', sku: '42' })).toBe('/')
 })
 
+for (const action of ['login', 'register']) {
+  test(`${action} 成功响应缺少有效会话时保留原会话和回跳地址，重试成功才跳转`, async ({ page, context, baseURL }) => {
+    const invalid = [
+      { token: '', username: 'newbuyer' }, { token: '  ', username: 'newbuyer' },
+      { token: 123, username: 'newbuyer' }, { token: 'new-token', username: '  ' },
+      { token: 'new-token', username: 123 }, { token: 'new-token' }, null,
+    ]
+    const responses = [...invalid, { token: 'new-token', username: 'newbuyer' }]
+    let calls = 0
+    await context.addCookies([
+      { name: 'token', value: 'old-token', url: baseURL! },
+      { name: 'username', value: 'oldbuyer', url: baseURL! },
+    ])
+    await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route(`**/api/v1/auth/${action}`, route => route.fulfill({ json: { code: 200, data: responses[calls++] } }))
+    const destination = '/cart?source=product'
+    await page.goto(`/${action}?returnTo=${encodeURIComponent(destination)}`)
+    const original = page.url()
+    await page.getByPlaceholder(/^用户名/).fill('newbuyer')
+    await page.getByPlaceholder(/^密码/).fill('123456')
+    const submit = page.getByRole('button', { name: action === 'login' ? '登录' : '注 册', exact: true })
+    const session = () => page.evaluate(() => {
+      const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+      return [auth.token, auth.username, auth.user, auth.sessionVersion]
+    })
+    const before = await session()
+    for (let index = 0; index < invalid.length; index++) {
+      await submit.click()
+      await expect(submit).toBeEnabled()
+      await expect(page.getByRole('alert')).toHaveText(action === 'login' ? '登录失败，请重试' : '注册失败，请重试')
+      await expect(page).toHaveURL(original)
+      expect(await session()).toEqual(before)
+      expect(calls).toBe(index + 1)
+    }
+    await submit.click()
+    await expect(page).toHaveURL(new URL(destination, original).href)
+    await expect(page.getByRole('banner').getByRole('link', { name: 'newbuyer' })).toBeVisible()
+  })
+}
+
 async function register(page: Page) {
   await page.getByPlaceholder('用户名（3-32位）').fill('newbuyer')
   await page.getByPlaceholder('密码（6-32位）').fill('test-password')

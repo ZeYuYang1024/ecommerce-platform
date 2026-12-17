@@ -75,8 +75,22 @@ const size = ref(12)
 const total = ref(0)
 const lastPage = computed(() => Math.ceil(total.value / size.value))
 const searchError = ref('')
-let searchRequestVersion = 0
+const requestTimeout = 5000
+const categoryController = new AbortController()
+let productRequest: AbortController | undefined
 let categoriesRequest: Promise<boolean> | undefined
+
+onBeforeUnmount(() => {
+  categoryController.abort()
+  productRequest?.abort()
+})
+
+function hasProductId(product: unknown) {
+  if (!product || typeof product !== 'object' || !('id' in product)) return false
+  const id = product.id
+  if (typeof id === 'string') return /^[1-9]\d*$/.test(id)
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+}
 
 function queryText(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -91,7 +105,7 @@ onMounted(() => {
     () => route.query.size,
   ], ([queryKeyword, queryCategory, querySort, queryPage, querySize], [previousKeyword, previousCategory, previousSort]) => {
     if (querySort === 'sales') {
-      searchRequestVersion++
+      productRequest?.abort()
       loading.value = true
       void router.replace({ query: { ...route.query, sort: undefined }, hash: route.hash })
       return
@@ -108,7 +122,7 @@ onMounted(() => {
     const validPage = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
     page.value = Math.min(validPage, maxPage)
     if (validPage > maxPage) {
-      searchRequestVersion++
+      productRequest?.abort()
       loading.value = true
       void router.replace({ query: { ...route.query, page: String(maxPage) }, hash: route.hash })
       return
@@ -135,8 +149,12 @@ function loadCategories() {
 
 async function fetchCategories() {
   categoriesLoading.value = true
+  const signal = AbortSignal.any([categoryController.signal, AbortSignal.timeout(requestTimeout)])
   try {
-    const response = await api.get<{ code: number; message?: string; data?: Category[] }>('/categories')
+    const response = await api.get<{ code: number; message?: string; data?: Category[] }>(
+      '/categories', undefined, { signal },
+    )
+    signal.throwIfAborted()
     if (response?.code !== 200 || !Array.isArray(response.data)) {
       throw new Error(response?.message || '分类加载失败')
     }
@@ -144,7 +162,10 @@ async function fetchCategories() {
     categoryError.value = ''
     return true
   } catch (error) {
-    categoryError.value = error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
+    if (!categoryController.signal.aborted) {
+      categoryError.value = signal.aborted ? '分类加载超时，请重试'
+        : error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
+    }
     categoriesRequest = undefined
     return false
   } finally {
@@ -158,7 +179,10 @@ function retryCategories() {
 }
 
 async function fetchData() {
-  const version = ++searchRequestVersion
+  productRequest?.abort()
+  const controller = new AbortController()
+  productRequest = controller
+  const failureMessage = '搜索失败，请重试'
   loading.value = true
   searchError.value = ''
   try {
@@ -167,23 +191,31 @@ async function fetchData() {
     const selectedCategoryId = submittedCategory.value
     if (selectedCategoryId) {
       const categoriesReady = await loadCategories()
-      if (!categoriesReady || version !== searchRequestVersion) return
+      if (!categoriesReady || controller.signal.aborted) return
       const selected = categoryOptions.value.find(category => category.id === selectedCategoryId)
       if (selected && selected.scope.length > 1) params.set('categoryIds', selected.scope.join(','))
       else params.set('categoryId', selectedCategoryId)
     }
     if (submittedSort.value) params.set('sort', submittedSort.value)
-    const res: any = await api.get(`/search?${params}`)
-    if (version !== searchRequestVersion) return
-    if (res?.code !== 200) throw new Error(res?.message || '搜索失败，请重试')
-    products.value = res.data?.records || []
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
+    const res = await api.get<{ code: number; message?: string; data?: { records?: unknown; total?: number | string } }>(
+      `/search?${params}`, undefined, { signal },
+    )
+    signal.throwIfAborted()
+    if (res?.code !== 200) throw new Error(res?.message || failureMessage)
+    const records = res.data?.records
+    if (!Array.isArray(records) || !records.every(hasProductId)) throw new Error(failureMessage)
+    products.value = records
     total.value = Math.min(Number(res.data?.total) || 0, maxSearchResults)
   } catch (error) {
-    if (version === searchRequestVersion) {
-      searchError.value = error instanceof Error ? error.message : '搜索失败，请重试'
-    }
+    if (controller.signal.aborted) return
+    searchError.value = error instanceof Error && error.name === 'TimeoutError' ? '搜索超时，请重试'
+      : error instanceof Error && !(error instanceof TypeError) ? error.message : failureMessage
   } finally {
-    if (version === searchRequestVersion) loading.value = false
+    if (!controller.signal.aborted) {
+      productRequest = undefined
+      loading.value = false
+    }
   }
 }
 

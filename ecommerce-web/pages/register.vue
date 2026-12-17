@@ -45,7 +45,12 @@ async function doRegister() {
   loading.value = true
   try {
     const result = await auth.register(form, request)
-    if (!request.signal.aborted && result && result.sessionVersion === auth.sessionVersion) await router.push(destination)
+    if (request.signal.aborted || !result) return
+    if ('invalidSession' in result) {
+      error.value = '注册失败，请重试'
+    } else if (result.sessionVersion === auth.sessionVersion) {
+      await router.push(destination)
+    }
   } catch (failure) {
     if (!request.signal.aborted) error.value = failure instanceof Error ? failure.message : '注册失败，请重试'
   } finally {

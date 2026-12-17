@@ -53,7 +53,9 @@ async function doLogin() {
   try {
     const result = await auth.login(form, request)
     if (request.signal.aborted || !result) return
-    if ('errorCode' in result) {
+    if ('invalidSession' in result) {
+      error.value = '登录失败，请重试'
+    } else if ('errorCode' in result) {
       error.value = result.errorCode === disabledAccountCode ? disabledAccountError : credentialError
     } else if (result.sessionVersion === auth.sessionVersion) {
       await router.push(destination)
