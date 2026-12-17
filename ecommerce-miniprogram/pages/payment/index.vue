@@ -58,6 +58,7 @@ let clock
 let visible = false
 let reloadAfterPayment = false
 let paymentCheckReason = ''
+let confirmedPayment = ''
 const requestState = createPaymentRequestState()
 
 onLoad(options => {
@@ -93,6 +94,7 @@ watch(token, () => {
   loading.value = false
   reloadAfterPayment = false
   paymentCheckReason = ''
+  confirmedPayment = ''
   error.value = token.value ? '' : '请先登录后查看订单'
   if (visible && token.value) void load()
 }, { flush: 'sync' })
@@ -101,14 +103,18 @@ function stopClock() {
   clearInterval(clock)
 }
 
+function paymentRecordStatus(record) {
+  if (record?.orderNo !== orderNo) return 'unknown'
+  if (record.status === 1 || record.status === '1') return 'paid'
+  if (record.status === 2 || record.status === '2') return 'refunding'
+  if (record.status === 3 || record.status === '3') return 'refunded'
+  return 'unknown'
+}
+
 async function checkPayment() {
   try {
     const result = await request({ url: `/api/v1/payment/orders/${encodeURIComponent(orderNo)}`, timeout: 5000 })
-    if (result.code === 200 && result.data?.orderNo !== orderNo) return 'unknown'
-    const status = Number(result.data?.status)
-    if (result.code === 200 && status === 1) return 'paid'
-    if (result.code === 200 && status === 2) return 'refunding'
-    if (result.code === 200 && status === 3) return 'refunded'
+    if (result.code === 200) return paymentRecordStatus(result.data)
     if (result.code === paymentNotFoundCode) return 'unpaid'
   } catch {
     // A failed lookup leaves the payment result unknown.
@@ -117,7 +123,12 @@ async function checkPayment() {
 }
 
 function applyPaymentStatus(status) {
-  paid.value = status === 'paid'
+  // This page owns one order. Stale reads cannot roll back its payment or refund.
+  if (status === 'refunded' || confirmedPayment === 'refunded') confirmedPayment = 'refunded'
+  else if (status === 'refunding' || confirmedPayment === 'refunding') confirmedPayment = 'refunding'
+  else if (status === 'paid') confirmedPayment = 'paid'
+  if (confirmedPayment) status = confirmedPayment
+  paid.value = status === 'paid' && Number(order.value?.status) !== 4
   refunding.value = status === 'refunding'
   if (status === 'refunded') order.value = { ...order.value, status: 5 }
   paymentUnknown.value = status === 'unknown'
@@ -134,9 +145,7 @@ async function load() {
   if (submitting.value) return
   const requestId = beginPaymentRequest(requestState)
   const wasUnknown = paymentUnknown.value
-  if (!wasUnknown && !paymentCheckReason) order.value = null
-  paid.value = false
-  refunding.value = false
+  if (!wasUnknown && !paymentCheckReason && !confirmedPayment) order.value = null
   loading.value = true
   error.value = ''
   try {
@@ -160,22 +169,26 @@ async function load() {
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     order.value = result.data
     const compensationRefundPending = loadedStatus === 4 && result.data.compensationRefundPending === true
-    const paymentStatus = compensationRefundPending && lookupStatus !== 'refunded' ? 'refunding' : lookupStatus
     // An ambiguous POST may still commit. Only a later query can allow another attempt.
     const firstCheck = paymentCheckReason === 'uncertain'
     if (firstCheck) paymentCheckReason = ''
-    const unconfirmedPayment = paymentCheckReason === 'alreadyPaid' && (paymentStatus === 'unpaid' || paymentStatus === 'unknown')
-    const retryBlocked = loadedStatus === 0 && paymentStatus === 'unpaid' && (firstCheck || paymentCheckReason === 'notPayable')
-    if (unconfirmedPayment || retryBlocked) {
+    if (loadedStatus === 5 || lookupStatus === 'refunded') {
+      applyPaymentStatus('refunded')
+    } else if (compensationRefundPending || lookupStatus === 'refunding') {
+      applyPaymentStatus('refunding')
+    } else if (paymentCheckReason === 'verify' && lookupStatus !== 'paid') {
       applyPaymentStatus('unknown')
-    } else if (loadedStatus === 0 || paymentStatus === 'refunding' || paymentStatus === 'refunded') {
-      applyPaymentStatus(paymentStatus)
-      if (wasUnknown && paymentStatus === 'unpaid' && !expired.value) {
+    } else if ([1, 2, 3].includes(loadedStatus) || lookupStatus === 'paid') {
+      applyPaymentStatus('paid')
+    } else if (loadedStatus !== 0) {
+      applyPaymentStatus('closed')
+    } else if (firstCheck || paymentCheckReason === 'notPayable') {
+      applyPaymentStatus('unknown')
+    } else {
+      applyPaymentStatus(lookupStatus)
+      if (wasUnknown && lookupStatus === 'unpaid' && !confirmedPayment && !expired.value) {
         error.value = '暂未查到支付记录，可重试支付'
       }
-    } else {
-      paid.value = [1, 2, 3].includes(loadedStatus)
-      paymentUnknown.value = false
     }
   } catch {
     if (!isCurrentPaymentRequest(requestState, requestId)) return
@@ -201,10 +214,12 @@ async function pay() {
       data: { orderNo, orderId: order.value.id, amount: order.value.totalAmount, payMethod: 'mock' }
     }).catch(() => ({ code: -1 }))
     if (!isCurrentPaymentRequest(requestState, requestId)) return
-    if (result.code === 200) {
-      applyPaymentStatus('paid')
-    } else if (result.code === paymentAlreadyPaidCode) {
-      schedulePaymentCheck('alreadyPaid')
+    if (!Number.isInteger(result?.code) || result.code === paymentAlreadyPaidCode) {
+      schedulePaymentCheck('verify')
+    } else if (result.code === 200) {
+      const status = paymentRecordStatus(result.data)
+      if (status === 'unknown') schedulePaymentCheck('verify')
+      else applyPaymentStatus(status)
     } else if (result.code === paymentOrderNotPayableCode) {
       schedulePaymentCheck('notPayable')
     } else if (result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)) {

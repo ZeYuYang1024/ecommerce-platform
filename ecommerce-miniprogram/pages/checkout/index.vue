@@ -80,7 +80,7 @@
           <view v-else-if="couponError">
             <text class="submit-error">{{ couponError }}</text>
             <button class="secondary" :disabled="submitting" @click="loadCoupons">重试优惠券查询</button>
-            <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="checkoutWithoutCoupon = true">不使用优惠券，继续结算</button>
+            <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="skipCoupon">不使用优惠券，继续结算</button>
             <text v-else class="hint">本次结算不使用优惠券</text>
           </view>
           <text v-if="couponNotice" class="submit-error" role="alert">{{ couponNotice }}</text>
@@ -149,9 +149,6 @@ const couponOptions = computed(() => {
   })
   return [{ id: null, label: '不使用优惠券' }, ...buildCouponOptions(eligibleCoupons)]
 })
-watch(couponOptions, options => {
-  if (!options.some(option => option.id === selectedCouponId.value)) selectedCouponId.value = null
-})
 const couponIndex = computed(() => Math.max(0, couponOptions.value.findIndex(option => option.id === selectedCouponId.value)))
 const selectedCoupon = computed(() => couponsReady.value ? couponOptions.value[couponIndex.value]?.coupon : undefined)
 const discountCents = computed(() => {
@@ -206,6 +203,19 @@ let visible = false
 let buyNow
 let couponTimer
 
+// Product and coupon refreshes can finish in either order, including after a rejection.
+watch([couponOptions, loading, couponLoading, submitting], checkCouponEligibility)
+
+function clearUnavailableCoupon() {
+  selectedCouponId.value = null
+  couponNotice.value = '所选优惠券已过期或不可用，请重新确认应付金额'
+}
+
+function checkCouponEligibility() {
+  if (!visible || loading.value || couponLoading.value || submitting.value || error.value || !couponsReady.value) return
+  if (selectedCouponId.value != null && !selectedCoupon.value) clearUnavailableCoupon()
+}
+
 function syncCouponExpiry() {
   clearTimeout(couponTimer)
   const now = Date.now()
@@ -222,8 +232,7 @@ function syncCouponExpiry() {
     couponTimer = setTimeout(syncCouponExpiry, Math.min(nextExpiry - now, 2 ** 31 - 1))
   }
   if (selectedCouponId.value != null && !valid.some(coupon => coupon.userCouponId === selectedCouponId.value)) {
-    selectedCouponId.value = null
-    couponNotice.value = '所选优惠券已过期或不可用，请重新确认应付金额'
+    clearUnavailableCoupon()
   }
 }
 
@@ -365,6 +374,13 @@ async function loadCoupons() {
   } finally {
     if (currentView()) couponLoading.value = false
   }
+}
+
+function skipCoupon() {
+  if (submitting.value) return
+  selectedCouponId.value = null
+  couponNotice.value = ''
+  checkoutWithoutCoupon.value = true
 }
 
 function chooseCoupon(event) {
@@ -556,6 +572,7 @@ async function submitOrder() {
     || (pendingOrder.value && !editPending.value)) return
   const couponId = selectedCouponId.value
   syncCouponExpiry()
+  checkCouponEligibility()
   if (couponId !== selectedCouponId.value) return
   const recipient = address.value
   if (!recipient) {
@@ -580,6 +597,7 @@ async function submitOrder() {
     submitting.value = false
     if (!confirmed || version !== pageVersion) return
     syncCouponExpiry()
+    checkCouponEligibility()
     if (couponId !== selectedCouponId.value) return
   }
   const key = checkoutStorageKey()

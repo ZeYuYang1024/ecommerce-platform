@@ -26,16 +26,36 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
   const lifecycle = {}
   const timers = new Set()
   let tokenChanged
+  const watchers = new Set()
+  let queued = false
+  function ref(value) {
+    return {
+      get value() { return value },
+      set value(next) {
+        if (Object.is(value, next)) return
+        value = next
+        if (queued) return
+        queued = true
+        queueMicrotask(() => {
+          queued = false
+          for (const notify of watchers) notify()
+        })
+      }
+    }
+  }
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    couponOptions, chooseCoupon, couponNotice, discountCents, totalCents, selectedCouponId, submitting, error,
+    couponOptions, chooseCoupon, skipCoupon, couponNotice, discountCents, totalCents, selectedCouponId, submitting, error,
     originalSummary, chooseAddress, showAddresses,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
-    ref: value => ({ value }),
+    ref,
     computed: get => ({ get value() { return get() } }),
-    watch(source, callback) { if (typeof source === 'function') tokenChanged = callback },
+    watch(source, callback) {
+      if (typeof source === 'function') tokenChanged = callback
+      else watchers.add(() => callback(Array.isArray(source) ? source.map(item => item.value) : source.value))
+    },
     onLoad: callback => callback(options),
     onShow: callback => { lifecycle.show = callback },
     onHide: callback => { lifecycle.hide = callback },
@@ -892,6 +912,68 @@ function timedCheckout({ coupons = [timedCoupon], ...options } = {}) {
   return { ...page, storage, posts, setNow(value) { now = value } }
 }
 
+for (const first of ['product', 'coupon']) {
+  for (const change of ['below minimum', 'merchant removed', 'still eligible']) {
+    test(`checkout rechecks coupon after both refreshes (${first} first, ${change})`, async () => {
+      const product = deferredResponse()
+      const summaries = deferredResponse()
+      let refreshing = false
+      const page = timedCheckout({
+        request(params) {
+          if (params.url.endsWith('/summaries')) return refreshing ? summaries.promise : { code: 200, data: [coupon] }
+          if (params.url.endsWith('/products/42') && refreshing) return product.promise
+          const result = buyNowRequest(params)
+          if (result.data.spu) result.data.spu.merchantId = 11
+          return result
+        }
+      })
+      page.show()
+      await flush()
+      page.chooseCoupon({ detail: { value: 1 } })
+      assert.equal(page.discountCents.value, 500)
+      page.hide()
+      refreshing = true
+      page.show()
+      const finish = {
+        product: () => product.resolve({ code: 200, data: {
+          spu: { id: '42', status: 1, merchantId: change === 'below minimum' ? 11 : 12 },
+          skus: [{ id: '41', price: change === 'below minimum' ? 9 : 10 }]
+        } }),
+        coupon: () => summaries.resolve({ code: 200, data: [change === 'still eligible' ? { ...coupon, merchantId: 12 } : coupon] })
+      }
+      finish[first]()
+      await flush()
+      assert.equal(page.selectedCouponId.value, coupon.userCouponId)
+      assert.equal(page.couponNotice.value, '')
+      finish[first === 'product' ? 'coupon' : 'product']()
+      await flush()
+      if (change === 'still eligible') {
+        assert.equal(page.selectedCouponId.value, coupon.userCouponId)
+        assert.equal(page.discountCents.value, 500)
+        assert.equal(page.couponNotice.value, '')
+      } else {
+        assert.equal(page.selectedCouponId.value, null)
+        assert.equal(page.discountCents.value, 0)
+        assert.match(page.couponNotice.value, /确认.*金额/)
+      }
+    })
+  }
+}
+
+test('checkout checks the coupon minimum before submitting even before watchers run', async () => {
+  const page = timedCheckout()
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  page.items.value = [{ ...page.items.value[0], price: 9 }]
+  await page.submitOrder()
+  assert.equal(page.posts.length, 0)
+  assert.equal(page.storage.has(key), false)
+  assert.match(page.couponNotice.value, /确认.*金额/)
+  await page.submitOrder()
+  assert.deepEqual(page.posts.map(post => post.userCouponId), [null])
+})
+
 test('checkout distinguishes duplicate coupon labels by exact expiry then full user coupon ID', async () => {
   const secondId = '9007199254740995'
   const page = timedCheckout({ coupons: [
@@ -1264,6 +1346,30 @@ for (const change of ['hide', 'switch buyer']) {
   })
 }
 
+test('explicitly skipping a selected coupon after a failed refresh survives a successful retry', async () => {
+  let fail = false
+  const page = timedCheckout({
+    request(params) {
+      if (params.url.endsWith('/summaries')) return fail ? { code: -1 } : { code: 200, data: [timedCoupon] }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  page.chooseCoupon({ detail: { value: 1 } })
+  fail = true
+  await page.loadCoupons()
+  assert.equal(page.canSubmitCouponChoice.value, false)
+  assert.equal(page.selectedCouponId.value, timedCoupon.userCouponId)
+  page.skipCoupon()
+  assert.equal(page.canSubmitCouponChoice.value, true)
+  fail = false
+  await page.loadCoupons()
+  assert.equal(page.selectedCouponId.value, null)
+  assert.equal(page.couponNotice.value, '')
+  assert.equal(page.discountCents.value, 0)
+})
+
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {
   const couponRequests = []
   const submittedCoupons = []
@@ -1299,7 +1405,7 @@ test('a timed-out coupon query enables retry and requires explicit choice before
   await flush()
   await skip.submitOrder()
   assert.equal(submittedCoupons.length, 0)
-  skip.checkoutWithoutCoupon.value = true
+  skip.skipCoupon()
   await skip.submitOrder()
   assert.deepEqual(submittedCoupons, [null])
   assert.deepEqual(couponRequests, [8000, 8000, 8000])
