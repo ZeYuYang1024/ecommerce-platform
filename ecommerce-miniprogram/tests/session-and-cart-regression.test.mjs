@@ -90,6 +90,26 @@ test('only a 401 from the current session can clear a reused mini program token'
   assert.equal(storage.size, 0)
 })
 
+test('login rejects blank credentials and preserves spaces in valid credentials', async () => {
+  const credentials = []
+  const { page } = await createLoginFlow(({ data }) => {
+    credentials.push({ ...data })
+    return loginSuccess(data.username)
+  })
+  const login = page('   ')
+  await login.doLogin()
+  login.username.value = ' buyer '
+  login.password.value = '   '
+  await login.doLogin()
+  assert.deepEqual(credentials, [])
+  assert.deepEqual(login.actions, ['请输入用户名和密码', '请输入用户名和密码'])
+
+  login.password.value = ' password '
+  await login.doLogin()
+  assert.deepEqual(credentials, [{ username: ' buyer ', password: ' password ' }])
+  assert.equal(login.actions.at(-1), 'navigateBack')
+})
+
 test('logging out invalidates an in-flight login even when there is no saved token', async () => {
   const response = deferredResponse()
   const { auth, storage, page } = await createLoginFlow(() => response.promise)
@@ -3927,7 +3947,7 @@ test('a failed seckill refresh leaves the visible list intact and stops polling 
   assert.equal(sessionQueries.length, 5)
 })
 
-async function createSeckillPurchasePage(request) {
+async function createSeckillPurchasePage(request, uni = {}) {
   const time = Date.now()
   const storage = new Map()
   const auth = { token: 'session-a', isLogin: true, userInfo: { userId: 41 } }
@@ -3937,7 +3957,8 @@ async function createSeckillPurchasePage(request) {
       getStorageInfoSync: () => ({ keys: [...storage.keys()] }),
       getStorageSync: key => storage.get(key),
       setStorageSync: (key, value) => storage.set(key, value),
-      removeStorageSync: key => storage.delete(key)
+      removeStorageSync: key => storage.delete(key),
+      ...uni
     },
     request: options => request(options, storage)
   })
@@ -4037,10 +4058,84 @@ test('a previous buyer’s seckill lookup cannot unlock a new buyer’s purchase
   assert.equal(page.recoveryMessage.value, '新买家提交待确认')
 })
 
+test('seckill checks the combined address in UTF-16 units before saving or posting', async () => {
+  const address = {
+    receiverName: '顾客', receiverPhone: '+86 (10) 1234-5678',
+    province: '省', city: '市', district: '区', detail: '街'.repeat(252) + '🏠'
+  }
+  const submissions = []
+  const navigations = []
+  let modal
+  const page = await createSeckillPurchasePage(async ({ url, data }) => {
+    if (url === '/api/v1/users/addresses') return { code: 200, data: [address] }
+    submissions.push(data)
+    return { code: 503 }
+  }, {
+    showModal(options) { modal = options },
+    navigateTo({ url }) { navigations.push(url) }
+  })
+
+  await page.buy()
+  assert.equal(page.storage.size, 0)
+  assert.equal(submissions.length, 0)
+  assert.match(modal.content, /256/)
+  modal.success({ confirm: true })
+  assert.deepEqual(navigations, ['/pages/address/index'])
+
+  address.detail = address.detail.slice(1)
+  await page.buy()
+  assert.equal(submissions.length, 1)
+  assert.equal(submissions[0].receiverAddress, '省市区' + address.detail)
+  assert.equal(submissions[0].receiverAddress.length, 256)
+  assert.equal(page.storage.get('pending-seckill-order:41:20').id, submissions[0].clientRequestId)
+})
+
+test('seckill rejects invalid recipient fields without writing pending requests', async () => {
+  const address = { receiverName: '顾客', receiverPhone: '13812345678', detail: '街道' }
+  const requests = []
+  const messages = []
+  const writes = []
+  let invalid
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    requests.push(url)
+    return { code: 200, data: [{ ...address, ...invalid }] }
+  }, {
+    showModal({ content }) { messages.push(content) },
+    setStorageSync(key) { writes.push(key) }
+  })
+
+  for (invalid of [
+    { receiverPhone: '12345' }, { receiverPhone: '12345a' }, { receiverPhone: '      ' },
+    { receiverPhone: '1'.repeat(21) }, { receiverName: ' ' }, { receiverName: '名'.repeat(65) }, { detail: ' ' }
+  ]) {
+    await page.buy()
+    assert.deepEqual(requests.splice(0), ['/api/v1/users/addresses'])
+    assert.deepEqual(writes, [])
+    assert.equal(page.submittingItemId.value, null)
+    assert.match(messages.shift(), invalid.receiverPhone ? /电话|手机/ : invalid.detail ? /地址/ : /收货人/)
+  }
+})
+
+test('seckill can still query a legacy request whose phone fails the new validation', async () => {
+  const urls = []
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    urls.push(url)
+    if (url === '/api/v1/users/addresses') {
+      return { code: 200, data: [{ id: 41, receiverName: '买家', receiverPhone: '12345', detail: '街道' }] }
+    }
+    return { code: 503 }
+  })
+  page.storage.set('pending-seckill-order', { id: 'legacy-key', signature: '20|41|买家|12345||||街道' })
+  await page.buy()
+  assert.equal(page.pendingRequests.value['20'].id, 'legacy-key')
+  await page.buy()
+  assert.deepEqual(urls, ['/api/v1/users/addresses', '/api/v1/seckill/order-requests/legacy-key?itemId=20'])
+})
+
 test('seckill removes a rejected address snapshot and uses a new request after editing it', async () => {
   const key = 'pending-seckill-order:41:20'
   const submissions = []
-  let phone = '12345'
+  let phone = '13900000000'
   const page = await createSeckillPurchasePage(async ({ url, data }) => {
     if (url === '/api/v1/users/addresses') {
       return { code: 200, data: [{ receiverName: '顾客', receiverPhone: phone, detail: '街道 1 号' }] }
@@ -4058,7 +4153,7 @@ test('seckill removes a rejected address snapshot and uses a new request after e
 
   phone = '13812345678'
   await page.buy()
-  assert.deepEqual(submissions.map(submission => submission.receiverPhone), ['12345', '13812345678'])
+  assert.deepEqual(submissions.map(submission => submission.receiverPhone), ['13900000000', '13812345678'])
   assert.notEqual(submissions[0].clientRequestId, submissions[1].clientRequestId)
   assert.equal(page.storage.get(key).orderNo, 'SK2')
 })
@@ -4067,7 +4162,7 @@ test('seckill keeps the original key and address after an uncertain submission u
   const key = 'pending-seckill-order:41:20'
   const submissions = []
   const statuses = [-1, 503, 400]
-  let phone = '12345'
+  let phone = '13900000000'
   const page = await createSeckillPurchasePage(async ({ url, data }) => {
     if (url === '/api/v1/users/addresses') {
       return { code: 200, data: [{ receiverName: '顾客', receiverPhone: phone, detail: '街道 1 号' }] }
@@ -4087,7 +4182,7 @@ test('seckill keeps the original key and address after an uncertain submission u
   assert.equal(submissions.length, 1)
   assert.equal(page.recoveryMessage.value, '暂未查到受理记录，可以重试原请求。')
   assert.equal(page.retryableRequests.value['20'], original.id)
-  assert.equal(page.originalRecipient('20', page.pendingRequests.value['20']), '顾客 12345 街道 1 号')
+  assert.equal(page.originalRecipient('20', page.pendingRequests.value['20']), '顾客 13900000000 街道 1 号')
   assert.equal(page.originalRecipient('20', { signature: '20|41|买家|123|省|市|区|街道' }), '买家 123 省市区街道')
   const source = await readSource('../pages/seckill/index.vue')
   assert.match(source, /重试将使用原收货信息.*originalRecipient\(itemId, pending\)/)
@@ -4105,7 +4200,7 @@ test('seckill keeps a newer request or confirmed order when a rejection arrives 
   let replacement = () => ({ id: 'newer-request' })
   const page = await createSeckillPurchasePage(async ({ url, data }, storage) => {
     if (url === '/api/v1/users/addresses') {
-      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: '12345', detail: '街道 1 号' }] }
+      return { code: 200, data: [{ receiverName: '顾客', receiverPhone: '13900000000', detail: '街道 1 号' }] }
     }
     assert.equal(url, '/api/v1/seckill/order')
     storage.set(key, replacement(data.clientRequestId))

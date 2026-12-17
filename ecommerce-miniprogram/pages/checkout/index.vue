@@ -105,7 +105,7 @@ import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '@/utils/checkoutSnapshot'
-import { couponOptionLabel } from '@/utils/couponDisplay'
+import { buildCouponOptions, couponOptionLabel } from '@/utils/couponDisplay'
 import { parsePlatformTime } from '@/utils/platformTime'
 import { itemDisplayName, skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
@@ -142,17 +142,13 @@ const checkoutWithoutCoupon = ref(false)
 const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedCouponId = ref(null)
 const couponNotice = ref('')
-const couponOptions = computed(() => [
-  { id: null, label: '不使用优惠券' },
-  ...coupons.value.filter(coupon => {
+const couponOptions = computed(() => {
+  const eligibleCoupons = coupons.value.filter(coupon => {
     const eligible = eligibleCouponCents(coupon)
     return eligible !== undefined && eligible >= Math.round(Number(coupon.minAmount || 0) * 100)
-  }).map(coupon => ({
-    id: coupon.userCouponId,
-    label: couponOptionLabel(coupon),
-    coupon
-  }))
-])
+  })
+  return [{ id: null, label: '不使用优惠券' }, ...buildCouponOptions(eligibleCoupons)]
+})
 watch(couponOptions, options => {
   if (!options.some(option => option.id === selectedCouponId.value)) selectedCouponId.value = null
 })

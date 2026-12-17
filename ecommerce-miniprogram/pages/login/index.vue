@@ -27,13 +27,13 @@ onUnload(auth.cancelLogin)
 
 async function doLogin() {
   if (loading.value) return
-  if (!username.value.trim() || !password.value) {
+  if (!username.value.trim() || !password.value.trim()) {
     uni.showToast({ title: '请输入用户名和密码', icon: 'none' })
     return
   }
   loading.value = true
   try {
-    const res = await auth.login(username.value.trim(), password.value)
+    const res = await auth.login(username.value, password.value)
     if (!auth.isCurrentLogin()) return
     if (res.code === 200 && res.data?.token) {
       if (getCurrentPages().length > 1) uni.navigateBack()

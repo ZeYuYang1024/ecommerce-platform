@@ -486,6 +486,26 @@ async function recoverRequest(itemId, retry = false) {
   }
 }
 
+function recipientError({ receiverName, receiverPhone, receiverAddress }) {
+  if (!receiverName?.trim() || receiverName.length > 64) return '收货人姓名不能为空且不能超过 64 个字符。'
+  if (!receiverPhone?.trim() || !/^[0-9+() -]{6,20}$/.test(receiverPhone)) {
+    return '收货电话需为 6 至 20 个字符，仅支持数字、加号、英文括号、空格和短横线。'
+  }
+  if (!receiverAddress.trim() || receiverAddress.length > 256) {
+    return '收货地址不能为空，省市区和详细地址合计不能超过 256 个字符。'
+  }
+  return ''
+}
+
+function promptAddressChange(title, content, confirmText, current) {
+  uni.showModal({
+    title, content, confirmText,
+    success: ({ confirm }) => {
+      if (confirm && current()) uni.navigateTo({ url: '/pages/address/index' })
+    }
+  })
+}
+
 async function placeOrder(item, session) {
   if (pendingRequests.value[item.id]) return recoverRequest(item.id)
   now.value = Date.now()
@@ -508,15 +528,7 @@ async function placeOrder(item, session) {
     }
     const addresses = addressResult.data || []
     if (!addresses.length) {
-      uni.showModal({
-        title: '需要收货地址',
-        content: '请先添加收货地址，再参加秒杀。',
-        success: ({ confirm }) => {
-          if (confirm && current()) {
-            uni.navigateTo({ url: '/pages/address/index' })
-          }
-        }
-      })
+      promptAddressChange('需要收货地址', '请先添加收货地址，再参加秒杀。', '添加地址', current)
       return
     }
     const address = addresses.find(row => row.isDefault === 1) || addresses[0]
@@ -540,6 +552,11 @@ async function placeOrder(item, session) {
       uni.setStorageSync(key, { id: legacy.id, payload, name: item.name || '' })
       uni.removeStorageSync(legacyKey)
       recoveryMessage.value = '找到上次秒杀请求，请先查询提交结果。'
+      return
+    }
+    const message = recipientError(payload)
+    if (message) {
+      promptAddressChange('请修改收货地址', message, '修改地址', current)
       return
     }
     const id = [Date.now(), Math.random(), Math.random()]

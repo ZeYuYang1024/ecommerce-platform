@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
-import { couponOptionLabel } from '../utils/couponDisplay.js'
+import { buildCouponOptions, couponOptionLabel } from '../utils/couponDisplay.js'
 import { parsePlatformTime } from '../utils/platformTime.js'
 import { itemDisplayName, skuDisplayName } from '../utils/skuDisplay.js'
 
@@ -51,7 +51,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
     checkoutAddressSelectionKey: () => addressKey,
-    acceptedCartLines, checkoutSignature, retainCartSnapshots, couponOptionLabel, skuDisplayName, request,
+    acceptedCartLines, checkoutSignature, retainCartSnapshots, buildCouponOptions, couponOptionLabel, skuDisplayName, request,
     uni: {
       showModal,
       getStorageSync: key => storage.get(key),
@@ -891,6 +891,31 @@ function timedCheckout({ coupons = [timedCoupon], ...options } = {}) {
   })
   return { ...page, storage, posts, setNow(value) { now = value } }
 }
+
+test('checkout distinguishes duplicate coupon labels by exact expiry then full user coupon ID', async () => {
+  const secondId = '9007199254740995'
+  const page = timedCheckout({ coupons: [
+    timedCoupon,
+    { ...timedCoupon, userCouponId: secondId },
+    { ...timedCoupon, userCouponId: '3', endTime: '2026-06-01T10:00:01' },
+    { ...timedCoupon, userCouponId: '4', endTime: null },
+    { ...timedCoupon, userCouponId: '5', name: '独立券' }
+  ] })
+  page.show()
+  await flush()
+  const base = '店铺券 · ¥5 · 满10可用 · 平台券'
+  assert.deepEqual(Array.from(page.couponOptions.value, option => option.label), [
+    '不使用优惠券',
+    base + ' · 有效期至 2026-06-01 10:00:00 · #' + timedCoupon.userCouponId,
+    base + ' · 有效期至 2026-06-01 10:00:00 · #' + secondId,
+    base + ' · 有效期至 2026-06-01 10:00:01',
+    base + ' · 长期有效',
+    '独立券 · ¥5 · 满10可用 · 平台券'
+  ])
+  page.chooseCoupon({ detail: { value: '2' } })
+  await page.submitOrder()
+  assert.deepEqual(page.posts.map(post => post.userCouponId), [secondId])
+})
 
 test('checkout expires coupons at platform time, updates the amount and schedules only the next deadline', async () => {
   const page = timedCheckout({ coupons: [
