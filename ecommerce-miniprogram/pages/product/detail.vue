@@ -71,7 +71,7 @@ import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
 import { productImages } from '@/utils/image'
 import { recordRecommendationEvents } from '@/utils/recommendation'
-import { skuDisplayName, skuOptions } from '@/utils/skuDisplay'
+import { skuOptions } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import ProductImage from '@/components/ProductImage.vue'
@@ -80,7 +80,7 @@ const auth = useAuthStore()
 const cartStore = useCartStore()
 const product = ref(null)
 const skus = ref([])
-const options = computed(() => skuOptions(skus.value))
+const options = computed(() => skuOptions(skus.value, product.value))
 const selectedSkuId = ref(null)
 const selectedSku = computed(() => skus.value.find(sku => sku.id === selectedSkuId.value))
 const pendingAddition = computed(() => selectedSku.value && cartStore.hasPendingAddition(selectedSku.value.id))
@@ -181,10 +181,11 @@ async function addCart() {
   const session = sessionVersion
   const sku = selectedSku.value
   const spu = product.value
+  const option = options.value.find(item => item.id === sku.id)
   adding.value = true
   try {
     const res = await cartStore.addToCart({
-      skuId: sku.id, spuId: spu.id, name: skuDisplayName(spu, sku), image: sku.image || spu.mainImage,
+      skuId: sku.id, spuId: spu.id, name: option.displayName, image: sku.image || spu.mainImage,
       price: sku.price, quantity: 1
     })
     if (visit !== pageVisit || session !== sessionVersion) return

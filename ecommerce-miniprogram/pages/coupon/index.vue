@@ -141,9 +141,6 @@ async function load(kind, page = 1) {
     list.page = index
     list.total = count
     syncCouponExpiry()
-    // A pagination rebuild is not a fresh claim lookup, even when it ends on page one.
-    if (kind === 1 && page === 1) reconcileClaims(rows)
-    return rows
   } catch (error) {
     if (isCurrent()) list.failure = { page, rebuilding, message: error?.message || '优惠券加载失败' }
   } finally {
@@ -167,16 +164,38 @@ function refreshLists(reuseOwnedRequest = true) {
 
 function retryList() {
   const page = activeList.value.failure?.page
-  if (tab.value === 1 && page === 1) return loadOwnedFirstPage()
+  if (tab.value === 1 && page === 1) {
+    if (canCheckClaims()) return checkClaimResults({ ownedOnly: true })
+    return loadOwnedFirstPage()
+  }
   if (page) return load(tab.value, page)
 }
 
+function canCheckClaims() {
+  return claiming.value === null && !checkingClaims.value && pendingClaims.size > 0
+}
+
 function retryClaimResults() {
-  if (claiming.value === null && !checkingClaims.value && pendingClaims.size) return checkClaimResults()
+  if (canCheckClaims()) return checkClaimResults()
+}
+
+// A paginated list can omit both an older coupon and a newly issued one.
+async function readOwnedSnapshot() {
+  const session = sessionVersion
+  const res = await request({ url: '/api/v1/coupons/mine/summaries', timeout: 8000 })
+    .catch(() => null)
+  if (session !== sessionVersion) return
+  if (res?.code === 401) {
+    auth.logout()
+    return
+  }
+  if (res?.code !== 200 || !Array.isArray(res.data)) return
+  if (res.data.some(coupon => coupon?.id == null || coupon.userCouponId == null)) return
+  return res.data
 }
 
 function couponIdsForTemplate(coupons, templateId) {
-  return coupons.filter(coupon => String(coupon.id) === String(templateId) && coupon.userCouponId != null)
+  return coupons.filter(coupon => String(coupon.id) === String(templateId))
     .map(coupon => String(coupon.userCouponId))
 }
 
@@ -194,16 +213,20 @@ function reconcileClaims(ownedCoupons) {
   }
   if (found && visible) {
     tab.value = 1
-    uni.showToast({ title: '已查到新优惠券', icon: 'success' })
+    // A different device may have claimed the same template.
+    uni.showToast({ title: '已查到新优惠券', icon: 'none' })
   }
 }
 
-async function checkClaimResults() {
+async function checkClaimResults({ ownedOnly = false } = {}) {
   const session = sessionVersion
   checkingClaims.value = true
   try {
-    // Supersede any owned-coupon read started before the POST settled.
-    await refreshLists(false)
+    const [, snapshot] = await Promise.all([
+      ownedOnly ? loadOwnedFirstPage(false) : refreshLists(false),
+      readOwnedSnapshot()
+    ])
+    if (session === sessionVersion && snapshot) reconcileClaims(snapshot)
   } finally {
     if (session === sessionVersion) checkingClaims.value = false
   }
@@ -212,6 +235,7 @@ async function checkClaimResults() {
 onShow(() => {
   visible = true
   syncCouponExpiry()
+  if (canCheckClaims()) return checkClaimResults()
   return refreshLists()
 })
 onHide(() => {
@@ -257,7 +281,7 @@ async function claim(templateId) {
   const session = sessionVersion
   claiming.value = templateId
   try {
-    const ownedCoupons = await loadOwnedFirstPage()
+    const ownedCoupons = await readOwnedSnapshot()
     if (session !== sessionVersion || !visible) return
     if (!ownedCoupons) {
       uni.showToast({ title: '我的券加载失败，请重试领取', icon: 'none' })

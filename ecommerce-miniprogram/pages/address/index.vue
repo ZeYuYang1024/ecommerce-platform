@@ -46,9 +46,11 @@
         <text>设为默认地址</text>
       </label>
       <button v-if="editingId" :disabled="formLocked" @click="resetForm">取消编辑</button>
-      <text v-if="pendingSave" class="save-status" role="alert">地址保存结果待确认</text>
-      <button v-if="pendingSave?.id && !submitting && !loading && !loadError" @click="resumeEditing">
-        列表与提交内容不一致，返回编辑
+      <text v-if="pendingSave" class="save-status" role="alert">
+        {{ canResumeEditing && pendingSave.id == null ? '暂未查到新增地址，原请求仍可能生效。再次保存前请核对地址列表。' : '地址保存结果待确认' }}
+      </text>
+      <button v-if="canResumeEditing" @click="resumeEditing">
+        {{ pendingSave.id == null ? '放弃核对并保留草稿' : '列表与提交内容不一致，返回编辑' }}
       </button>
       <button class="btn-primary" :disabled="addressMutation !== null || (pendingSave !== null && loading)" @click="saveAddress">
         {{ pendingSave ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
@@ -69,6 +71,7 @@ const addressMutation = shallowRef(null)
 const pendingSave = shallowRef(null)
 const submitting = computed(() => addressMutation.value?.type === 'save')
 const formLocked = computed(() => submitting.value || pendingSave.value !== null)
+const canResumeEditing = computed(() => pendingSave.value?.noMatch === true && !loading.value && !loadError.value)
 const addresses = ref([])
 const form = ref({
   receiverName: '',
@@ -250,14 +253,17 @@ function confirmPendingSave() {
     return Object.keys(addressFields).every(field =>
       data[field] === undefined || (item[field] ?? '') === (data[field] ?? ''))
   })
-  if (matches.length !== 1) return
+  if (matches.length !== 1) {
+    pendingSave.value = { ...pendingSave.value, noMatch: matches.length === 0 }
+    return
+  }
   pendingSave.value = null
   savedAddress = { newId: id == null ? matches[0].id : null }
   if (visible) finishSave()
 }
 
 function resumeEditing() {
-  if (!visible || !pendingSave.value?.id || submitting.value || loading.value || loadError.value) return
+  if (!visible || !canResumeEditing.value) return
   pendingSave.value = null
   syncEditingDefault({ keepMissingDraft: true })
 }
