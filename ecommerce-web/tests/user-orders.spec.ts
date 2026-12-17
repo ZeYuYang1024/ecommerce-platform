@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { isCompensationRefundPending } from '../composables/useApi'
-import { orderItemName } from '../utils/orderItemDisplay'
+import { orderItemName, orderItemsForDisplay } from '../utils/orderItemDisplay'
 import { gatewayData, registerBuyer } from './liveGateway'
 import { MOCK_ORDERS } from './mocks/data'
 
@@ -12,6 +12,22 @@ test('订单商品优先保留规格名称，缺失时显示原始 SKU 编号或
     expect(orderItemName({ name })).toBe('商品规格')
   }
   expect(orderItemName({ skuId: ' ' })).toBe('商品规格')
+})
+
+test('订单商品只为同一订单内同名不同规格追加完整 SKU 编号', () => {
+  const items = [
+    { name: ' 上衣 ', skuId: '1987654321098765402' },
+    { name: '上衣', skuId: '1987654321098765406' },
+    { name: '帽子', skuId: 42 },
+    { name: '帽子', skuId: '42' },
+    { name: '', skuId: '43' },
+    { name: null, skuId: '44' },
+  ]
+  expect(orderItemsForDisplay(items).map(row => row.displayName)).toEqual([
+    '上衣 - SKU 1987654321098765402', '上衣 - SKU 1987654321098765406',
+    '帽子', '帽子', 'SKU 43', 'SKU 44',
+  ])
+  expect(orderItemsForDisplay([items[0]])[0].displayName).toBe('上衣')
 })
 
 test('仅已取消订单且明确标记待补偿退款时显示退款进度', () => {
@@ -569,6 +585,44 @@ test.describe('PC User Orders', () => {
     await page.getByRole('button', { name: '查看物流' }).click()
     await expect(page.getByText(/测试快递.*TRACK-41/)).toBeVisible()
     await expect(page.getByText(/快件已揽收/)).toBeVisible()
+  })
+
+  test('物流刷新失败和超时标记历史轨迹，查无运单后清空并可重新查询', async ({ page }) => {
+    const order = { ...MOCK_ORDERS[0], status: 2, statusText: 'SHIPPED' }
+    const path = `**/api/v1/orders/no/${order.orderNo}`
+    await page.route(path, route => route.fulfill({ json: { code: 200, data: order } }))
+    await page.route(`${path}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+    let attempt = 0
+    await page.route(`${path}/logistics`, route => {
+      attempt++
+      if (attempt === 2) return route.fulfill({ json: { code: 503, message: '服务暂不可用' } })
+      if (attempt === 3) return
+      if (attempt === 4) return route.fulfill({ json: { code: 404, message: '运单不存在' } })
+      const data = attempt === 1
+        ? { trackingNo: 'TRACK-OLD', tracks: [{ desc: '快件已揽收' }] }
+        : { trackingNo: 'TRACK-NEW', tracks: [{ desc: '正在派送' }] }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto(`/user/orders/${order.orderNo}`)
+    const view = page.getByRole('button', { name: '查看物流' })
+    const refresh = page.getByRole('button', { name: '刷新物流' })
+    const error = page.getByRole('alert')
+    await view.click()
+    await expect(page.getByText('TRACK-OLD')).toBeVisible()
+    await refresh.click()
+    await expect(error).toHaveText(/服务暂不可用.*上次查询结果/)
+    await expect(page.getByText('快件已揽收')).toBeVisible()
+    await refresh.click()
+    await expect(page.getByRole('button', { name: '查询物流中…' })).toBeDisabled()
+    await expect(error).toHaveText(/物流查询超时.*上次查询结果/, { timeout: 8000 })
+    await expect(page.getByText('TRACK-OLD')).toBeVisible()
+    await refresh.click()
+    await expect(error).toHaveText('运单不存在')
+    await expect(page.getByText(/TRACK-OLD|快件已揽收/)).toHaveCount(0)
+    await view.click()
+    await expect(page.getByText('TRACK-NEW')).toBeVisible()
+    await expect(page.getByText('正在派送')).toBeVisible()
+    await expect(error).toHaveCount(0)
   })
 })
 

@@ -16,11 +16,13 @@ test('订单列表、详情和支付页使用相同的商品名称和图片替�
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const order = {
     ...pendingOrder(),
-    totalAmount: 8999,
+    totalAmount: 9039,
     items: [
       { id: '1', name: '衬衫 · 颜色：蓝色', skuId: '42', price: 1000, quantity: 1, totalPrice: 1000 },
       { id: '2', name: '   ', skuId: '9007199254740993123', price: 6999, quantity: 1, totalPrice: 6999 },
       { id: '3', name: null, skuId: null, price: 1000, quantity: 1, totalPrice: 1000 },
+      { id: '4', name: '上衣 - M · 颜色: 蓝色', skuId: '1987654321098765402', price: 20, quantity: 1, totalPrice: 20 },
+      { id: '5', name: '上衣 - M · 颜色: 蓝色', skuId: '1987654321098765406', price: 20, quantity: 1, totalPrice: 20 },
     ],
   }
   await page.route('**/api/v1/**', route => {
@@ -34,7 +36,10 @@ test('订单列表、详情和支付页使用相同的商品名称和图片替�
   for (const path of ['/user/orders', '/user/orders/DEMO', '/payment/DEMO']) {
     if (path !== '/user/orders') await page.locator(`main a[href="${path}"]`).click()
     await expect(page).toHaveURL(new URL(path, page.url()).href)
-    for (const name of ['衬衫 · 颜色：蓝色', 'SKU 9007199254740993123', '商品规格']) {
+    for (const name of [
+      '衬衫 · 颜色：蓝色', 'SKU 9007199254740993123', '商品规格',
+      '上衣 - M · 颜色: 蓝色 - SKU 1987654321098765402', '上衣 - M · 颜色: 蓝色 - SKU 1987654321098765406',
+    ]) {
       const label = page.getByText(name, { exact: true })
       await expect(label).toBeVisible()
       expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

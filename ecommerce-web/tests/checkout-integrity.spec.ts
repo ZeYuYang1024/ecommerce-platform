@@ -1159,6 +1159,11 @@ test('重试上次提交时校验未保存的地址和回读期间到期的券�
   await page.getByPlaceholder('手机号').fill('13800000001')
   await expect(retry).toBeDisabled()
   await page.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(retry).toBeEnabled()
+  await page.getByRole('button', { name: '+ 新建地址' }).click()
+  await page.getByPlaceholder('收货人').fill('新收货人')
+  await expect(retry).toBeDisabled()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
   await retry.click()
   await expect(page.getByText(/上次提交的优惠券已失效/)).toBeVisible()
   await expect(retry).toHaveCount(0)
@@ -1607,8 +1612,13 @@ test('切换账号后丢弃旧购物车响应，结算使用当前账号', async
 
 test('已选下架商品需确认跳过，地址保存失败有提示和管理入口', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const orders: { receiverName: string; receiverAddress: string }[] = []
   await page.route('**/api/v1/**', async route => {
     const { pathname } = new URL(route.request().url())
+    if (pathname.endsWith('/orders') && route.request().method() === 'POST') {
+      orders.push(route.request().postDataJSON())
+      return route.fulfill({ json: { code: 400, message: '结束测试' } })
+    }
     if (pathname.endsWith('/addresses') && route.request().method() === 'POST') {
       await route.fulfill({ json: { code: 10010003, message: '最多保存 20 个收货地址' } })
       return
@@ -1630,11 +1640,26 @@ test('已选下架商品需确认跳过，地址保存失败有提示和管理�
   await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(20)
   await expect(page.getByRole('button', { name: '删除', exact: true })).toHaveCount(20)
   await page.getByRole('button', { name: '+ 新建地址' }).click()
+  const submit = page.getByRole('button', { name: '提交订单' })
+  await expect(submit).toBeEnabled()
   await page.getByPlaceholder('收货人', { exact: true }).fill('新收货人')
+  await expect(submit).toBeDisabled()
   await page.getByPlaceholder('手机号').fill('13900000000')
   await page.getByPlaceholder(/详细地址/).fill('新地址')
   await page.getByRole('button', { name: '保存地址' }).click()
   await expect(page.getByRole('alert')).toHaveText('最多保存 20 个收货地址')
+  await expect(page.getByText(/新建收货地址尚未保存/)).toBeVisible()
+  await expect(page.getByPlaceholder(/详细地址/)).toHaveValue('新地址')
+  await expect(submit).toBeDisabled()
+  await submit.dispatchEvent('click')
+  expect(orders).toHaveLength(0)
+  await expect(page.getByRole('radio', { checked: true })).toHaveCount(0)
+  await page.getByText('收货人 2', { exact: true }).click()
+  await expect(page.getByPlaceholder(/详细地址/)).toHaveCount(0)
+  await submit.click()
+  await expect.poll(() => orders).toMatchObject([{
+    receiverName: '收货人 2', receiverAddress: '北京市北京市朝阳区 测试地址 2',
+  }])
 })
 
 test('修改数量后的订单只使用匹配该订单的购物车快照', async ({ page, baseURL }) => {

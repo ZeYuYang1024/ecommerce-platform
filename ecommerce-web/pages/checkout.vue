@@ -7,7 +7,7 @@
     </div>
 
     <div v-else class="mt-8 grid md:grid-cols-3 gap-8">
-      <div class="md:col-span-2 space-y-6">
+      <div class="md:col-span-2 min-w-0 space-y-6">
         <!-- Address: default compact, click to expand -->
         <div class="bg-white rounded-2xl border border-gray-100 p-6">
           <h3 class="font-medium text-gray-900 mb-3">收货地址</h3>
@@ -37,9 +37,9 @@
             <div v-if="addresses.length > 0" class="space-y-2 mb-4">
               <div v-for="addr in addresses" :key="addr.id"
                 :class="['block p-3 rounded-xl border-2 transition-all',
-                  selectedAddr?.id === addr.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200']">
+                  !newAddressDirty && selectedAddr?.id === addr.id ? 'border-amber-400 bg-amber-50' : 'border-gray-100 hover:border-gray-200']">
                 <label class="flex gap-2 cursor-pointer">
-                  <input type="radio" :value="addr.id" :checked="selectedAddrId === addr.id" :disabled="submitting || !addressListReady || !addressIsConfirmed(addr)" @change="selectAddress(addr)" />
+                  <input type="radio" :value="addr.id" :checked="!newAddressDirty && selectedAddrId === addr.id" :disabled="submitting || !addressListReady || !addressIsConfirmed(addr)" @change="selectAddress(addr)" />
                 <div class="flex justify-between">
                   <div>
                     <span class="font-medium text-sm text-gray-900">{{ addr.receiverName }}</span>
@@ -50,7 +50,7 @@
                 </label>
                 <div class="text-xs text-gray-600 mt-1">{{ fullAddress(addr) }}</div>
                 <div class="flex gap-4 mt-2 text-sm text-amber-700">
-                  <button @click="openAddressForm(addr)" :disabled="!canChangeAddress || selectedAddressDirty">编辑</button>
+                  <button @click="openAddressForm(addr)" :disabled="!canChangeAddress || addressDraftBlocksOrder">编辑</button>
                   <button @click="deleteAddress(addr)" :disabled="!canChangeAddress">删除</button>
                   <button v-if="!addr.isDefault" @click="setDefaultAddress(addr)" :disabled="!canChangeAddress">设为默认</button>
                 </div>
@@ -78,8 +78,9 @@
               {{ savingAddr ? '保存中...' : '保存地址' }}
             </button>
           </fieldset>
-          <p v-if="selectedAddressDirty && !pendingAddressChange" role="status" class="mt-3 text-sm text-amber-800">
-            所选收货地址有未保存的修改，请保存、取消编辑或选择其他地址后再提交。
+          <p v-if="addressDraftBlocksOrder && !pendingAddressChange" role="status" class="mt-3 text-sm text-amber-800">
+            <template v-if="newAddressDirty">新建收货地址尚未保存，请保存、取消或选择已确认地址后再提交。</template>
+            <template v-else>所选收货地址有未保存的修改，请保存、取消编辑或选择其他地址后再提交。</template>
           </p>
           </div> <!-- end showAddrList -->
           <div v-if="addressError || selectionMissing" class="mt-3 text-sm text-red-600">
@@ -109,7 +110,7 @@
               <ResolvedImage :source="item.image" :alt="item.name" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium truncate">{{ item.name }}</div>
+              <div class="text-sm font-medium break-words">{{ item.name }}</div>
               <div class="text-xs text-gray-400">¥{{ item.price }} x {{ item.quantity }}</div>
             </div>
             <div class="text-sm font-medium">¥{{ (item.price * item.quantity).toFixed(2) }}</div>
@@ -336,8 +337,10 @@ const couponDiscountCents = computed(() => {
 })
 const amountAfterCoupon = computed(() => ((totalCents.value - couponDiscountCents.value) / 100).toFixed(2))
 const selectedAddr = computed(() => addresses.value.find(a => a.id === selectedAddrId.value))
-const selectedAddressDirty = computed(() => showAddressForm.value && !!editingAddress.value
-  && editingAddress.value.id === selectedAddrId.value && !addressFieldsMatch(editingAddress.value, newAddr))
+const newAddressDirty = computed(() => showAddressForm.value && !editingAddress.value
+  && Object.values(newAddr).some(value => value.trim() !== ''))
+const addressDraftBlocksOrder = computed(() => newAddressDirty.value || (showAddressForm.value && !!editingAddress.value
+  && editingAddress.value.id === selectedAddrId.value && !addressFieldsMatch(editingAddress.value, newAddr)))
 const selectedAddressError = computed(() => selectedAddr.value && validateAddress(selectedAddr.value))
 const selectionMissing = computed(() => addressListReady.value && !pendingAddressChange.value
   && selectedAddrId.value != null && !selectedAddr.value)
@@ -346,7 +349,7 @@ const confirmedAddressOption = computed(() => {
   const confirmed = addresses.value.filter(addressIsConfirmed)
   return confirmed.find(address => address.id === selectedAddrId.value) ?? defaultAddress(confirmed)
 })
-const addressReadyForOrder = computed(() => addressListReady.value && !selectedAddressDirty.value && (!pendingAddressChange.value
+const addressReadyForOrder = computed(() => addressListReady.value && !addressDraftBlocksOrder.value && (!pendingAddressChange.value
   || (acceptedAddressId.value !== null && selectedAddr.value?.id === acceptedAddressId.value && addressIsConfirmed(selectedAddr.value))))
 const pendingPayload = computed(() => pendingCheckout.value && savedPayload(pendingCheckout.value))
 const savedAddress = computed(() => {
@@ -366,7 +369,7 @@ const pendingCouponInvalid = computed(() => {
 })
 const savedAddressReadyForOrder = computed(() => {
   const address = savedAddress.value
-  return addressListReady.value && !selectionMissing.value && !selectedAddressDirty.value && !!address
+  return addressListReady.value && !selectionMissing.value && !addressDraftBlocksOrder.value && !!address
     && (!pendingAddressChange.value || acceptedAddressId.value === address.id)
 })
 const canRetryPending = computed(() => pendingOrderMissing.value && !!pendingPayload.value

@@ -3,16 +3,16 @@
     <h1 class="text-2xl font-bold text-gray-900">确认支付</h1>
 
     <div v-if="order" class="mt-8 grid md:grid-cols-3 gap-8">
-      <div class="md:col-span-2 space-y-6">
+      <div class="md:col-span-2 min-w-0 space-y-6">
         <div class="bg-white rounded-2xl border border-gray-100 p-6">
           <h3 class="font-medium text-gray-900 mb-4">订单信息</h3>
           <div class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</div>
-          <div v-for="item in order.items" :key="item.id" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
+          <div v-for="{ item, displayName } in orderItemsForDisplay(order.items)" :key="item.id" class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
             <div class="w-12 h-12 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0">
-              <ResolvedImage :source="item.image" :alt="orderItemName(item)" class="w-full h-full object-cover" />
+              <ResolvedImage :source="item.image" :alt="displayName" class="w-full h-full object-cover" />
             </div>
             <div class="flex-1 min-w-0">
-              <div class="text-sm font-medium break-words">{{ orderItemName(item) }}</div>
+              <div class="text-sm font-medium break-words">{{ displayName }}</div>
               <div class="text-xs text-gray-400">¥{{ item.price }} x {{ item.quantity }}</div>
             </div>
             <div class="text-sm font-medium">¥{{ item.totalPrice }}</div>
@@ -56,7 +56,7 @@
 </template>
 
 <script setup lang="ts">
-import { orderItemName } from '~/utils/orderItemDisplay'
+import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
 const route = useRoute()

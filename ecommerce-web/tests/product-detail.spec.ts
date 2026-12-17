@@ -177,10 +177,19 @@ test('重复和空规格在选择、刷新、加购和结算时均可区分，�
     `上衣 - M · 颜色: 蓝色 - SKU ${skus[5].id}`, '上衣 - 均码',
   ])
   await page.getByRole('link', { name: '购物车', exact: true }).click()
-  for (const row of rows) await expect(page.getByText(row.name, { exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 667 })
+  async function expectFullNames() {
+    for (const row of rows) {
+      const label = page.getByText(row.name, { exact: true })
+      await expect(label).toBeVisible()
+      expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth
+        && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
+    }
+  }
+  await expectFullNames()
   await page.getByRole('button', { name: '去结算' }).click()
   await expect(page.getByRole('heading', { name: '确认订单' })).toBeVisible()
-  for (const row of rows) await expect(page.getByText(row.name, { exact: true })).toBeVisible()
+  await expectFullNames()
 })
 
 test('加购请求未返回时重复点击只发出一次请求', async ({ page, baseURL }) => {

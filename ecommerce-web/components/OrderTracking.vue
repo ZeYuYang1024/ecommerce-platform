@@ -3,7 +3,9 @@
     <button type="button" :disabled="loading" class="font-medium text-amber-700" @click="loadTracking">
       {{ loading ? '查询物流中…' : tracking ? '刷新物流' : '查看物流' }}
     </button>
-    <p v-if="error" role="alert" class="mt-3 text-sm text-red-600">{{ error }}</p>
+    <p v-if="error" role="alert" class="mt-3 text-sm text-red-600">
+      {{ error }}<span v-if="tracking">，以下为上次查询结果</span>
+    </p>
     <template v-if="tracking">
       <p class="mt-3 text-sm">{{ [tracking.providerName, tracking.trackingNo, tracking.shippingStatusText].filter(Boolean).join(' · ') }}</p>
       <ol v-if="tracking.tracks?.length" class="mt-3 space-y-2 text-sm">
@@ -35,13 +37,22 @@ async function loadTracking() {
   if (loading.value) return
   loading.value = true
   error.value = ''
+  const signal = AbortSignal.timeout(5000)
   try {
     const result = await api.get<{ code: number; message?: string; data?: Tracking }>(
-      `/orders/no/${encodeURIComponent(props.orderNo)}/logistics`)
-    if (result.code !== 200 || !result.data) throw new Error(result.message || '暂无物流信息')
+      `/orders/no/${encodeURIComponent(props.orderNo)}/logistics`, undefined, { cache: 'no-store', signal })
+    if (result?.code === 404) {
+      tracking.value = null
+      error.value = result.message || '暂无物流信息'
+      return
+    }
+    if (result?.code !== 200 || !result.data) throw new Error(result?.message || '物流查询失败，请重试')
     tracking.value = result.data
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '物流查询失败，请重试'
+    const failure = cause as { status?: number; body?: { code?: number } }
+    if ((failure.body?.code ?? failure.status) === 404) tracking.value = null
+    error.value = signal.aborted ? '物流查询超时，请重试'
+      : cause instanceof Error ? cause.message : '物流查询失败，请重试'
   } finally {
     loading.value = false
   }
