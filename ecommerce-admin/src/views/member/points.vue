@@ -113,6 +113,7 @@
 import { ref, onUnmounted } from 'vue'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { isPositiveLongId } from '@/utils/ids'
 
 const transactions = ref([])
 const loading = ref(false)
@@ -176,9 +177,14 @@ function openGrant() {
 
 async function doGrant() {
   if (granting.value) return
-  const { userId, amount, sourceId, remark } = grantForm.value
-  if (!userId.trim() || amount == null || !sourceId.trim()) {
+  const { amount, sourceId, remark } = grantForm.value
+  const userId = grantForm.value.userId.trim()
+  if (!userId || amount == null || !sourceId.trim()) {
     grantError.value = '请填写用户ID、积分数量和来源标识'
+    return
+  }
+  if (!isPositiveLongId(userId)) {
+    grantError.value = '请输入有效的用户ID'
     return
   }
   if (!Number.isInteger(amount) || amount < 1 || amount > maxGrantAmount) {
@@ -193,7 +199,7 @@ async function doGrant() {
   granting.value = true
   try {
     const { data } = await axios.post('/api/v1/admin/member/points/grant', {
-      userId: userId.trim(), amount, sourceId, remark,
+      userId, amount, sourceId, remark,
     })
     if (data?.code !== 200) throw new Error(data?.message || '发放失败')
     ElMessage.success('发放成功')

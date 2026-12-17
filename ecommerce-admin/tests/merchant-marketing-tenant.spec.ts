@@ -62,8 +62,13 @@ test.describe('Merchant marketing tenant routes', () => {
     await page.getByRole('button', { name: '新建场次' }).click()
     const dialog = page.getByRole('dialog', { name: '新建秒杀场次' })
     const name = dialog.getByLabel('场次名称')
+    const dates = dialog.locator('.el-date-editor input')
     try {
       await name.fill('商家专场')
+      await dates.first().fill('2030-01-01 12:00:00')
+      await dates.first().press('Enter')
+      await dates.last().fill('2030-01-01 13:00:00')
+      await dates.last().press('Enter')
       await dialog.getByRole('button', { name: '保存' }).click()
       await expect.poll(() => requests).toContain(`POST ${sessions}`)
       await expect(name).toBeDisabled()

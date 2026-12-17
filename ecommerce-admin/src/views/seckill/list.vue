@@ -80,13 +80,13 @@
     <el-dialog v-model="showSessionDialog" title="新建秒杀场次" width="520px"
       :show-close="!savingSession" :close-on-click-modal="!savingSession" :close-on-press-escape="!savingSession">
       <el-form :model="sessionForm" label-width="90px" :disabled="savingSession">
-        <el-form-item label="场次名称">
+        <el-form-item label="场次名称" required>
           <el-input v-model="sessionForm.name" />
         </el-form-item>
-        <el-form-item label="开始时间">
+        <el-form-item label="开始时间" required>
           <el-date-picker v-model="sessionForm.startTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="结束时间">
+        <el-form-item label="结束时间" required>
           <el-date-picker v-model="sessionForm.endTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" style="width: 100%" />
         </el-form-item>
       </el-form>
@@ -98,13 +98,14 @@
 
     <el-dialog v-model="showItemDialog" title="添加秒杀商品" width="520px"
       :show-close="!savingItem" :close-on-click-modal="!savingItem" :close-on-press-escape="!savingItem">
-      <el-form :model="itemForm" label-width="90px">
+      <el-form :model="itemForm" label-width="90px" :disabled="savingItem">
         <el-form-item label="场次">
           <el-select v-model="itemForm.sessionId" :loading="sessionOptions.loading" placeholder="请选择场次" style="width: 100%">
             <el-option v-for="session in sessionOptions.records" :key="session.id" :label="session.name" :value="session.id" />
           </el-select>
           <el-pagination
             v-model:current-page="sessionOptions.page"
+            :disabled="savingItem"
             :page-size="sessionOptions.size"
             :total="sessionOptions.total"
             layout="prev, pager, next"
@@ -185,7 +186,6 @@ function defaultItemForm() {
     originalPrice: 0,
     seckillPrice: 0,
     stockCount: 100,
-    remainingCount: 100,
     status: 1
   }
 }
@@ -263,9 +263,23 @@ function openItemDialog() {
 
 async function saveSession() {
   if (savingSession.value) return
+  const name = sessionForm.value.name.trim()
+  const { startTime, endTime } = sessionForm.value
+  if (!name) {
+    ElMessage.error('请输入场次名称')
+    return
+  }
+  if (!startTime || !endTime) {
+    ElMessage.error(!startTime ? '请选择开始时间' : '请选择结束时间')
+    return
+  }
+  if (endTime <= startTime) {
+    ElMessage.error('结束时间必须晚于开始时间')
+    return
+  }
   savingSession.value = true
   try {
-    const { data } = await axios.post(sessionUrl.value, { ...sessionForm.value, status: 0 })
+    const { data } = await axios.post(sessionUrl.value, { name, startTime, endTime, status: 0 })
     if (data.code !== 200) throw new Error(data.message || '场次保存失败')
     ElMessage.success('场次已保存')
     showSessionDialog.value = false

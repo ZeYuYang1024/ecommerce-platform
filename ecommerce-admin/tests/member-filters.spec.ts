@@ -274,7 +274,7 @@ mockTest.describe('手动发放积分', () => {
   const transactionsUrl = '**/api/v1/admin/member/points/transactions?*'
   const grantUrl = '**/api/v1/admin/member/points/grant'
 
-  mockTest('在发放请求前检查必填项、正整数和来源标识长度', async ({ page }) => {
+  mockTest('在发放请求前检查必填项、用户ID、积分数量和来源标识长度', async ({ page }) => {
     let submissions = 0
     await page.route(transactionsUrl, route => route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } }))
     await page.route(grantUrl, route => {
@@ -290,13 +290,22 @@ mockTest.describe('手动发放积分', () => {
     await submit.click()
     await expect(error).toContainText('请填写用户ID、积分数量和来源标识')
 
-    await dialog.getByPlaceholder('请输入用户ID').fill('9007199254740993')
+    const userId = dialog.getByPlaceholder('请输入用户ID')
+    await userId.fill('9007199254740993')
     const source = dialog.getByPlaceholder('如活动ID')
     await source.fill('   ')
     await submit.click()
     await expect(error).toContainText('请填写用户ID、积分数量和来源标识')
 
     await source.fill('活动ID')
+    for (const invalidId of ['0', '-1', '1.5', '1e3', '9223372036854775808']) {
+      await userId.fill(invalidId)
+      await submit.click()
+      await expect(error).toContainText('请输入有效的用户ID')
+      await expect(userId).toHaveValue(invalidId)
+      await expect(source).toHaveValue('活动ID')
+    }
+    await userId.fill('9007199254740993')
     const amount = dialog.getByRole('spinbutton')
     await amount.fill('')
     await submit.click()
@@ -316,7 +325,8 @@ mockTest.describe('手动发放积分', () => {
   })
 
   mockTest('HTTP 和业务失败保留发放草稿，成功后按原用户 ID 提交并刷新积分流水', async ({ page }) => {
-    const draft = { userId: '9007199254740993', amount: 15, sourceId: 'a'.repeat(64), remark: '活动赠送' }
+    const draft = { userId: '9223372036854775807', amount: 15, sourceId: 'a'.repeat(64), remark: '活动赠送' }
+    const rawUserId = `  ${draft.userId}  `
     const submissions: unknown[] = []
     await page.route(transactionsUrl, route => route.fulfill({ json: { code: 200, data: {
       records: submissions.length === 3 ? [{ id: '新积分流水', direction: 'EARN', amount: draft.amount }] : [],
@@ -336,7 +346,7 @@ mockTest.describe('手动发放积分', () => {
     const amount = dialog.getByRole('spinbutton')
     const source = dialog.getByPlaceholder('如活动ID')
     const remark = dialog.getByPlaceholder('发放原因')
-    await userId.fill(draft.userId)
+    await userId.fill(rawUserId)
     await amount.fill(String(draft.amount))
     await source.fill(draft.sourceId)
     await remark.fill(draft.remark)
@@ -345,7 +355,7 @@ mockTest.describe('手动发放积分', () => {
     for (const reason of ['积分发放请求校验失败', '积分服务暂不可用']) {
       await submit.click()
       await expect(dialog.getByRole('alert')).toContainText(reason)
-      await expect(userId).toHaveValue(draft.userId)
+      await expect(userId).toHaveValue(rawUserId)
       await expect(amount).toHaveValue(String(draft.amount))
       await expect(source).toHaveValue(draft.sourceId)
       await expect(remark).toHaveValue(draft.remark)
