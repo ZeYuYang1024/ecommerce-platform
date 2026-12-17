@@ -23,7 +23,7 @@
         >{{ item.checked && isPurchasable(item) ? '✓' : '○' }}</button>
         <ProductImage :source="item.image" width="128rpx" height="128rpx" radius="12rpx" />
         <view class="item-info">
-          <text class="item-name">{{ item.name || '商品信息暂不可用' }}</text>
+          <text class="item-name">{{ item.name?.trim() ? itemDisplayName(item, cartStore.items) : '商品信息暂不可用' }}</text>
           <template v-if="isPurchasable(item)">
             <text class="text-price">¥{{ Number(item.price).toFixed(2) }}</text>
             <view class="qty-row">
@@ -57,6 +57,7 @@ import { computed, ref, watch } from 'vue'
 import { onHide, onShow } from '@dcloudio/uni-app'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
+import { itemDisplayName } from '@/utils/skuDisplay'
 import ProductImage from '@/components/ProductImage.vue'
 
 const auth = useAuthStore()
