@@ -32,6 +32,73 @@ test('merchant payments page should use merchant payment endpoint', async ({ pag
   await expect(page.getByText('暂无本店支付记录')).toBeVisible()
 })
 
+test('商家重试时缓存已换成另一笔退款，只查询原结果且保留新请求', async ({ page }) => {
+  const key = 'pending-refund:/api/v1/admin/merchant/payment:2001:ORD-1'
+  await page.addInitScript(key => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+    localStorage.setItem('merchantId', '2001')
+    localStorage.setItem(key, JSON.stringify({ id: 'original', mode: 'refund', amount: '10', reason: '退差价' }))
+  }, key)
+  const requests: string[] = []
+  let resolved = false
+  await page.route('**/api/v1/admin/merchant/payment?*', route => route.fulfill({
+    json: { code: 200, data: { total: 1, records: [
+      { paymentNo: 'PAY-1', orderNo: 'ORD-1', amount: 100, status: 1 },
+    ] } },
+  }))
+  await page.route('**/api/v1/admin/merchant/payment/ORD-1/**', route => {
+    const req = route.request()
+    requests.push(req.method() + ' ' + new URL(req.url()).pathname.split('/').pop())
+    return route.fulfill({ json: { code: 200, data: { status: resolved ? 'SUCCESS' : 'UNKNOWN' } } })
+  })
+  await page.goto('/merchant/payments')
+  await page.getByRole('button', { name: '查看退款' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('status')).toContainText('暂未确认')
+  const replacement = JSON.stringify({ id: 'replacement', mode: 'refund', amount: '30', reason: '另一笔退款' })
+  await page.evaluate(({ key, replacement }) => localStorage.setItem(key, replacement), { key, replacement })
+  await dialog.getByRole('button', { name: '重试原退款' }).click()
+  await expect(dialog.getByRole('button', { name: '查询退款结果' })).toBeEnabled()
+  expect(requests).toEqual(['GET original', 'GET original'])
+  await expect(dialog.getByLabel('退款金额')).toHaveValue('10')
+  resolved = true
+  await dialog.getByRole('button', { name: '查询退款结果' }).click()
+  await expect(dialog.getByRole('status')).toContainText('退款成功')
+  expect(requests).toEqual(['GET original', 'GET original', 'GET original'])
+  expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(replacement)
+  await expect(page.getByRole('button', { name: '查看退款' })).toBeVisible()
+})
+
+test('全额退款成功后锁定弹窗，已退款记录不再提供退款入口', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let refunded = false
+  await page.route('**/api/v1/admin/payment?*', route => route.fulfill({
+    json: { code: 200, data: { total: 1, records: [
+      { paymentNo: 'PAY-1', orderNo: 'ORD-1', amount: 100, status: refunded ? 3 : 1, statusText: refunded ? '已退款' : '已支付' },
+    ] } },
+  }))
+  await page.route('**/api/v1/admin/payment/ORD-1/refund', route => {
+    refunded = true
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.route('**/api/v1/admin/payment/ORD-1/refund-requests/**', route => route.fulfill({
+    json: { code: 200, data: { status: 'SUCCESS' } },
+  }))
+  await page.goto('/payments')
+  await page.getByRole('button', { name: '退款', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByPlaceholder('必填').fill('全额退款')
+  await dialog.getByRole('button', { name: '确认退款' }).click()
+  await expect(dialog.getByRole('status')).toContainText('退款成功')
+  await expect(dialog.getByRole('button', { name: /确认退款|重试原退款/ })).toHaveCount(0)
+  await expect(dialog.getByLabel('退款金额')).toBeDisabled()
+  await expect(dialog.getByPlaceholder('必填')).toBeDisabled()
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByRole('cell', { name: '已退款' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /退款/ })).toHaveCount(0)
+})
+
 test('最新支付状态的记录和总数不会被迟到的响应覆盖', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')

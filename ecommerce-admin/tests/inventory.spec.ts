@@ -190,6 +190,50 @@ test.describe('Inventory Management', () => {
     expect(Object.fromEntries(queries.at(-1)!)).toEqual({ skuId, stockStatus: '0', page: '1', size: '20' })
   })
 
+  test('库存查询失败后按 URL 条件重试，迟到的失败不能覆盖新查询', async ({ page }) => {
+    const queries: Record<string, string>[] = []
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    await page.route(inventoryListPath, async route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(params)
+      if (queries.length === 1) return route.fulfill({ json: { code: 503, message: '库存查询暂不可用' } })
+      if (queries.length === 2) {
+        await delayed
+        return route.fulfill({ status: 503, json: { message: '旧查询失败' } })
+      }
+      return route.fulfill({ json: { code: 200, data: { records: [createInventoryRow({ skuId: params.skuId })], total: 1 } } })
+    })
+    const path = '/inventory?skuId=101&stockStatus=0&page=2&size=20'
+    const error = page.locator('.el-table').getByRole('alert')
+    await page.goto(path)
+    await expect(error).toHaveText('库存查询暂不可用')
+    await expect(page.getByText('暂无库存记录')).toHaveCount(0)
+    await expect(page.locator('.el-pagination')).toBeHidden()
+    const input = page.getByPlaceholder('SKU ID')
+    await input.fill('102')
+    try {
+      const retry = page.waitForRequest(inventoryListPath)
+      await page.getByRole('button', { name: '重试' }).click()
+      await retry
+      await expect(page).toHaveURL(path)
+      expect(queries).toEqual(Array(2).fill({ skuId: '101', stockStatus: '0', page: '2', size: '20' }))
+      await expect(error).toHaveCount(0)
+      await expect(page.getByText('暂无库存记录')).toHaveCount(0)
+      await input.press('Enter')
+      const cell = page.getByRole('cell', { name: '102', exact: true })
+      await expect(cell).toBeVisible()
+      const response = page.waitForResponse(inventoryListPath)
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(cell).toBeVisible()
+      await expect(error).toHaveCount(0)
+    } finally {
+      release()
+    }
+  })
+
   test('旧库存查询返回后仍更新当前筛选的 SKU', async ({ page }) => {
     let releaseFirst!: () => void
     const delayed = new Promise<void>(resolve => { releaseFirst = resolve })
