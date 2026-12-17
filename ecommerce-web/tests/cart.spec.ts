@@ -37,7 +37,7 @@ test('删除商品并回读后返回详情清理成功提示，保留另一规�
   await add.click()
   await expect(page.getByText('已加入购物车')).toBeVisible()
   await page.getByRole('link', { name: '购物车', exact: true }).click()
-  await page.locator('button').filter({ has: page.locator('svg path[d^="M19 7l"]') }).click()
+  await page.getByRole('button', { name: '删除' }).click()
   await expect(page.getByText('购物车是空的')).toBeVisible()
   await page.goBack()
   await expect(add).toBeEnabled()
@@ -62,6 +62,41 @@ test.describe('PC Cart', () => {
 
   test('P0: cart shows items', async ({ page }) => {
     await expect(page.locator('text=iPhone')).toBeVisible({ timeout: 5000 })
+  })
+
+  test('同名同价商品显示完整 SKU，勾选、增量和删除只操作目标规格', async ({ page }) => {
+    const first = { skuId: '9007199254740992', name: '上衣', quantity: 1, price: 12, checked: true }
+    const target = { ...first, skuId: '9007199254740993' }
+    const items = [first, target, { ...first, skuId: '31', name: '裤子' }, { ...first, skuId: '32', name: '' }]
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: items } }))
+    await page.route(`**/api/v1/cart/items/${target.skuId}/check`, route => {
+      target.checked = route.request().postDataJSON().checked
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route(`**/api/v1/cart/items/${target.skuId}/quantity-adjustment`, route => {
+      target.quantity += route.request().postDataJSON().delta
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.route(`**/api/v1/cart/items/${target.skuId}`, route => {
+      expect(route.request().method()).toBe('DELETE')
+      items.splice(items.indexOf(target), 1)
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.reload()
+    for (const name of [`上衣 - SKU ${first.skuId}`, `上衣 - SKU ${target.skuId}`, '裤子', 'SKU 32']) {
+      await expect(page.getByText(name, { exact: true })).toBeVisible()
+    }
+    const row = page.getByRole('group', { name: `上衣 - SKU ${target.skuId}` })
+    await row.getByRole('checkbox').click()
+    await expect(row.getByRole('checkbox')).not.toBeChecked()
+    await row.getByRole('button', { name: '+' }).click()
+    await expect(row.getByText('2', { exact: true })).toBeVisible()
+    await row.getByRole('button', { name: '删除' }).click()
+    await expect(page.getByText('上衣', { exact: true })).toBeVisible()
+    const remaining = page.getByRole('group', { name: '上衣', exact: true })
+    await expect(remaining.getByRole('checkbox')).toBeChecked()
+    await expect(remaining.getByText('1', { exact: true })).toBeVisible()
   })
 
   test('购物车中使用同一图片的商品共用一次重签请求', async ({ page }) => {
@@ -145,7 +180,7 @@ test.describe('PC Cart', () => {
       json: { code: 200, data: removed ? [otherItem] : MOCK_CART_ITEMS }
     }))
     await expect(page.getByText(firstItem.name)).toBeVisible()
-    await page.locator('button').filter({ has: page.locator('svg path[d^="M19 7l"]') }).first().click()
+    await page.getByRole('group', { name: firstItem.name }).getByRole('button', { name: '删除' }).click()
     await expect(page.getByText(firstItem.name)).toHaveCount(0)
     await expect(page.getByText(otherItem.name)).toBeVisible()
     expect(removed).toBe(true)
@@ -337,12 +372,11 @@ test.describe('PC Cart', () => {
 
       await page.reload()
       const checkout = page.getByRole('button', { name: '去结算' })
-      const row = page.locator('div.flex.items-center').filter({ has: page.getByText(item.name, { exact: true }) })
-        .filter({ has: page.getByRole('checkbox') })
+      const row = page.getByRole('group', { name: item.name, exact: true })
       const control = action === 'quantity-adjustment' ? row.getByRole('button', { name: '+', exact: true })
         : action === 'check' ? row.getByRole('checkbox')
-        : row.getByRole('button', { name: '', exact: true })
-      const otherPlus = page.getByRole('button', { name: '+', exact: true }).last()
+        : row.getByRole('button', { name: '删除', exact: true })
+      const otherPlus = page.getByRole('group', { name: other.name, exact: true }).getByRole('button', { name: '+', exact: true })
       try {
         await expect(checkout).toBeEnabled()
         await control.click()
