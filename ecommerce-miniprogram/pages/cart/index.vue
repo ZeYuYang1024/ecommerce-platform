@@ -110,7 +110,7 @@ async function update(operation) {
     const res = await operation()
     if (session !== sessionVersion) return
     if (res.needsRefresh) needsRefresh.value = true
-    if (res.code !== 200) uni.showToast({ title: res.message || '操作失败，请重试', icon: 'none' })
+    if (visible && res.code !== 200) uni.showToast({ title: res.message || '操作失败，请重试', icon: 'none' })
   } finally {
     if (session === sessionVersion) busy.value = false
   }

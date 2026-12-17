@@ -612,17 +612,17 @@ async function createCartPage(cart, initialToken = 'session-a') {
   const setup = await readPageScript('../pages/cart/index.vue')
   const auth = { token: initialToken, get isLogin() { return Boolean(this.token) } }
   const toasts = []
-  let show
+  let show, hide
   let tokenChanged
   const page = runInNewContext(`${setup}\n({ loadCart, update, loading, busy, needsRefresh, error })`, {
     ref, computed, isPurchasable: item => item.available !== false,
     useAuthStore: () => auth, useCartStore: () => cart,
-    onShow: callback => { show = callback }, onHide() {},
+    onShow: callback => { show = callback }, onHide: callback => { hide = callback },
     watch(_source, callback) { tokenChanged = callback },
     uni: { showToast: toast => toasts.push(toast) }
   })
   return {
-    ...page, show, toasts,
+    ...page, show, hide, toasts,
     changeSession(value) {
       if (value === auth.token) return
       auth.token = value
@@ -757,6 +757,32 @@ test('a delayed cart read from a logged-out session cannot update the replacemen
   await second
   assert.equal(page.error.value, '')
   assert.equal(page.loading.value, false)
+})
+
+test('a hidden cart releases the failed update silently and refreshes without replaying it on return', async () => {
+  const response = deferredResponse()
+  const calls = []
+  const { cart } = await createCartStore(async ({ method = 'GET' }) => {
+    calls.push(method)
+    if (method === 'POST') return response.promise
+    if (calls.length === 3) return { code: 503 }
+    return { code: 200, data: [{ skuId: '41', quantity: calls.length === 1 ? 1 : 2 }] }
+  })
+  const page = await createCartPage(cart)
+  await page.show()
+  const update = page.update(() => cart.adjustQuantity('41', 1))
+  page.hide()
+  response.resolve({ code: 499 })
+  await update
+  assert.deepEqual(page.toasts, [])
+  assert.equal(page.busy.value, false)
+  assert.equal(page.needsRefresh.value, true)
+  await page.update(() => cart.adjustQuantity('41', 1))
+  await page.show()
+  assert.equal(page.needsRefresh.value, false)
+  assert.equal(cart.items[0].quantity, 2)
+  assert.deepEqual(calls, ['GET', 'POST', 'GET', 'GET'])
+  assert.deepEqual(page.toasts, [])
 })
 
 test('a previous buyer’s cart operation cannot block, unlock, or notify the current buyer', async () => {
@@ -2738,6 +2764,41 @@ test('uncertain refund submission clears the draft and error when the after-sale
   assert.equal(page.submitting.value, false)
 })
 
+test('a late refund application clears the retry hint and draft on return after an HTTP 499', async () => {
+  let writes = 0
+  let application
+  const page = await createOrderDetailPage(async ({ url, method }) => {
+    if (!url.endsWith('/after-sale')) return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    if (method === 'POST') {
+      writes++
+      return { code: 499 }
+    }
+    return { code: 200, data: { canApply: !application, application } }
+  })
+  page.show()
+  await flush()
+  page.applying.value = true
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  assert.equal(page.canSubmitAfterSale.value, true)
+  assert.equal(page.actionError.value, '未查询到退款申请，可重新提交')
+  assert.equal(page.reason.value, refundApplication.reason)
+  application = { ...refundApplication, orderNo: 'OTHER' }
+  await page.loadAfterSale()
+  assert.equal(page.reason.value, refundApplication.reason)
+  assert.equal(page.actionError.value, '未查询到退款申请，可重新提交')
+  page.hide()
+  application = refundApplication
+  page.show()
+  await flush()
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.applying.value, false)
+  assert.equal(page.reason.value, '')
+  assert.equal(page.canSubmitAfterSale.value, false)
+  assert.equal(writes, 1)
+})
+
 test('a rejected refund submission preserves the business reason even if the status lookup finds an application', async () => {
   let queries = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
@@ -3032,7 +3093,7 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
     ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
     watch() {},
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
-    onShow() {}, onHide() {}, onUnload() {},
+    onShow(show) { show() }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {},
     async request({ url }) {
       if (url.endsWith('/pay')) {
         payments++
@@ -3045,7 +3106,7 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
       } }
     }
   })
-  await page.load()
+  await flush()
   assert.equal(page.paymentUnknown.value, true)
   assert.equal(page.payable.value, false)
   await page.pay()
@@ -3060,13 +3121,13 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
   await page.pay()
   assert.equal(payments, 1)
 
-  lookup = { code: 200, data: { status: 1 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
   await page.load()
   assert.equal(page.paid.value, true)
   assert.equal(page.paymentUnknown.value, false)
   assert.equal(page.payable.value, false)
 
-  lookup = { code: 200, data: { status: 3 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 3 } }
   await page.load()
   assert.equal(page.refunded.value, true)
   assert.equal(page.payable.value, false)
@@ -3084,7 +3145,7 @@ test('an HTTP 408 payment stays pending after the first lookup fails and can be 
     ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
     watch() {},
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
-    onShow() {}, onHide() {}, onUnload() {},
+    onShow(show) { show() }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {},
     async request({ url, method = 'GET' }) {
       requests.push([method, url])
       if (url === payUrl) {
@@ -3100,7 +3161,7 @@ test('an HTTP 408 payment stays pending after the first lookup fails and can be 
     }
   })
 
-  await page.load()
+  await flush()
   await page.pay()
   assert.equal(page.error.value, '支付方式不可用')
   assert.equal(page.paymentUnknown.value, false)
@@ -3113,14 +3174,14 @@ test('an HTTP 408 payment stays pending after the first lookup fails and can be 
   assert.equal(page.error.value, '暂未确认支付结果，请继续查询')
   assert.equal(page.payable.value, false)
   await page.pay()
-  assert.deepEqual(requests.slice(3), [['POST', payUrl], ['GET', statusUrl]])
+  assert.deepEqual(requests.slice(3), [['POST', payUrl], ['GET', orderUrl], ['GET', statusUrl]])
 
-  lookup = { code: 200, data: { status: 1 } }
+  lookup = { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
   await page.load()
   assert.equal(page.paid.value, true)
   assert.equal(page.paymentUnknown.value, false)
   assert.equal(page.payable.value, false)
-  assert.deepEqual(requests.slice(5), [['GET', orderUrl], ['GET', statusUrl]])
+  assert.deepEqual(requests.slice(6), [['GET', orderUrl], ['GET', statusUrl]])
 })
 
 test('logistics status labels have a contrasting fallback and backgrounds for states 0 through 7', async () => {

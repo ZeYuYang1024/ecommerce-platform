@@ -108,6 +108,7 @@ const submitting = ref(false)
 const cancelling = ref(false)
 const reason = ref('')
 const actionFailure = ref('')
+const refundRetryHint = ref('')
 const pendingAction = ref('')
 const refunding = computed(() => Number(order.value?.status) === 4 && order.value.compensationRefundPending === true)
 const orderActionBusy = computed(() => Boolean(pendingAction.value || cancelling.value || submitting.value))
@@ -124,7 +125,7 @@ const recheckDisabled = computed(() => loading.value || cancelling.value || subm
 const actionError = computed(() => {
   if (pendingAction.value === 'cancel') return '暂未确认取消结果，请重新查询'
   if (pendingAction.value === 'refund') return '暂未确认退款申请结果，请重新查询'
-  return actionFailure.value
+  return actionFailure.value || refundRetryHint.value
 })
 const refundLabel = computed(() => Number(afterSale.value?.refundableAmount ?? order.value?.totalAmount) < Number(order.value?.totalAmount)
   ? '申请退回剩余金额' : '申请全额退款')
@@ -173,6 +174,7 @@ function resetOrder() {
   loadError.value = ''
   afterSaleError.value = ''
   actionFailure.value = ''
+  refundRetryHint.value = ''
   pendingAction.value = ''
   reason.value = ''
   applying.value = false
@@ -223,15 +225,14 @@ async function loadAfterSale() {
   if (result.code === 200) {
     afterSale.value = result.data
     const application = result.data?.application
-    if (pendingAction.value === 'refund') {
-      if (application?.orderNo === orderNo) {
-        pendingAction.value = ''
-        applying.value = false
-        reason.value = ''
-      } else if (!application && typeof result.data?.canApply === 'boolean') {
-        pendingAction.value = ''
-        actionFailure.value = canApplyAfterSale.value ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
-      }
+    if (application?.orderNo === orderNo) {
+      if (pendingAction.value === 'refund') pendingAction.value = ''
+      refundRetryHint.value = ''
+      applying.value = false
+      reason.value = ''
+    } else if (pendingAction.value === 'refund' && !application && typeof result.data?.canApply === 'boolean') {
+      pendingAction.value = ''
+      refundRetryHint.value = canApplyAfterSale.value ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
     }
     if (application?.status === 'REFUNDED') void refreshOrderStatus()
   } else {
@@ -257,6 +258,7 @@ function isUncertain(result) {
 
 async function submitAfterSale() {
   if (!canSubmitAfterSale.value) return
+  refundRetryHint.value = ''
   const session = sessionVersion
   const value = reason.value.trim()
   if (!value) {
@@ -300,6 +302,7 @@ async function cancel() {
   cancelling.value = true
   statusVersion++
   actionFailure.value = ''
+  refundRetryHint.value = ''
   try {
     const res = await request({ url: `/api/v1/orders/${orderToCancel.id}/cancel`, method: 'PUT' })
     if (session !== sessionVersion) return
