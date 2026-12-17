@@ -63,6 +63,51 @@ test('客服显示不同换行格式的流式文本并保留空格和引号', as
   await expect(page.getByText('第一段 null "保留引号" 第二段', { exact: true })).toBeVisible()
 })
 
+test('客服流提前结束时保留片段并提示中断，后续终止事件不会误报', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const replies = [
+    sse('chunk', '部分回复') + 'event: done\ndata: incomplete',
+    sse('chunk', '完整回复') + sse('done', 'session'),
+    sse('chunk', '临时片段') + sse('answer', { answer: '最终回复' }),
+    sse('chunk', '临时片段') + sse('error', '服务繁忙'),
+  ]
+  await page.route('**/api/v1/knowledge/chat/stream', route => route.fulfill({
+    contentType: 'text/event-stream', body: replies.shift(),
+  }))
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  for (const expected of ['部分回复', '完整回复', '最终回复', '服务繁忙']) {
+    await input.fill('如何退货？')
+    await page.getByRole('button', { name: '发送' }).click()
+    await expect(input).toBeEnabled()
+    await expect(page.locator('.ai-msg').last()).toContainText(expected)
+    await expect(page.getByRole('alert')).toHaveText('回答中断，内容可能不完整，请重新提问。')
+  }
+  await expect(page.locator('.ai-msg').first()).toContainText('部分回复')
+  await expect(page.getByText('临时片段')).toHaveCount(0)
+})
+
+test('客服读取部分回答后网络断开，保留已收到的内容并允许再次提问', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.addInitScript(chunk => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = (resource, options) => {
+      if (!String(resource).endsWith('/knowledge/chat/stream')) return fetch(resource, options)
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(chunk)) },
+        pull(controller) { controller.error(new TypeError('Network error')) },
+      })))
+    }
+  }, sse('chunk', '第一步是提交申请'))
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  await input.fill('如何退货？')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByRole('alert')).toContainText('回答中断')
+  await expect(page.getByText('第一步是提交申请')).toBeVisible()
+  await expect(input).toBeEnabled()
+})
+
 test('客服流返回 401 时清除过期会话，登录后返回原地址', async ({ page, baseURL }) => {
   await page.context().addCookies([
     { name: 'token', value: 'expired-token', url: baseURL! },

@@ -57,6 +57,7 @@
               <template v-else>
                 <div v-if="msg.role === 'assistant'" v-html="renderAssistantMessage(msg.content)" />
                 <div v-else>{{ msg.content }}</div>
+                <p v-if="msg.interrupted" role="alert" class="text-amber-800">回答中断，内容可能不完整，请重新提问。</p>
               </template>
             </div>
           </div>
@@ -116,6 +117,7 @@ type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   loading?: boolean
+  interrupted?: boolean
 }
 
 const messages = ref<ChatMessage[]>([])
@@ -187,6 +189,9 @@ async function send(quick?: string) {
   lastRoute.value = ''
   messages.value.push({ role: 'user', content: text })
   const aiMsg = createStreamingAssistantMessage(messages)
+  const reply = messages.value[messages.value.length - 1]
+  let finished = false
+  let fallback = '抱歉，我暂时无法回答这个问题。'
   scrollBottom()
 
   const stream = new AbortController()
@@ -225,9 +230,10 @@ async function send(quick?: string) {
           }
 
           if (event === 'answer') {
+            finished = true
             aiMsg.loading = false
             const answer = typeof data === 'object' && data ? data.answer : data
-            aiMsg.content = answer || aiMsg.content || '抱歉，我暂时无法回答这个问题。'
+            aiMsg.content = answer || aiMsg.content || fallback
             if (typeof data === 'object' && data?.sessionId) {
               sessionId.value = data.sessionId
             }
@@ -235,7 +241,9 @@ async function send(quick?: string) {
             return
           }
 
+          if (event === 'done') finished = true
           if (event === 'error') {
+            finished = true
             aiMsg.loading = false
             aiMsg.content = typeof data === 'string' ? data : '抱歉，服务暂时不可用，请稍后再试。'
             scrollBottom()
@@ -243,19 +251,18 @@ async function send(quick?: string) {
         },
       }
     )
-    if (activeStream !== stream) return
-    aiMsg.loading = false
-    aiMsg.content = aiMsg.content || '抱歉，我暂时无法回答这个问题。'
   } catch (error) {
     if (activeStream !== stream || auth.token !== token) return
     if ((error as { status?: number } | null)?.status === 401) {
       auth.clearSession()
       return
     }
-    aiMsg.loading = false
-    aiMsg.content = '网络异常，请稍后再试。'
+    if (!finished) fallback = '网络异常，请稍后再试。'
   } finally {
     if (activeStream === stream) {
+      aiMsg.loading = false
+      reply.interrupted = !finished && !!aiMsg.content
+      aiMsg.content ||= fallback
       activeStream = null
       sending.value = false
       scrollBottom()

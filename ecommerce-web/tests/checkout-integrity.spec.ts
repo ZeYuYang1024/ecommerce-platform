@@ -1,5 +1,6 @@
 import { expect, test as baseTest } from '@playwright/test'
 import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot'
+import { checkoutCouponOptions } from '../utils/couponDisplay'
 import { gatewayData, registerBuyer } from './liveGateway'
 
 const test = baseTest.extend({
@@ -1174,6 +1175,57 @@ test('重试上次提交时校验未保存的地址和回读期间到期的券�
   await page.getByRole('button', { name: '提交修改后的订单' }).click()
   await expect.poll(() => submissions).toHaveLength(2)
   expect(submissions[1]).toEqual({ ...submissions[0], userCouponId: null })
+})
+
+test('优惠券仅在标签重复时补充有效期和完整券 ID', () => {
+  const coupon = { name: '新人券', type: 'FLAT', discountAmount: 5, expiresAt: Infinity }
+  const options = checkoutCouponOptions([
+    { ...coupon, userCouponId: '1987654321098765011' },
+    { ...coupon, userCouponId: '1987654321098765012' },
+    { ...coupon, userCouponId: 42, discountAmount: 10 },
+  ])
+  expect(options.map(option => option.label)).toEqual([
+    '新人券 · 平台券 · 无门槛 立减 ¥5 · 长期有效 · 券 ID 1987654321098765011',
+    '新人券 · 平台券 · 无门槛 立减 ¥5 · 长期有效 · 券 ID 1987654321098765012',
+    '新人券 · 平台券 · 无门槛 立减 ¥10',
+  ])
+})
+
+test('同名店铺券按平台截止时间和券 ID 区分，结算提交所选优惠券', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const coupon = { name: '满减券', merchantId: 11, status: 0, type: 'FULL_REDUCTION', minAmount: 20, discountAmount: 5 }
+  let submitted: unknown
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/orders') && route.request().method() === 'POST') {
+      submitted = route.request().postDataJSON().userCouponId
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON', status: 0 } } })
+    }
+    const data = path.endsWith('/cart') ? [{ ...cartRow(41, '店铺商品'), merchantId: 11 }]
+      : path.endsWith('/addresses') ? addresses
+      : path.endsWith('/coupons/mine/summaries') ? [
+        { ...coupon, userCouponId: 'early', endTime: '2099-01-01 08:30:01' },
+        { ...coupon, userCouponId: '1987654321098765011', endTime: '2099-01-01T00:30:02Z' },
+        { ...coupon, userCouponId: '1987654321098765012', endTime: '2099-01-01T08:30:02+08:00' },
+        { ...coupon, userCouponId: 'permanent', endTime: null },
+      ] : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  const select = page.getByLabel('优惠券', { exact: true })
+  const label = '满减券 · 店铺券（店铺 ID 11） · 满 ¥20 减 ¥5'
+  const chosen = `${label} · 截止 2099-01-01 08:30:02 · 券 ID 1987654321098765012`
+  await expect(select.locator('option')).toHaveText([
+    '不使用优惠券',
+    `${label} · 截止 2099-01-01 08:30:01`,
+    `${label} · 截止 2099-01-01 08:30:02 · 券 ID 1987654321098765011`,
+    chosen,
+    `${label} · 长期有效`,
+  ])
+  await select.selectOption({ label: chosen })
+  await expect(page.getByText('¥15.00', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '提交订单' }).click()
+  await expect.poll(() => submitted).toBe('1987654321098765012')
 })
 
 test('店铺券只计算本店金额，空地区字段不会写入订单地址', async ({ page, baseURL }) => {

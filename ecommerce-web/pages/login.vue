@@ -25,6 +25,9 @@ const ready = ref(false)
 const loading = ref(false)
 const error = ref('')
 const form = reactive({ username: '', password: '' })
+const disabledAccountCode = 10001006
+const credentialError = '登录失败，请检查用户名和密码'
+const disabledAccountError = '账号已被禁用，请联系管理员'
 let submission: AbortController | undefined
 
 onMounted(() => { ready.value = true })
@@ -49,20 +52,28 @@ async function doLogin() {
   loading.value = true
   try {
     const result = await auth.login(form, request)
-    if (request.signal.aborted) return
-    if (result && result.sessionVersion === auth.sessionVersion) await router.push(destination)
-    else if (result === false) error.value = '登录失败，请检查用户名和密码'
+    if (request.signal.aborted || !result) return
+    if ('errorCode' in result) {
+      error.value = result.errorCode === disabledAccountCode ? disabledAccountError : credentialError
+    } else if (result.sessionVersion === auth.sessionVersion) {
+      await router.push(destination)
+    }
   } catch (failure) {
     if (request.signal.aborted) return
-    const response = failure as { status?: number; body?: { message?: string } } | null
+    const response = failure as { status?: number; body?: { code?: number; message?: string } } | null
     const status = response?.status
+    const code = response?.body?.code
     const message = response?.body?.message
-    if (status === undefined) {
+    if (code === disabledAccountCode) {
+      error.value = disabledAccountError
+    } else if (code === 10001001 || code === 10001003) {
+      error.value = credentialError
+    } else if (status === undefined) {
       error.value = '网络错误，请稍后重试'
     } else if (status >= 500) {
       error.value = '登录服务暂不可用，请稍后重试'
     } else {
-      error.value = typeof message === 'string' && message.trim() ? message : '登录失败，请检查用户名和密码'
+      error.value = typeof message === 'string' && message.trim() ? message : credentialError
     }
   } finally {
     if (!request.signal.aborted) loading.value = false

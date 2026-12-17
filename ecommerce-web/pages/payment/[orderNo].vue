@@ -56,6 +56,7 @@
 </template>
 
 <script setup lang="ts">
+import type { OrderStatus } from '~/composables/useApi'
 import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
 
@@ -158,21 +159,26 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   if (context !== paymentContext) return
 
   const status = res?.code === 200 ? res.data?.status : undefined
-  paid.value = status === 1 && !compensationRefundPending.value
-  refunding.value = status === 2
-  if (status === 3) order.value.status = 5
   const notFound = res?.code === paymentNotFoundCode
-  if (notFound && paymentRejection === orderNotPayableCode) {
-    const latest = await api.get<{ code: number; data?: { status: number; compensationRefundPending?: boolean } }>(
+  // A payment record can outlive an order cancelled for stock compensation.
+  let orderConfirmed = !paymentRejection
+  if (status === 3) {
+    order.value.status = 5
+  } else if (paymentRejection) {
+    const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
       `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
     ).catch(() => null)
     if (context !== paymentContext) return
-    if (latest?.code === 200 && (latest.data?.status === 4 || latest.data?.status === 5)) {
-      order.value.status = latest.data.status
-      order.value.compensationRefundPending = latest.data.compensationRefundPending
+    const current = latest?.code === 200 ? latest.data : undefined
+    if (current && current.orderNo === order.value.orderNo && [1, 2, 3, 4, 5].includes(current.status)) {
+      order.value.status = current.status
+      order.value.compensationRefundPending = current.compensationRefundPending
+      orderConfirmed = true
     }
   }
   const closed = orderStatus.value === 4 || orderStatus.value === 5
+  paid.value = status === 1 && orderConfirmed && !closed
+  refunding.value = status === 2 && !closed
   // The original submission may still commit after the automatic lookup.
   const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection
   paymentUnknown.value = !paid.value && !closed && !noPayment

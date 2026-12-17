@@ -602,6 +602,80 @@ test('普通取消订单无需查询支付状态且不能再支付', async ({ pa
   expect(paymentRequests).toBe(0)
 })
 
+test('支付冲突后按最新订单追踪补偿退款，即使支付记录仍为已支付', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submissions = 0
+  let refunded = false
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/payment/pay')) {
+      submissions++
+      return route.fulfill({ json: { code: 50010002 } })
+    }
+    if (path.endsWith('/payment/orders/DEMO')) {
+      return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+    }
+    const data = path.endsWith('/orders/no/DEMO') ? {
+      ...pendingOrder(), status: submissions ? (refunded ? 5 : 4) : 0, compensationRefundPending: !!submissions,
+    } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+
+  await page.goto('/payment/DEMO')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  const query = page.getByRole('button', { name: '查询支付结果' })
+  await pay.click()
+  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+  await expect(page.getByText('支付成功！')).toHaveCount(0)
+  await expect(pay).toHaveCount(0)
+  refunded = true
+  await query.click()
+  await expect(page.getByText('已退款', { exact: true })).toBeVisible()
+  await expect(page.getByText('支付成功！')).toHaveCount(0)
+  await expect(query).toHaveCount(0)
+  expect(submissions).toBe(1)
+})
+
+test('支付冲突后核对失败或订单不匹配时只能查询，确认同一订单后才显示成功', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let submissions = 0
+  const checks = [
+    { status: 503 },
+    { json: { code: 200, data: { orderNo: 'OTHER', status: 1 } } },
+    { json: { code: 200, data: pendingOrder() } },
+    { json: { code: 200, data: { ...pendingOrder(), status: 1 } } },
+  ]
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/payment/pay')) {
+      submissions++
+      return route.fulfill({ status: 409, json: { code: 50010002 } })
+    }
+    if (path.endsWith('/payment/orders/DEMO')) {
+      return route.fulfill({ json: submissions ? { code: 200, data: { status: 1 } } : { code: 50010001 } })
+    }
+    if (path.endsWith('/orders/no/DEMO')) {
+      return route.fulfill(submissions ? checks.shift()! : { json: { code: 200, data: pendingOrder() } })
+    }
+    return route.fulfill({ json: { code: 200, data: [] } })
+  })
+
+  await page.goto('/payment/DEMO')
+  const pay = page.getByRole('button', { name: '确认支付', exact: true })
+  const query = page.getByRole('button', { name: '查询支付结果' })
+  await pay.click()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(query).toBeEnabled()
+    await expect(page.getByText('支付结果待确认')).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    await query.click()
+  }
+  await expect(page.getByText('支付成功！')).toBeVisible()
+  await expect(query).toHaveCount(0)
+  expect(submissions).toBe(1)
+})
+
 test('支付提示订单不可支付后刷新订单可继续追踪补偿退款', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   let cancelled = false

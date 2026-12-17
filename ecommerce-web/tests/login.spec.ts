@@ -126,6 +126,32 @@ test.describe('PC Login', () => {
     expect(submissions).toEqual([{ username: ' testuser ', password: ' 123456 ' }])
   })
 
+  test('登录区分账号禁用和凭据错误，不透出用户名或密码的具体错误', async ({ page, context }) => {
+    const failures = [
+      { status: 200, code: 10001006, message: '用户已被禁用' },
+      { status: 200, code: 10001003, message: '密码错误' },
+      { status: 401, code: 10001001, message: '用户不存在' },
+      { status: 403, code: 10001006, message: '用户已被禁用' },
+    ]
+    let attempt = 0
+    await page.route('**/api/v1/auth/login', route => {
+      const { status, ...json } = failures[attempt++]
+      return route.fulfill({ status, json })
+    })
+    await page.getByPlaceholder('用户名', { exact: true }).fill('testuser')
+    await page.getByPlaceholder('密码', { exact: true }).fill('123456')
+    const login = page.getByRole('button', { name: '登录', exact: true })
+    for (const { code } of failures) {
+      await login.click()
+      await expect(login).toBeEnabled()
+      await expect(page.getByRole('alert')).toHaveText(code === 10001006
+        ? '账号已被禁用，请联系管理员' : '登录失败，请检查用户名和密码')
+    }
+    expect(attempt).toBe(failures.length)
+    expect((await context.cookies()).some(cookie => cookie.name === 'token')).toBe(false)
+    await expect(page).toHaveURL(/\/login$/)
+  })
+
   for (const { status, message, expected } of [
     { status: 400, message: 'username: 用户名不能为空', expected: 'username: 用户名不能为空' },
     { status: 503, message: 'Service Unavailable', expected: '登录服务暂不可用，请稍后重试' },

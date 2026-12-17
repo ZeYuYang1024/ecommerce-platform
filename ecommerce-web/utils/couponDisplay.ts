@@ -26,3 +26,37 @@ export function couponTerms(coupon: CouponTerms) {
   }
   return unavailable
 }
+
+type CheckoutCoupon = CouponTerms & {
+  name?: string | null
+  userCouponId: string | number
+  expiresAt: number
+}
+
+const platformTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium',
+})
+
+function expiryLabel(expiresAt: number) {
+  if (expiresAt === Infinity) return '长期有效'
+  const millis = new Date(expiresAt).getMilliseconds()
+  const fraction = millis ? `.${String(millis).padStart(3, '0')}` : ''
+  return `截止 ${platformTime.format(expiresAt)}${fraction}`
+}
+
+export function checkoutCouponOptions(coupons: CheckoutCoupon[]) {
+  const options = coupons.map(coupon => ({
+    userCouponId: coupon.userCouponId,
+    label: `${coupon.name || '优惠券'} · ${couponTerms(coupon)}`,
+  }))
+  function distinguishDuplicates(suffix: (coupon: CheckoutCoupon) => string) {
+    const counts = new Map<string, number>()
+    for (const { label } of options) counts.set(label, (counts.get(label) ?? 0) + 1)
+    options.forEach((option, index) => {
+      if (counts.get(option.label)! > 1) option.label += ` · ${suffix(coupons[index])}`
+    })
+  }
+  distinguishDuplicates(coupon => expiryLabel(coupon.expiresAt))
+  distinguishDuplicates(coupon => `券 ID ${coupon.userCouponId}`)
+  return options
+}
