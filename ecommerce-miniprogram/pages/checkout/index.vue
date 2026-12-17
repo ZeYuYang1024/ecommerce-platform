@@ -61,7 +61,7 @@
           <view v-for="item in items" :key="item.skuId" class="item-row">
             <ProductImage :source="item.image" width="104rpx" height="104rpx" radius="12rpx" />
             <view class="item-info">
-              <text>{{ item.name }}</text>
+              <text>{{ itemDisplayName(item, items) }}</text>
               <text class="item-price">¥{{ Number(item.price).toFixed(2) }} × {{ item.quantity }}</text>
             </view>
           </view>
@@ -107,7 +107,7 @@ import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '@/utils/checkoutSnapshot'
 import { couponOptionLabel } from '@/utils/couponDisplay'
 import { parsePlatformTime } from '@/utils/platformTime'
-import { skuDisplayName } from '@/utils/skuDisplay'
+import { itemDisplayName, skuDisplayName } from '@/utils/skuDisplay'
 import { useAuthStore } from '@/stores/auth'
 import { isPurchasable, useCartStore } from '@/stores/cart'
 import ProductImage from '@/components/ProductImage.vue'
@@ -292,10 +292,11 @@ async function loadItems(currentView) {
   if (!currentView()) return res
   if (res.code !== 200) return res
   const spu = res.data?.spu
-  const sku = res.data?.skus?.find(item => String(item.id) === String(buyNow.skuId))
-  if (Number(spu?.status) !== 1 || !sku || sku.price == null) return { code: 404, message: '商品规格已不可用' }
+  const skus = (res.data?.skus || []).filter(item => item.id != null && item.price != null)
+  const sku = skus.find(item => String(item.id) === String(buyNow.skuId))
+  if (Number(spu?.status) !== 1 || !sku) return { code: 404, message: '商品规格已不可用' }
   items.value = [{
-    skuId: sku.id, spuId: spu.id, merchantId: spu.merchantId, name: skuDisplayName(spu, sku),
+    skuId: sku.id, spuId: spu.id, merchantId: spu.merchantId, name: skuDisplayName(spu, sku, skus),
     image: sku.image || spu.mainImage, price: sku.price, quantity: 1
   }]
   return res

@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '../utils/checkoutSnapshot.js'
 import { couponOptionLabel } from '../utils/couponDisplay.js'
 import { parsePlatformTime } from '../utils/platformTime.js'
-import { skuDisplayName } from '../utils/skuDisplay.js'
+import { itemDisplayName, skuDisplayName } from '../utils/skuDisplay.js'
 
 const checkout = await readFile(new URL('../pages/checkout/index.vue', import.meta.url), 'utf8')
 const setup = checkout.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
@@ -107,6 +107,37 @@ test('buy-now checkout displays the selected variant when its SKU name is blank'
   assert.equal(page.items.value.length, 1)
   assert.equal(page.items.value[0].skuId, 41)
   assert.equal(page.items.value[0].name, '衬衫 · 颜色：蓝色')
+})
+
+test('checkout distinguishes duplicate SKU names in saved cart rows', () => {
+  const items = [{ name: '衬衫', skuId: '41' }, { name: '衬衫', skuId: '42' }]
+  const expression = checkout.match(/\{\{ (itemDisplayName\(item, items\)) \}\}/)?.[1]
+  assert.ok(expression)
+  const names = items.map(item => runInNewContext(expression, { itemDisplayName, item, items }))
+  assert.deepEqual(names, ['衬衫（41）', '衬衫（42）'])
+})
+
+test('buy-now checkout uses the full SKU ID to distinguish duplicate variants', async () => {
+  const ids = ['9007199254740992', '9007199254740993']
+  for (const skuId of ids) {
+    const page = createCheckout({
+      options: { ...productOptions, skuId },
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (params.url === '/api/v1/products/42') return {
+          code: 200, data: {
+            spu: { id: '42', name: '衬衫', status: 1 },
+            skus: ids.map(id => ({ id, name: '标准款', spec: '{"颜色":"蓝色"}', price: 10 }))
+          }
+        }
+        return buyNowRequest(params)
+      }
+    })
+    page.show()
+    await flush()
+    assert.equal(page.items.value[0].skuId, skuId)
+    assert.equal(page.items.value[0].name, `衬衫 · 标准款 · 颜色：蓝色（${skuId}）`)
+  }
 })
 
 function deferredResponse() {

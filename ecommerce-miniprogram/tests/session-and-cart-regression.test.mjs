@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { orderStatusLabel } from '../utils/orderStatus.js'
 import { parsePlatformTime } from '../utils/platformTime.js'
 import * as paymentRequests from '../utils/paymentRequestState.js'
-import { skuDisplayName, skuOptions } from '../utils/skuDisplay.js'
+import { itemDisplayName, skuDisplayName, skuOptions } from '../utils/skuDisplay.js'
 
 const readSource = path => readFile(new URL(path, import.meta.url), 'utf8')
 const withoutImports = source => source.replace(/^import .+$/gm, '')
@@ -805,7 +805,7 @@ async function createProductPage(cart, {
   const auth = { token: 'buyer-a', userInfo: { userId: 'a' }, get isLogin() { return Boolean(this.token) } }
   let sessionChanged
   const page = runInNewContext(`${setup}\n;({ options, selectedSkuId, addCart, adding, pendingAddition, buyNow, goCart, loadProduct })`, {
-    ref, computed, skuDisplayName, skuOptions, productImages: () => [],
+    ref, computed, skuOptions, productImages: () => [],
     recordRecommendationEvents(events) {
       for (const event of events) views.push({ token: auth.token, ...event })
     },
@@ -906,6 +906,44 @@ test('product detail distinguishes same-name specifications and purchases the se
   assert.equal(writes[0].name, '衬衫 · 颜色：绿色')
   page.buyNow()
   assert.deepEqual(page.navigations, ['/pages/checkout/index?spuId=42&skuId=43'])
+})
+
+test('product detail uses the selected SKU label for duplicate and missing variants in the cart', async () => {
+  const writes = []
+  const skus = [
+    { id: '9007199254740992', name: ' 标准款 ', spec: '{"颜色":"蓝色"}', price: 10 },
+    { id: '9007199254740993', name: '标准款', spec: { 颜色: '蓝色' }, price: 10 },
+    { id: '43', name: ' ', spec: '{', price: 10 }
+  ]
+  const page = await createProductPage({
+    hasPendingAddition: () => false,
+    async addToCart(item) { writes.push(item); return { code: 200 } }
+  }, { spu: { id: '42', name: '衬衫', status: 1 }, skus })
+  for (const sku of skus) {
+    page.selectedSkuId.value = sku.id
+    await page.addCart()
+  }
+  assert.deepEqual(writes.map(item => item.skuId), skus.map(sku => sku.id))
+  assert.deepEqual(writes.map(item => item.name), [
+    '衬衫 · 标准款 · 颜色：蓝色（9007199254740992）',
+    '衬衫 · 标准款 · 颜色：蓝色（9007199254740993）',
+    '衬衫 · 规格 43'
+  ])
+  assert.deepEqual(writes.map(item => item.name), page.options.value.map(option => '衬衫 · ' + option.label))
+})
+
+test('SKU labels distinguish a product-name variant from a blank name with the same attributes', () => {
+  const product = { name: '衬衫' }
+  const skus = [
+    { id: '1', name: '衬衫', spec: { 颜色: '蓝色' } },
+    { id: '2', name: '', spec: { 颜色: '蓝色' } }
+  ]
+  assert.deepEqual(skuOptions(skus, product).map(option => option.label), [
+    '衬衫 · 颜色：蓝色（1）', '颜色：蓝色（2）'
+  ])
+  assert.deepEqual(skus.map(sku => skuDisplayName(product, sku, skus)), [
+    '衬衫 · 颜色：蓝色（1）', '衬衫 · 颜色：蓝色（2）'
+  ])
 })
 
 test('SKU labels handle legacy names, duplicate labels and unusable attributes', () => {
@@ -1502,9 +1540,13 @@ test('order list and detail display saved variants and fall back to the SKU ID f
     readSource('../pages/order/list.vue'), readSource('../pages/order-detail/index.vue')
   ])
   for (const source of sources) {
-    const nameExpression = source.match(/<text(?: class="item-name")?>\{\{ (item\.name.*?) \}\}<\/text>/)?.[1]
+    const nameExpression = source.match(/\{\{ (itemDisplayName\(item, (?:o|order)\.items\)) \}\}/)?.[1]
     assert.ok(nameExpression)
-    const label = item => runInNewContext(nameExpression, { item })
+    const label = (item, items = [item]) => runInNewContext(nameExpression, { item, itemDisplayName, o: { items }, order: { items } })
+    const items = ['9007199254740992', '9007199254740993'].map(skuId => ({ name: ' 衬衫 ', skuId }))
+    for (const item of items) assert.equal(label(item, items), `衬衫（${item.skuId}）`)
+    assert.equal(label({ name: '旧款' }), '旧款')
+    assert.equal(label({ name: '  ' }), '商品规格')
     assert.equal(label({ id: '8', skuId: '42', name: '衬衫 · 颜色：蓝色' }), '衬衫 · 颜色：蓝色')
     assert.equal(label({ id: '9', skuId: '43', name: '衬衫 · 颜色：红色' }), '衬衫 · 颜色：红色')
     for (const name of ['', '  ', null, undefined]) {
@@ -1518,7 +1560,7 @@ async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoSh
   const lifecycle = {}
   const token = ref('test-token')
   let tokenChanged
-  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, pendingSave, formLocked, resumeEditing, fetchAddresses, editAddress,
+  const page = runInNewContext(`${setup}\n;({ addresses, loading, loadError, form, pendingSave, formLocked, canResumeEditing, resumeEditing, fetchAddresses, editAddress,
     setDefault, toggleDefault, saveAddress, removeAddress })`, {
     ref, shallowRef: ref, computed, token, request,
     checkoutAddressSelectionKey: () => `checkoutAddressId:${token.value}`,
@@ -1948,6 +1990,78 @@ test('an uncertain address save recovers after another session changes the defau
   assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
 })
 
+test('an uncertain address creation with no new match can explicitly resume without reposting', async () => {
+  const writes = []
+  const events = []
+  const lookup = deferredResponse()
+  let result = { code: 200, data: [buyerAddress] }
+  const page = await createAddressPage(async ({ method, data }) => {
+    if (!method) return result
+    writes.push({ method, data })
+    return { code: 408 }
+  }, {
+    fromCheckout: '1',
+    uni: {
+      showToast: ({ title }) => events.push(title),
+      setStorageSync: () => events.push('selection'),
+      navigateBack: () => events.push('back')
+    }
+  })
+  const { receiverName, receiverPhone, detail } = buyerAddress
+  Object.assign(page.form.value, { receiverName, receiverPhone, detail })
+  page.toggleDefault()
+  const draft = { ...page.form.value }
+  await page.saveAddress()
+  assert.equal(page.formLocked.value, true)
+  assert.equal(page.canResumeEditing.value, true)
+  result = lookup.promise
+  const retry = page.saveAddress()
+  page.resumeEditing()
+  assert.equal(page.formLocked.value, true)
+  lookup.resolve({ code: 503 })
+  await retry
+  page.resumeEditing()
+  assert.equal(page.formLocked.value, true)
+  result = { code: 200, data: [buyerAddress] }
+  await page.saveAddress()
+  page.resumeEditing()
+  assert.equal(page.pendingSave.value, null)
+  assert.equal(page.formLocked.value, false)
+  assert.deepEqual({ ...page.form.value }, draft)
+  assert.deepEqual(events, [])
+  assert.deepEqual(writes.map(write => write.method), ['POST'])
+  page.form.value.detail = '更新后的草稿'
+  await page.saveAddress()
+  assert.equal(writes.length, 2)
+  assert.equal(writes[1].data.detail, '更新后的草稿')
+})
+
+test('a late address creation lookup cannot unlock the next buyer’s draft', async () => {
+  const firstLookup = deferredResponse()
+  let writes = 0
+  let result = { code: 200, data: [] }
+  const page = await createAddressPage(async ({ method }) => {
+    if (!method) return result
+    result = ++writes === 1 ? firstLookup.promise : { code: 503 }
+    return { code: 408 }
+  })
+  const { receiverName, receiverPhone, detail } = buyerAddress
+  Object.assign(page.form.value, { receiverName, receiverPhone, detail })
+  const saving = page.saveAddress()
+  await flush()
+  result = { code: 200, data: [] }
+  page.changeSession('second-session')
+  await flush()
+  Object.assign(page.form.value, { receiverName, receiverPhone, detail: '另一买家的草稿' })
+  await page.saveAddress()
+  firstLookup.resolve({ code: 200, data: [] })
+  await saving
+  page.resumeEditing()
+  assert.equal(writes, 2)
+  assert.equal(page.formLocked.value, true)
+  assert.equal(page.form.value.detail, '另一买家的草稿')
+})
+
 test('a failed or ambiguous address lookup retains the draft and retries with reads only', async () => {
   const oldAddress = { ...buyerAddress, isDefault: 0 }
   const firstMatch = { ...oldAddress, id: '42' }
@@ -1970,6 +2084,7 @@ test('a failed or ambiguous address lookup retains the draft and retries with re
   for (const matches of [[], [firstMatch, secondMatch]]) {
     readResult = { code: 200, data: [oldAddress, differentAddress, ...matches] }
     await page.saveAddress()
+    if (matches.length > 1) page.resumeEditing()
     assert.ok(page.pendingSave.value)
     assert.equal(page.form.value.detail, oldAddress.detail)
     assert.deepEqual(events, [])

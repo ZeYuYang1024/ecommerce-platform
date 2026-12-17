@@ -23,7 +23,7 @@
         <view v-for="item in order.items" :key="item.id" class="item-row">
           <ProductImage :source="item.image" width="80rpx" height="80rpx" radius="8rpx" />
           <view class="item-info">
-            <text>{{ item.name?.trim() || (item.skuId == null ? '商品规格' : 'SKU ' + item.skuId) }}</text>
+            <text>{{ itemDisplayName(item, order.items) }}</text>
             <text class="text-muted">¥{{ item.price }} × {{ item.quantity }}</text>
           </view>
           <text class="item-total">¥{{ item.totalPrice }}</text>
@@ -79,6 +79,7 @@
 import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { request } from '@/utils/api'
+import { itemDisplayName } from '@/utils/skuDisplay'
 import { orderStatusLabel } from '@/utils/orderStatus'
 import { parsePlatformTime } from '@/utils/platformTime'
 import { token } from '@/utils/session'
