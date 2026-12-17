@@ -611,6 +611,40 @@ async function createCartPage(cart, initialToken = 'session-a') {
   }
 }
 
+test('cart distinguishes duplicate SKU names and selects and removes the displayed row', async () => {
+  const source = await readSource('../pages/cart/index.vue')
+  const label = source.match(/class="item-name">\{\{ (.+?) \}\}/)[1]
+  const ids = ['9007199254740992', '9007199254740993']
+  let rows = [
+    ...ids.map(skuId => ({ skuId, name: ' 衬衫 ', checked: false, price: 5, quantity: 1, spuId: '1' })),
+    { skuId: '42', name: '外套' },
+    { skuId: '43', name: null, available: false }
+  ]
+  const writes = []
+  const { cart } = await createCartStore(async ({ method, url, data }) => {
+    if (!method) return { code: 200, data: rows }
+    writes.push([method, url])
+    const skuId = url.split('/')[5]
+    if (method === 'PUT') rows.find(row => row.skuId === skuId).checked = data.checked
+    if (method === 'DELETE') rows = rows.filter(row => row.skuId !== skuId)
+    return { code: 200 }
+  })
+  const page = await createCartPage(cart)
+  await page.show()
+  const names = () => Array.from(cart.items, item => runInNewContext(label, { item, itemDisplayName, cartStore: cart }))
+  assert.deepEqual(names(), [`衬衫（${ids[0]}）`, `衬衫（${ids[1]}）`, '外套', '商品信息暂不可用'])
+  const click = action => {
+    const expression = source.match(new RegExp(`@click="([^"]*cartStore\\.${action}[^"]*)"`))[1]
+    return runInNewContext(expression, { item: cart.items[1], cartStore: cart, update: page.update })
+  }
+  await click('toggleCheck')
+  assert.deepEqual(Array.from(cart.checkedItems, item => item.skuId), [ids[1]])
+  await click('removeItem')
+  assert.deepEqual(writes, [['PUT', `/api/v1/cart/items/${ids[1]}/check`], ['DELETE', `/api/v1/cart/items/${ids[1]}`]])
+  assert.equal(cart.items[0].skuId, ids[0])
+  assert.deepEqual(names(), ['衬衫', '外套', '商品信息暂不可用'])
+})
+
 for (const [method, mutate, expectedQuantity] of [
   ['POST', cart => cart.adjustQuantity('41', 1), 2],
   ['DELETE', cart => cart.removeItem('41'), 0]
@@ -3554,6 +3588,7 @@ test('seckill refreshes an expired session after a purchase delayed the countdow
 })
 
 test('seckill discovers newly active sessions while preserving pagination and loaded items', async () => {
+  const items = Array.from({ length: 41 }, (_, i) => ({ id: String(i + 20) }))
   let currentTime = Date.now()
   const session = {
     id: '10', startTime: new Date(currentTime - 1000).toISOString(),
@@ -3575,8 +3610,8 @@ test('seckill discovers newly active sessions while preserving pagination and lo
       }
       itemQueries.push(url)
       if (url.includes('sessionId=10&page=2')) return nextItems.promise
-      const retained = url.includes('sessionId=10&')
-      return { code: 200, data: { records: [{ id: retained ? '20' : '30' }], total: retained ? 41 : 1 } }
+      if (url.includes('sessionId=10&')) return { code: 200, data: { records: items.slice(0, 20), total: items.length } }
+      return { code: 200, data: { records: [{ id: '30' }], total: 1 } }
     }
   })
   page.show()
@@ -3605,13 +3640,13 @@ test('seckill discovers newly active sessions while preserving pagination and lo
   refresh.resolve({ code: 200, data: { records: [session, newSession], total: 12 } })
   await flush()
   assert.equal(page.itemPages.value['10'].loading, true)
-  nextItems.resolve({ code: 200, data: { records: [{ id: '21' }], total: 41 } })
+  nextItems.resolve({ code: 200, data: { records: items.slice(20, 40), total: items.length } })
   await loadingItems
 
   assert.equal(page.sessionPage.value, 2)
   assert.equal(page.sessionPages.value, 2)
   assert.deepEqual(Array.from(page.sessions.value, record => record.id), ['10', '11'])
-  assert.deepEqual(Array.from(page.itemsBySession.value['10'], record => record.id), ['20', '21'])
+  assert.deepEqual(Array.from(page.itemsBySession.value['10']), items.slice(0, 40))
   assert.equal(page.itemPages.value['10'].page, 2)
   assert.equal(page.itemPages.value['10'].hasMore, true)
   assert.equal(page.itemsBySession.value['11'][0].id, '30')
@@ -3695,6 +3730,67 @@ test('seckill load more repairs shifted pages without duplicate IDs and keeps a 
   assert.equal(list.state.hasMore, false)
 })
 
+test('seckill retries overlapping pages even when totals match and keeps stock updates', async () => {
+  const first = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, remainingCount: 3 }))
+  let last = { id: '20', remainingCount: 0 }
+  const list = await createSeckillList(page => ({
+    code: 200, data: { records: page === 1 ? first : [last], total: 21 }
+  }))
+  await list.more()
+  assert.equal(list.cards().length, 20)
+  assert.equal(list.cards()[19].remainingCount, 0)
+  assert.equal(list.state.page, 1)
+  assert.equal(list.state.hasMore, true)
+  assert.ok(list.state.error)
+
+  last = { id: '21' }
+  await list.more()
+  assert.equal(list.cards().length, 21)
+  assert.equal(list.state.hasMore, false)
+  assert.equal(list.state.error, '')
+
+  last = { id: 20, remainingCount: 2 }
+  await list.poll()
+  assert.equal(list.cards()[19].remainingCount, 2)
+  assert.equal(list.cards()[20].id, '21')
+  assert.equal(list.state.hasMore, true)
+  assert.ok(list.state.error)
+  last = { id: '22' }
+  await list.more()
+  assert.equal(list.cards().length, 21)
+  assert.equal(list.cards()[20].id, '22')
+  assert.equal(list.state.page, 2)
+  assert.equal(list.state.hasMore, false)
+  assert.equal(list.state.error, '')
+})
+
+test('seckill retries short and duplicate pages without counting stale cards toward the total', async () => {
+  const items = Array.from({ length: 22 }, (_, i) => ({ id: String(9007199254740992n + BigInt(i)) }))
+  let first = items.slice(0, 19)
+  let last = [items[20], items[20]]
+  const list = await createSeckillList(page => ({
+    code: 200, data: { records: page === 1 ? first : last, total: 22 }
+  }))
+  assert.equal(list.state.page, 0)
+  assert.ok(list.state.error)
+  first = items.slice(0, 20)
+  await list.more()
+  assert.equal(list.state.page, 1)
+  await list.more()
+  assert.equal(list.state.page, 1)
+  assert.equal(list.state.hasMore, true)
+  assert.ok(list.state.error)
+  last = [items[21]]
+  await list.more()
+  assert.ok(list.state.error)
+  assert.equal(list.state.hasMore, true)
+  last = items.slice(20)
+  await list.more()
+  assert.deepEqual(Array.from(list.cards()), items)
+  assert.equal(list.state.hasMore, false)
+  assert.equal(list.state.error, '')
+})
+
 test('seckill refreshes stock on loaded pages and keeps their cards and pagination intact', async () => {
   let currentTime = Date.now()
   const session = {
@@ -3710,16 +3806,19 @@ test('seckill refreshes stock on loaded pages and keeps their cards and paginati
       const itemPage = new URL(url, 'http://ecommerce.test').searchParams.get('page')
       itemQueries.push(itemPage)
       if (poll === 1 && itemPage === '1') return { code: 503 }
-      const records = [{ id: itemPage, stockCount: poll ? 4 : 2, remainingCount: poll ? 1 : 0 }]
-      if (poll) records.unshift({ id: 'new-item', stockCount: 8, remainingCount: 8 })
-      return { code: 200, data: { records, total: 41 } }
+      const items = Array.from({ length: 41 }, (_, i) => ({
+        id: String(i + 1), stockCount: poll ? 4 : 2, remainingCount: poll ? 1 : 0
+      }))
+      if (poll) items.unshift({ id: 'new-item', stockCount: 8, remainingCount: 8 })
+      return { code: 200, data: { records: items.slice((itemPage - 1) * 20, itemPage * 20), total: items.length } }
     }
   })
   page.show()
   await flush()
   await page.loadItems('10')
   const cards = page.itemsBySession.value['10']
-  const [first, second] = cards
+  const first = cards[0]
+  const second = cards[20]
   assert.equal(page.purchaseLabel(session, second), '已售罄')
 
   poll++
@@ -3738,7 +3837,7 @@ test('seckill refreshes stock on loaded pages and keeps their cards and paginati
   await flush()
   assert.equal(first.remainingCount, 1)
   assert.equal(page.itemsBySession.value['10'], cards)
-  assert.deepEqual(Array.from(cards, item => item.id), ['new-item', '1', '2'])
+  assert.deepEqual(Array.from(cards, item => item.id), ['new-item', ...Array.from({ length: 39 }, (_, i) => String(i + 1))])
   assert.equal(page.itemPages.value['10'].page, 2)
   assert.equal(page.itemPages.value['10'].hasMore, true)
   assert.equal(page.itemPages.value['10'].error, '')

@@ -275,32 +275,44 @@ function mergeItems(cards, records, replace) {
   cards.splice(0, cards.length, ...merged.values())
 }
 
-function applyItemPages(cards, state, page, pages, replace) {
+function applyItemPages(cards, state, page, pages) {
   const total = pages[0]?.total
-  // A failed or shifted page cannot tell us which cards to remove or whether we reached the end.
+  const records = pages.flatMap(part => part?.records || [])
+  const replace = pages.length === page
+  // Only an unshifted append can count existing cards toward the expected number of items.
+  const ids = new Set(records.map(item => String(item.id)))
   const complete = pages.every(part => part && part.total === total)
-  mergeItems(cards, pages.flatMap(part => part?.records || []), replace && complete)
-  if (!complete) return false
+    && ids.size === records.length
+    && ids.size + (replace ? 0 : cards.length) === Math.min(page * itemPageSize, total)
+  mergeItems(cards, records, replace && complete)
+  if (!complete) {
+    state.retryPage = page
+    state.hasMore = true
+    state.error = '商品列表未完整更新，请重试'
+    return
+  }
   state.total = total
   state.page = Math.min(page, Math.max(1, Math.ceil(total / itemPageSize)))
   state.hasMore = state.page * itemPageSize < total
-  if (!state.hasMore) state.error = ''
-  return true
+  if (state.retryPage || !state.hasMore) state.error = ''
+  state.retryPage = null
 }
 
 async function refreshItems(sessionId, state, canApplyRefresh) {
-  const count = state.page
+  const { page, retryPage } = state
+  const count = retryPage || page
   const pages = await readLoadedPages(sessionId, count)
-  if (!canApplyRefresh() || itemPages.value[sessionId] !== state || state.loading || state.page !== count) return
-  applyItemPages(itemsBySession.value[sessionId], state, count, pages, true)
+  if (!canApplyRefresh() || itemPages.value[sessionId] !== state || state.loading
+    || state.page !== page || state.retryPage !== retryPage) return
+  applyItemPages(itemsBySession.value[sessionId], state, count, pages)
 }
 
 async function loadItems(sessionId) {
   const version = loadVersion
-  itemPages.value[sessionId] ??= { page: 0, hasMore: true, loading: false, error: '' }
+  itemPages.value[sessionId] ??= { page: 0, retryPage: null, hasMore: true, loading: false, error: '' }
   const state = itemPages.value[sessionId]
   if (state.loading || !state.hasMore) return
-  const page = state.page + 1
+  const page = state.retryPage || state.page + 1
   state.loading = true
   state.error = ''
   const isCurrent = () => version === loadVersion && itemPages.value[sessionId] === state
@@ -310,13 +322,12 @@ async function loadItems(sessionId) {
     itemsBySession.value[sessionId] ??= []
     const cards = itemsBySession.value[sessionId]
     const ids = new Set(cards.map(item => String(item.id)))
-    // Newest-first insertion can shift the last card onto the next page.
-    const shifted = page > 1 && (next.total !== state.total || next.records.some(item => ids.has(String(item.id))))
-    const previous = shifted ? await readLoadedPages(sessionId, page - 1) : []
+    // Rebuild the full range after a partial merge or a shift across page boundaries.
+    const reloadPrevious = page > 1 && (state.retryPage !== null || next.total !== state.total
+      || next.records.some(item => ids.has(String(item.id))))
+    const previous = reloadPrevious ? await readLoadedPages(sessionId, page - 1) : []
     if (!isCurrent()) return
-    if (!applyItemPages(cards, state, page, [...previous, next], shifted)) {
-      state.error = '商品列表未完整更新，请重试'
-    }
+    applyItemPages(cards, state, page, [...previous, next])
   } catch (error) {
     if (isCurrent()) state.error = error.message || '秒杀商品加载失败'
   } finally {
