@@ -337,6 +337,10 @@ async function loadCategories() {
 
 onMounted(loadCategories)
 
+function hasSpecInput({ key, value }) {
+  return key.trim() !== '' || (value != null && (typeof value !== 'string' || value.trim() !== ''))
+}
+
 function loadSpec(raw) {
   let spec = raw
   if (typeof raw === 'string') {
@@ -346,7 +350,8 @@ function loadSpec(raw) {
   const pairs = isObject ? Object.entries(spec).map(([key, value]) => ({ key, value })) : []
   return {
     originalSpec: isObject && typeof raw !== 'string' ? JSON.stringify(raw) : raw,
-    originalPairs: JSON.stringify(pairs),
+    // 加载和保存时都忽略空白行，避免将未编辑的历史规格误判为已修改。
+    originalPairs: JSON.stringify(pairs.filter(hasSpecInput)),
     specPairs: pairs.length ? pairs : [{ key: '', value: '' }]
   }
 }
@@ -430,13 +435,12 @@ function buildSku(sku, index) {
   const spec = Object.create(null)
   const populatedPairs = []
   for (const [i, pair] of sku.specPairs.entries()) {
+    if (!hasSpecInput(pair)) continue
     const key = pair.key.trim()
-    const value = typeof pair.value === 'string' ? pair.value.trim() : pair.value
-    if (!key && (value == null || value === '')) continue
     if (!key) return { error: `请输入 ${label} 第 ${i + 1} 行的属性名` }
     if (Object.hasOwn(spec, key)) return { error: `${label} 第 ${i + 1} 行属性名“${key}”重复` }
     populatedPairs.push(pair)
-    spec[key] = value
+    spec[key] = typeof pair.value === 'string' ? pair.value.trim() : pair.value
   }
 
   return { data: {

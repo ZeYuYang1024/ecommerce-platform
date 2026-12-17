@@ -251,7 +251,10 @@ test.describe('Product Form', () => {
       const path = merchant ? '/merchant/products' : '/products'
       const api = `/api/v1/admin${path}/1`
       if (merchant) await page.addInitScript(() => localStorage.setItem('type', 'merchant'))
-      const originals = ['[ "红色", 128 ]', '128', '"黑色"', 'false', 'null', '历史文本', '', '{ "容量": 128 }']
+      const originals = [
+        '[ "红色", 128 ]', '128', '"黑色"', 'false', 'null', '历史文本', '',
+        '{ "容量": 128 }', '{ "": "", "颜色": " 红色 " }',
+      ]
       const specs = [...originals, '["旧规格"]']
       const skus = specs.map((spec, index) => ({ ...MOCK_PRODUCT_DETAIL.skus[0], id: index + 1, spec }))
       await page.route(`**${api}`, route => route.fulfill({
@@ -262,6 +265,7 @@ test.describe('Product Form', () => {
       await expect(blocks).toHaveCount(specs.length)
       await expect(blocks.first().getByPlaceholder('属性名')).toHaveValue('')
       await blocks.first().getByPlaceholder('售价', { exact: true }).fill('123')
+      await blocks.first().getByRole('button', { name: '添加属性' }).click()
       await blocks.last().getByPlaceholder('属性名').fill('颜色')
       await blocks.last().getByPlaceholder('属性值').fill('蓝色')
       const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith(api))

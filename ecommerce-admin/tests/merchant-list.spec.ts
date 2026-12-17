@@ -18,6 +18,10 @@ function fulfillList(route: Route, records: typeof MOCK_MERCHANTS, total = recor
   return route.fulfill({ json: { code: 200, data: { records, total } } })
 }
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
+
 test.describe('Merchant List', () => {
   let accountRequests: unknown[]
 
@@ -67,7 +71,7 @@ test.describe('Merchant List', () => {
     })
 
     await page.goto('/merchants')
-    await page.waitForTimeout(500)
+    await expect(page.getByRole('row', { name: /测试店铺A/ })).toBeVisible()
   })
 
   // P0 核心场景 / P0 core scenarios

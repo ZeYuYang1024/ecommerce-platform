@@ -74,6 +74,7 @@ test('同一 SKU 按库位录入实盘数量，并保留无效输入供修正', 
 })
 
 test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
     localStorage.setItem('username', 'admin')
