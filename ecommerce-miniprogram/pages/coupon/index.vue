@@ -293,6 +293,10 @@ async function claim(templateId) {
     const res = await request({ url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`, method: 'POST' })
       .catch(() => ({ code: -1 }))
     if (session !== sessionVersion) return
+    if (res.code === 401) {
+      auth.logout()
+      return
+    }
     if (res.code === 200) {
       if (visible) uni.showToast({ title: '领取成功', icon: 'success' })
       tab.value = 1

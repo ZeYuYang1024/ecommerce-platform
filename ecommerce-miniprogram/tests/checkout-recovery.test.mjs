@@ -19,6 +19,11 @@ const flush = () => new Promise(resolve => setImmediate(resolve))
 function createCheckout({ storage = new Map(), options, request, navigate, now = Date.now, showModal, cart = { fetchCart: async () => {} } }) {
   const auth = {
     token: 'first-session',
+    logout() {
+      this.token = ''
+      this.userInfo = null
+      tokenChanged()
+    },
     userInfo: { userId: 'buyer' },
     get isLogin() { return Boolean(this.token) }
   }
@@ -86,7 +91,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     }
   })
   return {
-    ...page, ...lifecycle, navigations, timers,
+    ...page, ...lifecycle, auth, navigations, timers,
     changeSession(token, userId) {
       auth.token = token
       auth.userInfo = { userId }
@@ -1369,6 +1374,43 @@ test('explicitly skipping a selected coupon after a failed refresh survives a su
   assert.equal(page.couponNotice.value, '')
   assert.equal(page.discountCents.value, 0)
 })
+
+for (const switchBuyer of [false, true]) {
+  test(`checkout coupon summary 401 ${switchBuyer ? 'ignores a previous buyer' : 'ends the session without a skip option'}`, async () => {
+    const summary = deferredResponse()
+    let delayed = false
+    const page = createCheckout({
+      options: productOptions,
+      request(params) {
+        if (params.url.endsWith('/summaries')) {
+          return delayed ? summary.promise : { code: 200, data: [{ ...coupon, merchantId: null }] }
+        }
+        return buyNowRequest(params)
+      }
+    })
+    page.show()
+    await flush()
+    page.chooseCoupon({ detail: { value: 1 } })
+    assert.equal(page.selectedCouponId.value, coupon.userCouponId)
+    delayed = true
+    const loading = page.loadCoupons()
+    if (switchBuyer) {
+      delayed = false
+      page.changeSession('second-session', 'second')
+      await flush()
+    }
+    summary.resolve({ code: 401, message: '请登录' })
+    await loading
+    assert.equal(page.auth.token, switchBuyer ? 'second-session' : '')
+    assert.equal(page.items.value.length, switchBuyer ? 1 : 0)
+    assert.equal(page.addresses.value.length, switchBuyer ? 1 : 0)
+    assert.equal(page.couponOptions.value.length, switchBuyer ? 2 : 1)
+    assert.equal(page.selectedCouponId.value, null)
+    assert.equal(page.couponError.value, '')
+    assert.equal(page.couponLoading.value, false)
+    assert.equal(page.canSubmitCouponChoice.value, switchBuyer)
+  })
+}
 
 test('a timed-out coupon query enables retry and requires explicit choice before submitting without a coupon', async () => {
   const couponRequests = []

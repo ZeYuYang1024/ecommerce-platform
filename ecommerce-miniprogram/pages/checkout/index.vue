@@ -361,6 +361,10 @@ async function loadCoupons() {
   try {
     const res = await request({ url: '/api/v1/coupons/mine/summaries', timeout: 8000 })
     if (!currentView()) return
+    if (res.code === 401) {
+      auth.logout()
+      return
+    }
     if (res.code === 200 && Array.isArray(res.data)) {
       coupons.value = res.data
       syncCouponExpiry()

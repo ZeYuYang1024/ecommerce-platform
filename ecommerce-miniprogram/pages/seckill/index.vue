@@ -96,6 +96,8 @@ const sessionRefreshInterval = 15000
 const sessionPageSize = 10
 const itemPageSize = 20
 let loadVersion = 0
+let stockVersion = 0
+const stockChecks = new WeakMap()
 let pageVersion = 0
 let countdownTimer
 let refreshingSessions = false
@@ -172,7 +174,9 @@ function changeSessionPage(delta) {
 async function loadSessions({ background = false, page = sessionPage.value } = {}) {
   const version = background ? loadVersion : ++loadVersion
   const buyerVersion = pageVersion
-  const canApplyRefresh = () => version === loadVersion && buyerVersion === pageVersion && submittingItemId.value === null
+  const stock = stockVersion
+  const canApplyRefresh = () => version === loadVersion && buyerVersion === pageVersion
+    && stock === stockVersion && submittingItemId.value === null
   sessionsCheckedAt = Date.now()
   refreshingSessions = background
   if (!background) {
@@ -187,9 +191,7 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
     if (!auth.isLogin) return
     if (target.value) {
       const { sessionId, itemId } = target.value
-      const result = await request({
-        url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`
-      })
+      const result = await readItemDetail(sessionId, itemId)
       if (background ? !canApplyRefresh() : version !== loadVersion) return
       if (result.code !== 200 || !result.data?.session || !result.data?.item) {
         const unavailable = [95010001, 95010002].includes(result.code)
@@ -258,13 +260,15 @@ function readLoadedPages(sessionId, count) {
     requestItemPage(sessionId, index + 1).catch(() => null)))
 }
 
-function mergeItems(cards, records, replace) {
+function mergeItems(cards, records, replace, stock) {
   const existing = new Map(cards.map(item => [String(item.id), item]))
   const merged = replace ? new Map() : new Map(existing)
   for (const fresh of records) {
     const id = String(fresh.id)
     const item = merged.get(id) || existing.get(id)
-    if (item) {
+    if (item && (stockChecks.get(item) ?? 0) <= stock) {
+      // A newer list response supersedes any outstanding detail check for this card.
+      stockChecks.delete(item)
       Object.assign(item, fresh, {
         stockCount: fresh.stockCount ?? item.stockCount,
         remainingCount: fresh.remainingCount ?? item.remainingCount
@@ -275,7 +279,7 @@ function mergeItems(cards, records, replace) {
   cards.splice(0, cards.length, ...merged.values())
 }
 
-function applyItemPages(cards, state, page, pages) {
+function applyItemPages(cards, state, page, pages, stock) {
   const total = pages[0]?.total
   const records = pages.flatMap(part => part?.records || [])
   const replace = pages.length === page
@@ -284,7 +288,7 @@ function applyItemPages(cards, state, page, pages) {
   const complete = pages.every(part => part && part.total === total)
     && ids.size === records.length
     && ids.size + (replace ? 0 : cards.length) === Math.min(page * itemPageSize, total)
-  mergeItems(cards, records, replace && complete)
+  mergeItems(cards, records, replace && complete, stock)
   if (!complete) {
     state.retryPage = page
     state.hasMore = true
@@ -304,11 +308,12 @@ async function refreshItems(sessionId, state, canApplyRefresh) {
   const pages = await readLoadedPages(sessionId, count)
   if (!canApplyRefresh() || itemPages.value[sessionId] !== state || state.loading
     || state.page !== page || state.retryPage !== retryPage) return
-  applyItemPages(itemsBySession.value[sessionId], state, count, pages)
+  applyItemPages(itemsBySession.value[sessionId], state, count, pages, stockVersion)
 }
 
 async function loadItems(sessionId) {
   const version = loadVersion
+  const stock = stockVersion
   itemPages.value[sessionId] ??= { page: 0, retryPage: null, hasMore: true, loading: false, error: '' }
   const state = itemPages.value[sessionId]
   if (state.loading || !state.hasMore) return
@@ -327,7 +332,7 @@ async function loadItems(sessionId) {
       || next.records.some(item => ids.has(String(item.id))))
     const previous = reloadPrevious ? await readLoadedPages(sessionId, page - 1) : []
     if (!isCurrent()) return
-    applyItemPages(cards, state, page, [...previous, next])
+    applyItemPages(cards, state, page, [...previous, next], stock)
   } catch (error) {
     if (isCurrent()) state.error = error.message || '秒杀商品加载失败'
   } finally {
@@ -399,6 +404,9 @@ function refreshPendingRequests() {
       if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
     }
   }
+  for (const [itemId, id] of Object.entries(retryableRequests.value)) {
+    if (requests[itemId]?.id !== id || requests[itemId]?.orderNo) delete retryableRequests.value[itemId]
+  }
   pendingRequests.value = requests
 }
 
@@ -423,61 +431,110 @@ function readRequestStatus(id, itemId) {
   return request({ url: `/api/v1/seckill/order-requests/${encodeURIComponent(id)}?itemId=${encodeURIComponent(itemId)}` })
 }
 
-async function submitPending(key, pending, payload, token, version) {
+function captureRequest(itemId) {
+  const token = auth.token
+  const prefix = requestPrefix()
+  const version = pageVersion
+  const key = `${prefix}${itemId}`
+  const sameBuyer = () => auth.token === token && requestPrefix() === prefix
+  const current = () => sameBuyer() && version === pageVersion
+  const owns = pending => {
+    const stored = uni.getStorageSync(key)
+    return stored?.id === pending.id && stored.orderNo === pending.orderNo
+      && (!stored.payload || String(stored.payload.itemId) === String(itemId))
+  }
+  return { key, itemId, current, sameBuyer, owns }
+}
+
+function readItemDetail(sessionId, itemId) {
+  return request({ url: `/api/v1/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}` })
+}
+
+async function refreshSoldOutItem(itemId, sessionId, originalItem) {
+  const matches = item => String(item.id) === String(itemId)
+  sessionId ??= Object.keys(itemsBySession.value).find(id => itemsBySession.value[id].some(matches))
+  const card = itemsBySession.value[sessionId]?.find(matches) || originalItem
+  if (!card) return
+  card.remainingCount = 0
+  const stock = ++stockVersion
+  stockChecks.set(card, stock)
+  if (sessionId == null) return
+  const version = loadVersion
+  const buyerVersion = pageVersion
+  let result
+  try {
+    result = await readItemDetail(sessionId, itemId)
+  } catch {
+    return
+  }
+  if (version !== loadVersion || buyerVersion !== pageVersion || stockChecks.get(card) !== stock || result?.code !== 200) return
+  const { session, item } = result.data || {}
+  if (String(session?.id) !== String(sessionId) || !item || !matches(item)) return
+  const remaining = Number(item.remainingCount)
+  if (Number.isSafeInteger(remaining) && remaining >= 0) card.remainingCount = remaining
+}
+
+async function submitPending(context, pending, payload, originalItem) {
+  const { key, itemId, current, sameBuyer, owns } = context
+  if (!current() || !owns(pending) || pending.orderNo || String(payload.itemId) !== String(itemId)) return
   const result = await request({ url: '/api/v1/seckill/order', method: 'POST', data: { ...payload, clientRequestId: pending.id } })
-  const stored = uni.getStorageSync(key)
+  // A late POST can settle its own saved request even after the page or buyer changes.
+  if (!owns(pending)) return
+  const syncPage = current() || (visible && sameBuyer())
   if (result.code !== 200 || !result.data) {
     const rejected = [400, 95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)
-    if (rejected && stored?.id === pending.id && !stored.orderNo) {
+    if (rejected) {
       uni.removeStorageSync(key)
+      if (syncPage) {
+        refreshPendingRequests()
+        if (result.code === 95010003) void refreshSoldOutItem(itemId, pending.sessionId, originalItem)
+      }
     }
-    throw new Error(result.message || '秒杀提交结果未确认，请查询原请求')
+    if (current()) {
+      recoveryMessage.value = result.message || (result.code === 95010003 ? '秒杀库存不足' : '秒杀提交结果未确认，请查询原请求')
+    }
+    return
   }
-  const orderNo = String(result.data)
-  if (stored?.id === pending.id && !stored.orderNo) {
-    uni.setStorageSync(key, { id: pending.id, name: pending.name || '', orderNo })
-  }
-  if (auth.token === token && pageVersion === version) {
-    refreshPendingRequests()
-    await waitForOrder(orderNo, token, version, key, pending.id)
-  }
+  const confirmed = { id: pending.id, name: pending.name || '', orderNo: String(result.data) }
+  uni.setStorageSync(key, confirmed)
+  if (syncPage) refreshPendingRequests()
+  if (current()) await waitForOrder(confirmed.orderNo, context, confirmed)
 }
 
 async function recoverRequest(itemId, retry = false) {
   const pending = pendingRequests.value[itemId]
-  const prefix = requestPrefix()
-  if (!pending || !prefix || submittingItemId.value !== null) return
-  const token = auth.token
-  const version = pageVersion
-  const key = `${prefix}${itemId}`
-  const current = () => auth.token === token && version === pageVersion
+  if (!pending || !auth.isLogin || submittingItemId.value !== null) return
+  const context = captureRequest(itemId)
+  const { current, owns } = context
+  const canRecover = () => current() && owns(pending)
   submittingItemId.value = itemId
   recoveryMessage.value = ''
-  retryableRequests.value[itemId] = false
+  delete retryableRequests.value[itemId]
   try {
-    if (pending.orderNo) return await waitForOrder(pending.orderNo, token, version, key, pending.id)
+    if (!canRecover()) return
+    if (pending.orderNo) return await waitForOrder(pending.orderNo, context, pending)
     const response = await readRequestStatus(pending.id, itemId)
-    if (!current()) return
+    if (!canRecover()) return
     if (response.code !== 200 || !response.data?.orderNo) throw new Error(response.message || '暂时无法确认秒杀请求')
     const status = response.data
-    if (status.reserved) return await waitForOrder(status.orderNo, token, version, key, pending.id)
+    if (status.reserved) return await waitForOrder(status.orderNo, context, pending)
     const order = await readOrder(status.orderNo)
-    if (!current()) return
+    if (!canRecover()) return
     if (order.code === 200 && order.data?.orderNo === status.orderNo) {
-      return await waitForOrder(status.orderNo, token, version, key, pending.id)
+      return await waitForOrder(status.orderNo, context, pending)
     }
     if (order.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
     const payload = originalPayload(itemId, pending)
-    if (!status.canRetry || !payload) {
+    if (!status.canRetry || !payload || String(payload.itemId) !== String(itemId)) {
       recoveryMessage.value = '暂未查到订单，当前无法重试原请求。'
     } else if (retry) {
-      await submitPending(key, pending, payload, token, version)
+      await submitPending(context, pending, payload)
     } else {
       retryableRequests.value[itemId] = pending.id
       recoveryMessage.value = '暂未查到受理记录，可以重试原请求。'
     }
   } catch (error) {
-    if (current()) recoveryMessage.value = error.message || '查询失败，请重试'
+    if (canRecover()) recoveryMessage.value = error.message || '查询失败，请重试'
   } finally {
     if (current()) {
       submittingItemId.value = null
@@ -514,9 +571,8 @@ async function placeOrder(item, session) {
     goLogin()
     return
   }
-  const token = auth.token
-  const version = pageVersion
-  const current = () => auth.token === token && version === pageVersion
+  const context = captureRequest(item.id)
+  const { key, current } = context
   submittingItemId.value = item.id
   recoveryMessage.value = ''
   try {
@@ -543,13 +599,13 @@ async function placeOrder(item, session) {
       receiverPhone: address.receiverPhone,
       receiverAddress: [address.province, address.city, address.district, address.detail].filter(Boolean).join('')
     }
-    const key = `${requestPrefix()}${item.id}`
+    if (uni.getStorageSync(key)?.id) return
     const legacyKey = 'pending-seckill-order'
     const legacy = uni.getStorageSync(legacyKey)
     const signature = [item.id, address.id, address.receiverName, address.receiverPhone,
       address.province, address.city, address.district, address.detail].join('|')
     if (legacy?.id && legacy.signature === signature) {
-      uni.setStorageSync(key, { id: legacy.id, payload, name: item.name || '' })
+      uni.setStorageSync(key, { id: legacy.id, payload, sessionId: session.id, name: item.name || '' })
       uni.removeStorageSync(legacyKey)
       recoveryMessage.value = '找到上次秒杀请求，请先查询提交结果。'
       return
@@ -561,10 +617,10 @@ async function placeOrder(item, session) {
     }
     const id = [Date.now(), Math.random(), Math.random()]
       .map(value => value.toString(36).replace('.', '')).join('-')
-    const pending = { id, payload, name: item.name || '' }
+    const pending = { id, payload, sessionId: session.id, name: item.name || '' }
     uni.setStorageSync(key, pending)
     refreshPendingRequests()
-    await submitPending(key, pending, payload, token, version)
+    await submitPending(context, pending, payload, item)
   } catch (error) {
     if (current()) recoveryMessage.value = error.message || '秒杀提交结果未确认'
   } finally {
@@ -575,22 +631,21 @@ async function placeOrder(item, session) {
   }
 }
 
-async function waitForOrder(orderNo, token, version, key, id) {
-  const canContinue = () => auth.token === token && version === pageVersion
+async function waitForOrder(orderNo, context, pending) {
+  const { key, current, owns } = context
+  const canContinue = () => current() && owns(pending)
   for (let attempt = 0; attempt < 10 && canContinue(); attempt += 1) {
     const result = await readOrder(orderNo)
     if (!canContinue()) return
     if (result.code === 200 && result.data?.orderNo === orderNo) {
-      const pending = uni.getStorageSync(key)
-      if (pending?.id === id && pending.orderNo !== orderNo) {
-        uni.setStorageSync(key, { id, name: pending.name || '', orderNo })
-      }
+      const confirmed = { id: pending.id, name: pending.name || '', orderNo }
+      if (!pending.orderNo) uni.setStorageSync(key, confirmed)
       uni.navigateTo({
         url: `/pages/payment/index?orderNo=${encodeURIComponent(orderNo)}`,
         success: () => {
-          if (uni.getStorageSync(key)?.id === id) uni.removeStorageSync(key)
+          if (owns(confirmed)) uni.removeStorageSync(key)
         },
-        fail: () => { if (canContinue()) recoveryMessage.value = '订单已生成，打开失败，请重试' }
+        fail: () => { if (current() && owns(confirmed)) recoveryMessage.value = '订单已生成，打开失败，请重试' }
       })
       return
     }
