@@ -65,7 +65,7 @@
     </el-card>
 
     <el-dialog v-model="showDialog" :title="editing ? '编辑优惠券' : '新建优惠券'" width="560px">
-      <el-form :model="form" label-width="100px">
+      <el-form :model="form" label-width="100px" :disabled="savingForm === form">
         <el-form-item label="券名称">
           <el-input v-model="form.name" />
         </el-form-item>
@@ -86,10 +86,10 @@
           <el-input-number v-model="form.discountRate" :min="0" :step="0.05" :precision="2" style="width: 100%" />
         </el-form-item>
         <el-form-item label="总量">
-          <el-input-number v-model="form.totalCount" :min="1" style="width: 100%" />
+          <el-input-number v-model="form.totalCount" style="width: 100%" />
         </el-form-item>
         <el-form-item label="每人限领">
-          <el-input-number v-model="form.perUserLimit" :min="1" style="width: 100%" />
+          <el-input-number v-model="form.perUserLimit" style="width: 100%" />
         </el-form-item>
         <el-form-item label="开始时间">
           <el-date-picker v-model="form.startTime" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" style="width: 100%" />
@@ -100,7 +100,7 @@
       </el-form>
       <template #footer>
         <el-button @click="showDialog = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+        <el-button type="primary" :loading="savingForm === form" :disabled="!!savingForm" @click="save">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -200,12 +200,13 @@ function edit(row) {
   showDialog.value = true
 }
 
-const saving = ref(false)
+const savingForm = ref(null)
+const maxCount = 2147483647
 
 async function save() {
-  if (saving.value) return
+  if (savingForm.value) return
   const submittedForm = form.value
-  const { type, discountAmount, discountRate, startTime, endTime } = submittedForm
+  const { type, discountAmount, discountRate, totalCount, perUserLimit, startTime, endTime } = submittedForm
   if (type === 'DISCOUNT') {
     if (!(discountRate > 0 && discountRate <= 1)) {
       ElMessage.warning('折扣率必须大于 0 且不超过 1')
@@ -215,11 +216,19 @@ async function save() {
     ElMessage.warning('减免金额必须大于 0')
     return
   }
+  if (!Number.isInteger(totalCount) || totalCount < 0 || totalCount > maxCount) {
+    ElMessage.warning(`总量必须为 0 到 ${maxCount} 的整数`)
+    return
+  }
+  if (!Number.isInteger(perUserLimit) || perUserLimit < 1 || perUserLimit > maxCount) {
+    ElMessage.warning(`每人限领必须为 1 到 ${maxCount} 的整数`)
+    return
+  }
   if (startTime && endTime && formatDateTime(endTime) <= formatDateTime(startTime)) {
     ElMessage.warning('结束时间必须晚于开始时间')
     return
   }
-  saving.value = true
+  savingForm.value = submittedForm
   try {
     const { data } = editing.value
       ? await axios.put(`${couponUrl.value}/${submittedForm.id}`, submittedForm)
@@ -234,7 +243,7 @@ async function save() {
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '优惠券保存失败')
   } finally {
-    saving.value = false
+    savingForm.value = null
   }
 }
 

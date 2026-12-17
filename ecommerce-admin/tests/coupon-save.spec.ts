@@ -151,6 +151,88 @@ for (const { label, path, type, initialStatus } of [
     })
 
     for (const firstEdit of [false, true]) {
+      test(`${firstEdit ? '编辑' : '新建'}校验总量和每人限领的整数范围`, async ({ page }) => {
+        const writes: unknown[] = []
+        const coupon = { id: '71', name: '数量测试券', type: 'FLAT', discountAmount: 5, totalCount: 0, perUserLimit: 1 }
+        await page.route(url => listUrl(url) || url.pathname === `${endpoint}/71`, route => {
+          const request = route.request()
+          if (request.method() !== 'GET') {
+            writes.push({ method: request.method(), ...request.postDataJSON() })
+          }
+          return route.fulfill({ json: { code: 200, data: { records: [coupon], total: 1 } } })
+        })
+        await page.goto(path)
+        await page.getByRole('button', { name: firstEdit ? '编辑' : '新建优惠券' }).click()
+        const dialog = page.getByRole('dialog')
+        const save = dialog.getByRole('button', { name: '保存' })
+        if (firstEdit) {
+          await expect(dialog.getByLabel('总量')).toHaveValue('0')
+        } else {
+          await dialog.getByLabel('券名称').fill(coupon.name)
+          await dialog.getByLabel('减免金额').fill('5')
+        }
+        for (const [label, min] of [['总量', 0], ['每人限领', 1]] as const) {
+          const input = dialog.getByLabel(label)
+          for (const value of ['1.5', '2147483648', String(min - 1), '']) {
+            await input.fill(value)
+            await save.click()
+            await expect(page.getByText(`${label}必须为 ${min} 到 2147483647 的整数`).last()).toBeVisible()
+            await expect(input).toHaveValue(value)
+            expect(writes).toEqual([])
+          }
+          await input.fill(firstEdit ? '2147483647' : String(min))
+        }
+        await save.click()
+        await expect(dialog).toBeHidden()
+        expect(writes).toMatchObject([firstEdit
+          ? { method: 'PUT', id: '71', totalCount: 2147483647, perUserLimit: 2147483647 }
+          : { method: 'POST', totalCount: 0, perUserLimit: 1 }])
+      })
+
+      test(`${firstEdit ? '编辑' : '新建'}保存失败后解除表单锁定，允许修改重试`, async ({ page }) => {
+        let release!: () => void
+        const delayed = new Promise<void>(resolve => { release = resolve })
+        const names: string[] = []
+        await page.route(url => listUrl(url) || url.pathname === `${endpoint}/71`, async route => {
+          const request = route.request()
+          if (request.method() === 'GET') {
+            return route.fulfill({ json: { code: 200, data: {
+              records: [{ id: '71', name: '原券', discountAmount: 5 }], total: 1,
+            } } })
+          }
+          names.push(request.postDataJSON().name)
+          if (names.length === 1) {
+            await delayed
+            return route.fulfill({ json: { code: 400, message: '券名称已存在' } })
+          }
+          return route.fulfill({ json: { code: 200 } })
+        })
+        await page.goto(path)
+        await page.getByRole('button', { name: firstEdit ? '编辑' : '新建优惠券' }).click()
+        const dialog = page.getByRole('dialog')
+        const name = dialog.getByLabel('券名称')
+        const save = dialog.getByRole('button', { name: '保存' })
+        await name.fill('重复名称')
+        if (!firstEdit) await dialog.getByLabel('减免金额').fill('5')
+        try {
+          await save.evaluate((button: HTMLButtonElement) => {
+            button.click()
+            button.click()
+          })
+          await expect.poll(() => names).toEqual(['重复名称'])
+          await expect(dialog.locator('form input:enabled')).toHaveCount(0)
+          await expect(save).toBeDisabled()
+        } finally {
+          release()
+        }
+        await expect(page.getByText('券名称已存在')).toBeVisible()
+        await expect(name).toHaveValue('重复名称')
+        await name.fill('新名称')
+        await save.click()
+        await expect(dialog).toBeHidden()
+        expect(names).toEqual(['重复名称', '新名称'])
+      })
+
       for (const success of [true, false]) {
         test(`${firstEdit ? '编辑' : '新建'}保存延迟${success ? '成功' : '失败'}时保留下一份草稿`, async ({ page }) => {
           let release!: () => void
@@ -189,8 +271,10 @@ for (const { label, path, type, initialStatus } of [
             if (!firstEdit) await dialog.getByLabel('减免金额').fill('3')
             await save.click()
             await expect.poll(() => submissions).toEqual(['首张券'])
+            await expect(name).toBeDisabled()
             await dialog.getByRole('button', { name: '取消' }).click()
             await open(!firstEdit)
+            await expect(name).toBeEnabled()
             await name.fill('下一份草稿')
             if (firstEdit) await dialog.getByLabel('减免金额').fill('3')
 
