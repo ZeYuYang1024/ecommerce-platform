@@ -39,6 +39,9 @@ async function selectCategory(page: Page) {
 
 test.describe('Product Form', () => {
   test.beforeEach(async ({ page }) => {
+    await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+    await page.route('https://picsum.photos/200', route => route.fulfill({ path: 'public/favicon.svg' }))
+
     await page.addInitScript(() => {
       localStorage.setItem('token', 'mock-token')
       localStorage.setItem('username', 'admin')
@@ -243,6 +246,33 @@ test.describe('Product Form', () => {
         ]) })
       })
     }
+
+    test(`${merchant ? '商家' : '平台'}编辑 SKU 时原样保留历史规格，填写属性可替换旧规格`, async ({ page }) => {
+      const path = merchant ? '/merchant/products' : '/products'
+      const api = `/api/v1/admin${path}/1`
+      if (merchant) await page.addInitScript(() => localStorage.setItem('type', 'merchant'))
+      const originals = [
+        '[ "红色", 128 ]', '128', '"黑色"', 'false', 'null', '历史文本', '',
+        '{ "容量": 128 }', '{ "": "", "颜色": " 红色 " }',
+      ]
+      const specs = [...originals, '["旧规格"]']
+      const skus = specs.map((spec, index) => ({ ...MOCK_PRODUCT_DETAIL.skus[0], id: index + 1, spec }))
+      await page.route(`**${api}`, route => route.fulfill({
+        json: route.request().method() === 'PUT' ? { code: 200 } : { code: 200, data: { ...MOCK_PRODUCT_DETAIL, skus } },
+      }))
+      await page.goto(`${path}/1/edit`)
+      const blocks = page.locator('.sku-block')
+      await expect(blocks).toHaveCount(specs.length)
+      await expect(blocks.first().getByPlaceholder('属性名')).toHaveValue('')
+      await blocks.first().getByPlaceholder('售价', { exact: true }).fill('123')
+      await blocks.first().getByRole('button', { name: '添加属性' }).click()
+      await blocks.last().getByPlaceholder('属性名').fill('颜色')
+      await blocks.last().getByPlaceholder('属性值').fill('蓝色')
+      const update = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith(api))
+      await page.getByRole('button', { name: '保存修改' }).click()
+      const saved: { spec: string }[] = (await update).postDataJSON().skus
+      expect(saved.map(sku => sku.spec)).toEqual([...originals, '{"颜色":"蓝色"}'])
+    })
 
     test(`${merchant ? '商家' : '平台'}编辑商品时品牌搜索失败清除旧候选，按原关键词重试并保留草稿`, async ({ page }) => {
       const path = merchant ? '/merchant/products' : '/products'
@@ -585,6 +615,28 @@ test.describe('Product Form', () => {
     await save.click()
     expect(JSON.parse((await update).postDataJSON().skus[0].spec)).toEqual({ storage: 128, color: '蓝色', stock: 0 })
   })
+
+  for (const [label, upload, preview] of [
+    ['主图', '.upload-box', '.upload-preview'],
+    ['SKU 图', '.sku-upload-box', '.sku-img-preview'],
+  ]) {
+    test(`${label}允许恰好 10MB 的图片，超出 1 字节则阻止上传`, async ({ page }) => {
+      let uploads = 0
+      await page.route('**/api/v1/files/upload', route => {
+        uploads++
+        return route.fallback()
+      })
+      await gotoCreateForm(page)
+      const input = page.locator(`${upload} input[type=file]`)
+      const limit = 10 * 1024 * 1024
+      await input.setInputFiles({ ...testImage('large.png'), buffer: Buffer.alloc(limit + 1) })
+      await expect(page.getByText('图片大小不能超过 10MB')).toBeVisible()
+      expect(uploads).toBe(0)
+      await input.setInputFiles({ ...testImage('limit.png'), buffer: Buffer.alloc(limit) })
+      await expect(page.locator(`${preview} img`)).toBeVisible()
+      expect(uploads).toBe(1)
+    })
+  }
 
   test('主图和 SKU 图上传期间禁止保存，完成后保存文件对象名', async ({ page }) => {
     let releaseMain!: () => void

@@ -74,6 +74,7 @@ test('同一 SKU 按库位录入实盘数量，并保留无效输入供修正', 
 })
 
 test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
     localStorage.setItem('username', 'admin')
@@ -664,6 +665,61 @@ for (const paginate of [true, false]) {
     }
   })
 }
+
+test('入库单按 ID 防止重复确认收货，取消和失败后可重试', async ({ page }) => {
+  const id = '2132242464185126913'
+  let attempts = 0
+  let received = false
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  await page.route('**/api/v1/admin/warehouse/inbounds?*', route => route.fulfill({
+    json: { code: 200, data: { total: 2, records: [
+      { id, inboundNo: 'IN-A', status: received ? 1 : 0 },
+      { id: '2', inboundNo: 'IN-B', status: 0 },
+    ] } },
+  }))
+  await page.route(`**/api/v1/admin/warehouse/inbounds/${id}/receive`, async route => {
+    if (++attempts === 1) {
+      await pending
+      return route.fulfill({ json: { code: 500, message: '收货暂不可用' } })
+    }
+    received = true
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.goto('/warehouse/inbound')
+  const row = page.getByRole('row').filter({ hasText: 'IN-A' })
+  const receive = row.getByRole('button', { name: '确认收货' })
+  const other = page.getByRole('row').filter({ hasText: 'IN-B' }).getByRole('button', { name: '确认收货' })
+  const dialog = page.getByRole('dialog', { name: '确认收货' })
+  const confirm = dialog.getByRole('button', { name: '确定' })
+  await receive.click()
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await expect(receive).toBeEnabled()
+  expect(attempts).toBe(0)
+  try {
+    await receive.click()
+    await confirm.click()
+    await expect.poll(() => attempts).toBe(1)
+    await expect(receive).toBeDisabled()
+    await expect(other).toBeEnabled()
+    await page.getByRole('button', { name: '查询', exact: true }).click()
+    await expect(page.locator('.el-loading-mask')).toBeHidden()
+    await expect(receive).toBeDisabled()
+    await receive.dispatchEvent('click')
+    await expect(dialog).toBeHidden()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('收货暂不可用')).toBeVisible()
+  await expect(receive).toBeEnabled()
+  await receive.click()
+  await confirm.click()
+  await expect(row.getByText('已收货')).toBeVisible()
+  expect(attempts).toBe(2)
+})
 
 test('入库单翻页、重试和收货后刷新均使用已提交筛选', async ({ page }) => {
   const listUrl = '**/api/v1/admin/warehouse/inbounds?*'
