@@ -96,11 +96,12 @@
     </el-dialog>
 
     <!-- 关停确认 -->
-    <el-dialog v-model="banVisible" title="关停商家" width="440px">
+    <el-dialog v-model="banVisible" title="关停商家" width="440px"
+      :show-close="!closing" :close-on-click-modal="!closing" :close-on-press-escape="!closing">
       <p style="color:var(--text-secondary);margin-bottom:16px">确认关停「{{ banTarget?.name }}」？关停后将停止新销售并下架商品，已有订单仍可履约和售后。</p>
-      <el-input v-model="banReason" type="textarea" :rows="2" placeholder="关停原因（选填）" />
+      <el-input v-model="banReason" :disabled="closing" type="textarea" :rows="2" placeholder="关停原因（选填）" />
       <template #footer>
-        <el-button @click="banVisible = false">取消</el-button>
+        <el-button :disabled="closing" @click="banVisible = false">取消</el-button>
         <el-button type="danger" :loading="closing" @click="doBan">确认关停</el-button>
       </template>
     </el-dialog>
@@ -108,7 +109,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
@@ -148,6 +149,8 @@ let auditToken
 const banVisible = ref(false)
 const banTarget = ref(null)
 const banReason = ref('')
+const closing = ref(false)
+onBeforeUnmount(() => { banTarget.value = null })
 
 function positiveQueryInt(value) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return
@@ -246,28 +249,31 @@ async function doAudit(action) {
 }
 
 function banMerchant(row) {
-  banTarget.value = row
+  if (closing.value) return
+  banTarget.value = { id: row.id, name: row.name, token: listToken }
   banReason.value = ''
   banVisible.value = true
 }
 
-const closing = ref(false)
-
 async function doBan() {
-  if (closing.value) return
+  const target = banTarget.value
+  if (closing.value || !banVisible.value || !target) return
   closing.value = true
   try {
-    const { data } = await axios.put(`/api/v1/admin/merchants/${banTarget.value.id}/audit`, {
-      action: 3, comment: banReason.value
-    })
-    if (data.code !== 200) throw new Error(data.message || '关停失败')
-    ElMessage.success('商家已关停，商品正在下架')
+    await auditMerchant(target.id, 3, banReason.value, target.token)
+    if (target !== banTarget.value) return
     banVisible.value = false
-    await fetchData()
+    if (target.token !== localStorage.getItem('token')) {
+      ElMessage.warning('登录身份已变更，请刷新页面后核对关停结果')
+      return
+    }
+    ElMessage.success('商家已关停，商品正在下架')
+    void fetchData()
   } catch (error) {
+    if (target !== banTarget.value) return
     ElMessage.error(error.response?.data?.message || error.message || '关停失败')
   } finally {
-    closing.value = false
+    if (target === banTarget.value) closing.value = false
   }
 }
 

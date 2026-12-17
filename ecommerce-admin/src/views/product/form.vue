@@ -302,16 +302,14 @@ async function uploadImage(file, target, field) {
 }
 
 const ALLOWED_IMG_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 function beforeUpload(file) {
-  const isValid = ALLOWED_IMG_TYPES.includes(file.type)
-  const isLt10M = file.size / 1024 / 1024 < 10
-
-  if (!isValid) {
+  if (!ALLOWED_IMG_TYPES.includes(file.type)) {
     ElMessage.error('仅支持 JPG / PNG / GIF / WebP / BMP / AVIF 图片')
     return false
   }
-  if (!isLt10M) {
+  if (file.size > MAX_IMAGE_BYTES) {
     ElMessage.error('图片大小不能超过 10MB')
     return false
   }
@@ -338,6 +336,20 @@ async function loadCategories() {
 }
 
 onMounted(loadCategories)
+
+function loadSpec(raw) {
+  let spec = raw
+  if (typeof raw === 'string') {
+    try { spec = JSON.parse(raw) } catch { /* 历史文本规格保留原值 */ }
+  }
+  const isObject = spec !== null && typeof spec === 'object' && !Array.isArray(spec)
+  const pairs = isObject ? Object.entries(spec).map(([key, value]) => ({ key, value })) : []
+  return {
+    originalSpec: isObject && typeof raw !== 'string' ? JSON.stringify(raw) : raw,
+    originalPairs: JSON.stringify(pairs),
+    specPairs: pairs.length ? pairs : [{ key: '', value: '' }]
+  }
+}
 
 async function loadProduct() {
   const version = ++productVersion
@@ -368,26 +380,15 @@ async function loadProduct() {
       name: spu.name || '', categoryId: spu.categoryId ?? null, mainImage: spu.mainImage || '',
       description: spu.description || '', detail: spu.detail || '', images: spu.images || '', brandId: spu.brandId ?? null
     }
-    form.skus = skus.map(sku => {
-      let pairs = []
-      let unparsedSpec
-      try {
-        const spec = typeof sku.spec === 'string' ? JSON.parse(sku.spec) : (sku.spec || {})
-        pairs = Object.entries(spec).map(([key, value]) => ({ key, value }))
-      } catch {
-        unparsedSpec = sku.spec
-      }
-      return {
-        formKey: ++nextSkuKey,
-        id: sku.id,
-        name: sku.name || '',
-        unparsedSpec,
-        specPairs: pairs.length ? pairs : [{ key: '', value: '' }],
-        price: sku.price ?? '',
-        originalPrice: sku.originalPrice ?? '',
-        image: sku.image || ''
-      }
-    })
+    form.skus = skus.map(sku => ({
+      formKey: ++nextSkuKey,
+      id: sku.id,
+      name: sku.name || '',
+      ...loadSpec(sku.spec),
+      price: sku.price ?? '',
+      originalPrice: sku.originalPrice ?? '',
+      image: sku.image || ''
+    }))
     void resolveImageUrls([spu.mainImage, ...skus.map(sku => sku.image)]).then(images => {
       if (version === productVersion) imageMap.value = { ...images, ...imageMap.value }
     })
@@ -427,19 +428,22 @@ function buildSku(sku, index) {
   if (error) return { error }
 
   const spec = Object.create(null)
+  const populatedPairs = []
   for (const [i, pair] of sku.specPairs.entries()) {
     const key = pair.key.trim()
     const value = typeof pair.value === 'string' ? pair.value.trim() : pair.value
     if (!key && (value == null || value === '')) continue
     if (!key) return { error: `请输入 ${label} 第 ${i + 1} 行的属性名` }
     if (Object.hasOwn(spec, key)) return { error: `${label} 第 ${i + 1} 行属性名“${key}”重复` }
+    populatedPairs.push(pair)
     spec[key] = value
   }
 
   return { data: {
     id: sku.id,
     name: sku.name,
-    spec: sku.unparsedSpec && !Object.keys(spec).length ? sku.unparsedSpec : JSON.stringify(spec),
+    spec: sku.originalSpec !== undefined && sku.originalPairs === JSON.stringify(populatedPairs)
+      ? sku.originalSpec : JSON.stringify(spec),
     price: sku.price,
     originalPrice: isEmptyPrice(sku.originalPrice) ? null : sku.originalPrice,
     image: sku.image

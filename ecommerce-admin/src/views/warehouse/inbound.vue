@@ -46,7 +46,8 @@
         <el-table-column prop="createdAt" label="创建时间" width="160" />
         <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.status === 0" size="small" type="primary" @click="confirmReceive(row)">确认收货</el-button>
+            <el-button v-if="row.status === 0" size="small" type="primary" :loading="receivingIds.has(String(row.id))"
+              :disabled="receivingIds.has(String(row.id))" @click="confirmReceive(row)">确认收货</el-button>
             <el-button v-if="row.status === 1" size="small" type="success" @click="confirmShelve(row)">确认上架</el-button>
             <el-button v-if="row.status === 2" size="small" type="success" :loading="completingInboundId === row.id"
               :disabled="completingInboundId !== null" @click="completeInbound(row)">完成入库</el-button>
@@ -140,6 +141,7 @@ const shelvingVisible = ref(false)
 const shelving = ref(false)
 const shelvingId = ref(null)
 const shelvingNo = ref('')
+const receivingIds = reactive(new Set())
 const completingInboundId = ref(null)
 const placements = ref([])
 const bins = ref([])
@@ -249,13 +251,20 @@ const submitForm = async () => {
 }
 
 const confirmReceive = async (row) => {
-  try { await ElMessageBox.confirm(`确认收到 ${row.inboundNo} 的货物？`, '确认收货') } catch { return }
+  const id = String(row.id)
+  if (receivingIds.has(id)) return
+  receivingIds.add(id)
   try {
-    const { data } = await axios.put(`/api/v1/admin/warehouse/inbounds/${row.id}/receive`)
+    try { await ElMessageBox.confirm(`确认收到 ${row.inboundNo} 的货物？`, '确认收货') } catch { return }
+    const { data } = await axios.put(`/api/v1/admin/warehouse/inbounds/${id}/receive`)
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('已确认收货')
     await fetchData()
-  } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '收货失败') }
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || error.message || '收货失败')
+  } finally {
+    receivingIds.delete(id)
+  }
 }
 
 const confirmShelve = async (row) => {

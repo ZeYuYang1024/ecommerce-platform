@@ -141,6 +141,49 @@ test.describe('Merchant List', () => {
     expect(accountRequests).toEqual([])
   })
 
+  for (const beforeOpen of [true, false]) {
+    test(`关停弹窗打开${beforeOpen ? '前' : '后'}切换账号，禁止以新身份关停原列表的商家`, async ({ page }) => {
+      let writes = 0
+      await page.route('**/api/v1/admin/merchants/*/audit', route => {
+        writes++
+        return route.fallback()
+      })
+      const open = page.getByRole('button', { name: '关停', exact: true })
+      await expect(open).toBeVisible()
+      const switchAccount = () => page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+      if (beforeOpen) await switchAccount()
+      await open.click()
+      const dialog = page.getByRole('dialog', { name: '关停商家' })
+      await dialog.getByRole('textbox').fill('暂停经营')
+      if (!beforeOpen) await switchAccount()
+      await dialog.getByRole('button', { name: '确认关停' }).click()
+      await expect(page.getByText(/登录身份已变更/)).toBeVisible()
+      await expect(dialog.getByRole('textbox')).toHaveValue('暂停经营')
+      expect(writes).toBe(0)
+      expect(accountRequests).toEqual([])
+    })
+  }
+
+  test('关停请求发出后切换账号，旧响应不触发新账号的列表刷新', async ({ page }) => {
+    await page.getByRole('button', { name: '关停', exact: true }).click()
+    let refreshes = 0
+    await page.route(merchantListUrl, route => {
+      refreshes++
+      return route.fallback()
+    })
+    await page.route('**/api/v1/admin/merchants/2/audit', async route => {
+      expect(route.request().headers().authorization).toBe('Bearer mock-token')
+      await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+      return route.fulfill({ json: { code: 200 } })
+    })
+    const dialog = page.getByRole('dialog', { name: '关停商家' })
+    await dialog.getByRole('button', { name: '确认关停' }).click()
+    await expect(page.getByText(/登录身份已变更.*关停结果/)).toBeVisible()
+    await expect(dialog).toBeHidden()
+    expect(refreshes).toBe(0)
+    expect(accountRequests).toEqual([])
+  })
+
   test('审核返回其他商家时不开通账号', async ({ page }) => {
     await page.route('**/api/v1/admin/merchants/1/audit', route =>
       route.fulfill({ json: { code: 200, data: MOCK_MERCHANTS[1] } }))
@@ -239,21 +282,40 @@ test('营业商家关停失败保留弹窗，成功才更新列表', async ({ pa
       ...MOCK_MERCHANTS[1], status: closed ? 3 : 1, statusText: closed ? '已关停' : '已通过'
     }], total: 1 } }
   }))
-  await page.route('**/api/v1/admin/merchants/2/audit', route => {
-    expect(route.request().postDataJSON().action).toBe(3)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/merchants/2/audit', async route => {
+    expect(route.request().postDataJSON()).toEqual({ action: 3, comment: '暂停经营' })
     submits++
+    await pending
     closed = submits > 1
     return route.fulfill({ json: closed ? { code: 200 } : { code: 60010007, message: '暂时无法关停' } })
   })
   await page.goto('/merchants')
   await page.getByRole('button', { name: '关停', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '关停商家' })
-  await dialog.getByRole('button', { name: '确认关停' }).click()
+  const reason = dialog.getByRole('textbox')
+  const confirm = dialog.getByRole('button', { name: '确认关停' })
+  await reason.fill('暂停经营')
+  try {
+    await confirm.click()
+    await expect.poll(() => submits).toBe(1)
+    await expect(reason).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.mouse.click(5, 5)
+    await expect(dialog).toBeVisible()
+  } finally {
+    release()
+  }
   await expect(page.getByText('暂时无法关停')).toBeVisible()
-  await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: '确认关停' }).click()
+  await expect(reason).toHaveValue('暂停经营')
+  await expect(reason).toBeEnabled()
+  await confirm.click()
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('row', { name: /测试店铺B/ }).getByText('已关停', { exact: true })).toBeVisible()
+  expect(submits).toBe(2)
 })
 
 test('商家详情在 HTTP 和业务失败后可重试', async ({ page }) => {
