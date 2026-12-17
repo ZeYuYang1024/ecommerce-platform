@@ -116,6 +116,31 @@ test('知识问答处理 CRLF 多行事件，忽略未结束的答案并沿用�
   expect(payloads).toEqual([{ question: '第一个问题' }, { question: '第二个问题', sessionId: 'session-21' }])
 })
 
+test('问答流仅返回片段就关闭时保留片段并提示中断，后续明确的错误不会被替换', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'ops')
+  })
+  const replies = [
+    sse('chunk', '已收到') + sse('chunk', '部分回答'),
+    sse('error', '知识库暂不可用'),
+  ]
+  await page.route('**/api/v1/admin/knowledge/chat/stream', route => route.fulfill({
+    contentType: 'text/event-stream; charset=utf-8',
+    body: replies.shift(),
+  }))
+  await page.goto('/knowledge/chat')
+  const input = page.getByPlaceholder('输入问题或调试语句')
+  const answers = page.locator('.conversation-panel .assistant .message-content')
+  await input.fill('平台规则是什么')
+  await input.press('Enter')
+  await expect(answers.first()).toContainText('已收到部分回答')
+  await expect(answers.first()).toContainText('回答异常中断')
+  await input.fill('再次提问')
+  await input.press('Enter')
+  await expect(answers.nth(1)).toHaveText('知识库暂不可用')
+})
+
 test('platform knowledge chat page should show login expired message on 401 stream response', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')

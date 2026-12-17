@@ -81,6 +81,56 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('实盘保存期间禁止修改和关闭，失败后保留数量供重试', async ({ page }) => {
+  const checks = '**/api/v1/admin/warehouse/checks'
+  const records = [{ id: '21', checkNo: 'CHECK-21', status: 0 }]
+  const item = { id: '31', skuId: '88', systemQty: 3, binCode: 'A-01' }
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+  await page.route(`${checks}?*`, route => route.fulfill({ json: { code: 200, data: { records, total: 1 } } }))
+  await page.route(`${checks}/21`, route => route.fulfill({ json: { code: 200, data: { items: [item] } } }))
+  const quantities: (string | null)[] = []
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route(`${checks}/21/items/31?*`, async route => {
+    quantities.push(new URL(route.request().url()).searchParams.get('actualQty'))
+    if (quantities.length === 1) {
+      await delayed
+      return route.fulfill({ json: { code: 503, message: '实盘保存失败' } })
+    }
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/warehouse/check')
+  await page.getByRole('button', { name: '查看明细' }).click()
+  await page.getByRole('button', { name: '录入实盘' }).click()
+  const dialog = page.getByRole('dialog', { name: '录入实盘数量' })
+  const quantity = dialog.getByLabel('实盘数量')
+  const confirm = dialog.getByRole('button', { name: '确认' })
+  const cancel = dialog.getByRole('button', { name: '取消' })
+  try {
+    await quantity.fill('7')
+    await confirm.click()
+    await expect.poll(() => quantities).toEqual(['7'])
+    await expect(quantity).toBeDisabled()
+    await expect(cancel).toBeDisabled()
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeHidden()
+    await page.keyboard.press('Escape')
+    await page.mouse.click(10, 10)
+    await expect(dialog).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('实盘保存失败')).toBeVisible()
+  await expect(quantity).toBeEnabled()
+  await expect(quantity).toHaveValue('7')
+  await expect(cancel).toBeEnabled()
+  await expect(dialog.locator('.el-dialog__headerbtn')).toBeVisible()
+  await quantity.fill('8')
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+  expect(quantities).toEqual(['7', '8'])
+})
+
 test('实盘保存为零后刷新失败，保留对应库位的数量并重试盘点明细', async ({ page }) => {
   const warehouse = { id: '9223372036854775806', warehouseName: '盘点仓' }
   const records = [
@@ -445,7 +495,7 @@ for (const { path, endpoint, field, label } of [
   { path: '/logistics/template', endpoint: 'logistics/templates', field: 'templateName', label: '运费模板' },
 ]) {
   for (const remaining of [20, 0]) {
-    test(`${label}从末页删除后剩余 ${remaining} 条时重新加载第一页`, async ({ page }) => {
+    test(`${label}从末页删除后剩余 ${remaining} 条时回到第一页`, async ({ page }) => {
       let records = Array.from({ length: 21 }, (_, index) => ({
         id: String(index + 1), [field]: `${label}-${index + 1}`,
       }))
@@ -454,6 +504,10 @@ for (const { path, endpoint, field, label } of [
         const request = route.request()
         if (request.method() === 'DELETE') {
           records = records.slice(0, remaining)
+          return route.fulfill({ json: { code: 200 } })
+        }
+        if (request.method() === 'POST') {
+          records.push({ id: '22', [field]: request.postDataJSON()[field] })
           return route.fulfill({ json: { code: 200 } })
         }
         const params = new URL(request.url()).searchParams
@@ -475,14 +529,24 @@ for (const { path, endpoint, field, label } of [
       await lastRow.getByRole('button', { name: '删除', exact: true }).click()
       await page.getByRole('dialog', { name: '确认删除' }).getByRole('button', { name: '确定' }).click()
 
-      await expect.poll(() => requestedPages).toEqual([1, 2, 2, 1])
       await expect(list.locator('.el-pagination')).toBeHidden()
       await expect(lastRow).toHaveCount(0)
       if (remaining) {
         await expect(list.getByRole('cell', { name: `${label}-1`, exact: true })).toBeVisible()
       } else {
         await expect(list.getByText('暂无数据', { exact: true })).toBeVisible()
+        if (path !== '/warehouse/list') {
+          // 物流列表总数为零时只重置页码，通过下次刷新验证已回到第一页。
+          expect(requestedPages).toEqual([1, 2, 2])
+          await list.getByRole('button', { name: /^新增/ }).click()
+          const dialog = page.getByRole('dialog', { name: /^新增/ })
+          if (field === 'providerName') await dialog.getByPlaceholder('如 SF, ZTO').fill('SF')
+          await dialog.getByLabel(/名称/).fill(`${label}-22`)
+          await dialog.getByRole('button', { name: '确认' }).click()
+          await expect(list.getByRole('cell', { name: `${label}-22`, exact: true })).toBeVisible()
+        }
       }
+      await expect.poll(() => requestedPages).toEqual([1, 2, 2, 1])
     })
   }
 }
@@ -555,6 +619,51 @@ test('入库单显示所属仓库，上架明细采用实收数量并提交完�
   await expect(dialog).toBeHidden()
   expect(submitted).toEqual({ placements: [{ itemId: item.id, binId: bin.id }] })
 })
+
+for (const paginate of [true, false]) {
+  test(`入库单${paginate ? '翻页' : '重新筛选'}后忽略旧上架明细的迟到${paginate ? '成功' : '失败'}响应`, async ({ page }) => {
+    const inbounds = '**/api/v1/admin/warehouse/inbounds'
+    await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+    await page.route('**/api/v1/admin/warehouses/1/bins', route => route.fulfill({ json: { code: 200, data: [] } }))
+    await page.route(`${inbounds}?*`, route => {
+      const params = new URL(route.request().url()).searchParams
+      const id = params.get('page') === '2' || params.has('status') ? '22' : '21'
+      const records = [{ id, inboundNo: `IN-${id}`, warehouseId: '1', status: 1 }]
+      return route.fulfill({ json: { code: 200, data: { records, total: 21 } } })
+    })
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    const detail = `${inbounds}/21`
+    await page.route(detail, async route => {
+      await delayed
+      if (!paginate) return route.fulfill({ status: 503, json: { message: '旧上架明细错误' } })
+      return route.fulfill({ json: { code: 200, data: { items: [{ id: '31', skuId: '88' }] } } })
+    })
+
+    await page.goto('/warehouse/inbound')
+    try {
+      const request = page.waitForRequest(detail)
+      await page.getByRole('button', { name: '确认上架' }).click()
+      await request
+      if (paginate) {
+        await page.locator('.el-pager').getByText('2', { exact: true }).click()
+      } else {
+        await page.getByRole('combobox', { name: '状态' }).press('Enter')
+        await page.getByRole('option', { name: '已收货' }).click()
+        await page.getByRole('button', { name: '查询' }).click()
+      }
+      await expect(page.getByRole('cell', { name: 'IN-22' })).toBeVisible()
+      const response = page.waitForResponse(detail)
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(page.getByRole('dialog', { name: /选择库位/ })).toHaveCount(0)
+      expect(await page.getByText('旧上架明细错误').count()).toBe(0)
+    } finally {
+      release()
+    }
+  })
+}
 
 test('入库单翻页、重试和收货后刷新均使用已提交筛选', async ({ page }) => {
   const listUrl = '**/api/v1/admin/warehouse/inbounds?*'

@@ -170,7 +170,12 @@ async function send() {
       }
     )
     assistant.loading = false
-    assistant.content = assistant.content || '暂无回答'
+    const ended = events.value.some(({ event }) => event === 'answer' || event === 'done' || event === 'error')
+    if (!ended) {
+      assistant.content += (assistant.content ? '\n\n' : '') + '回答异常中断，请重试'
+    } else {
+      assistant.content = assistant.content || '暂无回答'
+    }
   } catch (error) {
     assistant.loading = false
     assistant.content = error?.status === 401 ? '登录已失效，请重新登录' : '问答服务暂时不可用'

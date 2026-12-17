@@ -106,8 +106,9 @@
     </el-dialog>
 
     <!-- 录入实盘数量弹窗 -->
-    <el-dialog v-model="recordVisible" title="录入实盘数量" width="400px">
-      <el-form :model="recordForm" label-width="100px">
+    <el-dialog v-model="recordVisible" title="录入实盘数量" width="400px"
+      :show-close="!recording" :close-on-click-modal="!recording" :close-on-press-escape="!recording">
+      <el-form :model="recordForm" label-width="100px" :disabled="recording">
         <el-form-item label="SKU">
           <span>{{ recordForm.skuId }}</span>
         </el-form-item>
@@ -120,7 +121,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="recordVisible = false">取消</el-button>
+        <el-button :disabled="recording" @click="recordVisible = false">取消</el-button>
         <el-button type="primary" :loading="recording" @click="submitRecord">确认</el-button>
       </template>
     </el-dialog>
