@@ -46,7 +46,9 @@ async function doRegister() {
   try {
     const result = await auth.register(form, request)
     if (request.signal.aborted || !result) return
-    if ('invalidSession' in result) {
+    if ('timedOut' in result) {
+      error.value = '注册超时，请先核对账号或尝试登录，避免重复注册'
+    } else if ('invalidSession' in result) {
       error.value = '注册失败，请重试'
     } else if (result.sessionVersion === auth.sessionVersion) {
       await router.push(destination)

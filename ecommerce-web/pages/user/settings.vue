@@ -30,7 +30,7 @@
         <input v-model="avatar" class="w-full h-11 px-4 rounded-xl border border-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-300" placeholder="输入头像链接" />
       </div>
 
-      <button @click="save" :disabled="saving" class="w-full h-11 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors">
+      <button @click="save" :disabled="saving || !hasChanges" class="w-full h-11 bg-amber-500 hover:bg-amber-600 disabled:bg-gray-200 text-white font-medium rounded-xl transition-colors">
         {{ saving ? '保存中...' : '保存' }}
       </button>
       <p v-if="saved" class="text-center text-green-600 text-sm">保存成功</p>
@@ -109,17 +109,24 @@ onBeforeUnmount(() => {
   sessionRequests.abort()
 })
 
+// Another tab may have updated either field since this profile was loaded.
+const changes = computed(() => {
+  const fields: { phone?: string; avatar?: string } = {}
+  const number = normalizePhone(phone.value)
+  if (number !== normalizePhone(profile.value?.phone)) fields.phone = number
+  if (avatar.value !== (profile.value?.avatar ?? '')) fields.avatar = avatar.value
+  return fields
+})
+const hasChanges = computed(() => Object.keys(changes.value).length > 0)
+
 async function save() {
-  if (!auth.isLoggedIn || !profile.value || saving.value) return
+  if (!auth.isLoggedIn || !profile.value || saving.value || !hasChanges.value) return
   const session = sessionVersion
   const signal = profileSignal()
   phone.value = normalizePhone(phone.value)
   const submittedFields = { phone: phone.value, avatar: avatar.value }
-  // An unchanged number may already have been unbound in another tab.
-  const updates = normalizePhone(profile.value.phone) === submittedFields.phone
-    ? { avatar: submittedFields.avatar }
-    : submittedFields
-  const unbinding = 'phone' in updates && updates.phone === ''
+  const updates = changes.value
+  const unbinding = updates.phone === ''
   saving.value = true
   confirmedFields.value = null
   saveError.value = ''
@@ -130,16 +137,16 @@ async function save() {
     signal.throwIfAborted()
     if (session !== sessionVersion) return
     if (res?.code !== 200) throw new Error(res?.message || '保存失败，请重试')
-    if (!res.data || res.data.avatar === undefined || ('phone' in updates && res.data.phone === undefined)) {
+    if (!res.data || ('avatar' in updates && res.data.avatar === undefined)
+      || ('phone' in updates && res.data.phone === undefined)) {
       throw new Error('未收到完整保存结果，请先核对个人资料是否已更新')
     }
     if (unbinding && res.data.phone !== null) throw new Error(unconfirmedUnbind)
     profile.value = { ...profile.value, ...res.data }
-    const confirmedPhone = profile.value.phone ?? ''
-    if (!('phone' in updates) && phone.value === submittedFields.phone) {
-      phone.value = confirmedPhone
-    }
-    confirmedFields.value = { phone: confirmedPhone, avatar: res.data.avatar ?? '' }
+    const confirmed = { phone: normalizePhone(profile.value.phone), avatar: profile.value.avatar ?? '' }
+    if (phone.value === submittedFields.phone) phone.value = confirmed.phone
+    if (avatar.value === submittedFields.avatar) avatar.value = confirmed.avatar
+    confirmedFields.value = confirmed
   } catch (error) {
     if (session !== sessionVersion) return
     const status = error instanceof Error && 'status' in error ? error.status : undefined

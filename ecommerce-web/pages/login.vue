@@ -53,7 +53,9 @@ async function doLogin() {
   try {
     const result = await auth.login(form, request)
     if (request.signal.aborted || !result) return
-    if ('invalidSession' in result) {
+    if ('timedOut' in result) {
+      error.value = '登录超时，请重试'
+    } else if ('invalidSession' in result) {
       error.value = '登录失败，请重试'
     } else if ('errorCode' in result) {
       error.value = result.errorCode === disabledAccountCode ? disabledAccountError : credentialError

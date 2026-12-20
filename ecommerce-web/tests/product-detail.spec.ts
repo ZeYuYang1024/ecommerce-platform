@@ -631,3 +631,55 @@ test('加购真实写入且响应丢失后查询回执，接口未部署时保�
     await gatewayData(await page.request.delete(`${itemPath}/${skuId}`, { headers }))
   }
 })
+
+test('详情和评价超时后可独立重试，保留规格、查询和锚点，评价失败仍可加购', async ({ page, baseURL }) => {
+  test.setTimeout(22000)
+  await page.context().addCookies([{ name: 'token', value: buyerToken('71'), url: baseURL! }])
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/cart/items', route => route.fulfill({ json: { code: 200 } }))
+  let details = 0
+  let reviews = 0
+  await page.route('**/api/v1/products/1', route => {
+    if (++details === 1) return
+    return route.fallback()
+  })
+  await page.route('**/api/v1/products/1/reviews', route => {
+    if (++reviews === 1) return
+    return route.fulfill({ json: { code: 200, data: [{ id: '1', rating: 5, content: '重试后的评价' }] } })
+  })
+  const url = '/products/1?sku=102&source=cart#details'
+  const failed: string[] = []
+  page.on('requestfailed', request => {
+    if (request.url().includes('/api/v1/products/')) failed.push(new URL(request.url()).pathname)
+  })
+  await page.goto(url)
+  await expect(page.getByRole('alert')).toContainText('商品详情加载超时', { timeout: 8000 })
+  await page.getByRole('button', { name: '重新加载' }).click()
+  const selected = page.getByRole('button', { name: /256GB/ })
+  await expect(selected).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('alert')).toContainText('评价加载超时', { timeout: 8000 })
+  const addition = page.waitForRequest('**/api/v1/cart/items')
+  await page.getByRole('button', { name: '加入购物车' }).click()
+  expect(String((await addition).postDataJSON().skuId)).toBe('102')
+  await page.getByRole('button', { name: '重试评价加载' }).click()
+  await expect(page.getByText('重试后的评价')).toBeVisible()
+  await expect(selected).toHaveAttribute('aria-pressed', 'true')
+  await expect(page).toHaveURL(url)
+  expect([details, reviews]).toEqual([2, 2])
+  expect(failed).toEqual(['/api/v1/products/1', '/api/v1/products/1/reviews'])
+})
+
+for (const suffix of ['', '/reviews']) {
+  test(`离开商品页时立即取消未完成的${suffix ? '评价' : '详情'}请求`, async ({ page }) => {
+    const endpoint = `**/api/v1/products/1${suffix}`
+    await page.route(endpoint, () => {})
+    const pending = page.waitForRequest(endpoint)
+    await page.goto('/products/1')
+    const request = await pending
+    const cancelled = page.waitForEvent('requestfailed', { predicate: req => req === request, timeout: 3000 })
+    await page.evaluate(() => (document.getElementById('__nuxt') as any).__vue_app__
+      .config.globalProperties.$router.push('/login'))
+    await cancelled
+    await expect(page).toHaveURL(/\/login$/)
+  })
+}

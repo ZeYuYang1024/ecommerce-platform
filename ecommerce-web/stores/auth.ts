@@ -35,8 +35,21 @@ export const useAuthStore = defineStore('auth', () => {
   async function authenticate(action: 'login' | 'register', form: Credentials, request: AbortController) {
     if (request !== authRequest || request.signal.aborted) return
     const version = sessionVersion.value
-    const response = await useApi().post<AuthResponse>(`/auth/${action}`, form, { signal: request.signal })
-    if (request !== authRequest || request.signal.aborted || sessionVersion.value !== version) return
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)])
+    // Release the form even if the transport ignores cancellation and responds later.
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+    let response: AuthResponse
+    try {
+      response = await Promise.race([useApi().post<AuthResponse>(`/auth/${action}`, form, { signal }), cancelled])
+      signal.throwIfAborted()
+    } catch (error) {
+      if (request.signal.aborted) return
+      if (signal.aborted) return { timedOut: true }
+      throw error
+    }
+    if (request !== authRequest || sessionVersion.value !== version) return
     if (response?.code !== 200) {
       if (action === 'register') throw new Error(response?.message || '注册失败，请重试')
       return { errorCode: response?.code }

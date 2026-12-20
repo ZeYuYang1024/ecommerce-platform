@@ -395,3 +395,53 @@ test.describe('注册后的返回地址', () => {
     await expect(page.getByText('已选规格', { exact: true }).locator('..').getByText('米白', { exact: true })).toBeVisible()
   })
 })
+
+for (const action of ['login', 'register']) {
+  test(`${action} 超时恢复按钮，忽略迟到成功响应，手动登录后保留回跳地址`, async ({ page, context }) => {
+    const endpoint = `/api/v1/auth/${action}`
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
+    await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: [] } }))
+    // Simulate a transport that delivers the first response despite cancellation.
+    await page.addInitScript(endpoint => {
+      const originalFetch = window.fetch
+      window.fetch = (input, init) => originalFetch(input, String(input) === endpoint ? { ...init, signal: null } : init)
+    }, endpoint)
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    let calls = 0
+    await page.route('**/api/v1/auth/*', async route => {
+      const first = ++calls === 1
+      if (first) await delayed
+      const username = first ? 'late' : 'buyer'
+      await route.fulfill({ json: { code: 200, data: { username, token: username + '-token' } } })
+    })
+    const destination = '/cart?source=product#items'
+    await page.goto(`/${action}?returnTo=${encodeURIComponent(destination)}`)
+    const original = (url: URL) => url.pathname === `/${action}` && url.searchParams.get('returnTo') === destination
+    const submit = page.getByRole('button', { name: action === 'login' ? '登录' : '注 册', exact: true })
+    const response = page.waitForResponse(`**${endpoint}`)
+    try {
+      await page.getByPlaceholder(/^用户名/).fill('buyer')
+      await page.getByPlaceholder(/^密码/).fill('123456')
+      await submit.click()
+      await expect(page.getByRole('alert')).toContainText(action === 'login' ? /登录超时.*重试/ : /注册超时.*核对.*登录/, { timeout: 8000 })
+      await expect(submit).toBeEnabled()
+      await expect(page).toHaveURL(original)
+      expect(calls).toBe(1)
+    } finally {
+      release()
+    }
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    expect((await context.cookies()).find(cookie => cookie.name === 'token')).toBeUndefined()
+    await expect(page).toHaveURL(original)
+    if (action === 'register') {
+      await page.getByRole('link', { name: '去登录' }).click()
+      await page.getByPlaceholder('用户名', { exact: true }).fill('buyer')
+      await page.getByPlaceholder('密码', { exact: true }).fill('123456')
+    }
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page).toHaveURL(destination)
+    expect(calls).toBe(2)
+  })
+}

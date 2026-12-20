@@ -159,7 +159,8 @@ const reviews = ref<Array<Review & { imageSources: string[] }>>([])
 const reviewsLoading = ref(false)
 const reviewsError = ref('')
 let reviewRequest: AbortController | undefined
-let loadVersion = 0
+let productRequest: AbortController | undefined
+const requestTimeout = 5000
 
 function imageSources(value: unknown): string[] {
   try {
@@ -212,7 +213,10 @@ function selectSku(id: string | number) {
 }
 
 async function loadProduct() {
-  const version = ++loadVersion
+  productRequest?.abort()
+  const controller = new AbortController()
+  productRequest = controller
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
   const id = String(route.params.id)
   loading.value = true
   product.value = null
@@ -221,8 +225,8 @@ async function loadProduct() {
   loadError.value = ''
   unavailable.value = false
   try {
-    const res: any = await api.get(`/products/${encodeURIComponent(id)}`)
-    if (version !== loadVersion) return
+    const res: any = await api.get(`/products/${encodeURIComponent(id)}`, undefined, { signal })
+    signal.throwIfAborted()
     if (res.code === 20010001) {
       unavailable.value = true
       loadError.value = '商品已下架或不存在'
@@ -235,12 +239,12 @@ async function loadProduct() {
     void loadReviews()
     recommendation.record([{ type: 'VIEW', spuId: id }])
   } catch (error) {
-    if (version === loadVersion) {
-      unavailable.value = (error as { status?: number })?.status === 404
-      loadError.value = unavailable.value ? '商品已下架或不存在' : error instanceof Error ? error.message : '商品详情加载失败'
-    }
+    if (controller.signal.aborted) return
+    unavailable.value = (error as { status?: number })?.status === 404
+    loadError.value = signal.aborted ? '商品详情加载超时，请重试'
+      : unavailable.value ? '商品已下架或不存在' : error instanceof Error ? error.message : '商品详情加载失败'
   } finally {
-    if (version === loadVersion) loading.value = false
+    if (!controller.signal.aborted) loading.value = false
   }
 }
 
@@ -248,16 +252,18 @@ async function loadReviews() {
   reviewRequest?.abort()
   const controller = new AbortController()
   reviewRequest = controller
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
   reviewsLoading.value = true
   reviewsError.value = ''
   try {
     const res = await api.get<{ code: number; data?: Review[] }>(`/products/${encodeURIComponent(String(route.params.id))}/reviews`,
-      undefined, { signal: controller.signal })
-    if (controller.signal.aborted) return
+      undefined, { signal })
+    signal.throwIfAborted()
     if (res?.code !== 200 || !Array.isArray(res.data)) throw new Error('评价加载失败，请重试')
     reviews.value = res.data.map(review => ({ ...review, imageSources: imageSources(review.images) }))
   } catch {
-    if (!controller.signal.aborted) reviewsError.value = '评价加载失败，请重试'
+    if (controller.signal.aborted) return
+    reviewsError.value = signal.aborted ? '评价加载超时，请重试' : '评价加载失败，请重试'
   } finally {
     if (!controller.signal.aborted) reviewsLoading.value = false
   }
@@ -268,8 +274,8 @@ onMounted(() => {
     if (route.params.id) void loadProduct()
   }, { immediate: true })
 })
-onUnmounted(() => {
-  loadVersion++
+onBeforeUnmount(() => {
+  productRequest?.abort()
   reviewRequest?.abort()
 })
 
