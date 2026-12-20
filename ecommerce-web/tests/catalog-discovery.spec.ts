@@ -1,4 +1,83 @@
 import { expect, test } from '@playwright/test'
+import { normalizeCategoryId } from '../utils/catalogQuery'
+
+test('分类 ID 保留 Java Long 范围内的十进制精度', () => {
+  expect(normalizeCategoryId(' 0009007199254740993 ')).toBe('9007199254740993')
+  expect(normalizeCategoryId('9223372036854775807')).toBe('9223372036854775807')
+  for (const invalid of [undefined, null, '000', '-1', '+1', '1e2', '1.1', '0x10', '9223372036854775808', ['1', '2']]) {
+    expect(normalizeCategoryId(invalid)).toBe('')
+  }
+})
+
+for (const path of ['/products', '/search']) {
+  for (const { invalidId, submitAgain } of [
+    { invalidId: 'invalid', submitAgain: true },
+    { invalidId: '9223372036854775808', submitAgain: false },
+  ]) {
+    test(`${path} 忽略无效分类 ${invalidId}，重试保留已提交的查询条件`, async ({ page }) => {
+      const queries: Record<string, string>[] = []
+      await page.route('**/api/v1/categories', route => route.fulfill({
+        json: { code: 200, data: [{ id: '2', name: '可选分类' }] },
+      }))
+      await page.route(`**/api/v1${path}?*`, route => {
+        queries.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+        if (queries.length === 1) return route.fulfill({ status: 503, json: { message: '商品服务暂不可用' } })
+        const records = [{ id: '31', name: '可浏览的商品', minPrice: 10 }]
+        return route.fulfill({ json: { code: 200, data: { records, total: 60 } } })
+      })
+
+      const filters = { keyword: '已提交', size: '20', ...(path === '/search' ? { sort: 'price_asc' } : {}) }
+      const query = { ...filters, categoryId: invalidId, ...(submitAgain ? {} : { page: '2' }) }
+      await page.goto(path + '?' + new URLSearchParams(query))
+      const category = page.getByRole('combobox', { name: '商品分类' })
+      await expect(category.getByRole('option', { name: '可选分类' })).toBeAttached()
+      await expect(category).toHaveValue('')
+      await expect(page.getByRole('alert')).toHaveText('商品服务暂不可用')
+      const keyword = page.getByPlaceholder('搜索商品...')
+      if (submitAgain) {
+        await keyword.press('Enter')
+      } else {
+        await keyword.fill('尚未提交')
+        await page.getByRole('button', { name: '重试', exact: true }).click()
+      }
+      await expect(page.getByText('可浏览的商品')).toBeVisible()
+      const requestFilters = { ...filters, page: submitAgain ? '1' : '2' }
+      expect(queries).toEqual([requestFilters, requestFilters])
+    })
+  }
+
+  test(`${path} 规范化带前导零的长分类 ID，翻页保留筛选条件`, async ({ page }) => {
+    const parentId = '9007199254740993'
+    const childId = '9223372036854775807'
+    const queries: Record<string, string>[] = []
+    await page.route('**/api/v1/categories', route => route.fulfill({
+      json: { code: 200, data: [{ id: parentId, name: '父分类', children: [{ id: childId, name: '子分类' }] }] },
+    }))
+    await page.route(`**/api/v1${path}?*`, route => {
+      const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(params)
+      const records = [{ id: '31', name: `分类商品 第 ${params.page} 页`, minPrice: 10 }]
+      return route.fulfill({ json: { code: 200, data: { records, total: 60 } } })
+    })
+
+    const filters = { keyword: '已提交', size: '20', ...(path === '/search' ? { sort: 'price_asc' } : {}) }
+    await page.goto(path + '?' + new URLSearchParams({ ...filters, categoryId: `000${parentId}`, page: '2' }))
+    const category = page.getByRole('combobox', { name: '商品分类' })
+    await expect(category).toHaveValue(parentId)
+    await expect(page.getByText('分类商品 第 2 页')).toBeVisible()
+    const keyword = page.getByPlaceholder('搜索商品...')
+    await keyword.fill('尚未提交')
+    await page.getByRole('button', { name: '3', exact: true }).click()
+    await expect(page.getByText('分类商品 第 3 页')).toBeVisible()
+    await expect(keyword).toHaveValue('尚未提交')
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({ ...filters, categoryId: parentId, page: '3' })
+    const categoryFilter = path === '/search' ? { categoryIds: `${parentId},${childId}` } : { categoryId: parentId }
+    expect(queries).toEqual([
+      { ...filters, ...categoryFilter, page: '2' },
+      { ...filters, ...categoryFilter, page: '3' },
+    ])
+  })
+}
 
 test('修改搜索词后，浏览器返回和刷新恢复最新提交的搜索', async ({ page }) => {
   await page.route('**/api/v1/**', route => {

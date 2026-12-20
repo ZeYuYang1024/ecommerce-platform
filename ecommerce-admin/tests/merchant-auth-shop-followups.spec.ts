@@ -62,6 +62,61 @@ test.describe('Merchant auth and shop follow-ups', () => {
     }
   })
 
+  test('入驻申请只提交一次，失败保留草稿，成功后关闭表单', async ({ page }) => {
+    const submissions: unknown[] = []
+    await page.route('**/api/v1/merchants/register', route => {
+      expect(route.request().method()).toBe('POST')
+      submissions.push(route.request().postDataJSON())
+      return submissions.length === 1
+        ? route.fulfill({ status: 400, json: { code: 400, message: '请核对申请资料' } })
+        : route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto('/merchant/register')
+    const submit = page.getByRole('button', { name: '提交入驻申请', exact: true })
+    await submit.click()
+    await expect(page.getByText('请输入店铺名称', { exact: true })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    expect(submissions).toHaveLength(0)
+
+    const draft = {
+      name: '回归测试店铺', contactName: '联系人', contactPhone: '13800000000',
+      businessLicense: 'https://example.com/license.png', logo: 'https://example.com/logo.png',
+    }
+    const fields = {
+      name: page.getByPlaceholder('您的店铺叫什么？'),
+      contactName: page.getByPlaceholder('联系人姓名'),
+      contactPhone: page.getByPlaceholder('手机号码'),
+      businessLicense: page.getByPlaceholder('营业执照图片链接'),
+      logo: page.getByPlaceholder('店铺 Logo 图片链接'),
+    }
+    for (const field of Object.keys(draft) as (keyof typeof draft)[]) await fields[field].fill(draft[field])
+
+    await fields.contactPhone.fill('1'.repeat(21))
+    await fields.logo.press('Enter')
+    await expect(page.getByText('联系电话不能超过 20 个字符', { exact: true })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    expect(submissions).toHaveLength(0)
+    await fields.contactPhone.fill(draft.contactPhone)
+
+    await fields.logo.press('Enter')
+    await expect(page.getByText('请核对申请资料', { exact: true })).toBeVisible()
+    await expect(submit).toBeEnabled()
+    for (const field of Object.keys(draft) as (keyof typeof draft)[]) await expect(fields[field]).toHaveValue(draft[field])
+    expect(submissions).toEqual([draft])
+
+    await submit.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expect(page.getByText('申请已提交', { exact: true })).toBeVisible()
+    await expect(submit).toHaveCount(0)
+    await expect(fields.name).toHaveCount(0)
+    expect(submissions).toEqual([draft, draft])
+    await page.getByRole('button', { name: '去登录', exact: true }).click()
+    await expect(page).toHaveURL(/\/login$/)
+  })
+
   test('merchant login should persist merchantId and land on merchant dashboard', async ({ page }) => {
     await page.route('**/api/v1/admin/merchant/products*', async (route) => {
       await route.fulfill({

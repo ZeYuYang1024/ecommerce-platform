@@ -80,7 +80,7 @@
           <text v-if="couponLoading" class="hint">正在加载优惠券…</text>
           <view v-else-if="couponError">
             <text class="submit-error">{{ couponError }}</text>
-            <button class="secondary" :disabled="submitting" @click="loadCoupons">重试优惠券查询</button>
+            <button class="secondary" :disabled="submitting" @click="loadCoupons()">重试优惠券查询</button>
             <button v-if="!checkoutWithoutCoupon" class="secondary" :disabled="submitting" @click="skipCoupon">不使用优惠券，继续结算</button>
             <text v-else class="hint">本次结算不使用优惠券</text>
           </view>
@@ -201,6 +201,7 @@ const originalSummary = computed(() => {
 })
 let pageVersion = 0
 let sessionVersion = 0
+let couponLoadVersion = 0
 let visible = false
 let buyNow
 let couponTimer
@@ -356,9 +357,11 @@ async function loadCheckout() {
   }
 }
 
-async function loadCoupons() {
-  if (!auth.isLogin || couponLoading.value) return
-  const currentView = captureCheckoutView()
+async function loadCoupons({ refresh = false } = {}) {
+  if (!auth.isLogin || (couponLoading.value && !refresh)) return
+  const version = ++couponLoadVersion
+  const sameView = captureCheckoutView()
+  const currentView = () => version === couponLoadVersion && sameView()
   if (couponPicker.value) {
     cancelCouponPicker()
     couponNotice.value = '优惠券列表已更新，请重新选择并确认应付金额'
@@ -648,7 +651,7 @@ async function submitOrder() {
 }
 
 function resolvePreviousOrder(retry) {
-  if (!visible || !pendingOrder.value || (retry && (loading.value || couponLoading.value))) return
+  if (!visible || !pendingOrder.value || (retry && (loading.value || couponLoading.value || pendingOrder.value.reviewRequired))) return
   return resolveOrder(pendingOrder.value, retry && retryOriginal.value ? 'retry' : 'lookup')
 }
 
@@ -683,7 +686,7 @@ async function handleOrderRejection(order, action, result, version) {
     editPending.value = true
     if (rejectedCoupon) {
       // Preserve the request ID and snapshots for reconciliation without replaying the rejected coupon.
-      const review = { ...order, reviewRequired: true }
+      const review = { ...order, reviewRequired: true, couponRejection: result.message }
       try {
         uni.setStorageSync(key, review)
         pendingOrder.value = review
@@ -693,6 +696,7 @@ async function handleOrderRejection(order, action, result, version) {
     }
   }
   if (!rejectedCoupon) return
+  checkoutWithoutCoupon.value = false
   const { userCouponId } = getOriginalPayload(order)
   if (String(selectedCouponId.value) === String(userCouponId)) selectedCouponId.value = null
   submitError.value += '，请核对商品和优惠券后重新提交'
@@ -700,7 +704,7 @@ async function handleOrderRejection(order, action, result, version) {
   const currentView = captureCheckoutView()
   const refreshItems = result.code === 70010007 || result.code === 70010011
   const [, itemsResult] = await Promise.all([
-    loadCoupons(),
+    loadCoupons({ refresh: true }),
     refreshItems ? loadItems(currentView).catch(() => ({ code: -1 })) : null
   ])
   if (currentView() && refreshItems && itemsResult?.code !== 200) {
@@ -761,7 +765,7 @@ async function resolveOrder(order, action) {
     if (res?.code === 40010001) {
       retryOriginal.value = Boolean(payload) && !order.reviewRequired
       editPending.value ||= !retryOriginal.value
-      submitError.value = order.reviewRequired ? '暂未查到上次订单，请核对商品和优惠券后提交修改后的订单'
+      submitError.value = order.reviewRequired ? `${order.couponRejection || '暂未查到上次订单'}，请核对商品和优惠券后提交修改后的订单`
         : payload ? '暂未查到上次订单，可继续查询或重试上次提交' : '暂未查到上次订单，可使用原请求提交当前订单'
     } else {
       submitError.value = '暂未确认下单结果，请查询上次订单'

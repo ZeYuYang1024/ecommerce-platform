@@ -58,7 +58,7 @@ class MerchantAccountProvisioningServiceTest {
         assertThat(admin.getType()).isEqualTo("merchant");
         assertThat(admin.getMerchantId()).isEqualTo(MERCHANT_ID);
         assertThat(admin.getStatus()).isEqualTo(1);
-        writes.verify(adminUserRoleMapper).ensureActiveBinding(anyLong(), eq(admin.getId()), eq(ROLE_ID));
+        writes.verify(adminUserRoleMapper).bindMerchantRole(anyLong(), eq(admin.getId()), eq(ROLE_ID), eq(true));
     }
 
     @Test
@@ -79,7 +79,7 @@ class MerchantAccountProvisioningServiceTest {
         assertThat(existing.getStatus()).isZero();
         verify(adminUserMapper, times(2)).selectOne(any(LambdaQueryWrapper.class));
         verifyNoMoreInteractions(adminUserMapper);
-        verify(adminUserRoleMapper, times(2)).ensureActiveBinding(anyLong(), eq(existing.getId()), eq(ROLE_ID));
+        verify(adminUserRoleMapper, times(2)).bindMerchantRole(anyLong(), eq(existing.getId()), eq(ROLE_ID), eq(true));
     }
 
     @Test
@@ -93,7 +93,7 @@ class MerchantAccountProvisioningServiceTest {
 
         assertThat(account.getUsername()).isEqualTo(concurrent.getUsername());
         assertThat(account.isCreated()).isFalse();
-        verify(adminUserRoleMapper).ensureActiveBinding(anyLong(), eq(concurrent.getId()), eq(ROLE_ID));
+        verify(adminUserRoleMapper).bindMerchantRole(anyLong(), eq(concurrent.getId()), eq(ROLE_ID), eq(true));
     }
 
     @Test
@@ -119,7 +119,7 @@ class MerchantAccountProvisioningServiceTest {
     void propagatesRoleBindingFailureForTransactionRollback() {
         stubMerchantRole();
         var failure = new DataIntegrityViolationException("role binding failed");
-        when(adminUserRoleMapper.ensureActiveBinding(anyLong(), anyLong(), eq(ROLE_ID))).thenThrow(failure);
+        when(adminUserRoleMapper.bindMerchantRole(anyLong(), anyLong(), eq(ROLE_ID), eq(true))).thenThrow(failure);
 
         assertThatThrownBy(() -> provisioningService.provision(MERCHANT_ID)).isSameAs(failure);
         verify(adminUserMapper).insert(any(AdminUser.class));

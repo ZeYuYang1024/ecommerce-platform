@@ -40,14 +40,16 @@
 </template>
 
 <script setup lang="ts">
+import { normalizeCategoryId } from '~/utils/catalogQuery'
 import { flattenCategories } from '~/utils/flattenCategories'
 
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
 const defaultSize = 12
+const submittedCategory = computed(() => normalizeCategoryId(route.query.categoryId))
 const keyword = ref('')
-const categoryId = ref('')
+const categoryId = ref(submittedCategory.value)
 const categoryOptions = ref<ReturnType<typeof flattenCategories>>([])
 const categoriesLoading = ref(false)
 const categoryError = ref('')
@@ -86,13 +88,13 @@ function queryNumber(value: unknown) {
 onMounted(() => {
   watch([
     () => route.query.keyword,
-    () => route.query.categoryId,
+    submittedCategory,
     () => route.query.page,
     () => route.query.size,
   ], ([queryKeyword, queryCategory, queryPage, querySize], [previousKeyword, previousCategory]) => {
     if (queryKeyword !== previousKeyword || queryCategory !== previousCategory) {
       keyword.value = queryText(queryKeyword)
-      categoryId.value = queryText(queryCategory)
+      categoryId.value = queryCategory
     }
     const requestedPage = queryNumber(queryPage)
     const requestedSize = queryNumber(querySize)
@@ -137,9 +139,8 @@ async function fetchData() {
   try {
     const params = new URLSearchParams({ page: String(page.value), size: String(size.value) })
     const submittedKeyword = queryText(route.query.keyword)
-    const submittedCategory = queryText(route.query.categoryId)
     if (submittedKeyword) params.set('keyword', submittedKeyword)
-    if (submittedCategory) params.set('categoryId', submittedCategory)
+    if (submittedCategory.value) params.set('categoryId', submittedCategory.value)
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(requestTimeout)])
     const res = await api.get<{ code: number; message?: string; data?: { records?: unknown; total?: number | string } }>(
       `/products?${params}`, undefined, { signal },
@@ -167,7 +168,7 @@ function search() {
 }
 
 function changePage() {
-  return updateCatalogUrl(page.value, queryText(route.query.keyword), queryText(route.query.categoryId))
+  return updateCatalogUrl(page.value, queryText(route.query.keyword), submittedCategory.value)
 }
 
 function updateCatalogUrl(nextPage: number, queryKeyword: string, queryCategory: string) {
@@ -177,7 +178,10 @@ function updateCatalogUrl(nextPage: number, queryKeyword: string, queryCategory:
     page: nextPage === 1 ? undefined : String(nextPage),
     size: size.value === defaultSize ? undefined : String(size.value),
   }
-  if (Object.entries(query).every(([key, value]) => (route.query[key] ?? undefined) === value)) return fetchData()
+  if (Object.entries(query).every(([key, value]) => {
+    const current = key === 'categoryId' ? submittedCategory.value || undefined : route.query[key] ?? undefined
+    return current === value
+  })) return fetchData()
   return router.push({ query: { ...route.query, ...query } })
 }
 </script>

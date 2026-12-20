@@ -142,6 +142,71 @@ test.describe('Inventory Management', () => {
     await expect(page.getByText('暂无库存记录')).toBeVisible()
   })
 
+  test('库存筛选拦截无效 SKU 并保留输入，修正后原样提交 64 位 ID', async ({ page }) => {
+    const queries: URLSearchParams[] = []
+    await page.route(inventoryListPath, route => {
+      const params = new URL(route.request().url()).searchParams
+      queries.push(params)
+      return route.fulfill({ json: { code: 200, data: {
+        records: [createInventoryRow({ skuId: params.get('skuId') })], total: 1,
+      } } })
+    })
+
+    const skuInput = page.getByPlaceholder('SKU ID')
+    for (const invalid of ['ABC', '9223372036854775808']) {
+      await skuInput.fill(invalid)
+      await skuInput.press('Enter')
+      await expect(page.getByRole('alert')).toHaveText('请输入有效的 SKU ID')
+      await expect(skuInput).toHaveValue(invalid)
+      await expect(page).toHaveURL(/\/inventory$/)
+      await expect(page.getByRole('cell', { name: String(MOCK_STOCK.skuId), exact: true })).toBeVisible()
+    }
+    expect(queries).toHaveLength(0)
+
+    const skuId = '9223372036854775807'
+    await searchInventory(page, skuId)
+    await expect(page.getByRole('cell', { name: skuId, exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(queries.map(query => Object.fromEntries(query))).toEqual([{ skuId, page: '1', size: '10' }])
+  })
+
+  test('库存翻页失败后清除旧行，按已提交 SKU、状态和分页重试', async ({ page }) => {
+    const skuId = '9223372036854775807'
+    const queries: Record<string, string>[] = []
+    await page.route(inventoryListPath, route => {
+      const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+      queries.push(query)
+      if (queries.length === 2) return route.fulfill({ status: 503 })
+      if (queries.length === 3) return route.fulfill({ json: { code: 503, message: '库存查询暂不可用' } })
+      return route.fulfill({ json: { code: 200, data: {
+        records: [createInventoryRow({ skuId, skuName: `库存第 ${query.page} 页` })], total: 21,
+      } } })
+    })
+
+    await page.goto(`/inventory?skuId=${skuId}&stockStatus=0&size=20`)
+    const firstRow = page.getByRole('cell', { name: '库存第 1 页', exact: true })
+    await expect(firstRow).toBeVisible()
+    await page.locator('.el-pager').getByText('2', { exact: true }).click()
+
+    const alert = page.getByRole('alert')
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(alert).toHaveText('库存加载失败')
+    await expect(firstRow).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '更新库存' })).toHaveCount(0)
+    await expect(page.getByText('暂无库存记录')).toHaveCount(0)
+
+    const skuInput = page.getByPlaceholder('SKU ID')
+    await skuInput.fill('101')
+    await retry.click()
+    await expect(alert).toHaveText('库存查询暂不可用')
+    await retry.click()
+    await expect(page.getByRole('cell', { name: '库存第 2 页', exact: true })).toBeVisible()
+    await expect(alert).toHaveCount(0)
+    await expect(skuInput).toHaveValue('101')
+    const requestedPage = { skuId, stockStatus: '0', page: '2', size: '20' }
+    expect(queries).toEqual([{ ...requestedPage, page: '1' }, requestedPage, requestedPage, requestedPage])
+  })
+
   test('库存查询从 URL 恢复筛选、页码和页大小，并支持前进后退', async ({ page }) => {
     const skuId = '9223372036854775806'
     const queries: URLSearchParams[] = []
@@ -278,7 +343,9 @@ test.describe('Inventory Management', () => {
   })
 })
 
-test('真实网关库存按 URL 中的 SKU 和页大小查询并在刷新后恢复 @live', async ({ page }) => {
+test('库存查询按 URL 中的筛选从真实网关重试并在刷新后恢复', {
+  tag: ['@live', '@live-admin-list-retry'],
+}, async ({ page }) => {
   const headers = await signInAdmin(page)
   const initial = await gatewayData<{ records: { skuId: string }[] }>(
     await page.request.get('/api/v1/admin/inventory', { headers }),
@@ -286,13 +353,18 @@ test('真实网关库存按 URL 中的 SKU 和页大小查询并在刷新后恢�
   expect(initial.records.length).toBeGreaterThan(0)
   const skuId = String(initial.records[0].skuId)
 
-  const response = page.waitForResponse(inventoryListPath)
+  await page.route(inventoryListPath, route => route.fulfill({ status: 503 }), { times: 1 })
   await page.goto(`/inventory?skuId=${skuId}&stockStatus&size=20`)
+  const alert = page.getByRole('alert')
+  await expect(alert).toHaveText('库存加载失败')
+  const response = page.waitForResponse(inventoryListPath)
+  await page.getByRole('button', { name: '重试', exact: true }).click()
   const listing = await response
   expect(Object.fromEntries(new URL(listing.url()).searchParams)).toEqual({ skuId, page: '1', size: '20' })
   const filtered = await gatewayData<{ records: { skuId: string }[] }>(listing)
   expect(filtered.records.map(record => String(record.skuId))).toEqual([skuId])
   await expect(page.getByRole('cell', { name: skuId, exact: true })).toBeVisible()
+  await expect(alert).toHaveCount(0)
 
   const reloadResponse = page.waitForResponse(inventoryListPath)
   await page.reload()

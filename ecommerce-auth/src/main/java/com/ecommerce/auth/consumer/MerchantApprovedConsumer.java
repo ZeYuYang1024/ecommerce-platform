@@ -24,6 +24,6 @@ public class MerchantApprovedConsumer implements RocketMQListener<MerchantApprov
     @Override
     public void onMessage(MerchantApprovedMessage msg) {
         log.info("MQ merchant-approved: id={}", msg.getMerchantId());
-        provisioningService.provision(msg.getMerchantId());
+        provisioningService.provisionFromApproval(msg.getMerchantId());
     }
 }

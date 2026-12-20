@@ -52,6 +52,8 @@
 </template>
 
 <script setup lang="ts">
+import { normalizeCategoryId } from '~/utils/catalogQuery'
+
 type Category = { id: string | number; name: string; children?: Category[] }
 type CategoryOption = { id: string; label: string; scope: string[] }
 const maxSearchResults = 10_000
@@ -60,7 +62,7 @@ const route = useRoute()
 const router = useRouter()
 const api = useApi()
 const submittedKeyword = computed(() => queryText(route.query.keyword))
-const submittedCategory = computed(() => queryText(route.query.categoryId))
+const submittedCategory = computed(() => normalizeCategoryId(route.query.categoryId))
 const submittedSort = computed(() => queryText(route.query.sort))
 const keyword = ref(submittedKeyword.value)
 const categoryId = ref(submittedCategory.value)
@@ -237,7 +239,10 @@ function updateSearchUrl(queryKeyword: string, queryCategory: string, querySort:
     page: page.value === 1 ? undefined : String(page.value),
     size: size.value === 12 ? undefined : String(size.value)
   }
-  if (Object.entries(query).every(([key, value]) => (queryText(route.query[key]) || undefined) === value)) {
+  if (Object.entries(query).every(([key, value]) => {
+    const current = key === 'categoryId' ? submittedCategory.value : queryText(route.query[key])
+    return (current || undefined) === value
+  })) {
     return fetchData()
   }
   return router.push({ query: { ...route.query, ...query } })

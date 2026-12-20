@@ -148,11 +148,10 @@ function tick() {
   if (!visible || !auth.isLogin || loading.value || refreshingSessions || loadError.value || submittingItemId.value !== null) return
   const sessionChanged = sessions.value.some(session =>
     sessionPhase(session, sessionsCheckedAt) !== sessionPhase(session, now.value))
-  const shouldPoll = target.value
-    ? sessions.value.some(session => sessionPhase(session, now.value) === 'active')
-    : activeOnly.value
+  const shouldPoll = (!target.value && activeOnly.value)
+    || sessions.value.some(session => sessionPhase(session, now.value) === 'active')
   if (sessionChanged || (shouldPoll && now.value - sessionsCheckedAt >= sessionRefreshInterval)) {
-    void loadSessions({ background: Boolean(target.value) || activeOnly.value })
+    void loadSessions({ background: true })
   }
 }
 
@@ -232,7 +231,9 @@ async function loadSessions({ background = false, page = sessionPage.value } = {
     for (const session of records) {
       const state = itemPages.value[session.id]
       if (!state || !state.page) void loadItems(session.id)
-      else if (background) itemRefreshes.push(refreshItems(session.id, state, canApplyRefresh))
+      else if (background && sessionPhase(session, now.value) === 'active') {
+        itemRefreshes.push(refreshItems(session.id, state, canApplyRefresh))
+      }
     }
     if (background) await Promise.all(itemRefreshes)
   } catch (error) {

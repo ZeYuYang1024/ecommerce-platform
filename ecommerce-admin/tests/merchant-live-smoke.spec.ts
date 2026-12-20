@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { APIRequestContext, APIResponse, Page, Response } from '@playwright/test'
+import type { APIRequestContext, APIResponse, Page, Request, Response } from '@playwright/test'
 import { gatewayData, prepareMerchant, signInAdmin } from './liveGateway'
 
 const loginPath = '/api/v1/auth/admin/login'
@@ -91,12 +91,33 @@ test('平台页面通过审核后，新商家可登录并读取商品、订单�
 }, async ({ page }) => {
   test.setTimeout(60000)
 
-  const headers = await signInAdmin(page)
   const name = `Playwright 审核开通 ${Date.now()}-${process.pid}`
-  const merchant = await gatewayData<Merchant>(await page.request.post('/api/v1/merchants/register', {
-    data: { name, contactName: 'Playwright', contactPhone: '13800000000', businessLicense: 'playwright-test' },
-  }))
-  expect(merchant.status).toBe(0)
+  await page.goto('/merchant/register')
+  await page.getByPlaceholder('您的店铺叫什么？').fill(name)
+  await page.getByPlaceholder('联系人姓名').fill('Playwright')
+  await page.getByPlaceholder('手机号码').fill('13800000000')
+  await page.getByPlaceholder('营业执照图片链接').fill('https://example.com/playwright-test.png')
+  const isRegistration = (request: Request) => request.method() === 'POST'
+    && new URL(request.url()).pathname === '/api/v1/merchants/register'
+  let submissions = 0
+  const countRegistration = (request: Request) => {
+    if (isRegistration(request)) submissions++
+  }
+  page.on('request', countRegistration)
+  const registerResponse = page.waitForResponse(response => isRegistration(response.request()))
+  const submit = page.getByRole('button', { name: '提交入驻申请', exact: true })
+  await submit.evaluate((button: HTMLButtonElement) => {
+    button.click()
+    button.click()
+  })
+  const merchant = await gatewayData<Merchant>(await registerResponse)
+  expect(merchant).toMatchObject({ name, status: 0 })
+  await expect(page.getByText('申请已提交', { exact: true })).toBeVisible()
+  await expect(submit).toHaveCount(0)
+  expect(submissions).toBe(1)
+  page.off('request', countRegistration)
+
+  const headers = await signInAdmin(page)
   const shopPath = `${merchantsPath}/${merchant.id}`
   const auditPath = `${shopPath}/audit`
   let approved = false
@@ -141,9 +162,16 @@ test('平台页面通过审核后，新商家可登录并读取商品、订单�
     await page.getByPlaceholder('请输入密码').fill(credentials.password)
     const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === loginPath)
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    expect(await gatewayData(await loginResponse)).toMatchObject({
+    const { token, ...identity } = await gatewayData<{
+      token: string; type: string; username: string; merchantId: string
+    }>(await loginResponse)
+    expect(identity).toMatchObject({
       type: 'merchant', username: credentials.username, merchantId: merchant.id,
     })
+    const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+    expect(claims.permissions, '审核开通的商家令牌应包含工作台权限').toEqual(
+      expect.arrayContaining(['products', 'orders', 'merchants']),
+    )
     await expect(page).toHaveURL(/\/merchant\/dashboard$/)
 
     const sidebar = page.getByRole('navigation')

@@ -12,11 +12,12 @@ public interface AdminUserRoleMapper extends BaseMapper<AdminUserRole> {
     @Insert("""
             INSERT INTO admin_user_role (id, admin_user_id, role_id, deleted)
             VALUES (#{id}, #{adminUserId}, #{roleId}, 0)
-            ON DUPLICATE KEY UPDATE deleted = 0
+            ON DUPLICATE KEY UPDATE deleted = CASE WHEN #{restoreRevokedBinding} THEN 0 ELSE deleted END
             """)
-    int ensureActiveBinding(@Param("id") Long id,
-                            @Param("adminUserId") Long adminUserId,
-                            @Param("roleId") Long roleId);
+    int bindMerchantRole(@Param("id") Long id,
+                         @Param("adminUserId") Long adminUserId,
+                         @Param("roleId") Long roleId,
+                         @Param("restoreRevokedBinding") boolean restoreRevokedBinding);
 
     @Delete("DELETE FROM admin_user_role WHERE admin_user_id = #{adminUserId} AND role_id = #{roleId}")
     int hardDeleteByUserAndRole(@Param("adminUserId") Long adminUserId,

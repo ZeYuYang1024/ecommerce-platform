@@ -7,7 +7,8 @@
       <h1>商家入驻</h1>
       <p v-if="!submitted" class="subtitle">填写信息，提交审核后即可开店</p>
 
-      <el-form v-if="!submitted" ref="formRef" :model="form" :rules="rules" label-position="top" class="register-form">
+      <el-form v-if="!submitted" ref="formRef" :model="form" :rules="rules" :disabled="submitting"
+        label-position="top" class="register-form" @submit.prevent="submit">
         <el-form-item label="店铺名称" prop="name">
           <el-input v-model="form.name" placeholder="您的店铺叫什么？" size="large" maxlength="128" show-word-limit />
         </el-form-item>
@@ -20,11 +21,11 @@
         <el-form-item label="营业执照 URL" prop="businessLicense">
           <el-input v-model="form.businessLicense" placeholder="营业执照图片链接" size="large" />
         </el-form-item>
-        <el-form-item label="店铺 Logo URL（选填）">
+        <el-form-item label="店铺 Logo URL（选填）" prop="logo">
           <el-input v-model="form.logo" placeholder="店铺 Logo 图片链接" size="large" />
         </el-form-item>
 
-        <el-button type="primary" size="large" class="submit-btn" @click="submit" :loading="submitting">
+        <el-button type="primary" native-type="submit" size="large" class="submit-btn" :loading="submitting">
           {{ submitting ? '提交中...' : '提交入驻申请' }}
         </el-button>
       </el-form>
@@ -57,13 +58,23 @@ const form = reactive({
 })
 const rules = {
   name: [{ required: true, message: '请输入店铺名称', trigger: 'blur' }],
-  contactName: [{ required: true, message: '请输入联系人', trigger: 'blur' }],
-  contactPhone: [{ required: true, message: '请输入联系电话', trigger: 'blur' }],
-  businessLicense: [{ required: true, message: '请输入营业执照URL', trigger: 'blur' }],
+  contactName: [
+    { required: true, message: '请输入联系人', trigger: 'blur' },
+    { max: 64, message: '联系人不能超过 64 个字符', trigger: 'blur' },
+  ],
+  contactPhone: [
+    { required: true, message: '请输入联系电话', trigger: 'blur' },
+    { max: 20, message: '联系电话不能超过 20 个字符', trigger: 'blur' },
+  ],
+  businessLicense: [
+    { required: true, message: '请输入营业执照URL', trigger: 'blur' },
+    { max: 512, message: '营业执照 URL 不能超过 512 个字符', trigger: 'blur' },
+  ],
+  logo: [{ max: 512, message: '店铺 Logo URL 不能超过 512 个字符', trigger: 'blur' }],
 }
 
 async function submit() {
-  if (submitting.value || submitted.value) return
+  if (submitting.value || submitted.value || !formRef.value) return
   submitting.value = true
   try {
     const valid = await formRef.value.validate().catch(() => false)
@@ -74,8 +85,8 @@ async function submit() {
     } else {
       ElMessage.error(data.message || '提交失败')
     }
-  } catch {
-    ElMessage.error('网络错误，请重试')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.message || '网络错误，请重试')
   } finally {
     submitting.value = false
   }

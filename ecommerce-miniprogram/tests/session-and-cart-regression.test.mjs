@@ -4142,6 +4142,45 @@ test('seckill refreshes stock on loaded pages and keeps their cards and paginati
   assert.deepEqual(itemQueries, ['1', '2', '1', '2', '1', '2'])
 })
 
+test('seckill refreshes stock for active sessions while browsing all sessions', async () => {
+  let currentTime = Date.now()
+  const active = {
+    id: '10', startTime: new Date(currentTime - 60000).toISOString(),
+    endTime: new Date(currentTime + 60000).toISOString()
+  }
+  const ended = { ...active, id: '11', endTime: new Date(currentTime - 1000).toISOString() }
+  const queries = []
+  let remainingCount = 0
+  const page = await createSeckillPage({
+    auth: { token: 'session-a', isLogin: true }, now: () => currentTime,
+    async request({ url }) {
+      queries.push(url)
+      if (url.includes('/sessions?')) {
+        const records = url.endsWith('activeOnly=false') ? [active, ended] : [active]
+        return { code: 200, data: { records, total: records.length } }
+      }
+      return { code: 200, data: { records: [{ id: '20', remainingCount }], total: 1 } }
+    }
+  })
+  page.show()
+  await flush()
+  page.browseSessions(false)
+  await flush()
+  const [item] = page.itemsBySession.value['10']
+  queries.length = 0
+  remainingCount = 1
+
+  currentTime += 15000
+  page.tick()
+  await flush()
+  assert.deepEqual(queries, [
+    '/api/v1/seckill/sessions?page=1&size=10&activeOnly=false',
+    '/api/v1/seckill/items?sessionId=10&page=1&size=20'
+  ])
+  assert.equal(page.purchaseLabel(active, item), '立即秒杀')
+  assert.equal(page.itemsBySession.value['11'][0].remainingCount, 0)
+})
+
 test('seckill ignores a late stock refresh after switching buyers', async () => {
   let currentTime = Date.now()
   const auth = { token: 'session-a', isLogin: true }
@@ -4183,6 +4222,7 @@ test('a failed seckill refresh leaves the visible list intact and stops polling 
     id: '10', startTime: new Date(currentTime - 1000).toISOString(),
     endTime: new Date(currentTime + 3600000).toISOString()
   }
+  const endedSession = { ...activeSession, status: 2 }
   const sessionQueries = []
   const pendingRefresh = deferredResponse()
   const page = await createSeckillPage({
@@ -4192,7 +4232,8 @@ test('a failed seckill refresh leaves the visible list intact and stops polling 
       sessionQueries.push(url)
       if (sessionQueries.length === 2) return { code: 503 }
       if (sessionQueries.length === 3) return pendingRefresh.promise
-      return { code: 200, data: { records: [activeSession], total: 1 } }
+      const session = url.endsWith('activeOnly=false') ? endedSession : activeSession
+      return { code: 200, data: { records: [session], total: 1 } }
     }
   })
   page.show()
