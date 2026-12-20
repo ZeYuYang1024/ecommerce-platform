@@ -14,6 +14,8 @@
           <text class="original-recipient">重试将使用原收货信息，之后的地址修改不会生效。{{ originalRecipient(itemId, pending) }}</text>
           <button size="mini" :disabled="submittingItemId !== null" @click="recoverRequest(itemId, true)">重试原请求</button>
         </template>
+        <button v-if="finishableRequests[itemId]?.id === pending.id" size="mini"
+          :disabled="submittingItemId !== null" @click="finishRequest(itemId)">结束核对</button>
       </view>
       <text v-if="recoveryMessage" class="empty recovery-message">{{ recoveryMessage }}</text>
       <view class="session-filters">
@@ -90,6 +92,7 @@ const targetUnavailable = ref(false)
 const submittingItemId = ref(null)
 const pendingRequests = ref({})
 const retryableRequests = ref({})
+const finishableRequests = ref({})
 const recoveryMessage = ref('')
 const now = ref(Date.now())
 const sessionRefreshInterval = 15000
@@ -113,6 +116,7 @@ onLoad(options => {
 function invalidateOrderLookup() {
   pageVersion++
   submittingItemId.value = null
+  finishableRequests.value = {}
 }
 
 function leavePage() {
@@ -421,6 +425,9 @@ function refreshPendingRequests() {
   for (const [itemId, id] of Object.entries(retryableRequests.value)) {
     if (requests[itemId]?.id !== id || requests[itemId]?.orderNo) delete retryableRequests.value[itemId]
   }
+  for (const [itemId, checked] of Object.entries(finishableRequests.value)) {
+    if (requests[itemId]?.id !== checked.id || requests[itemId]?.orderNo) delete finishableRequests.value[itemId]
+  }
   pendingRequests.value = requests
 }
 
@@ -517,15 +524,32 @@ async function submitPending(context, pending, payload, originalItem) {
   if (current()) await waitForOrder(confirmed.orderNo, context, confirmed)
 }
 
-async function recoverRequest(itemId, retry = false) {
+function finishRequest(itemId) {
+  const checked = finishableRequests.value[itemId]
+  if (!checked || submittingItemId.value !== null) return
+  uni.showModal({
+    title: '结束秒杀核对？',
+    content: '暂未查到订单，可能只是临时缺货。结束核对将移除本机记录，不会取消订单，请留意我的订单。',
+    confirmText: '结束核对',
+    success: ({ confirm }) => {
+      if (confirm && finishableRequests.value[itemId] === checked) {
+        void recoverRequest(itemId, false, checked)
+      }
+    }
+  })
+}
+
+async function recoverRequest(itemId, retry = false, finish = null) {
   const pending = pendingRequests.value[itemId]
   if (!pending || !auth.isLogin || submittingItemId.value !== null) return
+  if (finish && pending.id !== finish.id) return
   const context = captureRequest(itemId)
   const { current, owns } = context
   const canRecover = () => current() && owns(pending)
   submittingItemId.value = itemId
   recoveryMessage.value = ''
   delete retryableRequests.value[itemId]
+  delete finishableRequests.value[itemId]
   try {
     if (!canRecover()) return
     if (pending.orderNo) return await waitForOrder(pending.orderNo, context, pending)
@@ -534,7 +558,10 @@ async function recoverRequest(itemId, retry = false) {
     if (response.code !== 200) throw new Error(response.message || '暂时无法确认秒杀请求')
     const status = response.data
     const orderNo = seckillOrderNo(status?.orderNo)
-    if (!orderNo) throw new Error('暂时无法确认秒杀请求，请查询原请求')
+    if (!orderNo || typeof status.reserved !== 'boolean' || typeof status.canRetry !== 'boolean'
+      || (status.reserved && status.canRetry) || (finish && orderNo !== finish.orderNo)) {
+      throw new Error('暂时无法确认秒杀请求，请查询原请求')
+    }
     if (status.reserved) return await waitForOrder(orderNo, context, pending)
     const order = await readOrder(orderNo)
     if (!canRecover()) return
@@ -543,7 +570,16 @@ async function recoverRequest(itemId, retry = false) {
     }
     if (order.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
     const payload = originalPayload(itemId, pending)
-    if (!status.canRetry || !payload || String(payload.itemId) !== String(itemId)) {
+    if (!status.canRetry) {
+      // Stock can recover. Only forget the request after an explicit confirmation and a fresh lookup.
+      if (finish) {
+        uni.removeStorageSync(context.key)
+        recoveryMessage.value = '已结束核对，请留意我的订单。'
+      } else {
+        finishableRequests.value[itemId] = { id: pending.id, orderNo }
+        recoveryMessage.value = '暂未查到订单，当前无法重试原请求。'
+      }
+    } else if (!payload || String(payload.itemId) !== String(itemId)) {
       recoveryMessage.value = '暂未查到订单，当前无法重试原请求。'
     } else if (retry) {
       await submitPending(context, pending, payload)
