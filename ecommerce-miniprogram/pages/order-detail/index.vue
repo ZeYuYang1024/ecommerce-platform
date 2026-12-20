@@ -293,8 +293,9 @@ function recheckAction() {
   return pendingAction.value === 'refund' ? loadAfterSale() : load({ allowCancellationRetry: true })
 }
 
-function isUncertain(result) {
-  return result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)
+function isUncertain(code) {
+  if (code === 200) return false
+  return !Number.isSafeInteger(code) || code < 400 || code === 408 || code === 499 || (code >= 500 && code < 600)
 }
 
 async function submitAfterSale() {
@@ -309,7 +310,9 @@ async function submitAfterSale() {
   submitting.value = true
   actionFailure.value = ''
   try {
-    const result = await request({ url: afterSaleUrl(), method: 'POST', data: { reason: value } })
+    const result = await request({
+      url: afterSaleUrl(), method: 'POST', data: { reason: value }, requireBusinessCode: true
+    })
     if (session !== sessionVersion) return
     if (result.code === 200 && result.data?.orderNo === orderNo) {
       afterSaleVersion++
@@ -318,7 +321,7 @@ async function submitAfterSale() {
       afterSale.value = { canApply: false, application: result.data }
       confirmApplication(result.data)
     } else {
-      if (result.code === 200 || isUncertain(result)) pendingAction.value = 'refund'
+      if (result.code === 200 || isUncertain(result.code)) pendingAction.value = 'refund'
       else actionFailure.value = result.message || '提交退款申请失败'
       await loadAfterSale()
     }
@@ -345,7 +348,9 @@ async function cancel() {
   actionFailure.value = ''
   refundRetryHint.value = ''
   try {
-    const res = await request({ url: `/api/v1/orders/${orderToCancel.id}/cancel`, method: 'PUT' })
+    const res = await request({
+      url: `/api/v1/orders/${orderToCancel.id}/cancel`, method: 'PUT', requireBusinessCode: true
+    })
     if (session !== sessionVersion) return
     if (res.code === 200) {
       orderVersion++
@@ -357,7 +362,7 @@ async function cancel() {
       afterSaleLoading.value = false
       return
     }
-    if (isUncertain(res)) pendingAction.value = 'cancel'
+    if (isUncertain(res.code)) pendingAction.value = 'cancel'
     else actionFailure.value = res.message || '取消订单失败'
     await load()
   } finally {

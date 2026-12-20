@@ -225,7 +225,7 @@ async function saveAddress() {
       existingIds = new Set(existing.map(address => String(address.id)))
     }
     const path = id ? `/api/v1/users/addresses/${encodeURIComponent(id)}` : '/api/v1/users/addresses'
-    const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
+    const res = await request({ url: path, method: id ? 'PUT' : 'POST', data, requireBusinessCode: true })
       .catch(() => ({ code: -1 }))
     if (addressMutation.value !== mutation) return
     const newId = id ? null : res.data?.id
@@ -288,7 +288,8 @@ function finishSave() {
 }
 
 function isUncertain(code) {
-  return code === -1 || code === 408 || code === 499 || (code >= 500 && code < 600)
+  if (code === 200) return false
+  return !Number.isSafeInteger(code) || code < 400 || code === 408 || code === 499 || (code >= 500 && code < 600)
 }
 
 function reconcileAddressChange() {
@@ -322,8 +323,11 @@ async function changeAddress(item, type) {
       if (!visible || !confirm || addressMutation.value !== mutation) return
     }
     const path = `/api/v1/users/addresses/${encodeURIComponent(item.id)}`
-    const res = await request(deleting ? { url: path, method: 'DELETE' } : { url: `${path}/default`, method: 'PUT' })
-      .catch(() => ({ code: -1 }))
+    const res = await request({
+      url: deleting ? path : `${path}/default`,
+      method: deleting ? 'DELETE' : 'PUT',
+      requireBusinessCode: true
+    }).catch(() => ({ code: -1 }))
     if (addressMutation.value !== mutation) return
     if (isUncertain(res.code)) {
       // Only a read started after the write can release this lock, including on retry or return.
