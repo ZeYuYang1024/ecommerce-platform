@@ -52,7 +52,7 @@
         <!-- 仓库新增/编辑弹窗 -->
         <el-dialog v-model="dialogVisible" :title="isEdit ? '编辑仓库' : '新增仓库'" width="600px"
           :show-close="!savingWarehouse" :close-on-click-modal="!savingWarehouse" :close-on-press-escape="!savingWarehouse">
-          <el-form :model="form" label-width="100px">
+          <el-form :model="form" :disabled="savingWarehouse" label-width="100px">
             <el-form-item label="仓库名称" required>
               <el-input v-model="form.warehouseName" placeholder="如 上海中心仓" />
             </el-form-item>

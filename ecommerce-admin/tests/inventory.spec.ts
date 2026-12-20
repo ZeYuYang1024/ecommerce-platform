@@ -39,7 +39,7 @@ test.describe('Inventory Management', () => {
 
     const state = { row: createInventoryRow() }
 
-    await page.route('**/api/v1/admin/inventory*', async (route, req) => {
+    await page.route(/\/api\/v1\/admin\/inventory\b/, async (route, req) => {
       const url = new URL(req.url())
 
       if (req.method() === 'POST') {
@@ -96,7 +96,7 @@ test.describe('Inventory Management', () => {
     await searchInventory(page, '101')
 
     await page.getByRole('button', { name: '更新库存' }).click()
-    const numberInput = page.locator('.el-dialog .el-input-number input')
+    const numberInput = page.getByLabel('新总库存')
     await numberInput.fill('600')
 
     const updateRequest = page.waitForRequest((request) => (
@@ -116,14 +116,27 @@ test.describe('Inventory Management', () => {
     await expect(page.locator('.el-dialog')).not.toBeVisible()
   })
 
-  test('P2: stock number input exists and is editable', async ({ page }) => {
-    await searchInventory(page, '101')
-
+  test('平台库存保留非法输入且不提交，修正为零后仅更新平台库存', async ({ page }) => {
+    const updates: { path: string, body: unknown }[] = []
+    await page.route(/\/api\/v1\/admin\/(merchant\/)?inventory\/\d+$/, route => {
+      updates.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() })
+      return route.fulfill({ json: { code: 200 } })
+    })
     await page.getByRole('button', { name: '更新库存' }).click()
-    const numberInput = page.locator('.el-dialog .el-input-number input')
-    await expect(numberInput).toBeVisible()
-    await numberInput.fill('0')
-    await expect(numberInput).toHaveValue('0')
+    const dialog = page.getByRole('dialog')
+    const stock = dialog.getByLabel('新总库存')
+    const submit = dialog.getByRole('button', { name: '确认更新' })
+    for (const invalid of ['-1', '2.6', '', '1e2', '2147483648']) {
+      await stock.fill(invalid)
+      await submit.click()
+      await expect(stock).toHaveValue(invalid)
+      await expect(page.getByText('新总库存必须为 0 到 2147483647 的整数').last()).toBeVisible()
+    }
+    expect(updates).toHaveLength(0)
+    await stock.fill('0')
+    await submit.click()
+    await expect(dialog).toBeHidden()
+    expect(updates).toEqual([{ path: '/api/v1/admin/inventory/101', body: { totalStock: 0 } }])
   })
 
   test('P2: clearable input clears the search field', async ({ page }) => {

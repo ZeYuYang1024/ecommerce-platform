@@ -107,7 +107,7 @@
         <el-divider>入库明细</el-divider>
         <div v-for="(item, index) in form.items" :key="index" style="display: flex; gap: 10px; margin-bottom: 10px; align-items: center;">
           <el-input v-model.trim="item.skuId" inputmode="numeric" placeholder="SKU ID" style="flex: 1" />
-          <el-input-number v-model="item.quantity" :min="1" placeholder="数量" />
+          <el-input v-model="item.quantity" inputmode="numeric" placeholder="数量" style="width: 150px" />
           <el-button type="danger" circle @click="removeItem(index)" :disabled="form.items.length <= 1">
             <span>&times;</span>
           </el-button>
@@ -229,16 +229,19 @@ const submitForm = async () => {
     ElMessage.warning(`请输入第 ${invalidSku + 1} 行有效的 SKU ID`)
     return
   }
-  const invalidQuantity = form.items.findIndex(({ quantity }) =>
-    !Number.isInteger(quantity) || quantity < 1 || quantity > 2147483647
-  )
-  if (invalidQuantity !== -1) {
-    ElMessage.warning(`第 ${invalidQuantity + 1} 行数量必须为 1 到 2147483647 的整数`)
-    return
+  const items = []
+  for (const [index, item] of form.items.entries()) {
+    const input = String(item.quantity ?? '').trim()
+    const quantity = Number(input)
+    if (!/^\d+$/.test(input) || quantity < 1 || quantity > 2_147_483_647) {
+      ElMessage.warning(`第 ${index + 1} 行数量必须为 1 到 2147483647 的整数`)
+      return
+    }
+    items.push({ skuId: item.skuId, quantity })
   }
   creating.value = true
   try {
-    const { data } = await axios.post('/api/v1/admin/warehouse/inbounds', form)
+    const { data } = await axios.post('/api/v1/admin/warehouse/inbounds', { ...form, items })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('创建成功')
     dialogVisible.value = false

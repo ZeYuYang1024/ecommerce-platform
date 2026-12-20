@@ -102,8 +102,8 @@
         <div class="update-row"><span class="update-label">当前总库存</span><span class="font-mono">{{ updateForm.totalStock }}</span></div>
       </div>
       <div style="margin-top:20px">
-        <label class="update-label" style="margin-bottom:8px;display:block">新总库存</label>
-        <el-input-number v-model="newStock" :min="0" size="large" :precision="0" :disabled="saving" style="width:100%" />
+        <label for="new-stock" class="update-label" style="margin-bottom:8px;display:block">新总库存</label>
+        <el-input id="new-stock" v-model="newStock" inputmode="numeric" size="large" :disabled="saving" style="width:100%" />
       </div>
       <template #footer>
         <el-button :disabled="saving" @click="updateVisible = false">取消</el-button>
@@ -158,7 +158,7 @@ let latestInventoryRequest = 0
 
 const updateVisible = ref(false)
 const updateForm = ref({})
-const newStock = ref(0)
+const newStock = ref('')
 const saving = ref(false)
 
 function queryValue(value) {
@@ -250,15 +250,21 @@ function search() {
 function openUpdate(row) {
   if (loading.value || !tableData.value.includes(row)) return
   updateForm.value = { ...row }
-  newStock.value = row.totalStock
+  newStock.value = String(row.totalStock ?? '')
   updateVisible.value = true
 }
 
 async function doUpdate() {
   if (saving.value) return
+  const input = newStock.value.trim()
+  const totalStock = Number(input)
+  if (!/^\d+$/.test(input) || totalStock > 2_147_483_647) {
+    ElMessage.warning('新总库存必须为 0 到 2147483647 的整数')
+    return
+  }
   saving.value = true
   try {
-    const { data } = await axios.post(`${inventoryUrl.value}/${updateForm.value.skuId}`, { totalStock: newStock.value })
+    const { data } = await axios.post(`${inventoryUrl.value}/${updateForm.value.skuId}`, { totalStock })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('库存更新成功')
     updateVisible.value = false
