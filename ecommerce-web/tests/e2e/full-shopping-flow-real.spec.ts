@@ -120,8 +120,11 @@ test('seeded SKU goes from cart to paid order and consumes one unit of available
       await expect.poll(status, { timeout: 30_000 }).toBe('2')
 
       const log = resolve(repository, process.env.DEMO_LOG_DIR || '.build-local/demo', 'ecommerce-inventory.log')
-      await expect.poll(() => readFileSync(log, 'utf-8'), { timeout: 30_000 })
-        .toContain(`Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`)
+      const duplicateEvent = `Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`
+      await expect.poll(() => readFileSync(log, 'utf-8').includes(duplicateEvent), {
+        message: `Expected the replay for ${orderNo} to be skipped in ${log}`,
+        timeout: 30_000,
+      }).toBe(true)
       const stock = await result(await request.get(`/api/v1/inventory/${skuId}`, { headers }))
       expect(stock.availableStock).toBe(stockBefore.availableStock - 1)
       expect((await getOrder()).status).toBe(1)

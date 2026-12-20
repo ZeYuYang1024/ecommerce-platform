@@ -78,7 +78,7 @@ await_ready() {
   done
 }
 
-http() { curl --noproxy '*' -fsS --max-time 5 "$1"; }
+http() { curl --noproxy '*' -fsS --max-time 5 "$@"; }
 db() {
   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --default-character-set=utf8mb4 "$@"' mysql "$@"
 }
@@ -93,6 +93,23 @@ redis_ready() {
 }
 gateway_ready() {
   http "$DEMO_GATEWAY_URL/api/v1/products/1" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(r.get("code") != 200 or not r["data"]["skus"])'
+}
+gateway_inventory_ready() {
+  local token
+  token=$(http "$DEMO_GATEWAY_URL/api/v1/auth/login" -H 'Content-Type: application/json' \
+    --data '{"username":"testuser","password":"test123"}' | python3 -c '
+import json, sys
+response = json.load(sys.stdin)
+token = response["data"]["token"]
+if response["code"] != 200 or not token:
+    sys.exit(1)
+print(token)
+') || return 1
+  http "$DEMO_GATEWAY_URL/api/v1/inventory/1" -H "Authorization: Bearer $token" | python3 -c '
+import json, sys
+response = json.load(sys.stdin)
+sys.exit(response.get("code") != 200 or not isinstance(response["data"].get("availableStock"), int))
+'
 }
 start_app() {
   local name=$1
@@ -168,6 +185,7 @@ for entry in "${modules[@]}"; do
   await_ready "ecommerce-${entry%:*}" http "http://127.0.0.1:$((port + offset))/actuator/health"
 done
 await_ready 'gateway product route' gateway_ready
+await_ready 'gateway inventory route' gateway_inventory_ready
 python3 scripts/seed-demo-product-images.py
 
 npm --prefix ecommerce-web ci
