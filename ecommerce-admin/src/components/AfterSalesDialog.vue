@@ -111,7 +111,7 @@ async function review(row, approved) {
   let note
   try {
     if (approved) {
-      await ElMessageBox.confirm(`同意为订单 ${row.orderNo} 发起 ¥${row.amount} 全额退款？`, '同意退款')
+      await ElMessageBox.confirm(`确认按本次申请金额 ¥${row.amount} 为订单 ${row.orderNo} 退款？`, '同意退款')
     } else {
       const result = await ElMessageBox.prompt('填写买家可见的拒绝原因', '拒绝申请', {
         inputValidator: value => (value?.trim() && value.trim().length <= 256) || '请输入 1 到 256 个字'

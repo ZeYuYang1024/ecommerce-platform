@@ -10,7 +10,11 @@
               <el-button type="primary" @click="showAddDialog">新增仓库</el-button>
             </div>
           </template>
-          <el-table :data="tableData" v-loading="loading" stripe>
+          <div v-if="loadError">
+            <span role="alert">{{ loadError }}</span>
+            <el-button link type="primary" @click="fetchData">重试</el-button>
+          </div>
+          <el-table v-else :data="tableData" v-loading="loading" :empty-text="loading ? '加载中…' : '暂无数据'" stripe>
             <el-table-column prop="id" label="ID" width="80" />
             <el-table-column prop="warehouseName" label="仓库名称" width="150" />
             <el-table-column prop="warehouseCode" label="仓库编码" width="120" />
@@ -41,7 +45,7 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-pagination v-if="total > pageSize" :current-page="currentPage" :page-size="pageSize"
+          <el-pagination v-if="!loadError && total > pageSize" :current-page="currentPage" :page-size="pageSize"
             :total="total" layout="total, prev, pager, next" @update:current-page="changePage" />
         </el-card>
 
@@ -212,6 +216,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 // ========== 仓库管理 ==========
 const activeTab = ref('warehouse')
 const loading = ref(false)
+const loadError = ref('')
 const tableData = ref([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -240,22 +245,25 @@ const fetchData = async () => {
   const requestId = ++latestListRequest
   const requestedPage = currentPage.value
   loading.value = true
+  loadError.value = ''
+  tableData.value = []
   try {
     const { data } = await axios.get('/api/v1/admin/warehouses', {
       params: { page: requestedPage, size: pageSize.value }
     })
     if (requestId !== latestListRequest) return
-    if (data.code !== 200) throw new Error(data.message)
+    if (data?.code !== 200) throw new Error(data?.message)
+    if (!Array.isArray(data.data?.records)) throw new Error('仓库列表数据格式有误')
     total.value = Number(data.data.total) || 0
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
     if (requestedPage > lastPage) {
-      tableData.value = []
       await changePage(lastPage)
       return
     }
-    tableData.value = data.data.records || []
+    tableData.value = data.data.records
   } catch (error) {
-    if (requestId === latestListRequest) ElMessage.error(error.response?.data?.message || error.message || '仓库加载失败')
+    if (requestId !== latestListRequest) return
+    loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '仓库列表加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
   }
