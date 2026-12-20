@@ -9,7 +9,7 @@
             placeholder="每行一条：订单ID,物流公司ID,运单号,重量(克)&#10;例如：&#10;1001,1,SF1234567890,1500&#10;1002,2,YT9876543210,2000" />
         </el-tab-pane>
         <el-tab-pane label="上传文件" name="file">
-          <el-upload :disabled="sourceLocked" :auto-upload="false" :on-change="handleFileChange" :on-remove="handleFileRemove" :limit="1" accept=".csv,.txt"
+          <el-upload ref="upload" :disabled="sourceLocked" :auto-upload="false" :on-change="handleFileChange" :on-remove="handleFileRemove" :limit="1" accept=".csv,.txt"
             drag>
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽文件到此处或点击上传</div>
@@ -30,7 +30,8 @@
           <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
             :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
         </el-select>
-        <el-button type="primary" :loading="parsing" :disabled="sourceLocked" @click="parseInput">解析数据</el-button>
+        <el-button type="primary" :loading="parsing" :disabled="sourceLocked || currentSource.reading" @click="parseInput">解析数据</el-button>
+        <span v-if="currentSource.reading" role="status">正在读取文件…</span>
       </div>
       <WarehouseOptionsStatus :source="warehouses" :managed="true" />
       <div v-if="parseErrors.length && isCurrentPreview" role="alert" style="margin-top: 12px; color: var(--el-color-danger);">
@@ -52,14 +53,16 @@
         <el-table-column prop="orderId" label="订单ID" width="120" />
         <el-table-column label="物流公司" width="180">
           <template #default="{ row }">
-            <el-select v-model="row.providerId" :disabled="submitting || !!row.unconfirmed" placeholder="选择" style="width: 150px;" @focus="loadProviders">
+            <el-select :model-value="providerFor(row)" @update:model-value="row.providerId = $event"
+              :disabled="submitting || !!row.unconfirmed" placeholder="选择" style="width: 150px;" @focus="loadProviders">
               <el-option v-for="p in providers" :key="p.id" :label="p.providerName" :value="p.id" />
             </el-select>
           </template>
         </el-table-column>
         <el-table-column label="发货方式" width="200">
           <template #default="{ row }">
-            <el-select v-model="row.route" :disabled="submitting || !!row.unconfirmed" placeholder="选择发货方式" @focus="warehouses.ensureLoaded">
+            <el-select :model-value="routeFor(row)" @update:model-value="row.route = $event"
+              :disabled="submitting || !!row.unconfirmed" placeholder="选择发货方式" @focus="warehouses.ensureLoaded">
               <el-option label="自行发货" value="self" />
               <el-option v-for="warehouse in warehouses.managed" :key="warehouse.id"
                 :label="warehouse.warehouseName + '（托管仓）'" :value="String(warehouse.id)" />
@@ -96,6 +99,10 @@
           已发货 {{ results.dispatchedCount }} 条，待出库 {{ results.pendingCount }} 条{{ results.errorCount ? `，失败 ${results.errorCount} 条` : '' }}{{ results.unknownCount ? `，待确认 ${results.unknownCount} 条` : '' }}
         </template>
       </el-alert>
+      <p v-if="results.unknownCount">
+        待确认行已锁定，可原样重试。请先人工核实原请求未生效，再重新发货。
+        <router-link :to="{ name: 'LogisticsShipping' }" target="_blank" rel="noopener">核对发货单</router-link>
+      </p>
       <el-table v-if="results.errors.length > 0" :data="results.errors" style="margin-top: 12px;" stripe>
         <el-table-column prop="lineNumber" label="行号" width="65" />
         <el-table-column prop="orderId" label="订单ID" width="120" />
@@ -106,7 +113,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { ElMessage, ElUpload } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import axios from 'axios'
@@ -114,25 +121,25 @@ import { newShippingRequestId, postShipping, shipmentOutcome, useWarehouseOption
 import { isPositiveLongId } from '@/utils/ids'
 
 const inputMode = ref('manual')
-const manualText = ref('')
-const importedText = ref(null)
-let selectedFileUid = null
+const upload = ref(null)
+let manualText = ''
+// 每次编辑或选择文件都替换来源，即使文本相同，旧的读取、解析结果也不能复用。
+const currentSource = shallowRef({ text: manualText })
 const rawText = computed({
-  get: () => importedText.value?.text ?? manualText.value,
+  get: () => currentSource.value.text,
   set: text => {
-    selectedFileUid = null
-    manualText.value = text
-    importedText.value = null
+    manualText = text
+    currentSource.value = { text }
   }
 })
 const defaultProviderId = ref(null)
 const defaultRoute = ref(null)
+const providerFor = item => item.providerId ?? defaultProviderId.value
+const routeFor = item => item.route ?? defaultRoute.value
 const warehouses = useWarehouseOptions({ lazy: true })
 const parsedItems = ref([])
-const parsedSource = ref(null)
-const currentFileUid = computed(() => importedText.value?.uid ?? null)
-const isCurrentPreview = computed(() => parsedSource.value?.text === rawText.value
-  && parsedSource.value.fileUid === currentFileUid.value)
+const parsedSource = shallowRef(null)
+const isCurrentPreview = computed(() => parsedSource.value === currentSource.value)
 const parseErrors = ref([])
 const parsing = ref(false)
 const providers = ref([])
@@ -150,20 +157,31 @@ const loadProviders = async () => {
 
 const handleFileChange = (file) => {
   if (sourceLocked.value) return
-  selectedFileUid = file.uid
+  const pending = { fileUid: file.uid, text: manualText, reading: true }
+  currentSource.value = pending
   const reader = new FileReader()
   reader.onload = () => {
-    if (sourceLocked.value || selectedFileUid !== file.uid) return
-    importedText.value = { uid: file.uid, text: reader.result }
+    if (currentSource.value !== pending) return
+    currentSource.value = { fileUid: file.uid, text: reader.result }
     inputMode.value = 'manual'
   }
-  reader.readAsText(file.raw)
+  const readFailed = () => {
+    if (currentSource.value !== pending) return
+    currentSource.value = { text: manualText }
+    upload.value?.clearFiles()
+    ElMessage.error('文件读取失败，请重新上传或使用手动草稿重新解析')
+  }
+  reader.onerror = reader.onabort = readFailed
+  try {
+    reader.readAsText(file.raw)
+  } catch {
+    readFailed()
+  }
 }
 
 const handleFileRemove = (file) => {
   if (sourceLocked.value) return
-  if (selectedFileUid === file.uid) selectedFileUid = null
-  if (currentFileUid.value === file.uid) importedText.value = null
+  if (currentSource.value.fileUid === file.uid) currentSource.value = { text: manualText }
   if (parsedSource.value?.fileUid === file.uid) {
     parsedSource.value = null
     parsedItems.value = []
@@ -172,19 +190,18 @@ const handleFileRemove = (file) => {
 }
 
 const parseInput = async () => {
-  if (parsing.value || sourceLocked.value) return
-  const source = { text: rawText.value, fileUid: currentFileUid.value }
+  const source = currentSource.value
+  if (parsing.value || sourceLocked.value || source.reading) return
   parsing.value = true
   try {
     await loadProviders()
-    if (source.text !== rawText.value || source.fileUid !== currentFileUid.value) return
+    if (source !== currentSource.value) return
     const items = []
     const errors = []
     source.text.split('\n').forEach((line, index) => {
       if (!line.trim()) return
       const parts = line.split(/[,\t]/).map(field => field.trim())
-      const [orderId, providerIdInput, trackingNo, weight] = parts
-      const providerId = providerIdInput || defaultProviderId.value
+      const [orderId, providerId, trackingNo, weight] = parts
       const packageWeight = weight || '0'
       const lineNumber = index + 1
       const problems = []
@@ -200,8 +217,10 @@ const parseInput = async () => {
       items.push({
         lineNumber,
         orderId,
-        providerId: providers.value.find(provider => String(provider.id) === String(providerId))?.id ?? providerId,
-        route: defaultRoute.value,
+        providerId: providerId
+          ? providers.value.find(provider => String(provider.id) === providerId)?.id ?? providerId
+          : null,
+        route: null,
         clientRequestId: newShippingRequestId(),
         trackingNo,
         packageWeight
@@ -229,7 +248,7 @@ const submitBatch = async () => {
     return
   }
 
-  const invalid = parsedItems.value.filter(item => !item.providerId || !item.trackingNo.trim() || !item.route
+  const invalid = parsedItems.value.filter(item => !isPositiveLongId(providerFor(item)) || !item.trackingNo.trim() || !routeFor(item)
     || !validWeight(item.packageWeight))
   if (invalid.length > 0) {
     ElMessage.error(`请检查第 ${invalid.map(item => item.lineNumber).join('、')} 行的物流公司、发货方式、运单号和重量`)
@@ -240,10 +259,10 @@ const submitBatch = async () => {
   const items = submittedItems.map(item => item.unconfirmed ?? {
     clientRequestId: item.clientRequestId,
     orderId: item.orderId,
-    providerId: item.providerId,
+    providerId: providerFor(item),
     trackingNo: item.trackingNo.trim(),
     packageWeight: Number(item.packageWeight),
-    warehouseId: item.route === 'self' ? null : item.route
+    warehouseId: routeFor(item) === 'self' ? null : routeFor(item)
   })
   submitting.value = true
   try {
@@ -266,14 +285,14 @@ const submitBatch = async () => {
         else dispatchedCount++
         return
       }
-      // 仅关联到当前订单的明确失败行允许修改，缺失或错位的回执不能当作拒绝。
-      const rejected = !shipment?.id && shipment?.shippingStatus == null && shipment?.outboundError
+      // 批量接口可能在查询幂等键前读取订单快照失败，不能据此判定原请求未生效。
+      const orderError = !shipment?.id && shipment?.shippingStatus == null && shipment?.outboundError
         && String(shipment.orderId) === String(request.orderId)
-      const editable = rejected || status === 'cancelled'
+      const editable = (orderError && !item.unconfirmed) || status === 'cancelled'
       if (!editable) unknownCount++
-      const reason = rejected ? shipment.outboundError : message
-      const renewKey = status === 'cancelled' || (rejected && item.unconfirmed)
-      const clientRequestId = renewKey ? newShippingRequestId() : item.clientRequestId
+      let reason = orderError ? shipment.outboundError : message
+      if (orderError && item.unconfirmed) reason += '（原请求结果待确认，请人工核实）'
+      const clientRequestId = status === 'cancelled' ? newShippingRequestId() : item.clientRequestId
       remaining.push({ ...item, clientRequestId, unconfirmed: editable ? null : request })
       errors.push({ lineNumber: item.lineNumber, orderId: item.orderId, reason })
     })

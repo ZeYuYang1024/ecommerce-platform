@@ -670,6 +670,51 @@ test('批量发货重试仓库选项保留预览，末页托管仓可用且仍�
   expect((await batch).postDataJSON().items).toMatchObject([{ warehouseId, trackingNo: 'TRACK-FIXED' }])
 })
 
+test('批量发货修改默认值只更新继承项，保留输入的物流公司和行级编辑', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
+    json: { code: 200, data: [
+      { id: '5', providerName: '原快递' }, { id: '6', providerName: '新快递' }, { id: '7', providerName: '指定快递' },
+    ] },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [
+      { id: '8', warehouseName: '新仓', stockMode: 1, status: 1 },
+      { id: '9', warehouseName: '指定仓', stockMode: 1, status: 1 },
+    ] } },
+  }))
+  await page.route('**/api/v1/admin/logistics/shipping/batch', route => route.fulfill({
+    json: { code: 200, data: route.request().postDataJSON().items.map(receipt) },
+  }))
+  await page.goto('/logistics/batch')
+  await page.getByPlaceholder(/^每行一条/).fill('101,,TRACK-101\n102,5,TRACK-102\n103,,TRACK-103')
+  const defaults = page.locator('.batch-ship-page .el-card').first()
+  await defaults.getByText('选择物流公司').click()
+  await page.getByRole('option', { name: '原快递' }).click()
+  await defaults.getByText('批量选择发货方式').click()
+  await page.getByRole('option', { name: '自行发货' }).click()
+  await page.getByRole('button', { name: '解析数据' }).click()
+  const rows = page.getByRole('row').filter({ has: page.getByPlaceholder('运单号', { exact: true }) })
+  await rows.first().getByPlaceholder('运单号').fill('EDITED')
+  await rows.last().getByText('原快递').click()
+  await page.getByRole('option', { name: '指定快递' }).click()
+  await rows.last().getByText('自行发货').click()
+  await page.getByRole('option', { name: '指定仓（托管仓）' }).click()
+  await defaults.getByText('原快递').click()
+  await page.getByRole('option', { name: '新快递' }).click()
+  await defaults.getByText('自行发货').click()
+  await page.getByRole('option', { name: '新仓（托管仓）' }).click()
+  await expect(rows.first()).toContainText('新快递')
+  await expect(rows.first()).toContainText('新仓（托管仓）')
+  const batch = page.waitForRequest('**/api/v1/admin/logistics/shipping/batch')
+  await page.getByRole('button', { name: '提交批量发货' }).click()
+  expect((await batch).postDataJSON().items).toMatchObject([
+    { orderId: '101', providerId: '6', warehouseId: '8', trackingNo: 'EDITED' },
+    { orderId: '102', providerId: '5', warehouseId: '8' },
+    { orderId: '103', providerId: '7', warehouseId: '9' },
+  ])
+})
+
 test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
@@ -725,7 +770,7 @@ test('批量发货部分失败后仅编辑并重试失败行', async ({ page }) 
   expect(requests[1]).toEqual([{ ...requests[0][1], trackingNo: 'TRACK-102-FIXED' }])
 })
 
-test('批量发货超时锁定原请求，部分回执不符或缺失时仅可编辑明确失败行', async ({ page }) => {
+test('批量发货超时后快照查询失败、回执不符或缺失均保留原请求', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   await page.route('**/api/v1/admin/logistics/providers/all', route => route.fulfill({
     json: { code: 200, data: [{ id: '5', providerName: '测试快递' }] },
@@ -745,7 +790,7 @@ test('批量发货超时锁定原请求，部分回执不符或缺失时仅可�
     }
     const data = requests.length === 2 ? [
       receipt(items[0]),
-      { orderId: '102', outboundError: '请修改运单号' },
+      { orderId: '102', outboundError: '订单快照读取失败' },
       { ...receipt(items[2]), providerId: '6' },
       { ...receipt(items[3]), warehouseId: '8' },
     ] : items.map(receipt)
@@ -776,22 +821,22 @@ test('批量发货超时锁定原请求，部分回执不符或缺失时仅可�
   await expect(page.getByRole('button', { name: '删除' }).first()).toBeDisabled()
   await expect(tracking.first()).toBeDisabled()
   await submit.click()
-  await expect(summary).toHaveText('已发货 1 条，待出库 0 条，失败 1 条，待确认 3 条')
+  await expect(summary).toHaveText('已发货 1 条，待出库 0 条，待确认 4 条')
+  await expect(page.getByRole('row').filter({ hasText: '订单快照读取失败' })).toContainText('人工核实')
+  await expect(page.getByRole('link', { name: '核对发货单' })).toHaveAttribute('href', '/logistics/shipping')
+  const defaults = page.locator('.batch-ship-page .el-card').first().getByRole('combobox')
+  await expect(defaults.nth(0)).toBeDisabled()
+  await expect(defaults.nth(1)).toBeDisabled()
   expect(requests[0][0].trackingNo).toBe('TRACK-EDITED')
   expect(requests[1]).toEqual(requests[0])
   await expect(tracking).toHaveCount(4)
   await expect(tracking.first()).toHaveValue('TRACK-102')
-  await tracking.first().fill('CORRECTED')
-  for (const index of [1, 2, 3]) await expect(tracking.nth(index)).toBeDisabled()
+  for (const index of [0, 1, 2, 3]) await expect(tracking.nth(index)).toBeDisabled()
   await submit.click()
   await expect(summary).toHaveText('已发货 4 条，待出库 0 条')
   await expect(tracking).toHaveCount(0)
   await expect(draft).toBeEnabled()
-  expect(requests[2][0].clientRequestId).not.toBe(requests[0][1].clientRequestId)
-  expect(requests[2]).toEqual([
-    { ...requests[0][1], trackingNo: 'CORRECTED', clientRequestId: expect.any(String) },
-    ...requests[0].slice(2),
-  ])
+  expect(requests[2]).toEqual(requests[0].slice(1))
 })
 
 test('批量发货仅解锁身份匹配且占用释放完成的取消行', async ({ page }) => {
@@ -906,7 +951,7 @@ test('移除批量发货文件后撤销文件预览并保留手动草稿', async
   ])
 })
 
-test('批量发货文件延迟读取完成后保留较新的手动草稿和预览', async ({ page }) => {
+test('批量发货读取文件时禁止提交旧预览，延迟完成后保留较新的手动草稿和预览', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
     const readAsText = FileReader.prototype.readAsText
@@ -925,17 +970,24 @@ test('批量发货文件延迟读取完成后保留较新的手动草稿和预�
   }))
 
   await page.goto('/logistics/batch')
+  const draft = page.getByPlaceholder(/^每行一条/)
+  const parse = page.getByRole('button', { name: '解析数据' })
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  await draft.fill('101,5,TRACK-OLD,100')
+  await parse.click()
+  await expect(submit).toBeVisible()
   await page.getByRole('tab', { name: '上传文件' }).click()
   await page.locator('input[type="file"]').setInputFiles({
     name: 'orders.csv', mimeType: 'text/csv', buffer: Buffer.from('202,5,TRACK-FILE,150'),
   })
   await expect(page.locator('html')).toHaveAttribute('data-file-read-ready', 'true')
+  await expect(submit).toBeHidden()
+  await expect(parse).toBeDisabled()
+  await expect(page.getByText('正在读取文件…')).toBeVisible()
   await page.getByRole('tab', { name: '手动输入' }).click()
 
-  const draft = page.getByPlaceholder(/^每行一条/)
   const manualText = '303,5,TRACK-MANUAL,200'
   const manualOrder = page.getByRole('cell', { name: '303', exact: true })
-  const parse = page.getByRole('button', { name: '解析数据' })
   await draft.fill(manualText)
   await parse.click()
   await expect(manualOrder).toBeVisible()
@@ -947,6 +999,41 @@ test('批量发货文件延迟读取完成后保留较新的手动草稿和预�
   await expect(manualOrder).toBeVisible()
   await expect(page.getByPlaceholder('运单号', { exact: true })).toHaveValue('TRACK-MANUAL')
   await expect(page.getByRole('cell', { name: '202', exact: true })).toHaveCount(0)
+})
+
+test('批量发货文件读取失败后保留草稿、撤销旧预览并允许重新上传', async ({ page }) => {
+  await mockOrder(page)
+  await page.addInitScript(() => {
+    const readAsText = FileReader.prototype.readAsText
+    FileReader.prototype.readAsText = function (file, encoding) {
+      if (file instanceof File && file.name === 'broken.csv') {
+        this.dispatchEvent(new ProgressEvent('error'))
+        return
+      }
+      readAsText.call(this, file, encoding)
+    }
+  })
+  await page.goto('/logistics/batch')
+  const draft = page.getByPlaceholder(/^每行一条/)
+  const parse = page.getByRole('button', { name: '解析数据' })
+  const submit = page.getByRole('button', { name: '提交批量发货' })
+  await draft.fill('101,5,TRACK-OLD,100')
+  await parse.click()
+  await expect(submit).toBeVisible()
+  await page.getByRole('tab', { name: '上传文件' }).click()
+  const input = page.locator('input[type="file"]')
+  const file = { name: 'broken.csv', mimeType: 'text/csv', buffer: Buffer.from('202,5,TRACK-FILE,150') }
+  await input.setInputFiles(file)
+  await expect(page.getByText(/文件读取失败/)).toBeVisible()
+  await expect(submit).toBeHidden()
+  await expect(parse).toBeEnabled()
+  await page.getByRole('tab', { name: '手动输入' }).click()
+  await expect(draft).toHaveValue('101,5,TRACK-OLD,100')
+  await page.getByRole('tab', { name: '上传文件' }).click()
+  await input.setInputFiles({ ...file, name: 'orders.csv' })
+  await expect(draft).toHaveValue('202,5,TRACK-FILE,150')
+  await parse.click()
+  await expect(page.getByRole('cell', { name: '202', exact: true })).toBeVisible()
 })
 
 test('运费模板支持留空及清除规则，输入无效时拦截保存', async ({ page }) => {
