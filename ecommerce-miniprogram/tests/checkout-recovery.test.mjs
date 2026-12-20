@@ -860,7 +860,12 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
 })
 
-test('checkout keeps the selected address after edits and selects a new address whose default changed during a timed-out save', async () => {
+for (const [scenario, receipt] of [['timeout', { code: 408 }], ['success without ID', { code: 200 }]]) {
+  test(`checkout preserves selection on edit and finds the new address despite a changed default (${scenario})`,
+    () => verifyCheckoutAddressRecovery(receipt))
+}
+
+async function verifyCheckoutAddressRecovery(receipt) {
   const source = await readFile(new URL('../pages/address/index.vue', import.meta.url), 'utf8')
   const addressSetup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const storage = new Map()
@@ -895,7 +900,7 @@ test('checkout keeps the selected address after edits and selects a new address 
       addresses = [...addresses.map(item => ({ ...item, isDefault: 0 })), created]
       posted.resolve()
       await creation.promise
-      return { code: 408 }
+      return receipt
     }
     return buyNowRequest(options)
   }
@@ -967,7 +972,7 @@ test('checkout keeps the selected address after edits and selects a new address 
   await creator.saveAddress()
   assert.equal(creates, 1)
   assert.equal(creator.toasts.filter(title => title === '保存成功').length, 1)
-})
+}
 
 const expiry = Date.parse('2026-06-01T02:00:00Z')
 const timedCoupon = { ...coupon, merchantId: null, endTime: '2026-06-01 10:00:00' }

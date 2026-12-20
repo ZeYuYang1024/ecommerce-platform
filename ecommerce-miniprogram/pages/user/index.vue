@@ -18,12 +18,12 @@
               <text class="level-name">{{ member.level ? member.level.name : '普通会员' }}</text>
             </view>
             <view class="member-points">
-              <text class="points-num">{{ member.availablePoints || 0 }}</text>
+              <text class="points-num">{{ member.availablePoints }}</text>
               <text class="points-label">积分</text>
             </view>
           </view>
-          <view v-if="member.nextLevelGrowth" class="growth-bar">
-            <text class="growth-text">成长值 {{ member.growthValue || 0 }}/{{ member.nextLevelGrowth }}</text>
+          <view v-if="showGrowth" class="growth-bar">
+            <text class="growth-text">成长值 {{ member.growthValue }}/{{ member.nextLevelGrowth }}</text>
             <progress :percent="progressPercent" stroke-width="6" activeColor="#F59E0B" backgroundColor="#FDE68A" border-radius="4" />
           </view>
         </template>
@@ -112,10 +112,17 @@ const levelIcon = computed(() => {
   return map[member.value?.level?.levelCode] || '🥉'
 })
 
-const progressPercent = computed(() => {
-  if (!member.value?.nextLevelGrowth) return 100
-  return Math.min(100, Math.round(((member.value.growthValue || 0) / member.value.nextLevelGrowth) * 100))
-})
+function validCount(value) {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value)
+  return Number.isSafeInteger(value) && value >= 0
+}
+
+const showGrowth = computed(() => validCount(member.value?.growthValue) &&
+  validCount(member.value?.nextLevelGrowth) && Number(member.value.nextLevelGrowth) > 0)
+
+const progressPercent = computed(() => showGrowth.value
+  ? Math.min(100, Math.round(member.value.growthValue / member.value.nextLevelGrowth * 100))
+  : 0)
 
 function login() {
   uni.navigateTo({ url: '/pages/login/index' })
@@ -132,7 +139,7 @@ async function fetchMember() {
   try {
     const res = await request({ url: '/api/v1/member/profile', method: 'GET' })
     if (version !== memberVersion) return
-    if (res.code === 200 && res.data) {
+    if (res.code === 200 && validCount(res.data?.availablePoints)) {
       member.value = res.data
       memberStatus.value = 'ready'
       return
@@ -140,7 +147,10 @@ async function fetchMember() {
   } catch {
     // Network failures use the same retry state as failed responses.
   }
-  if (version === memberVersion) memberStatus.value = 'error'
+  if (version === memberVersion) {
+    member.value = null
+    memberStatus.value = 'error'
+  }
 }
 
 function scheduleCheckInRefresh(now) {

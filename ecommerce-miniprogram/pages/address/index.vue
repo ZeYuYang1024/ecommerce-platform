@@ -118,6 +118,10 @@ watch(token, () => {
   if (visible && token.value) void fetchAddresses()
 }, { flush: 'sync' })
 
+function validAddressId(id) {
+  return typeof id === 'string' ? id.trim() !== '' : Number.isSafeInteger(id) && id > 0
+}
+
 async function fetchAddresses() {
   const session = token.value
   if (!session) return
@@ -127,7 +131,7 @@ async function fetchAddresses() {
   try {
     const res = await request({ url: '/api/v1/users/addresses' }).catch(() => ({ code: -1 }))
     if (currentRequest !== addressRequest || session !== token.value) return
-    if (res.code === 200 && Array.isArray(res.data) && res.data.every(item => item?.id != null)) {
+    if (res.code === 200 && Array.isArray(res.data) && res.data.every(item => validAddressId(item?.id))) {
       addresses.value = res.data
       if (!formLocked.value) syncEditingDefault()
       reconcileAddressChange()
@@ -224,18 +228,21 @@ async function saveAddress() {
     const res = await request({ url: path, method: id ? 'PUT' : 'POST', data })
       .catch(() => ({ code: -1 }))
     if (addressMutation.value !== mutation) return
+    const newId = id ? null : res.data?.id
+    const missingNewId = !id && res.code === 200 &&
+      (!validAddressId(newId) || existingIds.has(String(newId)))
+    if (missingNewId || isUncertain(res.code)) {
+      pendingSave.value = { id, existingIds, data }
+      // The pending save guards all writes while reads can be superseded on return.
+      addressMutation.value = null
+      if (visible) return fetchAddresses()
+      return
+    }
     if (res.code !== 200) {
-      if (isUncertain(res.code)) {
-        pendingSave.value = { id, existingIds, data }
-        // The pending save guards all writes while reads can be superseded on return.
-        addressMutation.value = null
-        if (visible) return fetchAddresses()
-        return
-      }
       if (visible) uni.showToast({ title: res.message || '保存失败', icon: 'none' })
       return
     }
-    savedAddress = { newId: id ? null : res.data?.id }
+    savedAddress = { newId }
     if (visible && !finishSave()) void fetchAddresses()
   } finally {
     if (addressMutation.value === mutation) addressMutation.value = null
