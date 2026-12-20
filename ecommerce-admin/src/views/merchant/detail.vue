@@ -95,15 +95,28 @@ async function doAudit(action) {
   }
   auditing.value = true
   const version = loadVersion
+  const id = route.params.id
+  const token = auditToken
+  function canApplyResult() {
+    if (version !== loadVersion || route.name !== 'MerchantDetail') return false
+    if (route.params.id !== id || String(merchant.value?.id) !== id) return false
+    if (token === localStorage.getItem('token')) return true
+    ElMessage.warning('登录身份已变更，请刷新页面后核对审核结果')
+    return false
+  }
   try {
-    const { merchant: audited, warning } = await auditMerchant(route.params.id, action, comment, auditToken)
-    if (version !== loadVersion) return
+    const { merchant: audited, warning } = await auditMerchant(id, action, comment, token)
+    if (!canApplyResult()) return
+    if (audited && String(audited.id) !== id) {
+      ElMessage.warning('审核返回的商家信息不匹配，请核对审核结果')
+      return
+    }
     if (warning) ElMessage.warning(warning)
     if (!audited && action === 1) return loadDetail()
     merchant.value = audited ?? { ...merchant.value, status: action, reason: comment }
     auditComment.value = ''
   } catch (error) {
-    if (version === loadVersion) ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
+    if (canApplyResult()) ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
   } finally {
     if (version === loadVersion) auditing.value = false
   }

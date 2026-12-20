@@ -52,7 +52,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { postChatStream } from '@/utils/chatStream'
 import { createStreamingAssistantMessage } from '../../../../frontend-shared/chatMessageState.mjs'
@@ -69,7 +69,8 @@ const streamUrl = computed(() => (isMerchantView.value
 
 const question = ref('')
 const sessionId = ref('')
-const streaming = ref(false)
+const activeStream = shallowRef(null)
+const streaming = computed(() => !!activeStream.value)
 const messages = ref([])
 const events = ref([])
 const lightRouteName = ref('-')
@@ -84,6 +85,22 @@ const eventLabelMap = {
   done: '会话完成',
   error: '错误'
 }
+
+function cancelStream() {
+  activeStream.value?.abort()
+  activeStream.value = null
+}
+
+onBeforeUnmount(cancelStream)
+watch(streamUrl, () => {
+  cancelStream()
+  question.value = ''
+  sessionId.value = ''
+  messages.value = []
+  events.value = []
+  lightRouteName.value = '-'
+  routeName.value = ''
+})
 
 function scrollBottom() {
   nextTick(() => {
@@ -122,7 +139,10 @@ async function send() {
   routeName.value = ''
   messages.value.push({ role: 'user', content: text })
   const assistant = createStreamingAssistantMessage(messages)
-  streaming.value = true
+  const controller = new AbortController()
+  activeStream.value = controller
+  let completed = false
+  let failure
   scrollBottom()
 
   try {
@@ -133,7 +153,9 @@ async function send() {
         sessionId: sessionId.value || undefined
       },
       ({ event, data }) => {
+        if (controller.signal.aborted) return
         recordEvent(event, data)
+        if (event === 'answer' || event === 'done' || event === 'error') completed = true
         if (event === 'start' && typeof data === 'string') {
           sessionId.value = data
           return
@@ -146,7 +168,7 @@ async function send() {
           routeName.value = String(data || '')
           return
         }
-        if (event === 'chunk') {
+        if (event === 'chunk' && !completed) {
           assistant.loading = false
           assistant.content += typeof data === 'string' ? data : String(data ?? '')
           scrollBottom()
@@ -164,25 +186,29 @@ async function send() {
         }
         if (event === 'error') {
           assistant.loading = false
-          assistant.content = typeof data === 'string' ? data : '问答服务暂时不可用'
+          assistant.content += (assistant.content ? '\n\n' : '') + (data || '问答服务暂时不可用')
           scrollBottom()
         }
-      }
+      },
+      controller.signal
     )
-    assistant.loading = false
-    const ended = events.value.some(({ event }) => event === 'answer' || event === 'done' || event === 'error')
-    if (!ended) {
-      assistant.content += (assistant.content ? '\n\n' : '') + '回答异常中断，请重试'
-    } else {
-      assistant.content = assistant.content || '暂无回答'
-    }
   } catch (error) {
-    assistant.loading = false
-    assistant.content = error?.status === 401 ? '登录已失效，请重新登录' : '问答服务暂时不可用'
-  } finally {
-    streaming.value = false
-    scrollBottom()
+    failure = error
   }
+
+  if (controller.signal.aborted) return
+  assistant.loading = false
+  if (completed) {
+    assistant.content ||= '暂无回答'
+  } else if (failure?.status === 401) {
+    assistant.content = '登录已失效，请重新登录'
+  } else if (failure && !events.value.length) {
+    assistant.content = '问答服务暂时不可用'
+  } else {
+    assistant.content += (assistant.content ? '\n\n' : '') + '回答异常中断，请重试'
+  }
+  activeStream.value = null
+  scrollBottom()
 }
 </script>
 

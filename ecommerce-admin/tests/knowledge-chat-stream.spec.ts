@@ -1,4 +1,9 @@
 import { test, expect } from '@playwright/test'
+import type { App } from 'vue'
+
+test.beforeEach(async ({ page }) => {
+  await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
 
 function sse(event: string, data: unknown) {
   return `event:${event}\ndata:${typeof data === 'string' ? data : JSON.stringify(data)}\n\n`
@@ -161,4 +166,89 @@ test('platform knowledge chat page should show login expired message on 401 stre
   await page.getByRole('button', { name: '发送' }).click()
 
   await expect(page.getByText('登录已失效，请重新登录')).toBeVisible()
+})
+
+for (const [type, path] of [['ops', '/knowledge/chat'], ['merchant', '/merchant/knowledge/chat']]) {
+  test(`${path} 读取失败保留片段或最终答案，收到终止事件即可继续发送`, async ({ page }) => {
+    await page.addInitScript(type => {
+      localStorage.setItem('type', type)
+      localStorage.setItem('token', 'mock-token')
+      if (type === 'merchant') localStorage.setItem('merchantId', '9001')
+    }, type)
+    await page.goto(path)
+    const replies = [
+      { frames: sse('chunk', '已读片段'), fail: true, expected: '已读片段\n\n回答异常中断，请重试' },
+      { frames: sse('answer', { answer: '完整回答' }), fail: true, expected: '完整回答' },
+      { frames: sse('error', '知识库维护中'), fail: false, expected: '知识库维护中' },
+      { frames: sse('chunk', '已生成') + sse('error', '生成失败'), fail: false, expected: '已生成\n\n生成失败' },
+      { frames: sse('chunk', '恢复正常') + sse('done', 'ok'), fail: false, expected: '恢复正常' },
+    ]
+    await page.evaluate(({ replies, late }) => {
+      const original = window.fetch
+      window.fetch = async (url, init) => {
+        if (!String(url).endsWith('/knowledge/chat/stream')) return original(url, init)
+        const { frames, fail } = replies.shift()!
+        const bytes = new TextEncoder().encode(fail ? frames : frames + late)
+        // 终止事件之后保持连接打开，其他响应在下一次读取时断开。
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(bytes) },
+          pull(controller) {
+            if (fail) controller.error(new TypeError('connection lost'))
+          },
+        }, { highWaterMark: 0 }))
+      }
+    }, { replies, late: sse('chunk', '迟到片段') })
+
+    const input = page.getByPlaceholder('输入问题或调试语句')
+    const answers = page.locator('.conversation-panel .assistant .message-content')
+    for (const [index, reply] of replies.entries()) {
+      await input.fill(`问题${index}`)
+      await input.press('Enter')
+      await expect(input).toBeEnabled()
+      await expect(answers.nth(index)).toHaveJSProperty('textContent', reply.expected)
+      await expect(page.getByText('迟到片段')).toHaveCount(0)
+    }
+  })
+}
+
+test('切换问答入口及离页时取消旧请求，隔离迟到的会话和回答', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  await page.goto('/knowledge/chat')
+  const state = await page.evaluateHandle(({ start, late }) => {
+    const original = window.fetch
+    const state = { aborts: 0, payloads: [] as unknown[] }
+    window.fetch = async (url, init) => {
+      if (!String(url).endsWith('/knowledge/chat/stream')) return original(url, init)
+      state.payloads.push(JSON.parse(String(init?.body)))
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(start))
+          init?.signal?.addEventListener('abort', () => {
+            state.aborts++
+            controller.enqueue(new TextEncoder().encode(late))
+            controller.close()
+          })
+        },
+      }))
+    }
+    return state
+  }, { start: sse('start', '旧会话'), late: sse('answer', { answer: '迟到答案', sessionId: '迟到会话' }) })
+  const input = page.getByPlaceholder('输入问题或调试语句')
+  await input.fill('平台问题')
+  await input.press('Enter')
+  await expect(page.getByText('旧会话')).toBeVisible()
+  await page.evaluate(async () => {
+    const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+    await root.__vue_app__.config.globalProperties.$router.push('/merchant/knowledge/chat')
+  })
+  await expect(page.getByRole('heading', { name: '商家知识问答工作台' })).toBeVisible()
+  await expect(input).toBeEnabled()
+  await expect(page.locator('.message-row, .event-item')).toHaveCount(0)
+  await input.fill('商家问题')
+  await input.press('Enter')
+  await expect(input).toBeDisabled()
+  await page.route('**/api/v1/admin/merchants?*', route => route.fulfill({ json: { code: 200, data: {} } }))
+  await page.getByRole('link', { name: '商家列表' }).click()
+  await expect(input).toHaveCount(0)
+  expect(await state.jsonValue()).toEqual({ aborts: 2, payloads: [{ question: '平台问题' }, { question: '商家问题' }] })
 })

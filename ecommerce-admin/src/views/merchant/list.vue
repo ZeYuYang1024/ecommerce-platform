@@ -150,7 +150,10 @@ const banVisible = ref(false)
 const banTarget = ref(null)
 const banReason = ref('')
 const closing = ref(false)
-onBeforeUnmount(() => { banTarget.value = null })
+onBeforeUnmount(() => {
+  auditForm.value = {}
+  banTarget.value = null
+})
 
 function positiveQueryInt(value) {
   if (typeof value !== 'string' || !/^\d+$/.test(value)) return
@@ -222,6 +225,7 @@ async function fetchData() {
 }
 
 function openAudit(row) {
+  if (auditing.value) return
   auditToken = listToken
   auditForm.value = { ...row }
   auditComment.value = ''
@@ -236,15 +240,29 @@ async function doAudit(action) {
     return
   }
   auditing.value = true
+  const target = auditForm.value
+  const token = auditToken
+  const isCurrent = () => target === auditForm.value && route.name === 'Merchants'
+  const identityWarning = '登录身份已变更，请刷新页面后核对审核结果'
   try {
-    const { warning } = await auditMerchant(auditForm.value.id, action, comment, auditToken)
-    if (warning) ElMessage.warning(warning)
+    const { warning } = await auditMerchant(target.id, action, comment, token)
+    if (!isCurrent()) return
     auditVisible.value = false
+    if (token !== localStorage.getItem('token')) {
+      ElMessage.warning(warning ? `${identityWarning}。${warning}` : identityWarning)
+      return
+    }
+    if (warning) ElMessage.warning(warning)
     void fetchData()
   } catch (error) {
+    if (!isCurrent()) return
+    if (!axios.isCancel(error) && token !== localStorage.getItem('token')) {
+      ElMessage.warning(identityWarning)
+      return
+    }
     ElMessage.error(error.response?.data?.message || error.message || '审核提交失败')
   } finally {
-    auditing.value = false
+    if (target === auditForm.value) auditing.value = false
   }
 }
 

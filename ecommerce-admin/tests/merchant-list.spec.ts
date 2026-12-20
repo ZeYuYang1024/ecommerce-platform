@@ -96,8 +96,10 @@ test.describe('Merchant List', () => {
 
   test('P0: approve merchant', async ({ page }) => {
     await page.locator('button:has-text("审核")').first().click()
+    const refresh = page.waitForRequest(merchantListUrl)
     await page.locator('.el-dialog button:has-text("通过")').click()
     await expect(page.getByRole('dialog', { name: '商家审核' })).toBeHidden()
+    expect((await refresh).headers().authorization).toBe('Bearer mock-token')
     expect(accountRequests).toEqual([{ merchantId: '1' }])
   })
 
@@ -110,24 +112,38 @@ test.describe('Merchant List', () => {
     await expect(dialog).toBeVisible()
     await dialog.getByPlaceholder('驳回时请填写原因').fill('申请资料不全')
     const auditRequest = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/audit'))
+    const refresh = page.waitForRequest(merchantListUrl)
     await reject.click()
     expect((await auditRequest).postDataJSON()).toEqual({ action: 2, comment: '申请资料不全' })
     await expect(dialog).not.toBeVisible()
+    expect((await refresh).headers().authorization).toBe('Bearer mock-token')
     expect(accountRequests).toEqual([])
   })
 
-  test('审核请求期间切换账号，不用新身份开通商家账号', async ({ page }) => {
-    await page.route('**/api/v1/admin/merchants/1/audit', async route => {
-      await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
-      return route.fulfill({ json: { code: 200, data: { ...MOCK_MERCHANTS[0], status: 1 } } })
+  for (const [action, label] of [[1, '通过'], [2, '驳回']] as const) {
+    test(`${label}请求期间切换账号，不用新身份开户或刷新列表`, async ({ page }) => {
+      let refreshes = 0
+      await page.route(merchantListUrl, route => {
+        refreshes++
+        return route.fallback()
+      })
+      await page.route('**/api/v1/admin/merchants/1/audit', async route => {
+        expect(route.request().headers().authorization).toBe('Bearer mock-token')
+        expect(route.request().postDataJSON().action).toBe(action)
+        await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+        return route.fulfill({ json: { code: 200, data: { ...MOCK_MERCHANTS[0], status: action } } })
+      })
+      await page.getByRole('button', { name: '审核', exact: true }).click()
+      const dialog = page.getByRole('dialog', { name: '商家审核' })
+      if (action === 2) await dialog.getByRole('textbox').fill('申请资料不全')
+      await dialog.getByRole('button', { name: label, exact: true }).click()
+      await expect(dialog).toBeHidden()
+      await expect(page.getByText(/登录身份已变更.*审核结果/)).toBeVisible()
+      if (action === 1) await expect(page.getByText(/审核已通过.*账号/)).toBeVisible()
+      expect(accountRequests).toEqual([])
+      expect(refreshes).toBe(0)
     })
-    await page.getByRole('button', { name: '审核', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '商家审核' })
-    await dialog.getByRole('button', { name: '通过', exact: true }).click()
-    await expect(dialog).toBeHidden()
-    await expect(page.getByText(/审核已通过.*账号/)).toBeVisible()
-    expect(accountRequests).toEqual([])
-  })
+  }
 
   test('审核弹窗打开后切换账号，阻止提交原账号的审核', async ({ page }) => {
     let audits = 0
@@ -185,6 +201,59 @@ test.describe('Merchant List', () => {
     await expect(page.getByText(/登录身份已变更.*关停结果/)).toBeVisible()
     await expect(dialog).toBeHidden()
     expect(refreshes).toBe(0)
+    expect(accountRequests).toEqual([])
+  })
+
+  for (const scenario of [
+    { button: '通过审核', result: '成功', data: { ...MOCK_MERCHANTS[0], status: 1, statusText: '已通过' } },
+    { button: '通过审核', result: '缺少商家信息', data: null },
+    { button: '驳回', result: '成功', data: { ...MOCK_MERCHANTS[0], status: 2, statusText: '已驳回' } },
+    { button: '驳回', result: '失败', error: '旧账号审核失败' },
+  ]) {
+    test(`详情页点击${scenario.button}后切换账号，忽略旧回执（${scenario.result}）且不刷新详情`, async ({ page }) => {
+      await page.getByRole('row', { name: /测试店铺A/ }).getByRole('button', { name: '查看' }).click()
+      const comment = page.getByPlaceholder('审核意见（驳回时必填）')
+      await comment.fill('审核备注')
+      let refreshes = 0
+      await page.route('**/api/v1/admin/merchants/1', route => {
+        refreshes++
+        return route.fallback()
+      })
+      await page.route('**/api/v1/admin/merchants/1/audit', async route => {
+        expect(route.request().headers().authorization).toBe('Bearer mock-token')
+        await page.evaluate(() => localStorage.setItem('token', 'other-admin'))
+        return route.fulfill({ json: scenario.error
+          ? { code: 500, message: scenario.error }
+          : { code: 200, data: scenario.data } })
+      })
+      await page.getByRole('button', { name: scenario.button, exact: true }).click()
+      await expect(page.getByText(/登录身份已变更.*审核结果/)).toBeVisible()
+      await expect(page.getByText('旧账号审核失败')).toHaveCount(0)
+      await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+      await expect(comment).toBeEnabled()
+      await expect(comment).toHaveValue('审核备注')
+      expect(refreshes).toBe(0)
+      expect(accountRequests).toEqual([])
+    })
+  }
+
+  test('详情驳回忽略其他商家的回执，重试后展示本商家审核结果', async ({ page }) => {
+    await page.getByRole('row', { name: /测试店铺A/ }).getByRole('button', { name: '查看' }).click()
+    let attempts = 0
+    await page.route('**/api/v1/admin/merchants/1/audit', route => {
+      const data = ++attempts === 1 ? MOCK_MERCHANTS[2]
+        : { ...MOCK_MERCHANTS[0], status: 2, statusText: '已驳回', reason: '资质不全' }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.getByPlaceholder('审核意见（驳回时必填）').fill('资质不全')
+    const reject = page.getByRole('button', { name: '驳回', exact: true })
+    await reject.click()
+    await expect(page.getByText(/商家信息不匹配/)).toBeVisible()
+    await expect(page.getByRole('heading', { name: '测试店铺A' })).toBeVisible()
+    await reject.click()
+    await expect(page.getByText('已驳回', { exact: true })).toBeVisible()
+    await expect(page.getByText('资质不全', { exact: true })).toBeVisible()
+    await expect(reject).toBeHidden()
     expect(accountRequests).toEqual([])
   })
 
