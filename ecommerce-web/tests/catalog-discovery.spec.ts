@@ -1375,3 +1375,65 @@ for (const order of ['分页先返回', '库存先返回', '切换账号'] as co
     }
   })
 }
+
+test('秒杀异常回执保留原请求和收货信息，查询取得有效订单号后才轮询', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const orderNo = 'SK-RECOVERED'
+  const statuses = [
+    { orderNo: { id: orderNo }, reserved: true, canRetry: false },
+    { orderNo: '   ', reserved: false, canRetry: true },
+    { orderNo, reserved: 'false', canRetry: true },
+    { orderNo, reserved: false, canRetry: 'true' },
+    { orderNo, reserved: true, canRetry: false },
+  ]
+  const submissions: { clientRequestId: string }[] = []
+  const queries: string[] = []
+  const lookups: string[] = []
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/seckill/order')) {
+      submissions.push(request.postDataJSON())
+      return route.fulfill({ json: { code: 200, message: '成功', data: { orderNo } } })
+    }
+    if (path.includes('/seckill/order-requests/')) {
+      queries.push(path.split('/').pop()!)
+      return route.fulfill({ json: { code: 200, data: statuses[queries.length - 1] } })
+    }
+    if (path.includes('/orders/no/')) lookups.push(path)
+    const data = path.endsWith('/seckill/sessions') ? { total: 1, records: [{
+      id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+      endTime: new Date(Date.now() + 60000).toISOString(),
+    }] } : path.endsWith('/seckill/items') ? { total: 1, records: [{ id: '42', name: '模拟商品', remainingCount: 1 }] }
+      : path.endsWith('/users/addresses') ? [{ receiverName: '买家', receiverPhone: '12345678', detail: '原地址' }]
+      : path.endsWith(`/orders/no/${orderNo}`) ? { orderNo, status: 0, totalAmount: 5, items: [] } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '立即秒杀' }).click()
+  await expect(page.getByRole('alert')).toContainText('请查询原请求')
+  const readPending = () => page.evaluate(() => sessionStorage.getItem('seckill-request:name:buyer:42'))
+  const original = await readPending()
+  expect(JSON.parse(original!)).toMatchObject({
+    id: submissions[0].clientRequestId,
+    payload: { itemId: '42', receiverName: '买家', receiverPhone: '12345678', receiverAddress: '原地址' },
+  })
+  await page.reload()
+  const query = page.getByRole('button', { name: '查询提交结果' }).first()
+  for (let i = 1; i < statuses.length; i++) {
+    await query.click()
+    await expect(query).toBeEnabled()
+    await expect(page.getByRole('alert')).toContainText('重新查询原请求')
+    await expect(page.getByRole('button', { name: '重试原请求' })).toHaveCount(0)
+    expect(await readPending()).toBe(original)
+    expect(await page.evaluate(() => sessionStorage.getItem('seckill-orders:name:buyer'))).toBeNull()
+    expect(lookups).toEqual([])
+  }
+  await query.click()
+  await expect(page).toHaveURL(`/payment/${orderNo}`)
+  expect(queries).toEqual(statuses.map(() => submissions[0].clientRequestId))
+  expect(submissions).toHaveLength(1)
+})

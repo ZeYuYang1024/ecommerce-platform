@@ -100,7 +100,7 @@ type Address = {
   province?: string | null; city?: string | null; district?: string | null; detail: string
 }
 type PendingRequest = { id: string; sessionId?: string; payload?: OrderPayload; signature?: string; name?: string }
-type RequestStatus = { code: number; message?: string; data?: { orderNo: string; reserved: boolean; canRetry: boolean } }
+type RequestStatus = { code: number; message?: string; data?: { orderNo: unknown; reserved: unknown; canRetry: unknown } }
 
 const auth = useAuthStore()
 const api = useApi()
@@ -301,10 +301,17 @@ function purchaseLabel(session: Session, item: Item) {
   }
 }
 
+function isSeckillOrderNo(value: unknown): value is string {
+  return typeof value === 'string' && /^SK[A-Za-z0-9_-]+$/.test(value)
+}
+
 function readPendingOrders(key: string | null): Record<string, string> {
   if (!key) return {}
   try {
-    return JSON.parse(sessionStorage.getItem(key) || '{}') || {}
+    const orders: Record<string, unknown> = JSON.parse(sessionStorage.getItem(key) || '{}')
+    return Object.fromEntries(Object.entries(orders).filter(
+      (entry): entry is [string, string] => isSeckillOrderNo(entry[1])
+    ))
   } catch {
     return {}
   }
@@ -414,7 +421,7 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
   const storageKey = `${requestPrefix(owner)}${itemId}`
   const pendingKey = `seckill-orders:${owner}`
   const signal = orderRequestSignal(action)
-  const response = await api.post<{ code: number; data?: string; message?: string }>('/seckill/order', {
+  const response = await api.post<{ code: number; data?: unknown; message?: string }>('/seckill/order', {
     ...payload, clientRequestId: pending.id
   }, { signal }).catch((error: Error & { status?: number; body?: { code?: number } }) => {
     if (signal.reason?.name === 'TimeoutError') throw new Error('秒杀提交超时，请查询原请求')
@@ -425,7 +432,7 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
     throw error
   })
   if (!isCurrentOrderAction(action)) return
-  if (response?.code !== 200 || !response.data) {
+  if (response?.code !== 200) {
     if (response && [95010001, 95010002, stockInsufficient, 95010004, 95010005, 95010006, 95010007, 95010009].includes(response.code)) {
       sessionStorage.removeItem(storageKey)
       refreshPendingRequests()
@@ -433,7 +440,8 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
     }
     throw new Error(response?.message || '秒杀提交结果未确认，请查询原请求')
   }
-  const orderNo = String(response.data)
+  const orderNo = response.data
+  if (!isSeckillOrderNo(orderNo)) throw new Error('秒杀提交结果未确认，请查询原请求')
   savePendingOrder(pendingKey, itemId, orderNo)
   await lookupOrder(itemId, orderNo, owner, action)
 }
@@ -476,8 +484,13 @@ async function recoverRequest(itemId: string, retry = false) {
       cache: 'no-store', signal: orderRequestSignal(action)
     })
     if (!isCurrentOrderAction(action)) return
-    if (response?.code !== 200 || !response.data?.orderNo) throw new Error(response?.message || '暂时无法确认秒杀请求')
+    if (response?.code !== 200) throw new Error(response?.message || '暂时无法确认秒杀请求')
     const status = response.data
+    if (!status || !isSeckillOrderNo(status.orderNo) || typeof status.reserved !== 'boolean'
+      || typeof status.canRetry !== 'boolean' || (status.reserved && status.canRetry)) {
+      actionMessage.value = '秒杀请求状态异常，请重新查询原请求。'
+      return
+    }
     const order = status.reserved ? null : await api.get<{ code: number; data?: { orderNo: string } }>(
       `/orders/no/${encodeURIComponent(status.orderNo)}`, undefined, { cache: 'no-store', signal: orderRequestSignal(action) }
     )

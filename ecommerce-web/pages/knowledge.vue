@@ -57,7 +57,7 @@
               <template v-else>
                 <div v-if="msg.role === 'assistant'" v-html="renderAssistantMessage(msg.content)" />
                 <div v-else>{{ msg.content }}</div>
-                <p v-if="msg.interrupted" role="alert" class="text-amber-800">回答中断，内容可能不完整，请重新提问。</p>
+                <p v-if="msg.warning" role="alert" class="text-amber-800">{{ msg.warning }}</p>
               </template>
             </div>
           </div>
@@ -117,7 +117,7 @@ type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
   loading?: boolean
-  interrupted?: boolean
+  warning?: string
 }
 
 const messages = ref<ChatMessage[]>([])
@@ -230,11 +230,15 @@ async function send(quick?: string) {
           }
 
           if (event === 'answer') {
+            if (!data || typeof data !== 'object' || !('answer' in data)
+              || typeof data.answer !== 'string' || !data.answer.trim()) {
+              reply.warning = '回答格式异常，请重新提问。'
+              throw new Error(reply.warning)
+            }
             finished = true
             aiMsg.loading = false
-            const answer = typeof data === 'object' && data ? data.answer : data
-            aiMsg.content = answer || aiMsg.content || fallback
-            if (typeof data === 'object' && data?.sessionId) {
+            aiMsg.content = data.answer
+            if ('sessionId' in data && typeof data.sessionId === 'string' && data.sessionId.trim()) {
               sessionId.value = data.sessionId
             }
             scrollBottom()
@@ -257,12 +261,16 @@ async function send(quick?: string) {
       auth.clearSession()
       return
     }
-    if (!finished) fallback = '网络异常，请稍后再试。'
+    if (!finished && error instanceof Error && error.name === 'TimeoutError') {
+      reply.warning = '客服响应超时，请重新提问。'
+    } else if (!finished) {
+      fallback = '网络异常，请稍后再试。'
+    }
   } finally {
     if (activeStream === stream) {
       aiMsg.loading = false
-      reply.interrupted = !finished && !!aiMsg.content
-      aiMsg.content ||= fallback
+      if (!finished && aiMsg.content) reply.warning ||= '回答中断，内容可能不完整，请重新提问。'
+      if (!reply.warning) aiMsg.content ||= fallback
       activeStream = null
       sending.value = false
       scrollBottom()

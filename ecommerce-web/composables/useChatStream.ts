@@ -1,8 +1,10 @@
 import { postJsonSse } from '../../frontend-shared/chatSse.mjs'
 
+const idleTimeoutMs = 60_000
+
 type ChatStreamEvent = {
   event: string
-  data: any
+  data: unknown
 }
 
 type ChatStreamPayload = {
@@ -27,13 +29,30 @@ export const useChatStream = () => {
       headers.Authorization = `Bearer ${token}`
     }
 
-    await postJsonSse({
-      url: `${base}/knowledge/chat/stream`,
-      payload,
-      headers,
-      signal: handlers.signal,
-      onEvent: (event) => handlers.onEvent?.(event as ChatStreamEvent),
-    })
+    const idle = new AbortController()
+    const signal = handlers.signal ? AbortSignal.any([handlers.signal, idle.signal]) : idle.signal
+    let timer: ReturnType<typeof setTimeout> | undefined
+    function resetTimeout() {
+      clearTimeout(timer)
+      timer = setTimeout(() => idle.abort(new DOMException('客服响应超时', 'TimeoutError')), idleTimeoutMs)
+    }
+
+    resetTimeout()
+    try {
+      await postJsonSse({
+        url: `${base}/knowledge/chat/stream`,
+        payload,
+        headers,
+        signal,
+        onEvent: (event: ChatStreamEvent) => {
+          signal.throwIfAborted()
+          resetTimeout()
+          handlers.onEvent?.(event)
+        },
+      })
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   return {
