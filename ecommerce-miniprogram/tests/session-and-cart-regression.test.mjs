@@ -2334,7 +2334,7 @@ async function createOrderDetailPage(request, { orderNo = 'ORDER-1', sessionToke
   const lifecycle = {}
   const timers = new Set()
   let tokenChanged
-  const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, loadError, actionError, cancelling,
+  const page = runInNewContext(`${setup}\n({ order, afterSale, loading, afterSaleLoading, afterSaleError, statusError, loadError, actionError, cancelling,
     applying, reason, submitting, load, loadAfterSale, refreshOrderStatus, pay, cancel, submitAfterSale, refunding, viewRefund,
     amountDetails, formatAmount, canPay, canCancel, canSubmitAfterSale, recheckAction, retryMissingOrder: ${retry} })`, {
     ref, computed, token, request, uni, orderStatusLabel, parsePlatformTime, Date: { now },
@@ -2710,6 +2710,106 @@ test('a cancellation lookup from a previous session cannot update the new order 
 })
 
 const refundApplication = { orderNo: 'ORDER-1', status: 'PENDING', reason: '商品有问题' }
+
+test('failed refund progress is read-only and retains the confirmed application until the same order is found', async () => {
+  const source = await readSource('../pages/order-detail/index.vue')
+  assert.match(source, /'FAILED'[^>]+@click="loadAfterSale">刷新进度/)
+  assert.match(source, /@click="refreshOrderStatus">重试订单查询/)
+  const failed = { ...refundApplication, status: 'FAILED', failureReason: '退款失败' }
+  const refunded = { ...refundApplication, status: 'REFUNDED' }
+  const applications = [
+    { code: 200, data: { application: failed } },
+    { code: 503 },
+    { code: 200, data: { application: { ...refunded, orderNo: 'other' } } },
+    { code: 200, data: { canApply: true } },
+    { code: 200, data: { application: refunded } }
+  ]
+  const details = [
+    { code: 200, data: { ...pendingOrderDetail, status: 1 } },
+    { code: 503 },
+    { code: 200, data: { ...pendingOrderDetail, orderNo: 'other', status: 5 } },
+    { code: 200, data: { ...pendingOrderDetail, status: 1 } },
+    { code: 200, data: { ...pendingOrderDetail, status: 5 } }
+  ]
+  const reads = []
+  const page = await createOrderDetailPage(({ url, method }) => {
+    reads.push(method || 'GET')
+    return url.endsWith('/after-sale') ? applications.shift() : details.shift()
+  })
+  page.show()
+  await flush()
+  assert.equal(page.afterSale.value.application, failed)
+  for (let i = 0; i < 3; i++) {
+    await page.loadAfterSale()
+    assert.equal(page.afterSale.value.application, failed)
+    assert.ok(page.afterSaleError.value)
+    assert.equal(page.canSubmitAfterSale.value, false)
+    assert.equal(details.length, 4)
+  }
+  await page.loadAfterSale()
+  await flush()
+  assert.equal(page.afterSale.value.application, refunded)
+  assert.equal(page.afterSaleError.value, '')
+  assert.equal(details.length, 3)
+  for (let i = 0; i < 3; i++) {
+    assert.match(page.statusError.value, /订单/)
+    assert.equal(page.order.value.orderNo, 'ORDER-1')
+    assert.equal(page.order.value.status, 1)
+    assert.equal(page.afterSale.value.application, refunded)
+    await page.refreshOrderStatus()
+  }
+  assert.equal(page.order.value.status, 5)
+  assert.equal(page.statusError.value, '')
+  assert.deepEqual(reads, Array(10).fill('GET'))
+})
+
+for (const code of [200, 503]) {
+  test(`a late order status response after refund (${code}) cannot change another session`, async () => {
+    const delayed = deferredResponse()
+    let details = 0
+    const page = await createOrderDetailPage(({ url }) => {
+      if (url.endsWith('/after-sale')) return { code: 200, data: details === 1
+        ? { application: { ...refundApplication, status: 'REFUNDED' } } : { canApply: true } }
+      if (++details === 2) return delayed.promise
+      return { code: 200, data: { ...pendingOrderDetail, status: 1 } }
+    })
+    page.show()
+    await flush()
+    assert.equal(details, 2)
+    page.setToken('session-b')
+    await flush()
+    delayed.resolve({ code, data: { ...pendingOrderDetail, status: 5 } })
+    await flush()
+    assert.equal(page.statusError.value, '')
+    assert.equal(page.order.value.status, 1)
+    assert.equal(page.canSubmitAfterSale.value, true)
+  })
+}
+
+test('a refund submission for the wrong order is reconciled with reads before accepting the result', async () => {
+  const refunded = { ...refundApplication, status: 'REFUNDED' }
+  let writes = 0
+  let details = 0
+  const page = await createOrderDetailPage(({ url, method }) => {
+    if (!url.endsWith('/after-sale')) {
+      return { code: 200, data: { ...pendingOrderDetail, status: ++details === 1 ? 1 : 5 } }
+    }
+    if (method === 'POST') {
+      writes++
+      return { code: 200, data: { ...refundApplication, orderNo: 'other' } }
+    }
+    return { code: 200, data: writes ? { application: refunded } : { canApply: true } }
+  })
+  page.show()
+  await flush()
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  await flush()
+  assert.equal(writes, 1)
+  assert.equal(page.afterSale.value.application, refunded)
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.order.value.status, 5)
+})
 
 test('refund submission waits for both refreshed responses and rejects stale eligibility after shipment', async () => {
   const detail = deferredResponse()
@@ -3343,7 +3443,7 @@ test('home keeps the seckill entry visible and refreshes featured items when sho
       return { code: 200, data: { records: [{ id: '2', remainingCount: firstSessionHasStock ? 1 : 0 }] } }
     }
     assert.equal(path.searchParams.get('sessionId'), '20')
-    return { code: 200, data: Array.from({ length: 6 }, (_, index) => ({ id: String(index + 1), remainingCount: 1 })) }
+    return { code: 200, data: Array.from({ length: 12 }, (_, index) => ({ id: String(index + 1), remainingCount: 1 })) }
   })
   const { source, navigation, show, hide, tokenChanged } = page
   assert.match(source, /<view class="section">\s+<view class="section-header" @click="goSeckill">/)
@@ -3446,6 +3546,68 @@ test('home checks item pages in session order and features only the first five i
   assert.ok(page.seckillItems.value.every(item => item.sessionId === '20'))
 })
 
+test('home restarts item pagination after a sold-out insertion and keeps full IDs in stock order', async () => {
+  const sessionId = '9007199254740993'
+  const items = Array.from({ length: 14 }, (_, index) => ({
+    id: String(9007199254741005n - BigInt(index)), remainingCount: index >= 9 ? 1 : 0
+  }))
+  const expected = items.slice(-5).map(item => item.id)
+  const pages = []
+  const page = await createHomePage(ref('session-a'), async ({ url }) => {
+    if (url.includes('/sessions?')) return { code: 200, data: [{ id: sessionId }] }
+    const number = Number(new URL(url, 'https://example.test').searchParams.get('page'))
+    pages.push(number)
+    if (pages.length === 2) items.unshift({ id: 'new', remainingCount: 0 })
+    return { code: 200, data: { records: items.slice((number - 1) * 10, number * 10), total: items.length } }
+  })
+  await page.loadSeckill()
+  assert.deepEqual(Array.from(page.seckillItems.value, item => item.id), expected)
+  assert.deepEqual(pages, [1, 2, 1, 2])
+  page.goSeckillItem(page.seckillItems.value[0])
+  assert.deepEqual(page.navigation, [`/pages/seckill/index?sessionId=${sessionId}&itemId=${expected[0]}`])
+})
+
+test('home finds the last active session after the first one ends between pages', async () => {
+  const sessions = Array.from({ length: 11 }, (_, i) => ({ id: String(i + 1) }))
+  const pages = []
+  const page = await createHomePage(ref('session-a'), async ({ url }) => {
+    const params = new URL(url, 'https://example.test').searchParams
+    if (url.includes('/sessions?')) {
+      const number = Number(params.get('page'))
+      pages.push(number)
+      if (pages.length === 2) sessions.shift()
+      return { code: 200, data: { records: sessions.slice((number - 1) * 10, number * 10), total: sessions.length } }
+    }
+    return { code: 200, data: params.get('sessionId') === '11' ? [{ id: '1', remainingCount: 1 }] : [] }
+  })
+  await page.loadSeckill()
+  assert.equal(page.seckillItems.value[0]?.sessionId, '11')
+  assert.deepEqual(pages, [1, 2, 1])
+})
+
+for (const problem of ['duplicate', 'empty']) {
+  test(`home bounds retries for a persistent ${problem} second item page and allows manual recovery`, async () => {
+    const first = Array.from({ length: 10 }, (_, i) => ({ id: String(i), remainingCount: i === 9 ? 1 : 0 }))
+    let attempts = 0
+    let repaired = false
+    const page = await createHomePage(ref('session-a'), async ({ url }) => {
+      if (url.includes('/sessions?')) return { code: 200, data: [{ id: '1' }, { id: '2' }] }
+      if (url.includes('page=1')) return { code: 200, data: { records: first, total: 11 } }
+      attempts++
+      const records = repaired ? [{ id: '10', remainingCount: 1 }] : problem === 'duplicate' ? [first[9]] : []
+      return { code: 200, data: { records, total: 11 } }
+    })
+    await page.loadSeckill()
+    assert.equal(page.sections.seckill.error, true)
+    assert.equal(page.seckillItems.value.length, 0)
+    assert.equal(attempts, 2)
+    repaired = true
+    await page.loadSeckill()
+    assert.equal(page.sections.seckill.error, false)
+    assert.deepEqual(Array.from(page.seckillItems.value, item => item.id), ['9', '10'])
+  })
+}
+
 test('home retries a failed later item page of the first session with stock', async () => {
   const queries = []
   let secondPageAttempts = 0
@@ -3459,7 +3621,8 @@ test('home retries a failed later item page of the first session with stock', as
     const itemPage = path.searchParams.get('page')
     queries.push([sessionId, itemPage])
     if (itemPage === '2' && ++secondPageAttempts === 1) throw new Error('Network unavailable')
-    const records = [{ id: itemPage, remainingCount: 1 }, ...soldOut]
+    const records = [{ id: itemPage, remainingCount: 1 },
+      ...soldOut.map(item => ({ ...item, id: itemPage + '-' + item.id }))]
     return { code: 200, data: { records, total: 20 } }
   })
 
@@ -3474,6 +3637,26 @@ test('home retries a failed later item page of the first session with stock', as
   assert.equal(page.sections.seckill.loading, false)
 })
 
+test('home stops a seckill reread if the page is hidden before the replacement sessions arrive', async () => {
+  const replacement = deferredResponse()
+  const queries = []
+  const page = await createHomePage(ref('session-a'), ({ url }) => {
+    queries.push(url)
+    if (queries.length === 1) return { code: 200, data: { records: [{ id: 1 }, { id: '1' }], total: 2 } }
+    return replacement.promise
+  })
+  page.show()
+  await flush()
+  page.hide()
+  replacement.resolve({ code: 200, data: [{ id: '2' }] })
+  await flush()
+  assert.equal(queries.length, 2)
+  assert.equal(queries[0], queries[1])
+  assert.equal(page.sections.seckill.loading, false)
+  assert.equal(page.sections.seckill.error, false)
+  assert.equal(page.seckillItems.value.length, 0)
+})
+
 test('home drops in-flight seckill items after changing sessions without requesting another page', async () => {
   const token = ref('session-a')
   const queries = []
@@ -3482,7 +3665,7 @@ test('home drops in-flight seckill items after changing sessions without request
     queries.push([token.value, url])
     if (url.includes('/sessions?')) {
       const data = token.value === 'session-a'
-        ? { records: [{ id: '10' }], total: 11 }
+        ? { records: Array.from({ length: 10 }, (_, index) => ({ id: String(index + 10) })), total: 11 }
         : { records: [{ id: '20' }], total: 1 }
       return { code: 200, data }
     }

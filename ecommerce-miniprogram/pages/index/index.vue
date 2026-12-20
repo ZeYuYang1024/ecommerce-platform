@@ -214,41 +214,74 @@ function loadProducts() {
   })
 }
 
+class InconsistentSeckillPage extends Error {}
+
+function readSeckillPage(data, size, state) {
+  const records = Array.isArray(data) ? data : data?.records
+  if (!Array.isArray(records)) throw new InconsistentSeckillPage()
+  // Older responses can contain a single unpaged list.
+  if (data.total == null) {
+    if (state.total != null) throw new InconsistentSeckillPage()
+    state.total = records.length
+  } else {
+    const total = Number(data.total)
+    if (!Number.isSafeInteger(total) || (state.total != null && total !== state.total)
+      || records.length !== Math.min(size, total - state.ids.size)) throw new InconsistentSeckillPage()
+    state.total = total
+  }
+  for (const record of records) {
+    const id = String(record?.id ?? '')
+    if (!id || state.ids.has(id)) throw new InconsistentSeckillPage()
+    state.ids.add(id)
+  }
+  return records
+}
+
+async function findFeaturedItems(version) {
+  const sessions = { ids: new Set() }
+  let itemLoadError
+  for (let sessionPage = 1; ; sessionPage++) {
+    const data = await sectionData(`/api/v1/seckill/sessions?page=${sessionPage}&size=${sessionPageSize}&activeOnly=true`, true)
+    if (version !== sections.seckill.version) return []
+    for (const session of readSeckillPage(data, sessionPageSize, sessions)) {
+      const sessionId = String(session.id)
+      const itemsUrl = `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`
+      const items = { ids: new Set() }
+      const featured = []
+      try {
+        for (let itemPage = 1; ; itemPage++) {
+          const result = await sectionData(`${itemsUrl}&page=${itemPage}&size=${itemPageSize}`, true)
+          if (version !== sections.seckill.version) return []
+          for (const item of readSeckillPage(result, itemPageSize, items)) {
+            if (Number(item.remainingCount) > 0) featured.push({ ...item, sessionId })
+            if (featured.length === featuredItemLimit) return featured
+          }
+          if (items.ids.size === items.total) break
+        }
+      } catch (error) {
+        if (version !== sections.seckill.version) return []
+        if (featured.length || error instanceof InconsistentSeckillPage) throw error
+        itemLoadError = error
+      }
+      if (featured.length) return featured
+    }
+    if (sessions.ids.size === sessions.total) break
+  }
+  if (itemLoadError) throw itemLoadError
+  return []
+}
+
 function loadSeckill() {
   return loadSection(sections.seckill, async () => {
     if (!token.value) return []
     const version = sections.seckill.version
-    let itemLoadError
-    for (let sessionPage = 1; ; sessionPage++) {
-      const data = await sectionData(`/api/v1/seckill/sessions?page=${sessionPage}&size=${sessionPageSize}&activeOnly=true`, true)
-      if (version !== sections.seckill.version) return []
-      const sessions = data?.records || data || []
-      for (const session of sessions) {
-        const sessionId = String(session.id)
-        const itemsUrl = `/api/v1/seckill/items?sessionId=${encodeURIComponent(sessionId)}`
-        const featured = []
-        try {
-          for (let itemPage = 1; ; itemPage++) {
-            const items = await sectionData(`${itemsUrl}&page=${itemPage}&size=${itemPageSize}`, true)
-            if (version !== sections.seckill.version) return []
-            const records = items?.records || items || []
-            const available = records.filter(item => Number(item.remainingCount) > 0)
-            const featuredPage = available.slice(0, featuredItemLimit - featured.length)
-            featured.push(...featuredPage.map(item => ({ ...item, sessionId })))
-            if (featured.length === featuredItemLimit) return featured
-            if (!records.length || itemPage * itemPageSize >= Number(items?.total || 0)) break
-          }
-        } catch (error) {
-          if (version !== sections.seckill.version) return []
-          if (featured.length) throw error
-          itemLoadError = error
-        }
-        if (featured.length) return featured
-      }
-      if (!sessions.length || sessionPage * sessionPageSize >= Number(data?.total || 0)) break
+    try {
+      return await findFeaturedItems(version)
+    } catch (error) {
+      if (!(error instanceof InconsistentSeckillPage) || version !== sections.seckill.version) throw error
+      // A shifted offset invalidates the earlier pages. Start over once before offering manual retry.
+      return findFeaturedItems(version)
     }
-    if (itemLoadError) throw itemLoadError
-    return []
   }, items => {
     seckillItems.value = items
   })
