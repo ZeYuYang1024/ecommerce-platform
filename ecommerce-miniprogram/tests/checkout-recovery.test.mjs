@@ -49,7 +49,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     }
   }
   const page = runInNewContext(`${setup}\n({
-    confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
+    confirmedOrder, openConfirmedOrder, amountNotice, confirmOrderAmount, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
     couponOptions, openCouponPicker, cancelCouponPicker, chooseCoupon, skipCoupon, couponNotice,
     discountCents, totalCents, selectedCouponId, submitting, error,
@@ -362,6 +362,11 @@ async function verifyConsumedCheckout({ orderRequest, options = productOptions, 
     assert.equal(lookup.code, 200, lookup.message)
     assert.equal(lookup.data.orderNo, orderNo)
     await flush()
+    if (Number(lookup.data.totalAmount) !== 10) {
+      assert.deepEqual(second.navigations, [])
+      assert.match(second.amountNotice.value, /提交时 ¥10.00/)
+      second.confirmOrderAmount()
+    }
     assert.deepEqual(second.navigations, [`/pages/payment/index?orderNo=${orderNo}`])
     assert.equal(storage.has(key), false)
 
@@ -384,7 +389,7 @@ async function verifyConsumedCheckout({ orderRequest, options = productOptions, 
 
 test('a late submit response cannot restore a checkout consumed by another page', { timeout: 3000 }, async () => {
   await verifyConsumedCheckout({
-    orderRequest: async () => ({ code: 200, data: { orderNo: 'ORDER-1', status: 0 } })
+    orderRequest: async () => ({ code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } })
   })
 })
 
@@ -400,7 +405,7 @@ test('a hidden checkout can still save a result that it owns', async () => {
   await flush()
   const submitting = page.submitOrder()
   page.hide()
-  response.resolve({ code: 200, data: { orderNo: 'ORDER-1', status: 0 } })
+  response.resolve({ code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } })
   await submitting
   assert.deepEqual(page.navigations, [])
   assert.equal(storage.get(key)?.orderNo, 'ORDER-1')
@@ -485,7 +490,7 @@ for (const code of [408, -1, 504]) {
         if (params.url.startsWith('/api/v1/orders')) {
           orders.push(structuredClone(params))
           if (params.method !== 'POST') return lookupResult
-          return ++posts === 1 ? { code } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+          return ++posts === 1 ? { code } : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
         }
         const result = buyNowRequest(params)
         return { ...result, data: [...result.data, { ...result.data[0], id: 'other', detail: '新地址' }] }
@@ -528,7 +533,7 @@ test('a definite checkout rejection allows a corrected submission with a fresh r
       if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
       if (params.url === '/api/v1/orders') {
         posts.push(params.data)
-        return posts.length === 1 ? { code: 400, message: '地址无效' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+        return posts.length === 1 ? { code: 400, message: '地址无效' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
       }
       const result = buyNowRequest(params)
       if (params.url !== '/api/v1/users/addresses') return result
@@ -557,7 +562,7 @@ test('a checkout HTTP 499 keeps the original request ID and recovers the order w
     if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
     orderCalls.push(params)
     if (params.method === 'POST') return { code: 499 }
-    return { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+    return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
   }
 
   const first = createCheckout({ storage, request, options: productOptions })
@@ -810,7 +815,7 @@ test('returning from payment consumes the original buy-now page and a new page c
     if (options.method === 'POST') {
       assert.equal(options.url, '/api/v1/orders')
       orderRequests.push(options.data.clientRequestId)
-      return { code: 200, data: { orderNo: `ORDER-${orderRequests.length}`, status: 0 } }
+      return { code: 200, data: { orderNo: `ORDER-${orderRequests.length}`, status: 0, totalAmount: 10 } }
     }
     if (options.url.endsWith('/summaries')) return { code: 200, data: [] }
     if (options.url.startsWith('/api/v1/products/')) productQueries++
@@ -1327,7 +1332,7 @@ for (const code of [70010004, 70010005, 70010006, 70010007, 70010011]) {
         }
         if (params.url === '/api/v1/orders') {
           posts.push(params.data)
-          return posts.length === 1 ? { code, message: '用券失败' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+          return posts.length === 1 ? { code, message: '用券失败' } : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: code === 70010007 ? 8 : 20 } }
         }
         if (params.url.endsWith('/cart-cleanup')) return { code: 200 }
         return buyNowRequest(params)
@@ -1548,7 +1553,7 @@ test('a timed-out coupon query enables retry and requires explicit choice before
     }
     if (options.url === '/api/v1/orders') {
       submittedCoupons.push(options.data.userCouponId)
-      return { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+      return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
     }
     return buyNowRequest(options)
   }
@@ -1600,7 +1605,7 @@ for (const [code, message] of [
         }
         if (params.url === '/api/v1/orders') {
           posts.push(params.data)
-          return posts.length === 1 ? { code, message } : { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+          return posts.length === 1 ? { code, message } : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
         }
         return buyNowRequest(params)
       }
@@ -1647,7 +1652,7 @@ test('checkout recovery keeps the original ID and requires confirmation after a 
     orderCalls.push(params)
     if (params.method !== 'POST') return { code: 40010001 }
     if (params.data.userCouponId === expiredCoupon.userCouponId) return { code: 70010004, message: '优惠券已过期' }
-    return { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+    return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 8 } }
   }
   const first = createCheckout({ storage, options: productOptions, request })
   first.show()
@@ -1693,4 +1698,108 @@ test('checkout recovery keeps the original ID and requires confirmation after a 
     ['saved-request', 'saved-request'])
   assert.equal(orderCalls.at(-1).data.userCouponId, replacementCoupon.userCouponId)
   assert.deepEqual(reopened.navigations, [paymentUrl])
+})
+
+for (const recover of [false, true]) {
+  test(`changed coupon amount waits for confirmation on ${recover ? 'lookup' : 'submit'} and after reopening`, async () => {
+    const storage = new Map()
+    const posts = []
+    const order = { orderNo: 'ORDER-1', status: 0, totalAmount: '95.00' }
+    const api = (await readFile(new URL('../utils/api.js', import.meta.url), 'utf8'))
+      .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
+      .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+    const request = runInNewContext(`${api}\nrequest`, {
+      token: { value: 'first-session' }, sessionVersion: 0,
+      uni: {
+        request({ url, method, data, success }) {
+          const path = new URL(url).pathname
+          if (method === 'POST') {
+            posts.push(data)
+            if (recover) return success({ statusCode: 503, data: { code: 70010005 } })
+          }
+          let result
+          if (path.startsWith('/api/v1/orders')) result = { code: 200, data: order }
+          else if (path.endsWith('/summaries')) result = { code: 200, data: [{ ...coupon, merchantId: null, discountAmount: posts.length ? 5 : 30 }] }
+          else {
+            result = buyNowRequest({ url: path })
+            if (result.data.skus) result.data.skus[0].price = 100
+          }
+          success({ statusCode: 200, data: result })
+        }
+      }
+    })
+    let page = createCheckout({ storage, request, options: productOptions })
+    page.show()
+    await flush()
+    page.selectCoupon(1)
+    await page.submitOrder()
+    assert.equal(posts[0].userCouponId, coupon.userCouponId)
+    assert.equal('expectedCents' in posts[0], false)
+    if (recover) {
+      assert.equal(storage.get(key).expectedCents, 7000)
+      assert.equal(storage.get(key).id, posts[0].clientRequestId)
+      page.unload()
+      page = createCheckout({ storage, request, options: productOptions })
+      page.show()
+      await flush()
+    }
+    assert.deepEqual(page.navigations, [])
+    assert.match(page.amountNotice.value, /¥70\.00.*¥95\.00/)
+    assert.equal(storage.get(key).orderNo, order.orderNo)
+    await page.submitOrder()
+    page.unload()
+    const reopened = createCheckout({ storage, request, options: productOptions })
+    reopened.show()
+    assert.deepEqual(reopened.navigations, [])
+    assert.equal(reopened.amountNotice.value, page.amountNotice.value)
+    await reopened.submitOrder()
+    reopened.confirmOrderAmount()
+    assert.deepEqual(reopened.navigations, [paymentUrl])
+    assert.equal(storage.has(key), false)
+    assert.equal(posts.length, 1)
+  })
+}
+
+test('a lower price keeps the amount review through cart cleanup retry and offers order details without payment', async () => {
+  const storage = new Map()
+  const item = { skuId: 41, price: '10.15', quantity: 2 }
+  let cleanup = 0
+  const page = createCheckout({
+    storage, cart: { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) },
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url.endsWith('/cart-cleanup')) return { code: ++cleanup === 1 ? 503 : 200 }
+      if (params.method === 'POST') return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 20.29 } }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  assert.match(page.amountNotice.value, /¥20\.30.*¥20\.29/)
+  await page.retryCartCleanup()
+  assert.equal(cleanup, 2)
+  assert.deepEqual(page.navigations, [])
+  assert.equal(storage.get(key).amountReview.actualCents, 2029)
+  page.openConfirmedOrder()
+  assert.deepEqual(page.navigations, ['/pages/order-detail/index?orderNo=ORDER-1'])
+})
+
+test('a missing payable total on a new order only permits checking its details', async () => {
+  const page = createCheckout({
+    options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.method === 'POST') return { code: 200, data: { orderNo: 'ORDER-1', status: 0 } }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  page.confirmOrderAmount()
+  assert.match(page.amountNotice.value, /无法核对订单金额/)
+  assert.deepEqual(page.navigations, [])
+  page.openConfirmedOrder()
+  assert.deepEqual(page.navigations, ['/pages/order-detail/index?orderNo=ORDER-1'])
 })

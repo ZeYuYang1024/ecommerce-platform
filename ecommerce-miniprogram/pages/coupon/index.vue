@@ -10,6 +10,10 @@
       <button class="state-action" :disabled="claiming !== null || checkingClaims" @click="retryClaimResults">
         {{ checkingClaims ? '查询中…' : '查询领取结果' }}
       </button>
+      <view v-for="record in pendingRecords" :key="record.id">
+        <text>{{ record.name || '优惠券' }} #{{ record.templateId }}</text>
+        <button class="state-action" :disabled="claiming !== null || checkingClaims" @click="endClaimCheck(record)">结束核对</button>
+      </view>
     </view>
 
     <view v-for="c in couponCards" :key="c.key" class="coupon-card" :class="{ used: tab === 1 && c.status !== 0 }">
@@ -54,6 +58,7 @@ const auth = useAuthStore()
 const tab = ref(0)
 const claiming = ref(null)
 const pendingClaims = reactive(new Map())
+const pendingRecords = computed(() => Array.from(pendingClaims.values()))
 const checkingClaims = ref(false)
 const lists = reactive([createList(), createList()])
 const activeList = computed(() => lists[tab.value])
@@ -203,12 +208,79 @@ function hasPendingClaim(templateId) {
   return pendingClaims.has(String(templateId))
 }
 
-function reconcileClaims(ownedCoupons) {
+function claimStorageKey() {
+  const buyer = auth.userInfo?.userId
+  return auth.isLogin && buyer != null && buyer !== '' ? `pending-coupon-claims:${buyer}` : ''
+}
+
+function readClaims(key) {
+  return key ? uni.getStorageSync(key) || [] : []
+}
+
+function restoreClaims() {
+  try {
+    const saved = readClaims(claimStorageKey())
+    pendingClaims.clear()
+    for (const record of saved) pendingClaims.set(record.templateId, record)
+  } catch {
+    uni.showToast({ title: '领取记录读取失败，请重试', icon: 'none' })
+  }
+}
+
+function saveClaim(key, record) {
+  try {
+    const saved = readClaims(key)
+    const existing = saved.find(item => item.templateId === record.templateId)
+    if (existing) {
+      pendingClaims.set(existing.templateId, existing)
+      return false
+    }
+    uni.setStorageSync(key, [...saved, record])
+    pendingClaims.set(record.templateId, record)
+    return true
+  } catch {
+    uni.showToast({ title: '无法保存领取记录，请重试', icon: 'none' })
+    return false
+  }
+}
+
+// Another page may have finished the check and started a new claim for this template.
+function clearClaim(key, record) {
+  try {
+    const saved = readClaims(key)
+    const remaining = saved.filter(item => item.templateId !== record.templateId || item.id !== record.id)
+    if (remaining.length === saved.length) return false
+    if (remaining.length) uni.setStorageSync(key, remaining)
+    else uni.removeStorageSync(key)
+    if (key === claimStorageKey() && pendingClaims.get(record.templateId)?.id === record.id) {
+      pendingClaims.delete(record.templateId)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function endClaimCheck(record) {
+  if (!visible || !canCheckClaims()) return
+  const session = sessionVersion
+  uni.showModal({
+    title: '结束领取核对？',
+    content: '原请求仍可能领取成功，再次领取可能消耗额外名额。请先查看我的券。',
+    confirmText: '结束核对',
+    success: ({ confirm }) => {
+      if (!confirm || !visible || session !== sessionVersion || !canCheckClaims()) return
+      if (!clearClaim(claimStorageKey(), record)) restoreClaims()
+    }
+  })
+}
+
+function reconcileClaims(ownedCoupons, records) {
   let found = false
-  for (const [templateId, previousIds] of pendingClaims) {
-    if (couponIdsForTemplate(ownedCoupons, templateId).some(id => !previousIds.has(id))) {
-      pendingClaims.delete(templateId)
-      found = true
+  for (const record of records) {
+    const previousIds = new Set(record.previousIds)
+    if (couponIdsForTemplate(ownedCoupons, record.templateId).some(id => !previousIds.has(id))) {
+      if (clearClaim(claimStorageKey(), record)) found = true
     }
   }
   if (found && visible) {
@@ -220,23 +292,32 @@ function reconcileClaims(ownedCoupons) {
 
 async function checkClaimResults({ ownedOnly = false } = {}) {
   const session = sessionVersion
+  const records = pendingRecords.value
   checkingClaims.value = true
   try {
     const [, snapshot] = await Promise.all([
       ownedOnly ? loadOwnedFirstPage(false) : refreshLists(false),
       readOwnedSnapshot()
     ])
-    if (session === sessionVersion && snapshot) reconcileClaims(snapshot)
+    if (session !== sessionVersion) return
+    if (snapshot) reconcileClaims(snapshot, records)
+    // A late POST in another page may have settled one of these records.
+    restoreClaims()
   } finally {
     if (session === sessionVersion) checkingClaims.value = false
   }
 }
 
+function refreshCoupons() {
+  restoreClaims()
+  if (canCheckClaims()) return checkClaimResults()
+  return refreshLists()
+}
+
 onShow(() => {
   visible = true
   syncCouponExpiry()
-  if (canCheckClaims()) return checkClaimResults()
-  return refreshLists()
+  return refreshCoupons()
 })
 onHide(() => {
   visible = false
@@ -254,7 +335,7 @@ onReachBottom(() => {
   }
 })
 
-watch(() => auth.token, () => {
+watch(() => [auth.token, auth.userInfo?.userId], async () => {
   clearTimeout(expiryTimer)
   sessionVersion++
   lists[0] = createList()
@@ -262,7 +343,10 @@ watch(() => auth.token, () => {
   claiming.value = null
   pendingClaims.clear()
   checkingClaims.value = false
-  if (visible) void refreshLists()
+  // saveSession assigns the token before the buyer profile.
+  const session = sessionVersion
+  await Promise.resolve()
+  if (visible && session === sessionVersion) void refreshCoupons()
 }, { flush: 'sync' })
 
 function goLogin() { uni.navigateTo({ url: '/pages/login/index' }) }
@@ -275,6 +359,11 @@ function claimBlocked(template) {
 async function claim(templateId) {
   if (!auth.isLogin) { goLogin(); return }
   if (!visible || claiming.value !== null || checkingClaims.value || hasPendingClaim(templateId)) return
+  const key = claimStorageKey()
+  if (!key) {
+    uni.showToast({ title: '请重新登录后领取', icon: 'none' })
+    return
+  }
   const findTemplate = () => lists[0].rows.find(template => String(template.id) === String(templateId))
   const template = findTemplate()
   if (claimBlocked(template)) return
@@ -289,20 +378,34 @@ async function claim(templateId) {
     }
     const current = findTemplate()
     if ((template && !current) || claimBlocked(current)) return
-    const previousIds = new Set(couponIdsForTemplate(ownedCoupons, templateId))
+    const record = {
+      id: `${Date.now()}-${Math.random()}`,
+      templateId: String(templateId),
+      name: current?.name,
+      previousIds: couponIdsForTemplate(ownedCoupons, templateId)
+    }
+    if (!saveClaim(key, record)) {
+      if (hasPendingClaim(templateId)) await checkClaimResults()
+      return
+    }
     const res = await request({ url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`, method: 'POST' })
       .catch(() => ({ code: -1 }))
+    const uncertain = !Number.isInteger(res.code) || res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600)
+    const settled = !uncertain && clearClaim(key, record)
     if (session !== sessionVersion) return
     if (res.code === 401) {
       auth.logout()
+      return
+    }
+    if (!uncertain && !settled) {
+      restoreClaims()
       return
     }
     if (res.code === 200) {
       if (visible) uni.showToast({ title: '领取成功', icon: 'success' })
       tab.value = 1
       await refreshLists(false)
-    } else if (res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600)) {
-      pendingClaims.set(String(templateId), previousIds)
+    } else if (uncertain) {
       await checkClaimResults()
     } else {
       if (res.code >= 70010001 && res.code <= 70010005) void load(0)

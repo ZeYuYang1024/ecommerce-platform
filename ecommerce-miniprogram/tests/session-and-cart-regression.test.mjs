@@ -54,12 +54,11 @@ async function createLoginFlow(request) {
 
 const loginSuccess = username => ({ code: 200, data: { token: `token-${username}`, username, userId: username } })
 
-test('only a 401 from the current session can clear a reused mini program token', async () => {
+async function createApi(send) {
   const sessionScript = withoutImports(await readSource('../utils/session.js'))
   const apiScript = withoutImports(await readSource('../utils/api.js'))
     .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
     .replace(/^export default .+$/m, '')
-  const requests = []
   const storage = new Map()
   const { token, saveSession, clearSession, request } = runInNewContext(
     `${[sessionScript, apiScript].join('\n').replace(/^export /gm, '')}\n;({ token, saveSession, clearSession, request })`,
@@ -69,22 +68,28 @@ test('only a 401 from the current session can clear a reused mini program token'
         getStorageSync: key => storage.get(key),
         setStorageSync: (key, value) => storage.set(key, value),
         removeStorageSync: key => storage.delete(key),
-        request: options => requests.push(options)
+        request: send
       }
     }
   )
 
+  return { token, saveSession, clearSession, request, storage }
+}
+
+test('only a 401 from the current session can clear a reused mini program token', async () => {
+  const requests = []
+  const { token, saveSession, clearSession, request, storage } = await createApi(options => requests.push(options))
   const buyer = loginSuccess('buyer-a').data
   saveSession(buyer)
   const oldRequest = request({ url: '/api/v1/cart' })
   clearSession()
   saveSession(buyer)
   const currentRequest = request({ url: '/api/v1/cart' })
-  requests[0].success({ statusCode: 401 })
+  requests[0].success({ statusCode: 401, data: { code: 400 } })
   assert.equal((await oldRequest).code, 401)
   assert.equal(token.value, buyer.token)
   assert.equal(storage.get('userInfo').userId, buyer.userId)
-  requests[1].success({ statusCode: 401 })
+  requests[1].success({ statusCode: 401, data: { code: 400 } })
   assert.equal((await currentRequest).code, 401)
   assert.equal(token.value, '')
   assert.equal(storage.size, 0)
@@ -4763,3 +4768,50 @@ for (const first of ['pagination', 'stock rejection']) {
     assert.equal(card.remainingCount, first === 'pagination' ? 2 : 4)
   })
 }
+
+for (const statusCode of [408, 499, 503]) {
+  test(`HTTP ${statusCode} overrides a rejection body for cart and seckill writes, then queries the same ID`, async () => {
+    const writes = []
+    const reads = []
+    const { request } = await createApi(({ url, method, data, success }) => {
+      if (method === 'POST') {
+        writes.push(data)
+        return success({ statusCode, data: { code: 400, message: '参数错误' } })
+      }
+      reads.push(url)
+      if (url.endsWith('/addresses')) return success({ statusCode: 200, data: {
+        code: 200, data: [{ receiverName: '顾客', receiverPhone: '13812345678', detail: '街道' }]
+      } })
+      if (url.includes('/order-requests/')) return success({ statusCode: 503, data: { code: 400 } })
+      success({ statusCode: 200, data: { code: 200, data: url.includes('/add-requests/') ? true : [] } })
+    })
+    const { cart } = await createCartStore(request)
+    const result = await cart.addToCart({ skuId: 20, quantity: 2 })
+    assert.equal(result.statusCode, statusCode)
+    assert.equal(result.code, statusCode)
+    assert.equal(result.businessCode, 400)
+    assert.equal(cart.hasPendingAddition(20), true)
+    await cart.addToCart({ skuId: 20, quantity: 4 })
+    assert.ok(reads[0].endsWith(`/add-requests/${writes[0].clientRequestId}?skuId=20&quantity=2`))
+    assert.equal(cart.hasPendingAddition(20), false)
+
+    const page = await createSeckillPurchasePage(request)
+    await page.buy()
+    const pending = page.storage.get('pending-seckill-order:41:20')
+    assert.equal(pending.id, writes[1].clientRequestId)
+    assert.equal(pending.payload.receiverPhone, writes[1].receiverPhone)
+    assert.match(page.recoveryMessage.value, /未确认.*查询原请求/)
+    await page.buy()
+    assert.ok(reads.at(-1).endsWith(`/order-requests/${pending.id}?itemId=20`))
+    assert.equal(writes.length, 2)
+  })
+}
+
+test('ordinary HTTP and business rejections keep their codes through the request wrapper', async () => {
+  for (const [statusCode, code] of [[400, 400], [400, 95010003], [200, 70010005]]) {
+    const { request } = await createApi(({ success }) => success({ statusCode, data: { code } }))
+    const result = await request({ url: '/api/v1/orders', method: 'POST' })
+    assert.equal(result.statusCode, statusCode)
+    assert.equal(result.code, code)
+  }
+})

@@ -6,6 +6,9 @@
     </view>
     <view v-else-if="confirmedOrder" class="notice">
       <text>{{ submitError || '订单已提交，请查看订单详情' }}</text>
+      <text v-if="amountNotice" class="submit-error" role="alert">{{ amountNotice }}</text>
+      <button v-if="amountNotice && confirmedOrder.pay" class="secondary" :disabled="submitting || openingOrder"
+        @click="confirmOrderAmount">确认金额，前往支付</button>
       <button class="secondary open-confirmed-order" :disabled="submitting || openingOrder" @click="openConfirmedOrder">查看订单</button>
       <button v-if="confirmedOrder.cartLines?.length" class="secondary retry-cart-cleanup" :disabled="submitting || openingOrder" @click="retryCartCleanup">重试购物车更新</button>
     </view>
@@ -90,7 +93,7 @@
         <text v-if="submitError && !pendingOrder" class="submit-error" role="alert">{{ submitError }}</text>
 
         <view class="submit-bar">
-          <text class="total">应付 ¥{{ ((totalCents - discountCents) / 100).toFixed(2) }}</text>
+          <text class="total">应付 ¥{{ (payableCents / 100).toFixed(2) }}</text>
           <button class="submit-button" :disabled="submitting || !canSubmitCouponChoice || (pendingOrder && !editPending)" @click="submitOrder">
             {{ submitting ? '处理中…' : couponNotice ? '确认金额并提交' : editPending ? '提交修改后的订单' : '提交订单' }}
           </button>
@@ -162,6 +165,7 @@ const discountCents = computed(() => {
     : Math.round(Number(coupon.discountAmount || 0) * 100)
   return Math.min(eligible, Math.max(0, discount))
 })
+const payableCents = computed(() => totalCents.value - discountCents.value)
 const showAddresses = ref(false)
 const loading = ref(false)
 const submitting = ref(false)
@@ -172,6 +176,12 @@ const confirmedCheckout = ref(null)
 const confirmedOrder = computed(() => auth.isLogin && confirmedCheckout.value?.key === checkoutStorageKey()
   ? confirmedCheckout.value.order
   : null)
+const amountNotice = computed(() => {
+  const review = confirmedOrder.value?.amountReview
+  if (!review) return ''
+  if (review.actualCents == null) return '暂时无法核对订单金额，请查看订单详情'
+  return `应付金额已变更，提交时 ¥${(review.expectedCents / 100).toFixed(2)}，订单实际应付 ¥${(review.actualCents / 100).toFixed(2)}`
+})
 const pendingOrder = ref(null)
 const retryOriginal = ref(false)
 const editPending = ref(false)
@@ -512,6 +522,7 @@ function createPendingOrder(recipient, purchased) {
   const order = {
     id: previous?.id || legacyId || revision,
     revision,
+    expectedCents: payableCents.value,
     payload,
     itemNames: purchased.map(item => item.name),
     couponLabel: selectedCoupon.value ? couponOptionLabel(selectedCoupon.value) : '',
@@ -521,8 +532,9 @@ function createPendingOrder(recipient, purchased) {
   return order
 }
 
-function openOrder(key, order) {
+function openOrder(key, order, destination = 'auto') {
   if (openingOrder.value || !visible) return
+  if (order.amountReview && destination === 'auto') return
   const version = pageVersion
   const currentSession = captureCheckoutSession(key)
   const canNavigate = () => visible && currentSession() && version === pageVersion
@@ -531,14 +543,20 @@ function openOrder(key, order) {
   // A checkout page can be restored after its original page stack has gone away.
   // redirectTo then fails; navigateTo is safe for both a fresh and restored stack.
   const success = () => {
-    if (currentSession() && !order.cartLines?.length && ownsCheckoutRecord(key, order)) uni.removeStorageSync(key)
+    if (currentSession() && !order.cartLines?.length && ownsCheckoutRecord(key, order)) {
+      uni.removeStorageSync(key)
+      if (order.amountReview) {
+        // Once opened, the order detail remains accessible on return without another payment prompt.
+        confirmedCheckout.value = { key, order: { ...order, amountReview: null, pay: false } }
+      }
+    }
     openingOrder.value = false
   }
   const fail = () => {
     if (canNavigate()) submitError.value = '订单已提交，打开失败，请重试'
     openingOrder.value = false
   }
-  if (order.pay) {
+  if (order.pay && destination !== 'detail') {
     uni.navigateTo({
       url: `/pages/payment/index?orderNo=${encodeURIComponent(order.orderNo)}`,
       success,
@@ -554,9 +572,16 @@ function openOrder(key, order) {
 
 function openConfirmedOrder() {
   const order = confirmedOrder.value
-  if (!order) return
+  if (!order || submitting.value) return
   if (!order.cartLines?.length) submitError.value = ''
-  openOrder(checkoutStorageKey(), order)
+  openOrder(checkoutStorageKey(), order, order.amountReview ? 'detail' : 'auto')
+}
+
+function confirmOrderAmount() {
+  const order = confirmedOrder.value
+  if (!visible || submitting.value || !order?.pay || !order.amountReview) return
+  const key = checkoutStorageKey()
+  if (checkCheckoutOwnership(key, order)) openOrder(key, order, 'payment')
 }
 
 async function cleanConfirmedCart(key, order, currentSession) {
@@ -668,6 +693,16 @@ function saveCheckoutConfirmation(key, pending, order, posted) {
     orderNo: order.orderNo,
     pay: status === 0,
     cartLines: [4, 5].includes(status) ? [] : acceptedCartLines(pending, order, posted)
+  }
+  if (confirmation.pay && pending.expectedCents != null) {
+    const amount = order.totalAmount
+    const cents = Math.round(Number(amount) * 100)
+    const valid = (typeof amount === 'number' || (typeof amount === 'string' && amount.trim()))
+      && Number.isSafeInteger(cents) && cents >= 0
+    if (!valid || cents !== pending.expectedCents) {
+      confirmation.amountReview = { expectedCents: pending.expectedCents, actualCents: valid ? cents : null }
+      confirmation.pay = Boolean(valid)
+    }
   }
   uni.setStorageSync(key, confirmation)
   pendingOrder.value = null
