@@ -151,6 +151,7 @@ test('signed-in shoppers can claim a public coupon and see it in their personal 
   await expect(mine.getByText(coupon.name, { exact: true })).toBeVisible()
   await expect(available.getByText(coupon.name, { exact: true })).toBeVisible()
   await expect(available.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
+  expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('coupon-claims:')))).toBe(false)
 })
 
 const uncertainClaimResponses: [string, (route: Route) => Promise<void>][] = [
@@ -479,7 +480,7 @@ test('首笔领取未写入时继续核对，只有明确另领才发出第二�
   expect(claims).toBe(2)
 })
 
-test('切换账号再切回后忽略之前的领券结果', async ({ page, baseURL }) => {
+test('切换账号再切回后恢复原领取核对，忽略旧会话迟到的成功回执', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   let releaseOldClaim!: () => void
   const oldClaim = new Promise<void>(resolve => { releaseOldClaim = resolve })
@@ -501,7 +502,7 @@ test('切换账号再切回后忽略之前的领券结果', async ({ page, baseU
   await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route(claimPath, async route => {
     await oldClaim
-    await route.fulfill({ status: 504 })
+    await route.fulfill({ json: { code: 200 } })
   })
   async function switchAccount(token: string) {
     await page.evaluate(token => {
@@ -526,16 +527,18 @@ test('切换账号再切回后忽略之前的领券结果', async ({ page, baseU
     await expect(page.getByText('当前账号的券')).toBeVisible()
     await expect(page.getByText('当前账号可领券')).toBeVisible()
     await expect(page.getByText('旧账号的券')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
+    await expect(page.getByRole('status')).toHaveCount(0)
     await switchAccount('buyer-a')
     await expect(page.getByText('旧账号的券')).toBeVisible()
-    await expect(page.getByText('旧账号可领券')).toBeVisible()
+    await expect(page.getByText('旧账号可领券', { exact: true })).toBeVisible()
   } finally {
     releaseOldClaim()
   }
   await (await response).finished()
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  await expect(page.getByRole('status')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '立即领取' })).toBeEnabled()
+  await expect(page.getByRole('status')).toHaveText('旧账号可领券 · 领取结果待确认')
+  await expect(page.getByRole('button', { name: '领取结果待确认' })).toBeDisabled()
   expect(reads.sort()).toEqual(['available-a', 'available-a', 'available-b', 'mine-a', 'mine-a', 'mine-b'])
   expect(dialogs).toEqual([])
 })
@@ -613,6 +616,7 @@ for (const [code, message] of [
     await expect(claim).toHaveCount(0)
     expect(reads).toBe(2)
     await expect.poll(() => dialogs).toEqual([message])
+    expect(await page.evaluate(() => Object.keys(sessionStorage).some(key => key.startsWith('coupon-claims:')))).toBe(false)
   })
 }
 
@@ -677,4 +681,85 @@ test('领取已失效的券后从真实网关刷新可领取列表 @live', async
   await expect(available.getByText('加载中...')).toHaveCount(0)
   await expect(available.getByRole('alert')).toHaveCount(0)
   await expect(available.getByText(staleCoupon.name)).toHaveCount(0)
+})
+
+test('领券响应返回前刷新，按原基线只读核对延迟发券，主动结束后清理记录', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'mock-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const coupon = { id: '14', name: '可重复领取券' }
+  const holdings = [{ id: '14', userCouponId: '9007199254740993' }]
+  let posts = 0
+  let reached = false
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/coupons/claim')) {
+      posts++
+      return
+    }
+    const data = path.endsWith('/coupons/available/me') ? { records: [{ ...coupon, claimLimitReached: reached }], total: 1 }
+      : path.endsWith('/coupons/mine/summaries') ? holdings
+      : path.endsWith('/coupons/mine') ? { records: [], total: 0 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/coupon')
+  await page.getByRole('button', { name: '立即领取' }).click()
+  await expect.poll(() => posts).toBe(1)
+  const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('coupon-claims:name:buyer') || 'null'))
+  const record = await saved()
+  expect(record['14']).toMatchObject({ requestId: expect.any(String), baseline: ['9007199254740993'] })
+  await page.reload()
+  const query = page.getByRole('button', { name: '查询领取结果' })
+  await expect(page.getByRole('button', { name: '领取结果待确认' })).toBeDisabled()
+  await query.click()
+  await expect(page.getByRole('button', { name: '结束核对并另领一张' })).toBeEnabled()
+  await expect(page.getByRole('status')).not.toContainText('已查到新券')
+  holdings.push({ id: '14', userCouponId: '9007199254740994' })
+  reached = true
+  await query.click()
+  await expect(page.getByRole('status')).toContainText('已查到新券')
+  expect(await saved()).toEqual(record)
+  await page.getByRole('button', { name: '结束核对', exact: true }).click()
+  await expect(query).toHaveCount(0)
+  expect(await saved()).toBeNull()
+  await page.reload()
+  await expect(page.getByRole('button', { name: '已达领取上限' })).toBeDisabled()
+  await expect(query).toHaveCount(0)
+  expect(posts).toBe(1)
+})
+
+test('无法保存领取基线时禁止提交，存储恢复后允许领取', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let posts = 0
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/coupons/claim')) posts++
+    const data = path.endsWith('/coupons/available/me') ? { records: [{ id: '14', name: '测试券' }], total: 1 }
+      : path.endsWith('/coupons/mine') ? { records: [], total: 0 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/coupon')
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key.startsWith('coupon-claims:')) {
+        Storage.prototype.setItem = set
+        throw new DOMException('Storage full', 'QuotaExceededError')
+      }
+      set.call(this, key, value)
+    }
+  })
+  const messages: string[] = []
+  page.on('dialog', dialog => {
+    messages.push(dialog.message())
+    return dialog.accept()
+  })
+  const claim = page.getByRole('button', { name: '立即领取' })
+  await claim.click()
+  await expect.poll(() => messages).toEqual(['无法保存领取核对记录，请检查浏览器存储后重试'])
+  expect(posts).toBe(0)
+  await claim.click()
+  await expect(page.getByRole('button', { name: '再领一张' })).toBeEnabled()
+  expect(posts).toBe(1)
 })

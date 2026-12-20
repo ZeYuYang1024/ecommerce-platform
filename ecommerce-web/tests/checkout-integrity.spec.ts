@@ -717,6 +717,7 @@ test('新增地址响应丢失后匹配到两条新地址时，只能明确选�
   await expect(submit).toBeDisabled()
   await expect(page.getByRole('button', { name: '保存地址' })).toBeDisabled()
   await expect(newAddresses).toHaveCount(2)
+  await expect(page.getByRole('button', { name: /结束核对/ })).toHaveCount(0)
   for (const address of await newAddresses.all()) {
     await expect(address).toBeDisabled()
     await expect(address).not.toBeChecked()
@@ -1407,8 +1408,8 @@ test('下单校验返回 HTTP 400 后可修正地址并重新提交', async ({ p
   expect(submissions[1].clientRequestId).not.toBe(submissions[0].clientRequestId)
 })
 
-for (const code of [null, 408, 499]) {
-  test(`下单遇到${code ?? '网络中断'}后刷新并用原请求 ID 和内容重试`, async ({ page, baseURL }) => {
+for (const code of [null, 408, 499, '408']) {
+  test(`下单遇到${code === null ? '网络中断' : JSON.stringify(code)}后刷新并用原请求 ID 和内容重试`, async ({ page, baseURL }) => {
     await page.context().addCookies([
       { name: 'token', value: 'buyer-token', url: baseURL! },
       { name: 'username', value: 'buyer', url: baseURL! },
@@ -2010,4 +2011,108 @@ test('切换账号后，迟到的结算优惠券刷新不覆盖当前账号', as
     { token: 'Bearer buyer-a-token', coupon: 'coupon-a' },
     { token: 'Bearer buyer-b-token', coupon: 'coupon-b' },
   ])
+})
+
+for (const conflict of [false, true]) {
+  test(`${conflict ? '冲突回查' : '创建订单'}及刷新时异常回执保留请求和购物车快照，确认后才清车`, async ({ page, baseURL }) => {
+    await page.context().addCookies([
+      { name: 'token', value: 'buyer-token', url: baseURL! },
+      { name: 'username', value: 'buyer', url: baseURL! },
+    ])
+    let receipt: { orderNo: unknown; status?: unknown } = { orderNo: {}, status: 4 }
+    const posts: { clientRequestId: string }[] = []
+    const lookups: string[] = []
+    const cleanups: unknown[] = []
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/orders') && request.method() === 'POST') {
+        posts.push(request.postDataJSON())
+        if (conflict) return route.fulfill({ json: { code: 40010020 } })
+        return route.fulfill({ json: { code: 200, data: receipt } })
+      }
+      if (pathname.includes('/orders/checkout/')) {
+        lookups.push(pathname.split('/').at(-1)!)
+        return route.fulfill({ json: { code: 200, data: { ...posts[0], ...receipt } } })
+      }
+      if (pathname.endsWith('/cart-cleanup')) cleanups.push(request.postDataJSON())
+      const data = pathname.endsWith('/cart') ? [{ ...cartRow(41, '在售商品'), lineId: 'original', addedCount: 2 }]
+        : pathname.endsWith('/addresses') ? addresses : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+
+    await page.goto('/checkout')
+    await page.getByRole('button', { name: '提交订单', exact: true }).click()
+    const uncertain = page.getByText('暂未确认下单结果，请查询上次订单')
+    await expect(uncertain).toBeVisible()
+    const saved = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('pending-checkout:buyer') || 'null'))
+    const original = await saved()
+    const { clientRequestId, ...payload } = posts[0]
+    expect(original).toMatchObject({ id: clientRequestId, payload, cartSnapshots: [{ lines: [{ lineId: 'original' }] }] })
+    const query = page.getByRole('button', { name: '查询上次订单' })
+    receipt = { orderNo: ['INVALID'], status: 0 }
+    await page.reload()
+    await expect(uncertain).toBeVisible()
+    for (receipt of [{ orderNo: '  ', status: 0 }, { orderNo: 'TEST' }, { orderNo: 'TEST', status: null },
+      { orderNo: 'TEST', status: '0' }, { orderNo: 'TEST', status: 6 }]) {
+      const response = page.waitForResponse('**/api/v1/orders/checkout/*')
+      await query.click()
+      await response
+      await expect(uncertain).toBeVisible()
+      await expect(page).toHaveURL(/\/checkout$/)
+      expect(await saved()).toEqual(original)
+      expect(cleanups).toHaveLength(0)
+    }
+    receipt = { orderNo: 'RECOVERED', status: 0 }
+    await query.click()
+    await expect(page).toHaveURL(/\/payment\/RECOVERED$/)
+    expect(posts).toHaveLength(1)
+    expect(new Set(lookups)).toEqual(new Set([clientRequestId]))
+    expect(cleanups).toEqual([{ lines: original.cartLines }])
+  })
+}
+
+test('首次新增地址回执丢失，重查成功仍为空才能主动结束核对并保留草稿', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  let creates = 0
+  let reads = 0
+  let orders = 0
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/addresses')) {
+      if (request.method() === 'POST') {
+        creates++
+        return route.abort()
+      }
+      if (++reads === 2) return route.fulfill({ status: 503 })
+    }
+    if (path.endsWith('/orders')) orders++
+    return route.fulfill({ json: { code: 200, data: path.endsWith('/cart') ? [cartRow(41, '在售商品')] : [] } })
+  })
+  await page.goto('/checkout')
+  await page.getByRole('button', { name: '+ 新建', exact: true }).click()
+  const name = page.getByPlaceholder('收货人')
+  await name.fill('新买家')
+  await page.getByPlaceholder('手机号').fill('13800000001')
+  await page.getByPlaceholder(/详细地址/).fill('一号楼')
+  const save = page.getByRole('button', { name: '保存地址' })
+  await save.click()
+  const retry = page.getByRole('button', { name: '重试加载收货地址' })
+  const finish = page.getByRole('button', { name: '结束核对并保留草稿' })
+  await expect(retry).toBeEnabled()
+  await expect(finish).toHaveCount(0)
+  await retry.click()
+  await finish.click()
+  await expect(save).toBeDisabled()
+  await retry.click()
+  page.once('dialog', dialog => dialog.accept())
+  await finish.click()
+  await expect(page.getByRole('alert')).toContainText('原操作仍可能生效')
+  await expect(save).toBeEnabled()
+  await expect(name).toHaveValue('新买家')
+  await expect(page.getByPlaceholder(/详细地址/)).toHaveValue('一号楼')
+  await name.fill('修改草稿')
+  await expect(page.getByRole('button', { name: '请选择收货地址' })).toBeDisabled()
+  expect([creates, orders]).toEqual([1, 0])
 })

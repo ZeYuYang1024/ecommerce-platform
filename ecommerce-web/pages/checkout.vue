@@ -86,6 +86,7 @@
           <div v-if="addressError || selectionMissing" class="mt-3 text-sm text-red-600">
             <span role="alert">{{ addressError || '暂未查到所选地址，请选择收货地址或重试加载' }}</span>
             <button v-if="!addressesReady || pendingAddressChange || selectionMissing" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
+            <button v-if="canEndAddressCheck" type="button" @click="endAddressCheck" class="ml-2 text-amber-700">结束核对并保留草稿</button>
             <button v-if="confirmedAddressOption && !addressReadyForOrder" type="button" :disabled="savingAddr || submitting" @click="useConfirmedAddress" class="ml-2 text-amber-700">使用已确认地址继续结算</button>
           </div>
           <p v-else-if="selectedAddressError && !(showAddrList && showAddressForm)" role="alert" class="mt-3 text-sm text-red-600">
@@ -550,9 +551,28 @@ function addressFieldsMatch(address: Address, fields: AddressFields) {
   return (Object.keys(fields) as (keyof AddressFields)[]).every(key => (address[key] ?? '') === fields[key])
 }
 
+function createdAddressMatches(change: Extract<AddressChange, { kind: 'create' }>, latest: Address[]) {
+  return latest.filter(address => !change.existingIds.has(address.id) && addressFieldsMatch(address, change.fields))
+}
+
+const canEndAddressCheck = computed(() => {
+  const change = pendingAddressChange.value
+  return change?.kind === 'create' && addressListReady.value && !submitting.value
+    && createdAddressMatches(change, addresses.value).length === 0
+})
+
+function endAddressCheck() {
+  if (!canEndAddressCheck.value || !window.confirm('暂未查到新增地址，原操作仍可能生效。结束核对会保留草稿，再次保存可能产生重复地址。确定结束核对吗？')) return
+  pendingAddressChange.value = null
+  acceptedAddressId.value = null
+  showAddrList.value = true
+  showAddressForm.value = true
+  addressError.value = '已保留草稿，原操作仍可能生效，请在再次保存前核对收货地址。'
+}
+
 function confirmAddressChange(change: AddressChange, latest: Address[]): { preferredId?: Address['id'] } | undefined {
   if (change.kind === 'create') {
-    const matches = latest.filter(address => !change.existingIds.has(address.id) && addressFieldsMatch(address, change.fields))
+    const matches = createdAddressMatches(change, latest)
     if (matches.length === 1) return { preferredId: matches[0].id }
     return
   }
@@ -793,6 +813,11 @@ function retryPendingCheckout() {
   if (pendingCheckout.value && canRetryPending.value && savedAddressReadyForOrder.value) return resolveCheckout(pendingCheckout.value, 'retry')
 }
 
+function isConfirmedCheckout(result: CheckoutResult | null): result is CheckoutResult & { data: NonNullable<CheckoutResult['data']> } {
+  return result?.code === 200 && typeof result.data?.orderNo === 'string' && result.data.orderNo.trim().length > 0
+    && [0, 1, 2, 3, 4, 5].includes(result.data.status)
+}
+
 async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
   if (submitting.value) return
   const session = checkoutSession
@@ -840,14 +865,10 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       if (result?.code === checkoutConflict) {
         result = await lookup()
         if (!isCurrent()) return
-      } else if (result?.code === 200 && result.data?.orderNo) {
+      } else if (result?.code === 200) {
         matchedSubmission = true
-        if ([4, 5].includes(Number(result.data.status))) {
-          orderError.value = '上次结算的订单已关闭，请重新提交'
-          clearPendingCheckout(key, pending.id)
-          return
-        }
-      } else if (result && !isUncertainCheckoutCode(result.code) && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
+      } else if (result && Number.isInteger(result.code) && !isUncertainCheckoutCode(result.code)
+        && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
         orderError.value = result.message || '下单失败，请重试'
         const rejectedCoupon = couponRejections.has(result.code)
         const refreshCart = result.code === itemUnavailable || couponCartRejections.has(result.code)
@@ -877,17 +898,23 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         return
       }
     }
-    if (result?.code === 200 && result.data?.orderNo) {
+    if (isConfirmedCheckout(result)) {
+      const closed = [4, 5].includes(result.data.status)
+      if (matchedSubmission && closed) {
+        orderError.value = '上次结算的订单已关闭，请重新提交'
+        clearPendingCheckout(key, pending.id)
+        return
+      }
       const orderNo = encodeURIComponent(result.data.orderNo)
-      const orderPath = Number(result.data.status) === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
+      const orderPath = result.data.status === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
       confirmedOrderPath.value = orderPath
       const lines = acceptedCartLines(pending, result.data, matchedSubmission)
-      if (!lines && ![4, 5].includes(Number(result.data.status))) {
+      if (!lines && !closed) {
         legacyCartReview.value = true
         orderError.value = '已找到原订单。请核对购物车里的已购商品后继续。'
         return
       }
-      if (lines?.length && ![4, 5].includes(Number(result.data.status))) {
+      if (lines?.length && !closed) {
         try {
           const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines }, {
             signal: AbortSignal.timeout(checkoutRequestTimeout)
