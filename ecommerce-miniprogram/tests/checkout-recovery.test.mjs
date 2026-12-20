@@ -53,7 +53,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
     couponOptions, openCouponPicker, cancelCouponPicker, chooseCoupon, skipCoupon, couponNotice,
     discountCents, totalCents, selectedCouponId, submitting, error,
-    originalSummary, chooseAddress, showAddresses,
+    originalSummary, chooseAddress, showAddresses, loadCheckout, pendingAddressId,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
     ref,
@@ -76,7 +76,7 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     useAuthStore: () => auth,
     useCartStore: () => cart,
     isPurchasable: item => item.available !== false,
-    checkoutAddressSelectionKey: () => addressKey,
+    checkoutAddressSelectionKey: () => auth.userInfo.userId === 'buyer' ? addressKey : addressKey + ':' + auth.userInfo.userId,
     acceptedCartLines, checkoutSignature, retainCartSnapshots, buildCouponOptions, couponOptionLabel, skuDisplayName, request,
     uni: {
       showModal,
@@ -400,6 +400,112 @@ test('a late submit response cannot restore a checkout consumed by another page'
   await verifyConsumedCheckout({
     orderRequest: async () => ({ code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } })
   })
+})
+
+test('malformed checkout receipts keep the original request and cart until a valid lookup', async () => {
+  const invalid = [
+    ...[{}, ['ORDER-1'], 123, true, '  ', ' [object Object] '].map(orderNo => ({ orderNo, status: 0 })),
+    ...[undefined, null, false, [], '', '  ', '0.0', -1, 1.5, 6].map(status => ({ orderNo: 'ORDER-1', status }))
+  ]
+  for (const receipt of invalid) {
+    const storage = new Map()
+    const line = { skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }
+    const item = { ...line, price: 10 }
+    const calls = []
+    let result = receipt
+    const page = createCheckout({
+      storage, cart: { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) },
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
+        calls.push(params)
+        return { code: 200, data: result }
+      }
+    })
+    page.show()
+    await flush()
+    await page.submitOrder()
+    const saved = storage.get(key)
+    assert.equal(saved?.id, calls[0].data.clientRequestId)
+    assert.deepEqual(structuredClone(saved.cartSnapshots[0].lines), [line])
+    await page.submitOrder()
+    await page.resolvePreviousOrder(true)
+    assert.equal(storage.get(key), saved)
+    assert.equal(page.pendingOrder.value.id, saved.id)
+    assert.equal(page.confirmedOrder.value, null)
+    assert.match(page.submitError.value, /暂未确认/)
+    assert.deepEqual(page.navigations, [])
+    const lookup = '/api/v1/orders/checkout/' + saved.id
+    assert.deepEqual(calls.map(call => call.url), ['/api/v1/orders', lookup])
+
+    result = { ...saved.payload, orderNo: 'ORDER-1', status: '0', totalAmount: 10 }
+    await page.resolvePreviousOrder(false)
+    assert.deepEqual(calls.slice(2).map(call => call.url), [lookup, '/api/v1/orders/no/ORDER-1/cart-cleanup'])
+    assert.deepEqual(structuredClone(calls.at(-1).data.lines), [line])
+    assert.deepEqual(page.navigations, [paymentUrl])
+    assert.equal(storage.has(key), false)
+  }
+})
+
+test('invalid saved confirmations are checked by request ID before opening the order', async () => {
+  for (const fields of [{ orderNo: {} }, { orderNo: ['ORDER-1'] }, { orderNo: 42 }, { orderNo: '  ' },
+    { orderNo: '[object Object]' }, { status: true }, { pay: 'false' }]) {
+    const saved = { id: 'original', orderNo: 'ORDER-1', pay: true, ...fields }
+    const storage = new Map([[key, saved]])
+    const queries = []
+    let status = null
+    const page = createCheckout({
+      storage, options: productOptions,
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
+        queries.push(params.url)
+        return { code: 200, data: { orderNo: 'ORDER-2', status } }
+      }
+    })
+    page.show()
+    await flush()
+    assert.deepEqual(page.navigations, [])
+    assert.equal(storage.get(key), saved)
+    assert.equal(page.pendingOrder.value.id, 'original')
+    status = 1
+    await page.resolvePreviousOrder(false)
+    assert.deepEqual(queries, Array(2).fill('/api/v1/orders/checkout/original'))
+    assert.deepEqual(page.navigations, ['/pages/order-detail/index?orderNo=ORDER-2'])
+    assert.equal(storage.has(key), false)
+  }
+})
+
+test('repairing a legacy confirmation retains the selected cart lines and amount review', async () => {
+  const cartLines = [{ skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }]
+  const saved = {
+    id: 'original', orderNo: '[object Object]', pay: true, cartLines,
+    amountReview: { expectedCents: 900, actualCents: 1000 }
+  }
+  const storage = new Map([[key, saved]])
+  const cleanups = []
+  const page = createCheckout({
+    storage, options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (params.url.endsWith('/checkout/original')) {
+        return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
+      }
+      if (params.method === 'POST') {
+        cleanups.push([params.url, params.data.lines])
+        return { code: 200 }
+      }
+      return buyNowRequest(params)
+    }
+  })
+  page.show()
+  await flush()
+  assert.deepEqual(cleanups, [['/api/v1/orders/no/ORDER-1/cart-cleanup', cartLines]])
+  assert.deepEqual(page.navigations, [])
+  assert.match(page.amountNotice.value, /¥9\.00.*¥10\.00/)
+  page.confirmOrderAmount()
+  assert.deepEqual(page.navigations, [paymentUrl])
+  assert.equal(storage.has(key), false)
 })
 
 test('a hidden checkout can still save a result that it owns', async () => {
@@ -914,6 +1020,57 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.notEqual(orderRequests[0], orderRequests[1])
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
 })
+
+for (const manual of [false, true]) {
+  test(`checkout waits for a missing new address until ${manual ? 'explicit selection' : 'refresh'}`, async () => {
+    const first = { ...alternate, id: 1, detail: '原地址' }
+    const second = { ...alternate, id: 2, detail: '默认地址', isDefault: 1 }
+    const storage = new Map()
+    const posts = []
+    let addresses = [first, second]
+    const page = createCheckout({
+      storage, options: productOptions,
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (params.url.endsWith('/addresses')) return { code: 200, data: addresses }
+        if (params.method === 'POST') {
+          posts.push(params.data)
+          return { code: 408 }
+        }
+        return buyNowRequest(params)
+      }
+    })
+    page.show()
+    await flush()
+    page.selectAddress(first.id)
+    page.hide()
+    storage.set(addressKey, '3')
+    page.show()
+    await flush()
+    assert.equal(page.address.value, undefined)
+    assert.equal(page.pendingAddressId.value, '3')
+    assert.equal(storage.get(addressKey), '3')
+    await page.submitOrder()
+    assert.equal(posts.length, 0)
+    assert.equal(storage.has(key), false)
+    page.changeSession('other-session', 'other')
+    await flush()
+    assert.equal(page.address.value.id, 2)
+    assert.equal(storage.get(addressKey), '3')
+    page.changeSession('back', 'buyer')
+    await flush()
+    assert.equal(page.address.value, undefined)
+    if (manual) page.selectAddress(first.id)
+    else {
+      addresses = [...addresses, { ...alternate, id: 3 }]
+      await page.loadCheckout()
+    }
+    assert.equal(storage.has(addressKey), false)
+    assert.equal(page.address.value.id, manual ? 1 : 3)
+    await page.submitOrder()
+    assert.deepEqual(posts.map(post => post.receiverAddress), [manual ? first.detail : alternate.detail])
+  })
+}
 
 for (const [scenario, receipt] of [['timeout', { code: 408 }], ['success without ID', { code: 200 }]]) {
   test(`checkout preserves selection on edit and finds the new address despite a changed default (${scenario})`,

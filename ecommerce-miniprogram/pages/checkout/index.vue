@@ -24,7 +24,7 @@
         <text>重试将使用以上内容，下方选择仅用于当前结算。</text>
       </view>
       <button class="secondary" :disabled="submitting" @click="resolvePreviousOrder(false)">查询上次订单</button>
-      <button v-if="retryOriginal" class="secondary" :disabled="submitting || loading || couponLoading" @click="resolvePreviousOrder(true)">重试上次提交</button>
+      <button v-if="retryOriginal" class="secondary" :disabled="submitting || loading || couponLoading || !!pendingAddressId" @click="resolvePreviousOrder(true)">重试上次提交</button>
     </view>
     <template v-if="auth.isLogin && !confirmedCheckout">
       <view v-if="loading" class="notice">正在准备订单…</view>
@@ -39,7 +39,11 @@
             <text class="label">收货地址</text>
             <button class="action" :disabled="submitting" @click="chooseAddress">{{ address ? '更换' : '选择地址' }}</button>
           </view>
-          <view v-if="address" class="address-summary" :class="{ locked: submitting }" @click="chooseAddress">
+          <view v-if="pendingAddressId">
+            <text class="submit-error" role="alert">暂未查到新增地址，请重新查询或手动选择其他地址</text>
+            <button class="secondary" :disabled="submitting" @click="loadCheckout">重新查询地址</button>
+          </view>
+          <view v-else-if="address" class="address-summary" :class="{ locked: submitting }" @click="chooseAddress">
             <text>{{ address.receiverName }} {{ address.receiverPhone }}</text>
             <text class="address-detail">{{ fullAddress(address) }}</text>
           </view>
@@ -94,7 +98,7 @@
 
         <view class="submit-bar">
           <text class="total">应付 ¥{{ (payableCents / 100).toFixed(2) }}</text>
-          <button class="submit-button" :disabled="submitting || !canSubmitCouponChoice || (pendingOrder && !editPending)" @click="submitOrder">
+          <button class="submit-button" :disabled="submitting || !!pendingAddressId || !canSubmitCouponChoice || (pendingOrder && !editPending)" @click="submitOrder">
             {{ submitting ? '处理中…' : couponNotice ? '确认金额并提交' : editPending ? '提交修改后的订单' : '提交订单' }}
           </button>
         </view>
@@ -122,6 +126,7 @@ const items = ref([])
 const unavailableCount = ref(0)
 const addresses = ref([])
 const selectedAddressId = ref(null)
+const pendingAddressId = ref('')
 const address = computed(() => addresses.value.find(item => item.id === selectedAddressId.value))
 const lineCents = item => Math.round(Number(item.price) * 100) * item.quantity
 const totalCents = computed(() => items.value.reduce((sum, item) => sum + lineCents(item), 0))
@@ -273,6 +278,7 @@ watch(() => auth.token, () => {
   items.value = []
   addresses.value = []
   selectedAddressId.value = null
+  pendingAddressId.value = ''
   unavailableCount.value = 0
   submitError.value = ''
   showAddresses.value = false
@@ -326,7 +332,7 @@ async function loadCheckout() {
   if (!auth.isLogin || confirmedCheckout.value || submitting.value || loading.value || openingOrder.value) return
   const key = checkoutStorageKey()
   const saved = uni.getStorageSync(key)
-  if (saved?.orderNo) {
+  if (confirmedOrderNo(saved)) {
     pendingOrder.value = null
     confirmedCheckout.value = { key, order: saved }
     if (saved.cartLines?.length) {
@@ -337,6 +343,8 @@ async function loadCheckout() {
     return
   }
   pendingOrder.value = saved?.id ? saved : null
+  pendingAddressId.value = uni.getStorageSync(checkoutAddressSelectionKey()) || ''
+  if (pendingAddressId.value) selectedAddressId.value = null
   retryOriginal.value = false
   editPending.value = false
   loading.value = true
@@ -351,15 +359,16 @@ async function loadCheckout() {
       error.value = (itemsRes.code !== 200 ? itemsRes.message : addressRes.message) || '结算信息加载失败'
       return
     }
-    addresses.value = addressRes.data || []
-    const addressKey = checkoutAddressSelectionKey()
-    const newId = uni.getStorageSync(addressKey)
-    if (newId) {
-      uni.removeStorageSync(addressKey)
-      const savedAddress = addresses.value.find(item => String(item.id) === newId)
-      if (savedAddress) applyAddress(savedAddress.id)
+    if (!Array.isArray(addressRes.data) || !addressRes.data.every(item =>
+      typeof item?.id === 'string' ? item.id.trim() : Number.isSafeInteger(item?.id) && item.id > 0)) {
+      error.value = '收货地址加载失败'
+      return
     }
-    if (!address.value) {
+    addresses.value = addressRes.data
+    if (pendingAddressId.value) {
+      const savedAddress = addresses.value.find(item => String(item.id) === pendingAddressId.value)
+      if (savedAddress) applyAddress(savedAddress.id)
+    } else if (!address.value) {
       selectedAddressId.value = (addresses.value.find(item => Number(item.isDefault) === 1) || addresses.value[0])?.id ?? null
     }
   } finally {
@@ -449,11 +458,17 @@ function chooseAddress() {
 }
 
 function selectAddress(id) {
-  if (submitting.value) return
+  if (!visible || submitting.value || loading.value || !addresses.value.some(item => item.id === id)) return
   applyAddress(id)
 }
 
 function applyAddress(id) {
+  if (pendingAddressId.value) {
+    const key = checkoutAddressSelectionKey()
+    if (uni.getStorageSync(key) !== pendingAddressId.value) return
+    uni.removeStorageSync(key)
+    pendingAddressId.value = ''
+  }
   selectedAddressId.value = id
   showAddresses.value = false
   if (!pendingOrder.value) submitError.value = ''
@@ -472,9 +487,29 @@ function captureCheckoutSession(key) {
   return () => session === sessionVersion && token === auth.token && key === checkoutStorageKey()
 }
 
+function validOrderNo(value) {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test(value)
+}
+
+function parseOrderStatus(status) {
+  if (typeof status === 'string' && /^[0-5]$/.test(status)) return Number(status)
+  return Number.isInteger(status) && status >= 0 && status <= 5 ? status : null
+}
+
+function confirmedOrderNo(record) {
+  if (!record?.id || !validOrderNo(record.orderNo) || typeof record.pay !== 'boolean') return null
+  // Older confirmations only stored the payment decision.
+  if (record.status !== undefined) {
+    const status = parseOrderStatus(record.status)
+    if (status === null || (record.pay && status !== 0)) return null
+  }
+  return record.orderNo
+}
+
 function ownsCheckoutRecord(key, order) {
   const saved = uni.getStorageSync(key)
-  return saved?.id && saved.id === order?.id && saved.revision === order.revision && saved.orderNo === order.orderNo
+  return saved?.id && saved.id === order?.id && saved.revision === order.revision
+    && confirmedOrderNo(saved) === confirmedOrderNo(order)
     && saved.reviewRequired === order.reviewRequired
     && Boolean(saved.cartLines?.length) === Boolean(order.cartLines?.length)
 }
@@ -626,7 +661,7 @@ async function retryCartCleanup() {
 
 async function submitOrder() {
   if (!visible || loading.value || error.value || submitting.value || !auth.isLogin || !items.value.length
-    || confirmedCheckout.value || !canSubmitCouponChoice.value
+    || confirmedCheckout.value || pendingAddressId.value || !canSubmitCouponChoice.value
     || (pendingOrder.value && !editPending.value)) return
   const couponId = selectedCouponId.value
   syncCouponExpiry()
@@ -677,7 +712,8 @@ async function submitOrder() {
 }
 
 function resolvePreviousOrder(retry) {
-  if (!visible || !pendingOrder.value || (retry && (loading.value || couponLoading.value || pendingOrder.value.reviewRequired))) return
+  if (!visible || !pendingOrder.value) return
+  if (retry && (loading.value || couponLoading.value || pendingAddressId.value || pendingOrder.value.reviewRequired)) return
   return resolveOrder(pendingOrder.value, retry && retryOriginal.value ? 'retry' : 'lookup')
 }
 
@@ -686,22 +722,25 @@ function lookupCheckoutOrder(id) {
 }
 
 // 独立保存确认结果，避免微信编译后的局部变量遮蔽请求模块。
-function saveCheckoutConfirmation(key, pending, order, posted) {
-  const status = Number(order.status)
+function saveCheckoutConfirmation(key, pending, order, posted, status) {
+  // A legacy confirmation has already selected its cart lines and discarded the original payload.
+  const legacyConfirmation = typeof pending.pay === 'boolean' && !pending.payload && !pending.signature && !pending.cartSnapshots
   const confirmation = {
     id: pending.id,
     revision: pending.revision,
     orderNo: order.orderNo,
+    status,
     pay: status === 0,
-    cartLines: [4, 5].includes(status) ? [] : acceptedCartLines(pending, order, posted)
+    cartLines: [4, 5].includes(status) ? [] : acceptedCartLines(pending, order, posted || legacyConfirmation)
   }
-  if (confirmation.pay && pending.expectedCents != null) {
+  const expectedCents = pending.expectedCents ?? pending.amountReview?.expectedCents
+  if (confirmation.pay && expectedCents != null) {
     const amount = order.totalAmount
     const cents = Math.round(Number(amount) * 100)
     const valid = (typeof amount === 'number' || (typeof amount === 'string' && amount.trim()))
       && Number.isSafeInteger(cents) && cents >= 0
-    if (!valid || cents !== pending.expectedCents) {
-      confirmation.amountReview = { expectedCents: pending.expectedCents, actualCents: valid ? cents : null }
+    if (!valid || cents !== expectedCents) {
+      confirmation.amountReview = { expectedCents, actualCents: valid ? cents : null }
       confirmation.pay = Boolean(valid)
     }
   }
@@ -777,7 +816,7 @@ async function resolveOrder(order, action) {
         res = await lookupCheckoutOrder(order.id)
         if (!stillPending()) return
       } else {
-        posted = res.code === 200 && Boolean(res.data?.orderNo)
+        posted = res.code === 200
         if (!posted && res.code !== 408 && res.code !== 499 && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
           await handleOrderRejection(order, action, res, version)
           return
@@ -785,14 +824,15 @@ async function resolveOrder(order, action) {
       }
     }
 
-    if (res?.code === 200 && res.data?.orderNo) {
-      if (posted && [4, 5].includes(Number(res.data.status))) {
+    const status = parseOrderStatus(res?.data?.status)
+    if (res?.code === 200 && validOrderNo(res.data?.orderNo) && status !== null) {
+      if (posted && [4, 5].includes(status)) {
         uni.removeStorageSync(key)
         pendingOrder.value = null
         submitError.value = '上次结算的订单已关闭，请重新提交'
         return
       }
-      saveCheckoutConfirmation(key, order, res.data, posted)
+      saveCheckoutConfirmation(key, order, res.data, posted, status)
       if (!await cleanConfirmedCart(key, confirmedOrder.value, currentSession)) return
       if (!currentSession() || !visible || version !== pageVersion) return
       if (checkCheckoutOwnership(key, confirmedOrder.value)) openOrder(key, confirmedOrder.value)

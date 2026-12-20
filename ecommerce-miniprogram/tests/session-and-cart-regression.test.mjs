@@ -3908,7 +3908,7 @@ async function createSeckillPage({ auth, options, now, request, uni = {} }) {
   const page = runInNewContext(
     `${setup}\n({ sessions, sessionPage, sessionPages, loading, loadError, itemsBySession, itemPages, loadItems,
       changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick,
-      progress, purchaseLabel, canPurchase, originalRecipient, retryableRequests })`,
+      progress, purchaseLabel, canPurchase, originalRecipient, retryableRequests, finishableRequests, finishRequest })`,
     {
       ref, request, parsePlatformTime, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
@@ -4763,7 +4763,7 @@ test('seckill recovery retries an outage and preserves a confirmed order if navi
       }
     },
     async request({ url }) {
-      if (url.includes('/order-requests/')) return { code: 200, data: { reserved: true, orderNo: 'SK1' } }
+      if (url.includes('/order-requests/')) return { code: 200, data: { reserved: true, canRetry: false, orderNo: 'SK1' } }
       assert.equal(url, '/api/v1/orders/no/SK1')
       return orderResult
     }
@@ -4784,6 +4784,116 @@ test('seckill recovery retries an outage and preserves a confirmed order if navi
 const seckillAddress = { receiverName: '买家', receiverPhone: '13812345678', detail: '街道 1 号' }
 const seckillPendingKey = 'pending-seckill-order:41:20'
 const retryableStatus = { code: 200, data: { orderNo: 'SK1', reserved: false, canRetry: true } }
+const unavailableStatus = { code: 200, data: { orderNo: 'SK1', reserved: false, canRetry: false } }
+
+test('seckill rejects missing, non-boolean and contradictory flags even on an explicit retry', async () => {
+  const calls = []
+  let response = retryableStatus
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    calls.push(url)
+    if (url.includes('/order-requests/')) return response
+    return { code: 40010001 }
+  })
+  const pending = { id: 'original', payload: { itemId: '20', ...seckillAddress } }
+  page.storage.set(seckillPendingKey, pending)
+  page.changeSession()
+  await page.recoverRequest('20')
+  assert.equal(page.retryableRequests.value['20'], 'original')
+  for (const [reserved, canRetry] of [['false', true], [false, 'false'], [false, 'true'], [false, 1],
+    [0, true], [null, true], [undefined, true], [true, undefined], [false, undefined], [true, true]]) {
+    calls.length = 0
+    response = { code: 200, data: { orderNo: 'SK1', reserved, canRetry } }
+    await page.recoverRequest('20', true)
+    assert.deepEqual(calls, ['/api/v1/seckill/order-requests/original?itemId=20'])
+    assert.equal(page.storage.get(seckillPendingKey), pending)
+    assert.equal(page.retryableRequests.value['20'], undefined)
+    assert.equal(page.finishableRequests.value['20'], undefined)
+    assert.match(page.recoveryMessage.value, /无法确认/)
+  }
+})
+
+test('seckill keeps unavailable requests until explicit confirmation and a fresh negative lookup', async () => {
+  let status = unavailableStatus
+  let order = { code: 40010001 }
+  let modal
+  const calls = []
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    calls.push(url)
+    return url.includes('/order-requests/') ? status : order
+  }, { showModal(options) { modal = options } })
+  const pending = { id: 'original', payload: { itemId: '20', ...seckillAddress } }
+  page.storage.set(seckillPendingKey, pending)
+  page.changeSession()
+  await page.recoverRequest('20', true)
+  assert.equal(page.finishableRequests.value['20'].id, pending.id)
+  assert.equal(page.retryableRequests.value['20'], undefined)
+  assert.equal(page.storage.get(seckillPendingKey), pending)
+  page.finishRequest('20')
+  modal.success({ confirm: false })
+  assert.equal(calls.length, 2)
+  assert.equal(page.storage.get(seckillPendingKey), pending)
+
+  // A temporary stock shortage has ended. Finishing must neither replay nor discard the request.
+  status = retryableStatus
+  page.finishRequest('20')
+  modal.success({ confirm: true })
+  await flush()
+  assert.equal(page.storage.get(seckillPendingKey), pending)
+  assert.equal(page.retryableRequests.value['20'], pending.id)
+  assert.equal(page.finishableRequests.value['20'], undefined)
+
+  status = unavailableStatus
+  await page.recoverRequest('20')
+  order = { code: 503 }
+  page.finishRequest('20')
+  modal.success({ confirm: true })
+  await flush()
+  assert.equal(page.storage.get(seckillPendingKey), pending)
+  assert.equal(page.finishableRequests.value['20'], undefined)
+
+  order = { code: 40010001 }
+  await page.recoverRequest('20')
+  page.finishRequest('20')
+  modal.success({ confirm: true })
+  await flush()
+  assert.equal(page.storage.has(seckillPendingKey), false)
+  assert.equal(page.pendingRequests.value['20'], undefined)
+  assert.match(page.recoveryMessage.value, /已结束核对/)
+  assert.deepEqual(calls, Array(6).fill(['/api/v1/seckill/order-requests/original?itemId=20', '/api/v1/orders/no/SK1']).flat())
+})
+
+test('seckill ignores a stale finish dialog or a late negative lookup after a replacement', async () => {
+  const lookup = deferredResponse()
+  let modal
+  let queries = 0
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    if (url.includes('/order-requests/')) return unavailableStatus
+    return ++queries === 3 ? lookup.promise : { code: 40010001 }
+  }, { showModal(options) { modal = options } })
+  page.storage.set(seckillPendingKey, { id: 'original' })
+  page.changeSession()
+  await page.recoverRequest('20')
+  page.finishRequest('20')
+  page.setBuyer('other', 42)
+  modal.success({ confirm: true })
+  await flush()
+  assert.equal(queries, 1)
+  assert.equal(page.storage.get(seckillPendingKey).id, 'original')
+
+  page.setBuyer('session-a', 41)
+  await page.recoverRequest('20')
+  page.finishRequest('20')
+  modal.success({ confirm: true })
+  await flush()
+  assert.equal(queries, 3)
+  const replacement = { id: 'original', orderNo: 'SK1' }
+  page.storage.set(seckillPendingKey, replacement)
+  lookup.resolve({ code: 40010001 })
+  await flush()
+  assert.equal(page.storage.get(seckillPendingKey), replacement)
+  assert.equal(page.pendingRequests.value['20'], replacement)
+  assert.equal(page.finishableRequests.value['20'], undefined)
+})
 
 test('seckill retains the original request across malformed submission and recovery order numbers', async () => {
   for (const invalid of [{ orderNo: 'SK1' }, ['SK1'], 123, true, '  ', null]) {
@@ -4798,7 +4908,7 @@ test('seckill retains the original request across malformed submission and recov
         return { code: 200, message: '成功', data: invalid }
       }
       queries.push(url)
-      if (url.includes('/order-requests/')) return { code: 200, message: '成功', data: { orderNo, reserved: true } }
+      if (url.includes('/order-requests/')) return { code: 200, message: '成功', data: { orderNo, reserved: true, canRetry: false } }
       return { code: 200, data: { orderNo: 'SK1' } }
     }, { navigateTo({ url, success }) { navigations.push(url); success() } })
 
@@ -4831,7 +4941,7 @@ test('seckill recovers an old stringified object receipt by its request ID', asy
   const navigations = []
   const page = await createSeckillPurchasePage(async ({ url }) => {
     queries.push(url)
-    if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SK1', reserved: true } }
+    if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SK1', reserved: true, canRetry: false } }
     return { code: 200, data: { orderNo: 'SK1' } }
   }, { navigateTo({ url, success }) { navigations.push(url); success() } })
   page.storage.set(seckillPendingKey, { id: 'old-request', orderNo: '[object Object]' })
