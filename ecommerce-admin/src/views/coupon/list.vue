@@ -64,7 +64,7 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="showDialog" :title="editing ? '编辑优惠券' : '新建优惠券'" width="560px">
+    <el-dialog v-model="showDialog" :title="originalCoupon ? '编辑优惠券' : '新建优惠券'" width="560px">
       <el-form :model="form" label-width="100px" :disabled="savingForm === form">
         <el-form-item label="券名称">
           <el-input v-model="form.name" />
@@ -127,7 +127,7 @@ const page = ref(1)
 const size = ref(10)
 const total = ref(0)
 const showDialog = ref(false)
-const editing = ref(false)
+const originalCoupon = ref(null)
 const form = ref({})
 const updatingStatuses = reactive(new Set())
 let listRequestVersion = 0
@@ -148,7 +148,7 @@ function defaultForm() {
 
 function resetForm() {
   form.value = defaultForm()
-  editing.value = false
+  originalCoupon.value = null
 }
 
 function openCreate() {
@@ -196,7 +196,7 @@ function edit(row) {
     if (Object.hasOwn(row, key)) fields[key] = row[key]
   }
   form.value = { id: row.id, merchantId: row.merchantId, ...fields }
-  editing.value = true
+  originalCoupon.value = row
   showDialog.value = true
 }
 
@@ -224,13 +224,21 @@ async function save() {
     ElMessage.warning(`每人限领必须为 1 到 ${maxCount} 的整数`)
     return
   }
+  if (originalCoupon.value?.startTime && !startTime) {
+    ElMessage.warning('已设置的开始时间不能清空，请重新选择')
+    return
+  }
+  if (originalCoupon.value?.endTime && !endTime) {
+    ElMessage.warning('已设置的结束时间不能清空，请重新选择')
+    return
+  }
   if (startTime && endTime && formatDateTime(endTime) <= formatDateTime(startTime)) {
     ElMessage.warning('结束时间必须晚于开始时间')
     return
   }
   savingForm.value = submittedForm
   try {
-    const { data } = editing.value
+    const { data } = originalCoupon.value
       ? await axios.put(`${couponUrl.value}/${submittedForm.id}`, submittedForm)
       : await axios.post(couponUrl.value, { ...submittedForm, status: 1 })
     if (data.code !== 200) throw new Error(data.message || '优惠券保存失败')

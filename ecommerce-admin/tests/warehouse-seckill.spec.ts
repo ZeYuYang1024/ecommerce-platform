@@ -1477,6 +1477,54 @@ test('秒杀商品可选择场次列表第二页的数据并保留完整的 SPU 
   })
 })
 
+test('平台秒杀商品拦截空白名称、缺失价格和非法库存，允许零元和最大库存', async ({ page }) => {
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/seckill/**', route => {
+    const request = route.request()
+    if (request.method() === 'POST') writes.push(request.postDataJSON())
+    const records = request.url().includes('/sessions') ? [{ id: '1', name: '限时场' }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '添加商品' }).click()
+  const dialog = page.getByRole('dialog', { name: '添加秒杀商品' })
+  const save = dialog.getByRole('button', { name: '保存' })
+  const name = dialog.getByLabel('商品名称')
+  await dialog.getByRole('combobox', { name: '场次' }).press('Enter')
+  await page.getByRole('option', { name: '限时场' }).click()
+  await dialog.getByLabel('SPU ID').fill('1987654321098765432')
+  await dialog.getByLabel('SKU ID').fill('9223372036854775807')
+  await name.fill('   ')
+  await save.click()
+  await expect(page.getByText('请输入商品名称')).toBeVisible()
+  await name.fill('  赠品  ')
+  for (const label of ['原价', '秒杀价']) {
+    const price = dialog.getByLabel(label)
+    for (const value of ['', '-0.01']) {
+      await price.fill(value)
+      await save.click()
+      await expect(page.getByText(`请输入有效的${label}`).last()).toBeVisible()
+      await expect(price).toHaveValue(value)
+    }
+    await price.fill('0')
+  }
+  const stock = dialog.getByLabel('库存')
+  for (const value of ['1.5', '2147483648', '0', '-1', '']) {
+    await stock.fill(value)
+    await save.click()
+    await expect(page.getByText('库存必须为 1 到 2147483647 的整数').last()).toBeVisible()
+    await expect(stock).toHaveValue(value)
+    expect(writes).toEqual([])
+  }
+  await stock.fill('2147483647')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toMatchObject([{
+    sessionId: '1', name: '赠品', spuId: '1987654321098765432', skuId: '9223372036854775807',
+    originalPrice: 0, seckillPrice: 0, stockCount: 2147483647, remainingCount: 2147483647,
+  }])
+})
+
 test('秒杀商品保存期间锁定表单和场次分页，失败后保留草稿并按新库存重试', async ({ page }) => {
   let release!: () => void
   const delayed = new Promise<void>(resolve => { release = resolve })

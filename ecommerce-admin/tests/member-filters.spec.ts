@@ -324,6 +324,38 @@ mockTest.describe('手动发放积分', () => {
     expect(submissions).toBe(0)
   })
 
+  mockTest('重复来源返回成功时提示核对流水，刷新后仍只显示原有的倍率积分', async ({ page }) => {
+    const draft = { userId: '9007199254740993', amount: 10, sourceId: '春季活动', remark: '' }
+    const record = { id: '原有流水', direction: 'EARN', sourceType: 'CAMPAIGN', sourceId: draft.sourceId, amount: 15 }
+    const submissions: unknown[] = []
+    let reads = 0
+    await page.route(transactionsUrl, route => {
+      reads++
+      return route.fulfill({ json: { code: 200, data: { records: [record], total: 1 } } })
+    })
+    await page.route(grantUrl, route => {
+      submissions.push(route.request().postDataJSON())
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.goto('/member/points')
+    const row = page.getByRole('row').filter({ hasText: record.sourceId })
+    await expect(row).toContainText('+15')
+    await page.getByRole('button', { name: '手动发放积分' }).click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('同一用户使用相同来源标识只发放一次')
+    await expect(dialog).toContainText('会员积分倍率')
+    await dialog.getByPlaceholder('请输入用户ID').fill(draft.userId)
+    await dialog.getByPlaceholder('如活动ID').fill(draft.sourceId)
+    await dialog.getByRole('button', { name: '确认发放' }).click()
+    await expect(page.getByText('发放请求已处理，请在积分流水中核对实际到账积分')).toBeVisible()
+    await expect(page.getByText('发放成功')).toHaveCount(0)
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => reads).toBe(2)
+    await expect(row).toHaveCount(1)
+    await expect(row).toContainText('+15')
+    expect(submissions).toEqual([draft])
+  })
+
   mockTest('HTTP 和业务失败保留发放草稿，成功后按原用户 ID 提交并刷新积分流水', async ({ page }) => {
     const draft = { userId: '9223372036854775807', amount: 15, sourceId: 'a'.repeat(64), remark: '活动赠送' }
     const rawUserId = `  ${draft.userId}  `
