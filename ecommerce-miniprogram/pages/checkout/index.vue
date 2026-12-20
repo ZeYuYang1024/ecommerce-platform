@@ -590,6 +590,7 @@ async function cleanConfirmedCart(key, order, currentSession) {
   const result = await request({
     url: `/api/v1/orders/no/${encodeURIComponent(order.orderNo)}/cart-cleanup`,
     method: 'POST',
+    requireBusinessCode: true,
     data: { lines: order.cartLines }
   })
   if (!currentSession() || !checkCheckoutOwnership(key, order)) return false

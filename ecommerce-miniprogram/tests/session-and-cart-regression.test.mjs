@@ -3374,7 +3374,7 @@ test('payment reloads on return and clears the order if the status check expires
   let compensationRefundPending = false
   let sessionExpired = false
   const page = runInNewContext(`${setup}\n({ order, payable, refunding, paymentUnknown, error })`, {
-    ...paymentRequests, ref, computed, token, parsePlatformTime: Date.parse,
+    ...paymentRequests, ref, computed, token, parsePlatformTime,
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
     onShow(callback) { show = callback },
@@ -3435,7 +3435,7 @@ test('payment queries after an unavailable lookup or an ambiguous submit before 
   let lookup = { code: 503 }
   let payments = 0
   const page = runInNewContext(`${setup}\n({ load, pay, paid, payable, paymentUnknown, refunded })`, {
-    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
+    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime,
     watch() {},
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
     onShow(show) { show() }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {},
@@ -3487,7 +3487,7 @@ test('an HTTP 408 payment stays pending after the first lookup fails and can be 
   const statusUrl = '/api/v1/payment/orders/ORDER-1'
   const payUrl = '/api/v1/payment/pay'
   const page = runInNewContext(`${setup}\n({ load, pay, paid, payable, paymentUnknown, error })`, {
-    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime: Date.parse,
+    ...paymentRequests, ref, computed, token: ref('session-a'), parsePlatformTime,
     watch() {},
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
     onShow(show) { show() }, onHide() {}, onUnload() {}, setInterval() {}, clearInterval() {},
@@ -3910,7 +3910,7 @@ async function createSeckillPage({ auth, options, now, request, uni = {} }) {
       changeSessionPage, browseSessions, submittingItemId, pendingRequests, recoveryMessage, placeOrder, recoverRequest, tick,
       progress, purchaseLabel, canPurchase, originalRecipient, retryableRequests })`,
     {
-      ref, request, parsePlatformTime: Date.parse, useAuthStore: () => auth, Date: { now },
+      ref, request, parsePlatformTime, useAuthStore: () => auth, Date: { now },
       onLoad(callback) { callback(options) },
       onShow(callback) { lifecycle.show = callback },
       onHide(callback) { lifecycle.hide = callback },
@@ -4785,6 +4785,63 @@ const seckillAddress = { receiverName: '买家', receiverPhone: '13812345678', d
 const seckillPendingKey = 'pending-seckill-order:41:20'
 const retryableStatus = { code: 200, data: { orderNo: 'SK1', reserved: false, canRetry: true } }
 
+test('seckill retains the original request across malformed submission and recovery order numbers', async () => {
+  for (const invalid of [{ orderNo: 'SK1' }, ['SK1'], 123, true, '  ', null]) {
+    const submissions = []
+    const queries = []
+    const navigations = []
+    let orderNo = invalid
+    const page = await createSeckillPurchasePage(async ({ url, data }) => {
+      if (url.endsWith('/addresses')) return { code: 200, data: [seckillAddress] }
+      if (url === '/api/v1/seckill/order') {
+        submissions.push(data)
+        return { code: 200, message: '成功', data: invalid }
+      }
+      queries.push(url)
+      if (url.includes('/order-requests/')) return { code: 200, message: '成功', data: { orderNo, reserved: true } }
+      return { code: 200, data: { orderNo: 'SK1' } }
+    }, { navigateTo({ url, success }) { navigations.push(url); success() } })
+
+    await page.buy()
+    const saved = page.storage.get(seckillPendingKey)
+    assert.equal(saved.id, submissions[0].clientRequestId)
+    assert.equal(saved.orderNo, undefined)
+    assert.equal(saved.payload.itemId, '20')
+    assert.equal(page.originalRecipient('20', saved), '买家 13812345678 街道 1 号')
+    assert.match(page.recoveryMessage.value, /查询原请求/)
+    assert.deepEqual(queries, [])
+
+    const lookup = `/api/v1/seckill/order-requests/${saved.id}?itemId=20`
+    await page.recoverRequest('20', true)
+    assert.equal(page.storage.get(seckillPendingKey), saved)
+    assert.match(page.recoveryMessage.value, /无法确认/)
+    assert.deepEqual(queries, [lookup])
+    assert.deepEqual(navigations, [])
+    orderNo = 'SK1'
+    await page.buy()
+    assert.deepEqual(queries, [lookup, lookup, '/api/v1/orders/no/SK1'])
+    assert.equal(submissions.length, 1)
+    assert.deepEqual(navigations, ['/pages/payment/index?orderNo=SK1'])
+    assert.equal(page.storage.has(seckillPendingKey), false)
+  }
+})
+
+test('seckill recovers an old stringified object receipt by its request ID', async () => {
+  const queries = []
+  const navigations = []
+  const page = await createSeckillPurchasePage(async ({ url }) => {
+    queries.push(url)
+    if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SK1', reserved: true } }
+    return { code: 200, data: { orderNo: 'SK1' } }
+  }, { navigateTo({ url, success }) { navigations.push(url); success() } })
+  page.storage.set(seckillPendingKey, { id: 'old-request', orderNo: '[object Object]' })
+  page.changeSession()
+  await page.recoverRequest('20')
+  assert.deepEqual(queries, ['/api/v1/seckill/order-requests/old-request?itemId=20', '/api/v1/orders/no/SK1'])
+  assert.deepEqual(navigations, ['/pages/payment/index?orderNo=SK1'])
+  assert.equal(page.storage.has(seckillPendingKey), false)
+})
+
 for (const [queryCount, stage] of ['before recovery', 'during status lookup', 'during order lookup'].entries()) {
   test(`seckill stops a replay after the original POST is rejected ${stage}`, async () => {
     const original = deferredResponse()
@@ -4882,7 +4939,7 @@ test('seckill preserves a pending request created while fetching the address', a
 for (const outcome of ['restocked', 'failed', 'buyer changed']) {
   test(`seckill stock rejection disables the all-sessions card until detail is verified (${outcome})`, async () => {
     const detail = deferredResponse()
-    const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+    const session = { id: '10', startTime: '2020-01-01 00:00:00', endTime: '2099-01-01 00:00:00' }
     const details = []
     let posts = 0
     const page = await createSeckillPurchasePage(async ({ url, method }) => {
@@ -4919,7 +4976,7 @@ for (const outcome of ['restocked', 'failed', 'buyer changed']) {
 }
 
 test('seckill verifies stock independently for two rejected items in the same session', async () => {
-  const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+  const session = { id: '10', startTime: '2020-01-01 00:00:00', endTime: '2099-01-01 00:00:00' }
   const cards = ['20', '21'].map(id => ({ id, remainingCount: 1 }))
   const details = cards.map(() => deferredResponse())
   const page = await createSeckillPurchasePage(async ({ url, method }) => {
@@ -4952,7 +5009,7 @@ test('seckill never replays a saved payload for a different item', async () => {
 
 for (const first of ['pagination', 'stock rejection']) {
   test(`seckill uses the newest stock when pagination overlaps a detail check (${first} first)`, async () => {
-    const session = { id: '10', startTime: '2020-01-01', endTime: '2099-01-01' }
+    const session = { id: '10', startTime: '2020-01-01 00:00:00', endTime: '2099-01-01 00:00:00' }
     const detail = deferredResponse()
     const list = deferredResponse()
     const page = await createSeckillPurchasePage(async ({ url, method }) => {

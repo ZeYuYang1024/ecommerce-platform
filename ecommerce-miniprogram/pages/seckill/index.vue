@@ -393,6 +393,19 @@ function requestPrefix() {
   return `pending-seckill-order:${encodeURIComponent(String(buyer))}:`
 }
 
+function seckillOrderNo(value) {
+  const orderNo = typeof value === 'string' ? value.trim() : ''
+  // Older clients could persist a stringified receipt instead of an order number.
+  return orderNo === '[object Object]' ? '' : orderNo
+}
+
+function readPendingRequest(key) {
+  const pending = uni.getStorageSync(key)
+  if (!pending?.orderNo) return pending
+  const orderNo = seckillOrderNo(pending.orderNo)
+  return orderNo === pending.orderNo ? pending : { ...pending, orderNo }
+}
+
 function refreshPendingRequests() {
   const prefix = requestPrefix()
   const requests = {}
@@ -401,7 +414,7 @@ function refreshPendingRequests() {
       if (!key.startsWith(prefix)) continue
       const itemId = key.slice(prefix.length)
       if (!/^\d+$/.test(itemId)) continue
-      const pending = uni.getStorageSync(key)
+      const pending = readPendingRequest(key)
       if (pending?.id && /^[a-z0-9_-]{1,48}$/.test(pending.id)) requests[itemId] = pending
     }
   }
@@ -440,7 +453,7 @@ function captureRequest(itemId) {
   const sameBuyer = () => auth.token === token && requestPrefix() === prefix
   const current = () => sameBuyer() && version === pageVersion
   const owns = pending => {
-    const stored = uni.getStorageSync(key)
+    const stored = readPendingRequest(key)
     return stored?.id === pending.id && stored.orderNo === pending.orderNo
       && (!stored.payload || String(stored.payload.itemId) === String(itemId))
   }
@@ -482,7 +495,8 @@ async function submitPending(context, pending, payload, originalItem) {
   // A late POST can settle its own saved request even after the page or buyer changes.
   if (!owns(pending)) return
   const syncPage = current() || (visible && sameBuyer())
-  if (result.code !== 200 || !result.data) {
+  const orderNo = seckillOrderNo(result.data)
+  if (result.code !== 200 || !orderNo) {
     const rejected = [400, 95010001, 95010002, 95010003, 95010004, 95010005, 95010006, 95010007, 95010009].includes(result.code)
     if (rejected) {
       uni.removeStorageSync(key)
@@ -493,11 +507,11 @@ async function submitPending(context, pending, payload, originalItem) {
     }
     if (current()) {
       const fallback = result.code === 95010003 ? '秒杀库存不足' : '秒杀提交结果未确认，请查询原请求'
-      recoveryMessage.value = result.uncertain ? fallback : result.message || fallback
+      recoveryMessage.value = result.uncertain || result.code === 200 ? fallback : result.message || fallback
     }
     return
   }
-  const confirmed = { id: pending.id, name: pending.name || '', orderNo: String(result.data) }
+  const confirmed = { id: pending.id, name: pending.name || '', orderNo }
   uni.setStorageSync(key, confirmed)
   if (syncPage) refreshPendingRequests()
   if (current()) await waitForOrder(confirmed.orderNo, context, confirmed)
@@ -517,13 +531,15 @@ async function recoverRequest(itemId, retry = false) {
     if (pending.orderNo) return await waitForOrder(pending.orderNo, context, pending)
     const response = await readRequestStatus(pending.id, itemId)
     if (!canRecover()) return
-    if (response.code !== 200 || !response.data?.orderNo) throw new Error(response.message || '暂时无法确认秒杀请求')
+    if (response.code !== 200) throw new Error(response.message || '暂时无法确认秒杀请求')
     const status = response.data
-    if (status.reserved) return await waitForOrder(status.orderNo, context, pending)
-    const order = await readOrder(status.orderNo)
+    const orderNo = seckillOrderNo(status?.orderNo)
+    if (!orderNo) throw new Error('暂时无法确认秒杀请求，请查询原请求')
+    if (status.reserved) return await waitForOrder(orderNo, context, pending)
+    const order = await readOrder(orderNo)
     if (!canRecover()) return
-    if (order.code === 200 && order.data?.orderNo === status.orderNo) {
-      return await waitForOrder(status.orderNo, context, pending)
+    if (order.code === 200 && order.data?.orderNo === orderNo) {
+      return await waitForOrder(orderNo, context, pending)
     }
     if (order.code !== 40010001) throw new Error('暂时无法确认秒杀订单')
     const payload = originalPayload(itemId, pending)

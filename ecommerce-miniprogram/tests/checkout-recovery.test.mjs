@@ -105,6 +105,15 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
   }
 }
 
+async function createCheckoutApi(send) {
+  const api = (await readFile(new URL('../utils/api.js', import.meta.url), 'utf8'))
+    .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
+    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+  return runInNewContext(`${api}\nrequest`, {
+    token: { value: 'first-session' }, sessionVersion: 0, uni: { request: send }
+  })
+}
+
 function buyNowRequest({ url }) {
   if (url === '/api/v1/products/42') return {
     code: 200,
@@ -770,6 +779,52 @@ test('live checkout coupon rejection refreshes a stale coupon before the buyer r
   assert.deepEqual(submissions.map(({ userCouponId, code }) => [userCouponId, code]), [[unavailableCouponId, 70010005], [null, 200]])
   assert.notEqual(submissions[0].clientRequestId, submissions[1].clientRequestId)
   assert.match(page.navigations[0], /^\/pages\/payment\/index\?orderNo=/)
+})
+
+test('empty HTTP 200 cleanup keeps the confirmed checkout until an explicit success without data', async () => {
+  const storage = new Map()
+  const line = { skuId: '41', quantity: 2, lineId: 'line-41', addedCount: 3 }
+  const item = { ...line, price: 10 }
+  const cart = { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) }
+  const orders = []
+  const cleanups = []
+  const receipts = ['', { code: '200' }, { code: 200, data: null }]
+  const request = await createCheckoutApi(({ url, data, success }) => {
+    const path = new URL(url).pathname
+    if (path === '/api/v1/orders') {
+      orders.push(data.clientRequestId)
+      return success({ statusCode: 200, data: { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 20 } } })
+    }
+    if (path === '/api/v1/orders/no/ORDER-1/cart-cleanup') {
+      cleanups.push(data.lines)
+      return success({ statusCode: 200, data: receipts.shift() })
+    }
+    success({ statusCode: 200, data: path.endsWith('/summaries') ? { code: 200, data: [] } : buyNowRequest({ url: path }) })
+  })
+  const page = createCheckout({ storage, cart, request })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  assert.deepEqual(page.navigations, [])
+  assert.match(page.submitError.value, /购物车更新失败/)
+  const saved = storage.get(key)
+  assert.equal(saved.id, orders[0])
+  assert.equal(saved.orderNo, 'ORDER-1')
+  assert.deepEqual(structuredClone(saved.cartLines), [line])
+  await page.submitOrder()
+  page.unload()
+
+  const reopened = createCheckout({ storage, cart, request })
+  reopened.show()
+  await reopened.retryCartCleanup()
+  assert.equal(storage.get(key), saved)
+  assert.deepEqual(reopened.navigations, [])
+  await reopened.submitOrder()
+  await reopened.retryCartCleanup()
+  assert.deepEqual(orders, [saved.id])
+  assert.deepEqual(structuredClone(cleanups), [[line], [line], [line]])
+  assert.deepEqual(reopened.navigations, [paymentUrl])
+  assert.equal(storage.has(key), false)
 })
 
 test('returning from a confirmed order keeps cart cleanup available until its retry succeeds', async () => {
@@ -1710,28 +1765,20 @@ for (const recover of [false, true]) {
     const storage = new Map()
     const posts = []
     const order = { orderNo: 'ORDER-1', status: 0, totalAmount: '95.00' }
-    const api = (await readFile(new URL('../utils/api.js', import.meta.url), 'utf8'))
-      .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
-      .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
-    const request = runInNewContext(`${api}\nrequest`, {
-      token: { value: 'first-session' }, sessionVersion: 0,
-      uni: {
-        request({ url, method, data, success }) {
-          const path = new URL(url).pathname
-          if (method === 'POST') {
-            posts.push(data)
-            if (recover) return success({ statusCode: 503, data: { code: 70010005 } })
-          }
-          let result
-          if (path.startsWith('/api/v1/orders')) result = { code: 200, data: order }
-          else if (path.endsWith('/summaries')) result = { code: 200, data: [{ ...coupon, merchantId: null, discountAmount: posts.length ? 5 : 30 }] }
-          else {
-            result = buyNowRequest({ url: path })
-            if (result.data.skus) result.data.skus[0].price = 100
-          }
-          success({ statusCode: 200, data: result })
-        }
+    const request = await createCheckoutApi(({ url, method, data, success }) => {
+      const path = new URL(url).pathname
+      if (method === 'POST') {
+        posts.push(data)
+        if (recover) return success({ statusCode: 503, data: { code: 70010005 } })
       }
+      let result
+      if (path.startsWith('/api/v1/orders')) result = { code: 200, data: order }
+      else if (path.endsWith('/summaries')) result = { code: 200, data: [{ ...coupon, merchantId: null, discountAmount: posts.length ? 5 : 30 }] }
+      else {
+        result = buyNowRequest({ url: path })
+        if (result.data.skus) result.data.skus[0].price = 100
+      }
+      success({ statusCode: 200, data: result })
     })
     let page = createCheckout({ storage, request, options: productOptions })
     page.show()
