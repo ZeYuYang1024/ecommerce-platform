@@ -240,3 +240,104 @@ test('knowledge page should show light route and route only in debug mode', asyn
   await expect(page.getByText('业务路由')).toBeVisible()
   await expect(page.getByText('RAG_FAQ', { exact: true })).toBeVisible()
 })
+
+test('客服收到 done 或 error 后立即停止未关闭的流，并忽略后续片段', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.addInitScript(replies => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = (resource, options) => {
+      if (!String(resource).endsWith('/knowledge/chat/stream')) return fetch(resource, options)
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(replies.shift())) },
+      })))
+    }
+  }, [
+    sse('chunk', '回答完毕') + sse('done', 'session') + sse('chunk', '迟到的片段'),
+    sse('error', '请稍后再试') + sse('chunk', '迟到的片段'),
+  ])
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  for (const expected of ['回答完毕', '请稍后再试']) {
+    await input.fill('查询订单')
+    await page.getByRole('button', { name: '发送' }).click()
+    await expect(page.locator('.ai-msg').last()).toHaveText(expected)
+    await expect(input).toBeEnabled()
+  }
+})
+
+test('客服等待首个事件或后续片段超时后取消请求，再次提问可正常完成', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  await page.clock.install()
+  await page.addInitScript(({ chunk, done }) => {
+    const fetch = window.fetch.bind(window)
+    let turn = 0
+    window.fetch = (resource, options) => {
+      if (!String(resource).endsWith('/knowledge/chat/stream')) return fetch(resource, options)
+      turn++
+      if (turn === 3) return Promise.resolve(new Response(done))
+      const signal = options!.signal!
+      signal.addEventListener('abort', () => { document.documentElement.dataset.aborted = String(turn) })
+      if (turn === 1) {
+        return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+      }
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason))
+          setTimeout(() => controller.enqueue(new TextEncoder().encode(chunk)), 40_000)
+        },
+      })))
+    }
+  }, { chunk: sse('chunk', '部分内容'), done: sse('answer', { answer: '恢复正常' }) })
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  for (const turn of [1, 2, 3]) {
+    await input.fill('查询订单')
+    await page.getByRole('button', { name: '发送' }).click()
+    const reply = page.locator('.ai-msg').last()
+    if (turn === 2) {
+      await page.clock.fastForward(41_000)
+      await expect(reply).toContainText('部分内容')
+      await page.clock.fastForward(25_000)
+      await expect(input).toBeDisabled()
+    }
+    if (turn < 3) {
+      await page.clock.fastForward(61_000)
+      await expect(page.locator('html')).toHaveAttribute('data-aborted', String(turn))
+      await expect(reply.getByRole('alert')).toContainText('超时')
+      if (turn === 2) await expect(reply).toContainText('部分内容')
+    } else {
+      await expect(reply).toHaveText('恢复正常')
+    }
+    await expect(input).toBeEnabled()
+  }
+})
+
+test('客服异常 answer 不覆盖片段或会话，提示后允许重新提问', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const replies = [
+    sse('start', 'valid') + sse('chunk', '片段一') + sse('answer', '{"answer":'),
+    sse('chunk', '片段二') + sse('answer', { answer: { text: '错误' }, sessionId: 'invalid' }),
+    sse('answer', { answer: '  ' }),
+    sse('answer', { answer: '恢复正常' }),
+  ]
+  const sessions: unknown[] = []
+  await page.route('**/api/v1/knowledge/chat/stream', route => {
+    sessions.push(route.request().postDataJSON().sessionId)
+    return route.fulfill({ contentType: 'text/event-stream', body: replies.shift() + sse('done', 'valid') })
+  })
+  await page.goto('/knowledge')
+  const input = page.getByPlaceholder('输入您的问题...')
+  for (const expected of ['片段一', '片段二', '', '恢复正常']) {
+    await input.fill('查询订单')
+    await page.getByRole('button', { name: '发送' }).click()
+    await expect(input).toBeEnabled()
+    const reply = page.locator('.ai-msg').last()
+    if (expected === '恢复正常') {
+      await expect(reply).toHaveText(expected)
+    } else {
+      await expect(reply.getByRole('alert')).toContainText('格式异常')
+      await expect(reply).toHaveText(expected + ' 回答格式异常，请重新提问。')
+    }
+  }
+  expect(sessions).toEqual([undefined, 'valid', 'valid', 'valid'])
+})
