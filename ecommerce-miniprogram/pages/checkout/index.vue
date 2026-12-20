@@ -73,8 +73,9 @@
         </view>
         <view class="checkout-card">
           <text class="label">优惠券</text>
-          <picker v-if="couponsReady" :range="couponOptions" range-key="label" :value="couponIndex" :disabled="submitting" @change="chooseCoupon">
-            <view class="hint">{{ couponOptions[couponIndex]?.label || '不使用优惠券' }}</view>
+          <picker v-if="couponsReady" :range="couponPicker?.options || couponOptions" range-key="label"
+            :value="couponPicker?.index ?? couponIndex" :disabled="submitting" @change="chooseCoupon" @cancel="cancelCouponPicker">
+            <view class="hint" @tap="openCouponPicker">{{ couponOptions[couponIndex]?.label || '不使用优惠券' }}</view>
           </picker>
           <text v-if="couponLoading" class="hint">正在加载优惠券…</text>
           <view v-else-if="couponError">
@@ -142,6 +143,7 @@ const checkoutWithoutCoupon = ref(false)
 const canSubmitCouponChoice = computed(() => couponsReady.value || (!!couponError.value && checkoutWithoutCoupon.value))
 const selectedCouponId = ref(null)
 const couponNotice = ref('')
+const couponPicker = ref(null)
 const couponOptions = computed(() => {
   const eligibleCoupons = coupons.value.filter(coupon => {
     const eligible = eligibleCouponCents(coupon)
@@ -246,6 +248,7 @@ onShow(() => {
 })
 function leaveCheckout() {
   visible = false
+  cancelCouponPicker()
   clearTimeout(couponTimer)
   pageVersion++
   loading.value = false
@@ -255,6 +258,7 @@ onHide(leaveCheckout)
 onUnload(leaveCheckout)
 watch(() => auth.token, () => {
   sessionVersion++
+  cancelCouponPicker()
   items.value = []
   addresses.value = []
   selectedAddressId.value = null
@@ -355,6 +359,10 @@ async function loadCheckout() {
 async function loadCoupons() {
   if (!auth.isLogin || couponLoading.value) return
   const currentView = captureCheckoutView()
+  if (couponPicker.value) {
+    cancelCouponPicker()
+    couponNotice.value = '优惠券列表已更新，请重新选择并确认应付金额'
+  }
   couponLoading.value = true
   couponsReady.value = false
   couponError.value = ''
@@ -387,11 +395,28 @@ function skipCoupon() {
   checkoutWithoutCoupon.value = true
 }
 
+function openCouponPicker() {
+  if (!visible || submitting.value || !couponsReady.value) return
+  // The native picker returns only an index, even if the expiry timer changed the live list.
+  couponPicker.value = { options: couponOptions.value, index: couponIndex.value }
+}
+
+function cancelCouponPicker() {
+  couponPicker.value = null
+}
+
 function chooseCoupon(event) {
-  if (submitting.value) return
-  couponNotice.value = ''
-  selectedCouponId.value = couponOptions.value[Number(event.detail.value)]?.id ?? null
+  const picker = couponPicker.value
+  cancelCouponPicker()
+  if (!picker || !visible || submitting.value || !couponsReady.value) return
+  const choice = picker.options[Number(event.detail.value)]
   syncCouponExpiry()
+  if (!choice || !couponOptions.value.some(option => option.id === choice.id)) {
+    clearUnavailableCoupon()
+    return
+  }
+  selectedCouponId.value = choice.id
+  couponNotice.value = ''
 }
 
 function fullAddress(item) {
