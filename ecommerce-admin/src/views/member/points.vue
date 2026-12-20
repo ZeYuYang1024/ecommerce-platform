@@ -86,6 +86,7 @@
 
     <el-dialog v-model="grantVisible" title="手动发放积分" width="440px" destroy-on-close
       :show-close="!granting" :close-on-click-modal="!granting" :close-on-press-escape="!granting">
+      <p class="page-desc">同一用户使用相同来源标识只发放一次。实际到账积分受会员积分倍率影响。</p>
       <el-form :model="grantForm" :disabled="granting" label-width="100px">
         <el-form-item label="用户ID" required>
           <el-input v-model="grantForm.userId" placeholder="请输入用户ID" />
@@ -202,7 +203,7 @@ async function doGrant() {
       userId, amount, sourceId, remark,
     })
     if (data?.code !== 200) throw new Error(data?.message || '发放失败')
-    ElMessage.success('发放成功')
+    ElMessage.success('发放请求已处理，请在积分流水中核对实际到账积分')
     grantVisible.value = false
     fetchData()
   } catch (error) {

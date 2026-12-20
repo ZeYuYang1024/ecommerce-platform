@@ -142,13 +142,13 @@
           <el-input v-model.trim="itemForm.skuId" inputmode="numeric" />
         </el-form-item>
         <el-form-item label="原价">
-          <el-input-number v-model="itemForm.originalPrice" :min="0" :precision="2" style="width: 100%" />
+          <el-input-number v-model="itemForm.originalPrice" :precision="2" style="width: 100%" />
         </el-form-item>
         <el-form-item label="秒杀价">
-          <el-input-number v-model="itemForm.seckillPrice" :min="0" :precision="2" style="width: 100%" />
+          <el-input-number v-model="itemForm.seckillPrice" :precision="2" style="width: 100%" />
         </el-form-item>
         <el-form-item label="库存">
-          <el-input-number v-model="itemForm.stockCount" :min="1" style="width: 100%" />
+          <el-input-number v-model="itemForm.stockCount" style="width: 100%" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -191,6 +191,7 @@ const now = ref(Date.now())
 let clock
 const sessionForm = ref(defaultSessionForm())
 const itemForm = ref(defaultItemForm())
+const maxStockCount = 2147483647
 
 function defaultSessionForm() {
   return { name: '', startTime: '', endTime: '' }
@@ -316,16 +317,34 @@ async function saveSession() {
 
 async function saveItem() {
   if (savingItem.value) return
-  const { spuId, skuId } = itemForm.value
+  const { spuId, skuId, originalPrice, seckillPrice, stockCount } = itemForm.value
+  const name = itemForm.value.name.trim()
+  if (!name) {
+    ElMessage.error('请输入商品名称')
+    return
+  }
   if (!isPositiveLongId(spuId) || !isPositiveLongId(skuId)) {
     ElMessage.error('请输入有效的 SPU ID 和 SKU ID')
+    return
+  }
+  if (!Number.isFinite(originalPrice) || originalPrice < 0) {
+    ElMessage.error('请输入有效的原价')
+    return
+  }
+  if (!Number.isFinite(seckillPrice) || seckillPrice < 0) {
+    ElMessage.error('请输入有效的秒杀价')
+    return
+  }
+  if (!Number.isInteger(stockCount) || stockCount < 1 || stockCount > maxStockCount) {
+    ElMessage.error(`库存必须为 1 到 ${maxStockCount} 的整数`)
     return
   }
   savingItem.value = true
   try {
     const { data } = await axios.post(itemUrl.value, {
       ...itemForm.value,
-      remainingCount: itemForm.value.stockCount
+      name,
+      remainingCount: stockCount
     })
     if (data?.code !== 200) {
       ElMessage.error(data?.message || '秒杀商品保存失败')

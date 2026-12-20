@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 
 test.describe('Merchant marketing tenant routes', () => {
   test.beforeEach(async ({ page }) => {
+    await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
     await page.addInitScript(() => {
       localStorage.setItem('token', 'mock-token')
       localStorage.setItem('username', 'merchant-a')
@@ -83,6 +84,48 @@ test.describe('Merchant marketing tenant routes', () => {
     expect(requests.sort()).toEqual([
       'GET /api/v1/admin/merchant/seckill/items', `GET ${sessions}`, `GET ${sessions}`, `POST ${sessions}`,
     ])
+  })
+
+  test('商家秒杀商品拒绝小数库存，最小库存保存失败后保留草稿并只向商家接口重试', async ({ page }) => {
+    const writes: unknown[] = []
+    const sessionId = '1987654321098765431'
+    await page.route(/\/api\/v1\/admin\/(merchant\/)?seckill\//, route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'POST') {
+        writes.push({ path, ...request.postDataJSON() })
+        if (writes.length === 1) return route.fulfill({ status: 503, json: { message: '商品保存暂不可用' } })
+        return route.fulfill({ json: { code: 200 } })
+      }
+      const records = path.endsWith('/sessions') ? [{ id: sessionId, name: '商家专场' }] : []
+      return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+    })
+    await page.goto('/merchant/seckill')
+    await page.getByRole('button', { name: '添加商品' }).click()
+    const dialog = page.getByRole('dialog', { name: '添加秒杀商品' })
+    const save = dialog.getByRole('button', { name: '保存' })
+    const stock = dialog.getByLabel('库存')
+    await dialog.getByRole('combobox', { name: '场次' }).press('Enter')
+    await page.getByRole('option', { name: '商家专场' }).click()
+    await dialog.getByLabel('商品名称').fill('商家赠品')
+    await dialog.getByLabel('SPU ID').fill('1987654321098765432')
+    await dialog.getByLabel('SKU ID').fill('9223372036854775807')
+    await stock.fill('1.5')
+    await save.click()
+    await expect(page.getByText('库存必须为 1 到 2147483647 的整数')).toBeVisible()
+    expect(writes).toEqual([])
+    await stock.fill('1')
+    await save.click()
+    await expect(page.getByText('商品保存暂不可用')).toBeVisible()
+    await expect(stock).toHaveValue('1')
+    await save.click()
+    await expect(dialog).toBeHidden()
+    const item = {
+      path: '/api/v1/admin/merchant/seckill/items', sessionId, name: '商家赠品',
+      spuId: '1987654321098765432', skuId: '9223372036854775807',
+      originalPrice: 0, seckillPrice: 0, stockCount: 1, remainingCount: 1,
+    }
+    expect(writes).toMatchObject([item, item])
   })
 
   test('商家秒杀场次列表和商品弹窗独立分页，选项重试保留商品草稿并只请求商家接口', async ({ page }) => {

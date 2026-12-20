@@ -31,6 +31,7 @@ for (const { label, path, type, initialStatus } of [
     const listUrl = (url: URL) => url.pathname === endpoint
 
     test.beforeEach(async ({ page }) => {
+      await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
       await page.addInitScript(userType => {
         localStorage.setItem('token', 'mock-token')
         localStorage.setItem('type', userType)
@@ -77,6 +78,50 @@ for (const { label, path, type, initialStatus } of [
       await save.click()
       await expect(dialog).toBeHidden()
       expect(writes).toMatchObject([{ type: 'DISCOUNT', discountRate: 1, startTime, endTime }])
+    })
+
+    test('编辑时不能清空已设置的起止时间，修正后可保存，新建仍可不设有效期', async ({ page }) => {
+      const coupon = {
+        id: '71', name: '限时券', type: 'FLAT', discountAmount: 5,
+        startTime: '2030-01-01 12:00:00', endTime: '2030-01-02 12:00:00',
+      }
+      const writes: unknown[] = []
+      await page.route(url => listUrl(url) || url.pathname === `${endpoint}/71`, route => {
+        const request = route.request()
+        if (request.method() !== 'GET') writes.push({ method: request.method(), ...request.postDataJSON() })
+        return route.fulfill({ json: { code: 200, data: { records: [coupon], total: 1 } } })
+      })
+      await page.goto(path)
+      await page.getByRole('button', { name: '编辑' }).click()
+      const dialog = page.getByRole('dialog', { name: /优惠券$/ })
+      const save = dialog.getByRole('button', { name: '保存' })
+      const dates = dialog.locator('.el-date-editor')
+      await dialog.getByLabel('券名称').fill('改期限时券')
+      const startTime = '2030-01-01 13:00:00'
+      const endTime = '2030-01-02 13:00:00'
+      for (const [editor, label, value] of [
+        [dates.first(), '开始时间', startTime], [dates.last(), '结束时间', endTime],
+      ] as const) {
+        await editor.hover()
+        await editor.locator('.clear-icon').click()
+        await save.click()
+        await expect(page.getByText(`已设置的${label}不能清空，请重新选择`)).toBeVisible()
+        await expect(editor.locator('input')).toHaveValue('')
+        expect(writes).toEqual([])
+        await editor.locator('input').fill(value)
+        await editor.locator('input').press('Enter')
+      }
+      await save.click()
+      await expect(dialog).toBeHidden()
+      await page.getByRole('button', { name: '新建优惠券' }).click()
+      await dialog.getByLabel('券名称').fill('常用券')
+      await dialog.getByLabel('减免金额').fill('2')
+      await save.click()
+      await expect(dialog).toBeHidden()
+      expect(writes).toMatchObject([
+        { method: 'PUT', id: coupon.id, name: '改期限时券', startTime, endTime },
+        { method: 'POST', name: '常用券', startTime: '', endTime: '' },
+      ])
     })
 
     test('列表按适用范围展示最低消费，保存仍使用原始金额和商家 ID', async ({ page }) => {
