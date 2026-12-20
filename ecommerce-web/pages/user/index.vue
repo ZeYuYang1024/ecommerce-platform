@@ -8,7 +8,7 @@
           <span class="text-2xl">{{ levelIcon }}</span>
           <div>
             <span class="text-sm text-amber-700 font-semibold">{{ member.level?.name || '普通会员' }}</span>
-            <div class="text-xs text-amber-500 mt-0.5">积分倍率 {{ member.level?.pointsMultiplier || '1.00' }}x</div>
+            <div class="text-xs text-amber-500 mt-0.5">积分倍率 {{ member.level?.pointsMultiplier ?? '1.00' }}x</div>
           </div>
         </div>
         <div class="text-right">
@@ -17,7 +17,7 @@
         </div>
       </div>
 
-      <div v-if="member.nextLevelGrowth" class="mt-3">
+      <div v-if="progressPercent !== null" class="mt-3">
         <div class="flex justify-between text-xs text-amber-600 mb-1">
           <span>成长值 {{ member.growthValue || 0 }}</span>
           <span>下一等级 {{ member.nextLevelGrowth }}</span>
@@ -85,7 +85,7 @@ interface MemberProfile {
   level?: { name: string; levelCode: string; sortOrder: number; pointsMultiplier: number | string }
   growthValue: number
   totalGrowthValue: number
-  nextLevelGrowth: number | null
+  nextLevelGrowth: number | string | null
   availablePoints: number
 }
 
@@ -142,8 +142,11 @@ const levelIcon = computed(() => {
 })
 
 const progressPercent = computed(() => {
-  if (!member.value?.nextLevelGrowth) return 100
-  return Math.min(100, Math.round(((member.value.growthValue || 0) / member.value.nextLevelGrowth) * 100))
+  const threshold = Number(member.value?.nextLevelGrowth)
+  if (!Number.isFinite(threshold) || threshold <= 0) return null
+  const growth = Number(member.value?.growthValue ?? 0)
+  if (!Number.isFinite(growth)) return null
+  return Math.max(0, Math.min(100, Math.round(growth / threshold * 100)))
 })
 
 async function fetchMember() {

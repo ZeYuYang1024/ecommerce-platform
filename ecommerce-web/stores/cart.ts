@@ -252,7 +252,7 @@ export const useCartStore = defineStore('cart', () => {
     }
   }
 
-  function enqueueMutation(change: (signal: AbortSignal) => Promise<{ code: number; message?: string }>) {
+  function enqueueMutation(change: (signal: AbortSignal) => Promise<{ code: number; message?: string }> | undefined) {
     if (!auth.isLoggedIn) return
     const session = sessionVersion
     if (!pendingMutations.value) mutationError.value = ''
@@ -264,16 +264,17 @@ export const useCartStore = defineStore('cart', () => {
         if (session !== sessionVersion) return
         const signal = cartRequestSignal()
         try {
-          const result = await change(signal)
+          const request = change(signal)
+          if (!request) return
+          const result = await request
           if (result?.code !== 200) throw new Error(result?.message || '购物车更新失败')
         } catch (error) {
           if (session === sessionVersion) {
             mutationError.value = signal.aborted ? '购物车更新超时，请核对当前购物车'
               : error instanceof Error ? error.message : '购物车更新失败'
           }
-        } finally {
-          if (session === sessionVersion) await fetchCart()
         }
+        if (session === sessionVersion) await fetchCart()
       } finally {
         if (session === sessionVersion) pendingMutations.value--
       }
@@ -282,9 +283,10 @@ export const useCartStore = defineStore('cart', () => {
   }
 
   function changeQuantity(skuId: string | number, delta: number) {
-    enqueueMutation(async signal => {
+    enqueueMutation(signal => {
       const item = items.value.find(item => String(item.skuId) === String(skuId))
       if (!item) throw new Error('购物车商品不存在')
+      if (delta < 0 && Number(item.quantity) + delta < 1) return
       if (delta > 0 && item.available === false) throw new Error('商品当前不可购买')
       return api.post(`/cart/items/${encodeURIComponent(skuId)}/quantity-adjustment`, { delta }, { signal })
     })

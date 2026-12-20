@@ -141,6 +141,7 @@ let countdownTimer: ReturnType<typeof setInterval> | undefined
 let sessionRequestVersion = 0
 let stockVersion = 0
 const itemPageSize = 20
+const listRequestTimeout = 5000
 const orderRequestTimeout = 5000
 const stockInsufficient = 95010003
 
@@ -182,25 +183,33 @@ async function fetchData() {
   itemsBySession.value = {}
   try {
     const result = await api.get<{ code: number; message?: string; data?: { records: Session[]; total: number } }>(
-      '/seckill/sessions', { page: page.value, size: size.value }, { cache: 'no-store' })
+      '/seckill/sessions', { page: page.value, size: size.value },
+      { cache: 'no-store', signal: AbortSignal.timeout(listRequestTimeout) })
     if (version !== sessionRequestVersion) return
-    if (result?.code !== 200) throw new Error(result?.message || '秒杀场次加载失败')
-    sessions.value = result.data?.records || []
-    total.value = result.data?.total || 0
+    if (result?.code !== 200 || !Array.isArray(result.data?.records) || result.data.records.some(row => row?.id == null)) {
+      throw new Error(result?.message || '秒杀场次加载失败')
+    }
+    sessions.value = result.data.records
+    total.value = result.data.total || 0
     for (const session of sessions.value) void loadItems(session.id)
   } catch (error) {
     if (version === sessionRequestVersion) {
-      sessionError.value = error instanceof Error ? error.message : '秒杀场次加载失败'
+      sessionError.value = listError(error, '秒杀场次')
     }
   } finally {
     if (version === sessionRequestVersion) loading.value = false
   }
 }
 
+function listError(error: unknown, label: string) {
+  if (error instanceof Error && error.name === 'TimeoutError') return `${label}加载超时`
+  return error instanceof Error && error.message || `${label}加载失败`
+}
+
 async function fetchItems(sessionId: Session['id'], page: number, size: number) {
   const result = await api.get<{ code: number; message?: string; data?: { records: SeckillItem[]; total: number } }>(
-    '/seckill/items', { sessionId, page, size }, { cache: 'no-store' })
-  if (result?.code !== 200 || !Array.isArray(result.data?.records)) {
+    '/seckill/items', { sessionId, page, size }, { cache: 'no-store', signal: AbortSignal.timeout(listRequestTimeout) })
+  if (result?.code !== 200 || !Array.isArray(result.data?.records) || result.data.records.some(row => row?.id == null)) {
     throw new Error(result?.message || '秒杀商品加载失败')
   }
   return { records: result.data.records, total: Number(result.data.total) }
@@ -247,7 +256,7 @@ async function loadItems(sessionId: Session['id']) {
     state.hasMore = records.length < total
   } catch (error) {
     if (version === sessionRequestVersion) {
-      state.error = error instanceof Error ? error.message : '秒杀商品加载失败'
+      state.error = listError(error, '秒杀商品')
     }
   } finally {
     if (version === sessionRequestVersion) state.loading = false

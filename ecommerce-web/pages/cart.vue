@@ -33,7 +33,7 @@
           <div v-else class="text-sm text-gray-400 mt-1">¥{{ item.price }}</div>
         </div>
         <div class="col-span-2 flex items-center gap-2">
-          <button @click="cart.changeQuantity(item.skuId, -1)" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">−</button>
+          <button @click="cart.changeQuantity(item.skuId, -1)" :disabled="item.quantity <= 1" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50 disabled:opacity-50">−</button>
           <span class="w-10 text-center font-medium">{{ item.quantity }}</span>
           <button @click="cart.changeQuantity(item.skuId, 1)" :disabled="item.available === false" class="w-8 h-8 rounded-lg border border-gray-200 hover:bg-gray-50">+</button>
         </div>

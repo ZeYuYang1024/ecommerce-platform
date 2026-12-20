@@ -655,7 +655,36 @@ test('秒杀切换账号后重新加载场次并丢弃迟到的旧场次响应',
   expect(itemSessions).toEqual(['2'])
 })
 
-test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page, baseURL }) => {
+test('秒杀场次超时或数据异常后重试原页，不显示空列表', async ({ page, baseURL }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const pages: number[] = []
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/seckill/sessions')) {
+      const current = Number(url.searchParams.get('page'))
+      pages.push(current)
+      if (pages.length === 2) return
+      const records = pages.length === 3 ? null : [{ id: current, name: `场次 ${current}` }]
+      return route.fulfill({ json: { code: 200, data: { records, total: 21 } } })
+    }
+    const data = url.pathname.endsWith('/seckill/items') ? { records: [], total: 0 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  await page.getByRole('button', { name: '2', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText('秒杀场次加载超时', { timeout: 8000 })
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await retry.click()
+  await expect(page.getByRole('alert')).toHaveText('秒杀场次加载失败')
+  await expect(page.getByText('暂无秒杀活动')).toHaveCount(0)
+  await retry.click()
+  await expect(page.getByRole('heading', { name: '场次 2' })).toBeVisible()
+  expect(pages).toEqual([1, 2, 2, 2])
+})
+
+test('秒杀商品第二页超时后保留已加载商品，重试可加载第 21 件商品', async ({ page, baseURL }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/seckill/sessions?*', route => route.fulfill({
@@ -673,6 +702,7 @@ test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page
     const page = Number(params.get('page'))
     itemPages.push(page)
     if (itemPages.length === 2) return route.fulfill({ status: 503 })
+    if (itemPages.length === 3) return
     const start = (page - 1) * 20
     return route.fulfill({ json: { code: 200, data: { records: items.slice(start, start + 20), total: 21 } } })
   })
@@ -680,13 +710,15 @@ test('秒杀场次重试第二页后可以加载第 21 件商品', async ({ page
   await page.goto('/seckill')
   await expect(page.getByText('商品 21', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '加载更多商品' }).click()
+  await page.getByRole('button', { name: '重试加载商品' }).click()
+  await expect(page.getByRole('alert')).toHaveText('秒杀商品加载超时', { timeout: 8000 })
   await expect(page.getByText('商品 1', { exact: true })).toBeVisible()
   await expect(page.getByText('商品 21', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '重试加载商品' }).click()
   await expect(page.getByText('商品 1', { exact: true })).toHaveCount(1)
   await expect(page.getByText('商品 21', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '加载更多商品' })).toHaveCount(0)
-  expect(itemPages).toEqual([1, 2, 2])
+  expect(itemPages).toEqual([1, 2, 2, 2])
 })
 
 test('秒杀翻页插入商品时同步已加载范围，失败重试后无重复或遗漏', async ({ page, baseURL }) => {
