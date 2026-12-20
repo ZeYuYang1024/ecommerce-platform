@@ -63,8 +63,8 @@
     <el-dialog :title="dialogTitle" v-model="dialogVisible" width="520px"
       :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving">
       <el-form :model="form" :disabled="saving" label-position="top">
-        <el-form-item label="分类名称">
-          <el-input v-model="form.name" placeholder="请输入分类名称" size="large" />
+        <el-form-item label="分类名称" :error="nameError" required>
+          <el-input v-model="form.name" placeholder="请输入分类名称" size="large" @input="nameError = ''" />
         </el-form-item>
         <el-form-item label="上级分类">
           <el-tree-select
@@ -102,6 +102,7 @@ const page = ref(1)
 const size = ref(10)
 const dialogVisible = ref(false)
 const saving = ref(false)
+const nameError = ref('')
 const editingId = ref(null)
 const form = reactive({ name: '', parentId: null, sort: 0 })
 let latestRequestId = 0
@@ -144,6 +145,7 @@ async function fetchData(successMessage = '') {
 }
 
 function showDialog(row) {
+  nameError.value = ''
   if (row && row.id) {
     editingId.value = row.id
     form.name = row.name
@@ -160,9 +162,18 @@ function showDialog(row) {
 
 async function submit() {
   if (saving.value || !dialogVisible.value) return
+  const name = form.name?.trim()
+  if (!name) {
+    nameError.value = '请输入分类名称'
+    return
+  }
+  if (Array.from(name).length > 64) {
+    nameError.value = '分类名称不能超过 64 个字符'
+    return
+  }
   saving.value = true
   const payload = {
-    name: form.name,
+    name,
     parentId: form.parentId || 0,
     sort: form.sort
   }

@@ -9,6 +9,7 @@
     <template v-else>
       <view class="card">
         <text v-if="refunding" class="status-text">退款中</text>
+        <text v-else-if="statusLoading || statusError" class="status-text">订单状态待更新</text>
         <text v-else class="status-text">{{ orderStatusLabel(order.status, order.statusText) }}</text>
         <text class="order-no">订单号 {{ order.orderNo }}</text>
         <button v-if="refunding" class="btn-cancel" @click="viewRefund">查询退款进度</button>
@@ -47,7 +48,13 @@
         <text v-if="afterSale.application.reviewNote" class="text-muted">审核说明 {{ afterSale.application.reviewNote }}</text>
         <text v-if="afterSale.application.failureReason" class="text-muted">{{ afterSale.application.failureReason }}</text>
         <text v-if="afterSale.application.refundNo" class="text-muted">退款单号 {{ afterSale.application.refundNo }}</text>
-        <button v-if="['PENDING', 'REFUNDING'].includes(afterSale.application.status)" class="btn-cancel" @click="loadAfterSale">刷新进度</button>
+        <button v-if="!afterSaleError && ['PENDING', 'REFUNDING', 'FAILED'].includes(afterSale.application.status)"
+          class="btn-cancel" :disabled="afterSaleLoading" @click="loadAfterSale">刷新进度</button>
+        <text v-if="statusLoading" class="text-muted">正在更新订单状态…</text>
+        <template v-else-if="statusError">
+          <text class="error" role="alert">{{ statusError }}</text>
+          <button class="btn-cancel" @click="refreshOrderStatus">重试订单查询</button>
+        </template>
       </template>
       <template v-else-if="applying">
         <text class="text-muted">{{ refundLabel }} ¥{{ afterSale.refundableAmount ?? order.totalAmount }}</text>
@@ -58,7 +65,7 @@
       <button v-else class="btn-cancel" :disabled="!canSubmitAfterSale" @click="applying = true">{{ refundLabel }}</button>
     </view>
     <view v-else-if="afterSaleLoading" class="card text-muted">售后信息加载中…</view>
-    <view v-else-if="afterSaleError" class="card">
+    <view v-if="afterSaleError" class="card">
       <text class="text-muted">{{ afterSaleError }}</text>
       <button v-if="pendingAction !== 'refund'" class="btn-cancel" @click="loadAfterSale">重试售后查询</button>
     </view>
@@ -103,6 +110,8 @@ const loading = ref(true)
 const loadError = ref('')
 const afterSaleError = ref('')
 const afterSaleLoading = ref(false)
+const statusError = ref('')
+const statusLoading = ref(false)
 const applying = ref(false)
 const submitting = ref(false)
 const cancelling = ref(false)
@@ -164,11 +173,17 @@ watch(token, () => {
   if (visible && token.value) void load()
 }, { flush: 'sync' })
 
+function resetStatusRefresh() {
+  statusVersion++
+  statusError.value = ''
+  statusLoading.value = false
+}
+
 function resetOrder() {
   sessionVersion++
   orderVersion++
   afterSaleVersion++
-  statusVersion++
+  resetStatusRefresh()
   setOrder(null)
   afterSale.value = null
   loadError.value = ''
@@ -189,7 +204,7 @@ async function load({ allowCancellationRetry = false } = {}) {
   const version = ++orderVersion
   afterSaleVersion++
   if (afterSale.value?.canApply && !afterSale.value.application) afterSale.value = null
-  statusVersion++
+  resetStatusRefresh()
   afterSaleLoading.value = false
   loading.value = true
   loadError.value = ''
@@ -197,7 +212,7 @@ async function load({ allowCancellationRetry = false } = {}) {
     if (!orderNo) return
     const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}` })
     if (version !== orderVersion) return
-    setOrder(res.code === 200 ? res.data : null)
+    setOrder(res.code === 200 && res.data?.orderNo === orderNo ? res.data : null)
     const status = order.value?.status
     if (pendingAction.value === 'cancel' && order.value?.orderNo === orderNo && orderStatusLabel(status) &&
       (status !== 0 || allowCancellationRetry)) {
@@ -214,37 +229,63 @@ async function load({ allowCancellationRetry = false } = {}) {
 
 function afterSaleUrl() { return `/api/v1/orders/no/${encodeURIComponent(orderNo)}/after-sale` }
 
+async function readRefundProgress(url) {
+  try {
+    return await request({ url, timeout: 8000 })
+  } catch {
+    return { code: -1 }
+  }
+}
+
+function confirmApplication(application) {
+  if (pendingAction.value === 'refund') pendingAction.value = ''
+  refundRetryHint.value = ''
+  applying.value = false
+  reason.value = ''
+  if (application.status === 'REFUNDED' && Number(order.value?.status) !== 5) void refreshOrderStatus()
+}
+
 async function loadAfterSale() {
   if (!token.value) return
   const version = ++afterSaleVersion
   afterSaleError.value = ''
   afterSaleLoading.value = true
-  const result = await request({ url: afterSaleUrl(), timeout: 8000 })
+  const result = await readRefundProgress(afterSaleUrl())
   if (version !== afterSaleVersion) return
   afterSaleLoading.value = false
-  if (result.code === 200) {
-    afterSale.value = result.data
-    const application = result.data?.application
-    if (application?.orderNo === orderNo) {
-      if (pendingAction.value === 'refund') pendingAction.value = ''
-      refundRetryHint.value = ''
-      applying.value = false
-      reason.value = ''
-    } else if (pendingAction.value === 'refund' && !application && typeof result.data?.canApply === 'boolean') {
-      pendingAction.value = ''
-      refundRetryHint.value = canApplyAfterSale.value ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
-    }
-    if (application?.status === 'REFUNDED') void refreshOrderStatus()
-  } else {
-    afterSale.value = null
-    afterSaleError.value = result.message || '售后状态加载失败'
+  const application = result.data?.application
+  const confirmed = afterSale.value?.application
+  if (result.code !== 200 || !result.data || (application && application.orderNo !== orderNo)
+    || (confirmed && !application)) {
+    if (!confirmed) afterSale.value = null
+    afterSaleError.value = result.code === 200 ? '售后信息与当前申请不符，请重试' : result.message || '售后状态加载失败'
+    return
+  }
+  afterSale.value = result.data
+  if (application) {
+    confirmApplication(application)
+  } else if (pendingAction.value === 'refund' && typeof result.data.canApply === 'boolean') {
+    pendingAction.value = ''
+    refundRetryHint.value = canApplyAfterSale.value ? '未查询到退款申请，可重新提交' : '当前订单不可申请退款'
   }
 }
 
 async function refreshOrderStatus() {
+  if (!token.value || statusLoading.value) return
   const version = ++statusVersion
-  const res = await request({ url: `/api/v1/orders/no/${encodeURIComponent(orderNo)}`, timeout: 8000 })
-  if (version === statusVersion && res.code === 200 && res.data) setOrder(res.data)
+  statusLoading.value = true
+  statusError.value = ''
+  const res = await readRefundProgress(`/api/v1/orders/no/${encodeURIComponent(orderNo)}`)
+  if (version !== statusVersion) return
+  statusLoading.value = false
+  if (res.code !== 200 || res.data?.orderNo !== orderNo) {
+    statusError.value = '订单状态查询失败，请重试'
+  } else if (Number(res.data.status) !== 5) {
+    statusError.value = '退款已完成，订单状态尚未同步，请稍后重试'
+  } else {
+    setOrder(res.data)
+    loadError.value = ''
+  }
 }
 
 function recheckAction() {
@@ -270,14 +311,14 @@ async function submitAfterSale() {
   try {
     const result = await request({ url: afterSaleUrl(), method: 'POST', data: { reason: value } })
     if (session !== sessionVersion) return
-    if (result.code === 200) {
+    if (result.code === 200 && result.data?.orderNo === orderNo) {
       afterSaleVersion++
+      afterSaleError.value = ''
       afterSaleLoading.value = false
       afterSale.value = { canApply: false, application: result.data }
-      applying.value = false
-      reason.value = ''
+      confirmApplication(result.data)
     } else {
-      if (isUncertain(result)) pendingAction.value = 'refund'
+      if (result.code === 200 || isUncertain(result)) pendingAction.value = 'refund'
       else actionFailure.value = result.message || '提交退款申请失败'
       await loadAfterSale()
     }
@@ -300,7 +341,7 @@ async function cancel() {
   const orderToCancel = order.value
   const session = sessionVersion
   cancelling.value = true
-  statusVersion++
+  resetStatusRefresh()
   actionFailure.value = ''
   refundRetryHint.value = ''
   try {
@@ -309,7 +350,7 @@ async function cancel() {
     if (res.code === 200) {
       orderVersion++
       afterSaleVersion++
-      statusVersion++
+      resetStatusRefresh()
       setOrder({ ...(order.value || orderToCancel), status: 4, statusText: '已取消' })
       loadError.value = ''
       loading.value = false

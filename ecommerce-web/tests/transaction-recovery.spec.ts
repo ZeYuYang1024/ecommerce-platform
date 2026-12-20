@@ -884,6 +884,37 @@ test('支付查询忽略其他订单和不完整的回执，直到同一订单�
   await expect(page.getByText('支付成功！')).toBeVisible()
 })
 
+for (const code of [408, 499]) {
+  test(`支付业务码 ${code} 先自动核对，手动查无记录后才允许重试`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+    let lookups = 0
+    let submissions = 0
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/payment/pay')) {
+        submissions++
+        return route.fulfill({ json: { code } })
+      }
+      if (path.endsWith('/payment/orders/DEMO')) {
+        lookups++
+        return route.fulfill({ json: { code: 50010001 } })
+      }
+      const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/payment/DEMO')
+    const pay = page.getByRole('button', { name: '确认支付', exact: true })
+    await pay.click()
+    await expect(page.getByText('支付结果待确认', { exact: true })).toBeVisible()
+    await expect(pay).toHaveCount(0)
+    expect(lookups).toBe(2)
+    await page.getByRole('button', { name: '查询支付结果' }).click()
+    await expect(pay).toBeEnabled()
+    expect(lookups).toBe(3)
+    expect(submissions).toBe(1)
+  })
+}
+
 for (const receipt of [{ orderNo: 'OTHER', status: 1 }, { status: 1 }, { orderNo: 'DEMO', status: 99 }]) {
   test(`支付提交回执 ${JSON.stringify(receipt)} 需重新核对且不可直接重付`, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
@@ -896,7 +927,7 @@ for (const receipt of [{ orderNo: 'OTHER', status: 1 }, { status: 1 }, { orderNo
         return route.fulfill({ json: { code: 200, data: receipt } })
       }
       if (path.endsWith('/payment/orders/DEMO')) {
-        const json = ++lookups < 3 ? { code: 50010001 } : { code: 200, data: { orderNo: 'DEMO', status: 3 } }
+        const json = ++lookups < 4 ? { code: 50010001 } : { code: 200, data: { orderNo: 'DEMO', status: 3 } }
         return route.fulfill({ json })
       }
       const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
@@ -905,27 +936,33 @@ for (const receipt of [{ orderNo: 'OTHER', status: 1 }, { status: 1 }, { orderNo
     await page.goto('/payment/DEMO')
     const pay = page.getByRole('button', { name: '确认支付', exact: true })
     await pay.click()
-    await expect(page.getByText('支付结果待确认', { exact: true })).toBeVisible()
-    await expect(pay).toHaveCount(0)
-    await expect(page.getByText('支付成功！')).toHaveCount(0)
-    await page.getByRole('button', { name: '查询支付结果' }).click()
+    for (const count of [2, 3]) {
+      await expect(page.getByText('支付结果待确认', { exact: true })).toBeVisible()
+      expect(lookups).toBe(count)
+      await expect(pay).toHaveCount(0)
+      await expect(page.getByText('支付成功！')).toHaveCount(0)
+      await page.getByRole('button', { name: '查询支付结果' }).click()
+    }
     await expect(page.getByText('已退款', { exact: true })).toBeVisible()
     expect(submissions).toBe(1)
   })
 }
 
-test('提交回执为退款中时可继续核对退款，不显示支付成功', async ({ page, baseURL }) => {
+test('提交回执为退款中时查无记录或旧支付状态不会覆盖退款进度', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
-  let submitted = false
+  const receipts = [
+    { code: 50010001 },
+    { code: 50010001 },
+    { code: 200, data: { orderNo: 'DEMO', status: 1 } },
+    { code: 200, data: { orderNo: 'DEMO', status: 3 } },
+  ]
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/payment/pay')) {
-      submitted = true
       return route.fulfill({ json: { code: 200, data: { orderNo: 'DEMO', status: 2 } } })
     }
     if (path.endsWith('/payment/orders/DEMO')) {
-      const json = submitted ? { code: 200, data: { orderNo: 'DEMO', status: 3 } } : { code: 50010001 }
-      return route.fulfill({ json })
+      return route.fulfill({ json: receipts.shift() })
     }
     const data = path.endsWith('/orders/no/DEMO') ? pendingOrder() : []
     return route.fulfill({ json: { code: 200, data } })
@@ -933,9 +970,11 @@ test('提交回执为退款中时可继续核对退款，不显示支付成功',
   await page.goto('/payment/DEMO')
   const pay = page.getByRole('button', { name: '确认支付', exact: true })
   await pay.click()
-  await expect(page.getByText('退款中', { exact: true })).toBeVisible()
-  await expect(page.getByText('支付成功！')).toHaveCount(0)
-  await expect(pay).toHaveCount(0)
-  await page.getByRole('button', { name: '查询支付结果' }).click()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await expect(page.getByText('退款中', { exact: true })).toBeVisible()
+    await expect(page.getByText('支付成功！')).toHaveCount(0)
+    await expect(pay).toHaveCount(0)
+    await page.getByRole('button', { name: '查询支付结果' }).click()
+  }
   await expect(page.getByText('已退款', { exact: true })).toBeVisible()
 })

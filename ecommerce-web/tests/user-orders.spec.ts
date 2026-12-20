@@ -462,11 +462,15 @@ test.describe('PC User Orders', () => {
     test(`订单详情收到取消冲突后只查当前订单（HTTP ${httpStatus}）`, async ({ page }) => {
       const order = MOCK_ORDERS[0]
       let lookups = 0
+      let eligibilityChecks = 0
       await page.route(`**/api/v1/orders/no/${order.orderNo}`, route => {
         const data = ++lookups < 3 ? order : { ...order, status: 1, statusText: '已支付' }
         return route.fulfill({ json: { code: 200, data } })
       })
-      await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => route.fulfill({ json: { code: 200, data: { canApply: false } } }))
+      await page.route(`**/api/v1/orders/no/${order.orderNo}/after-sale`, route => {
+        eligibilityChecks++
+        return route.fulfill({ json: { code: 200, data: { canApply: lookups === 3 } } })
+      })
       await page.route(`**/api/v1/orders/${order.id}/cancel`, route => route.fulfill({
         status: httpStatus, json: { code: 40010002, message: '当前订单状态不允许取消' }
       }))
@@ -476,8 +480,13 @@ test.describe('PC User Orders', () => {
       await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(0)
       await expect(page.getByRole('link', { name: '去支付' })).toHaveCount(0)
       expect(lookups).toBe(2)
+      await expect.poll(() => eligibilityChecks).toBe(1)
+      const apply = page.getByRole('button', { name: '申请全额退款' })
+      await expect(apply).toHaveCount(0)
       await page.getByRole('button', { name: '重新查询订单' }).click()
       await expect(page.getByText('已支付', { exact: true })).toBeVisible()
+      await expect(apply).toBeEnabled()
+      expect(eligibilityChecks).toBe(2)
       await expect(page.getByRole('link', { name: '去支付' })).toHaveCount(0)
       expect(lookups).toBe(3)
     })
@@ -574,6 +583,51 @@ test.describe('PC User Orders', () => {
     await expect(refundNumber).toBeVisible()
     await expect(page.getByText('待审核', { exact: true })).toHaveCount(0)
     await expect(refresh).toHaveCount(0)
+  })
+
+  test('退款失败后只读刷新至已退款，订单核对超时、串单或状态滞后时可独立重试', async ({ page }) => {
+    const order = MOCK_ORDERS[1]
+    const path = `**/api/v1/orders/no/${order.orderNo}`
+    let orderQueries = 0
+    const methods: string[] = []
+    await page.route(path, route => {
+      orderQueries++
+      if (orderQueries === 2) return
+      const data = orderQueries === 3 ? { ...order, orderNo: 'OTHER', status: 5 }
+        : orderQueries === 5 ? { ...order, status: 5 } : order
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.route(`${path}/after-sale`, route => {
+      const status = ['FAILED', 'REFUNDING', 'REFUNDED'][methods.length]
+      methods.push(route.request().method())
+      const application = { status, reason: '退款测试', refundNo: 'REFUND-42' }
+      return route.fulfill({ json: { code: 200, data: { canApply: false, application } } })
+    })
+
+    await page.goto(`/user/orders/${order.orderNo}`)
+    const refresh = page.getByRole('button', { name: '刷新进度' })
+    await expect(page.getByText('退款失败', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '申请全额退款' })).toHaveCount(0)
+    await refresh.click()
+    await expect(page.getByText('退款处理中')).toBeVisible()
+    await refresh.click()
+    await expect(page.getByText('正在核对订单状态…')).toBeVisible()
+    await expect(refresh).toHaveCount(0)
+    const retry = page.getByRole('button', { name: '重试查询订单状态' })
+    const refunded = page.getByText('已退款', { exact: true })
+    for (const attempt of [2, 3, 4]) {
+      await expect(page.getByRole('alert')).toHaveText('暂未确认订单状态', { timeout: 8000 })
+      expect(orderQueries).toBe(attempt)
+      await expect(page.getByText('已支付', { exact: true })).toHaveCount(0)
+      await expect(refunded).toHaveCount(1)
+      await expect(page.getByText('退款单号 REFUND-42')).toBeVisible()
+      await retry.click()
+    }
+    await expect(refunded).toHaveCount(2)
+    await expect(retry).toHaveCount(0)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(orderQueries).toBe(5)
+    expect(methods).toEqual(['GET', 'GET', 'GET'])
   })
 
   test('退款提交与自动查询超时后保留原因，手动查询到申请后清除提交错误', async ({ page }) => {

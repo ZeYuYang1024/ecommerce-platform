@@ -51,7 +51,8 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
   const page = runInNewContext(`${setup}\n({
     confirmedOrder, openConfirmedOrder, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
-    couponOptions, chooseCoupon, skipCoupon, couponNotice, discountCents, totalCents, selectedCouponId, submitting, error,
+    couponOptions, openCouponPicker, cancelCouponPicker, chooseCoupon, skipCoupon, couponNotice,
+    discountCents, totalCents, selectedCouponId, submitting, error,
     originalSummary, chooseAddress, showAddresses,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
@@ -92,6 +93,10 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
   })
   return {
     ...page, ...lifecycle, auth, navigations, timers,
+    selectCoupon(value) {
+      page.openCouponPicker()
+      page.chooseCoupon({ detail: { value } })
+    },
     changeSession(token, userId) {
       auth.token = token
       auth.userInfo = { userId }
@@ -310,7 +315,7 @@ test('legacy signature recovery shows the actual retry and honors a returned add
     coupon: '优惠券 #' + coupon.userCouponId, difference: '收货信息、商品或数量、优惠券与当前选择不同'
   })
   page.selectAddress('address')
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   page.items.value = [{ skuId: 42, quantity: 1 }, { skuId: 41, quantity: 2, merchantId: 11, price: 20 }]
   assert.equal(page.originalSummary.value.difference, '')
   page.selectAddress(alternate.id)
@@ -904,7 +909,7 @@ function timedCheckout({ coupons = [timedCoupon], ...options } = {}) {
   const page = createCheckout({
     storage, options: productOptions, now: () => now,
     request(params) {
-      if (params.url.endsWith('/summaries')) return { code: 200, data: coupons }
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [...coupons] }
       if (params.url.includes('/orders/checkout/')) return { code: 40010001 }
       if (params.url === '/api/v1/orders') {
         posts.push(params.data)
@@ -934,7 +939,7 @@ for (const first of ['product', 'coupon']) {
       })
       page.show()
       await flush()
-      page.chooseCoupon({ detail: { value: 1 } })
+      page.selectCoupon(1)
       assert.equal(page.discountCents.value, 500)
       page.hide()
       refreshing = true
@@ -969,7 +974,7 @@ test('checkout checks the coupon minimum before submitting even before watchers 
   const page = timedCheckout()
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   page.items.value = [{ ...page.items.value[0], price: 9 }]
   await page.submitOrder()
   assert.equal(page.posts.length, 0)
@@ -999,10 +1004,65 @@ test('checkout distinguishes duplicate coupon labels by exact expiry then full u
     base + ' · 长期有效',
     '独立券 · ¥5 · 满10可用 · 平台券'
   ])
-  page.chooseCoupon({ detail: { value: '2' } })
+  page.selectCoupon('2')
   await page.submitOrder()
   assert.deepEqual(page.posts.map(post => post.userCouponId), [secondId])
 })
+
+test('checkout uses the original picker ID when a preceding coupon expires before change', async () => {
+  assert.match(checkout, /<picker [^>]+@change="chooseCoupon"[^>]+@cancel="cancelCouponPicker">\s*<view [^>]+@tap="openCouponPicker"/)
+  const second = { ...timedCoupon, userCouponId: '9007199254740992', endTime: null }
+  const third = { ...second, userCouponId: '3', discountAmount: 1 }
+  const page = timedCheckout({ coupons: [timedCoupon, second, third] })
+  page.show()
+  await flush()
+  page.openCouponPicker()
+  page.setNow(expiry)
+  Array.from(page.timers)[0].fire()
+  assert.equal(page.couponOptions.value[2].id, third.userCouponId)
+  page.chooseCoupon({ detail: { value: '2' } })
+  assert.equal(page.discountCents.value, 500)
+  await page.submitOrder()
+  assert.deepEqual(page.posts.map(post => post.userCouponId), [second.userCouponId])
+})
+
+test('checkout rejects an expired picker choice instead of applying its successor', async () => {
+  const page = timedCheckout({ coupons: [timedCoupon, { ...timedCoupon, userCouponId: 'next', endTime: null }] })
+  page.show()
+  await flush()
+  page.openCouponPicker()
+  page.setNow(expiry)
+  page.chooseCoupon({ detail: { value: 1 } })
+  assert.equal(page.selectedCouponId.value, null)
+  assert.match(page.couponNotice.value, /确认.*金额/)
+  page.selectCoupon(1)
+  assert.equal(page.selectedCouponId.value, 'next')
+  assert.equal(page.couponNotice.value, '')
+})
+
+for (const action of ['refresh', 'cancel', 'hide', 'switch buyer']) {
+  test(`checkout ignores a delayed coupon change after ${action}`, async () => {
+    const coupons = [timedCoupon, { ...timedCoupon, userCouponId: 'other', endTime: null }]
+    const page = timedCheckout({ coupons })
+    page.show()
+    await flush()
+    page.openCouponPicker()
+    if (action !== 'cancel') coupons.reverse()
+    if (action === 'refresh') await page.loadCoupons()
+    if (action === 'cancel') page.cancelCouponPicker()
+    if (action === 'hide') {
+      page.hide()
+      page.show()
+    }
+    if (action === 'switch buyer') page.changeSession('second-session', 'second')
+    await flush()
+    page.chooseCoupon({ detail: { value: 1 } })
+    assert.equal(page.selectedCouponId.value, null)
+    if (action === 'refresh') assert.match(page.couponNotice.value, /确认.*金额/)
+    page.selectCoupon(1)
+    assert.equal(page.selectedCouponId.value, action === 'cancel' ? timedCoupon.userCouponId : 'other')
+  })
+}
 
 test('checkout expires coupons at platform time, updates the amount and schedules only the next deadline', async () => {
   const page = timedCheckout({ coupons: [
@@ -1014,7 +1074,7 @@ test('checkout expires coupons at platform time, updates the amount and schedule
   page.show()
   await flush()
   assert.deepEqual(Array.from(page.couponOptions.value, o => o.id), [null, coupon.userCouponId, 'later', 'forever'])
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   assert.equal(page.discountCents.value, 500)
   const [timer] = page.timers
   assert.equal(timer.delay, 1000)
@@ -1024,7 +1084,7 @@ test('checkout expires coupons at platform time, updates the amount and schedule
   assert.equal(page.discountCents.value, 0)
   assert.match(page.couponNotice.value, /过期.*确认.*金额/)
   assert.deepEqual(Array.from(page.timers, t => t.delay), [3000])
-  page.chooseCoupon({ detail: { value: 2 } })
+  page.selectCoupon(2)
   assert.equal(page.couponNotice.value, '')
   page.setNow(expiry + 3000)
   Array.from(page.timers)[0].fire()
@@ -1043,7 +1103,7 @@ test('checkout notices a hidden coupon expiry on return before a delayed refresh
   })
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   page.hide()
   assert.equal(page.timers.size, 0)
   page.setNow(expiry)
@@ -1061,7 +1121,7 @@ test('checkout rechecks expiry synchronously before recording a new request if t
   const page = timedCheckout()
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   page.setNow(expiry)
   await page.submitOrder()
   assert.equal(page.posts.length, 0)
@@ -1082,7 +1142,7 @@ test('checkout stops when the selected discount expires during the unavailable-i
   })
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   const submission = page.submitOrder()
   page.setNow(expiry)
   Array.from(page.timers)[0].fire()
@@ -1096,7 +1156,7 @@ test('coupon expiry during recovery leaves the original request and its explicit
   const page = timedCheckout()
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   await page.submitOrder()
   const saved = JSON.stringify(page.storage.get(key))
   page.setNow(expiry)
@@ -1124,12 +1184,12 @@ test('switching buyers clears coupon timers and ignores delayed summaries from t
   })
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   const old = page.loadCoupons()
   page.changeSession('other-token', 'other')
   assert.equal(page.timers.size, 0)
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   page.setNow(expiry)
   delayed.resolve({ code: 200, data: [timedCoupon] })
   await old
@@ -1170,9 +1230,9 @@ test('checkout distinguishes same-name coupons and submits the selected user cou
   assert.deepEqual(Array.from(page.couponOptions.value, option => option.label), [
     '不使用优惠券', '春季券 · ¥10 · 无门槛 · 平台券', '春季券 · 8.5折 · 满80可用 · 店铺券 #12'
   ])
-  page.chooseCoupon({ detail: { value: '1' } })
+  page.selectCoupon('1')
   assert.equal(page.discountCents.value, 1000)
-  page.chooseCoupon({ detail: { value: '2' } })
+  page.selectCoupon('2')
   assert.equal(page.discountCents.value, 1200)
   await page.submitOrder()
   assert.deepEqual(submitted, [shop.userCouponId])
@@ -1210,7 +1270,7 @@ for (const code of [70010004, 70010005, 70010006, 70010007, 70010011]) {
     })
     page.show()
     await flush()
-    page.chooseCoupon({ detail: { value: 1 } })
+    page.selectCoupon(1)
     assert.equal(page.totalCents.value - page.discountCents.value, 1500)
     await page.submitOrder()
     assert.equal(queries, 2)
@@ -1246,7 +1306,7 @@ test('a rejected replay keeps the original cart snapshot and requires a reviewed
   const page = createCheckout(options)
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   await page.submitOrder()
   const original = storage.get(key)
   await page.resolvePreviousOrder(false)
@@ -1289,7 +1349,7 @@ test('buy-now checkout blocks a stale amount if the product refresh after coupon
   })
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   await page.submitOrder()
   assert.match(page.error.value, /商品信息刷新失败/)
   await page.submitOrder()
@@ -1320,7 +1380,7 @@ for (const change of ['hide', 'switch buyer']) {
     })
     page.show()
     await flush()
-    page.chooseCoupon({ detail: { value: 1 } })
+    page.selectCoupon(1)
     const submission = page.submitOrder()
     await flush()
     assert.equal(page.selectedCouponId.value, null)
@@ -1332,7 +1392,7 @@ for (const change of ['hide', 'switch buyer']) {
     else {
       page.changeSession('other-session', 'other')
       await flush()
-      page.chooseCoupon({ detail: { value: 1 } })
+      page.selectCoupon(1)
     }
     products.resolve({ code: 200, data: { spu: { status: 1 }, skus: [{ id: 41, price: 99 }] } })
     coupons.resolve({ code: 200, data: [{ ...coupon, userCouponId: 'late' }] })
@@ -1361,7 +1421,7 @@ test('explicitly skipping a selected coupon after a failed refresh survives a su
   })
   page.show()
   await flush()
-  page.chooseCoupon({ detail: { value: 1 } })
+  page.selectCoupon(1)
   fail = true
   await page.loadCoupons()
   assert.equal(page.canSubmitCouponChoice.value, false)
@@ -1390,7 +1450,7 @@ for (const switchBuyer of [false, true]) {
     })
     page.show()
     await flush()
-    page.chooseCoupon({ detail: { value: 1 } })
+    page.selectCoupon(1)
     assert.equal(page.selectedCouponId.value, coupon.userCouponId)
     delayed = true
     const loading = page.loadCoupons()

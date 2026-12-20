@@ -89,7 +89,7 @@ const paymentExpiredCode = 50010020
 const now = ref(0)
 const expiredByServer = ref(false)
 let paymentRejection: number | undefined
-let paymentRecorded = false
+let paymentRetryBlocked = false
 const orderStatus = computed(() => order.value?.status)
 const compensationRefundPending = computed(() => orderStatus.value === 4 && order.value.compensationRefundPending === true)
 const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
@@ -131,7 +131,7 @@ async function loadOrder() {
   paymentUnknown.value = false
   refunding.value = false
   paymentRejection = undefined
-  paymentRecorded = false
+  paymentRetryBlocked = false
   expiredByServer.value = false
   errorMsg.value = ''
   loadError.value = ''
@@ -174,8 +174,9 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
 
   const status = receiptStatus(res, order.value.orderNo)
   const notFound = res?.code === paymentNotFoundCode
-  // A later missing record must not re-enable payment after a successful charge.
-  if (status === 1 || status === 2) paymentRecorded = true
+  if (status === 1 || status === 2) paymentRetryBlocked = true
+  // A stale paid receipt or missing record cannot reverse an observed refund.
+  const refundInProgress = refunding.value || status === 2
   // Only the initial lookup already has a fresh order. Compensation can follow a charge.
   let orderConfirmed = mode === 'initial'
   if (status === 3) {
@@ -189,17 +190,17 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
     // A pending order may lag the payment event, but cannot resolve an explicit conflict.
     if (current && current.orderNo === order.value.orderNo
       && ([1, 2, 3, 4, 5].includes(current.status) || (!paymentRejection && current.status === 0))
-      && (!compensationRefundPending.value || current.status === 5)) {
+      && ((!compensationRefundPending.value && !refundInProgress) || current.status === 5)) {
       order.value.status = current.status
       order.value.compensationRefundPending = current.compensationRefundPending
       orderConfirmed = true
     }
   }
   const closed = orderStatus.value === 4 || orderStatus.value === 5
-  paid.value = status === 1 && orderConfirmed && !closed
-  refunding.value = status === 2 && !closed
+  refunding.value = refundInProgress && !closed
+  paid.value = status === 1 && orderConfirmed && !closed && !refunding.value
   // The original submission may still commit after the automatic lookup.
-  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection && !paymentRecorded
+  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection && !paymentRetryBlocked
   paymentUnknown.value = !paid.value && !closed && !noPayment
   now.value = Date.now()
   if (paymentUnknown.value && !refunding.value) {
@@ -232,11 +233,12 @@ async function doPay() {
     if (context !== paymentContext) return
     const code = res?.code
     if (code === 200) {
+      // Even a malformed success receipt may represent a committed charge.
+      paymentRetryBlocked = true
       const status = receiptStatus(res, order.value.orderNo)
       if (status === 1) {
         paid.value = true
       } else if (status === 2) {
-        paymentRecorded = true
         refunding.value = true
         paymentUnknown.value = true
       } else if (status === 3) {
@@ -249,7 +251,7 @@ async function doPay() {
     } else if (code === alreadyPaidCode || code === orderNotPayableCode) {
       paymentRejection = code
       await checkPaymentResult('automatic')
-    } else if (code == null || (code >= 500 && code < 600)) {
+    } else if (code == null || code === 408 || code === 499 || (code >= 500 && code < 600)) {
       await checkPaymentResult('automatic')
     } else {
       errorMsg.value = res?.message || '支付失败'

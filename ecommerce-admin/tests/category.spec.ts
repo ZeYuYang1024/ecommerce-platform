@@ -132,6 +132,42 @@ test.describe('Category Management', () => {
     await expect(page.locator('.el-dialog')).not.toBeVisible()
   })
 
+  for (const { action, parentId, method, path } of [
+    { action: '新增分类', parentId: 0, method: 'POST', path: '/api/v1/admin/categories' },
+    { action: '子分类', parentId: 1, method: 'POST', path: '/api/v1/admin/categories' },
+    { action: '编辑', parentId: 0, method: 'PUT', path: '/api/v1/admin/categories/1' },
+  ]) {
+    test(`${action}校验分类名称，修正后仅提交去除首尾空白的名称`, async ({ page }) => {
+      const writes: unknown[] = []
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname
+        if (path.startsWith('/api/v1/admin/categories') && request.method() !== 'GET') {
+          writes.push({ path, method: request.method(), body: request.postDataJSON() })
+        }
+      })
+      await page.getByRole('button', { name: action, exact: true }).first().click()
+      const dialog = page.getByRole('dialog')
+      const input = dialog.getByPlaceholder('请输入分类名称')
+      const save = dialog.getByRole('button', { name: '保存' })
+      const valid = '手机 配件' + '类'.repeat(58) + '📱'
+      for (const [name, message] of [
+        ['', '请输入分类名称'],
+        [' 　', '请输入分类名称'],
+        [valid + '类', '分类名称不能超过 64 个字符'],
+      ]) {
+        await input.fill(name)
+        await save.click()
+        await expect(dialog.getByText(message, { exact: true })).toBeVisible()
+        await expect(input).toHaveValue(name)
+        expect(writes).toHaveLength(0)
+      }
+      await input.fill(`  ${valid}　`)
+      await save.click()
+      await expect(dialog).toBeHidden()
+      expect(writes).toEqual([{ path, method, body: expect.objectContaining({ name: valid, parentId }) }])
+    })
+  }
+
   test('分类快速双击只保存一次，并在列表刷新后关闭表单', async ({ page }) => {
     const name = '只保存一次的分类'
     let posts = 0

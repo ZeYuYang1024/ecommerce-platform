@@ -474,6 +474,79 @@ test('迟到的盘点请求失败不会隐藏新筛选的结果', async ({ page 
   }
 })
 
+test('仓库列表翻页失败时移除旧操作，重试只读取原页', async ({ page }) => {
+  const queries: Record<string, string>[] = []
+  let optionsLoads = 0
+  await page.route('**/api/v1/admin/warehouses?*', route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    if (params.size === '999') {
+      optionsLoads++
+      return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+    }
+    queries.push(params)
+    if (queries.length === 2) return route.fulfill({ json: { code: 503, message: '仓库查询暂不可用' } })
+    if (queries.length === 3) return route.fulfill({ status: 503 })
+    const records = [{ id: params.page, warehouseName: `仓库-${params.page}`, status: 1 }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 21 } } })
+  })
+
+  await page.goto('/warehouse/list')
+  const list = page.getByRole('tabpanel', { name: '仓库管理' })
+  const actions = list.getByRole('button', { name: /^(编辑|停用|删除)$/ })
+  const error = list.getByRole('alert')
+  const retry = list.getByRole('button', { name: '重试' })
+  await expect(actions).toHaveCount(3)
+  await list.locator('.btn-next').click()
+  await expect(error).toHaveText('仓库查询暂不可用')
+  await expect(list.getByText('仓库-1')).toHaveCount(0)
+  await expect(actions).toHaveCount(0)
+  await expect(list.locator('.el-pagination')).toBeHidden()
+  await retry.click()
+  await expect(error).toHaveText('仓库列表加载失败')
+  await retry.click()
+  await expect(list.getByRole('cell', { name: '仓库-2' })).toBeVisible()
+  await expect(error).toHaveCount(0)
+  await expect(actions).toHaveCount(3)
+  await expect(list.locator('.btn-next')).toBeDisabled()
+  expect(queries).toEqual(['1', '2', '2', '2'].map(page => ({ page, size: '20' })))
+  expect(optionsLoads).toBe(1)
+})
+
+test('仓库列表忽略迟到的翻页失败响应', async ({ page }) => {
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/warehouses?*', async route => {
+    const { page, size } = Object.fromEntries(new URL(route.request().url()).searchParams)
+    if (size === '999') return route.fulfill({ json: { code: 200, data: { records: [] } } })
+    if (page === '2') {
+      await delayed
+      return route.fulfill({ status: 503, json: { message: '第二页加载失败' } })
+    }
+    const records = [{ id: page, warehouseName: `仓库-${page}` }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 41 } } })
+  })
+
+  try {
+    await page.goto('/warehouse/list')
+    const list = page.getByRole('tabpanel', { name: '仓库管理' })
+    const second = page.waitForRequest('**/warehouses?page=2&size=20')
+    await list.locator('.el-pager').getByText('2', { exact: true }).click()
+    await second
+    await expect(list.getByText('仓库-1')).toHaveCount(0)
+    await list.locator('.el-pager').getByText('3', { exact: true }).click()
+    const current = list.getByRole('cell', { name: '仓库-3' })
+    await expect(current).toBeVisible()
+    const response = page.waitForResponse('**/warehouses?page=2&size=20')
+    release()
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(current).toBeVisible()
+    await expect(list.getByRole('alert')).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
 test('仓库列表总数为字符串时可翻页', async ({ page }) => {
   await page.route('**/api/v1/admin/warehouses?*', route => {
     const pageNumber = new URL(route.request().url()).searchParams.get('page')

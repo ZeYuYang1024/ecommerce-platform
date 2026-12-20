@@ -8,7 +8,7 @@
       <p v-if="data.application.reviewNote">审核说明 {{ data.application.reviewNote }}</p>
       <p v-if="data.application.failureReason">{{ data.application.failureReason }}</p>
       <p v-if="data.application.refundNo">退款单号 {{ data.application.refundNo }}</p>
-      <button v-if="['PENDING', 'REFUNDING'].includes(data.application.status)"
+      <button v-if="['PENDING', 'REFUNDING', 'FAILED'].includes(data.application.status)"
         type="button" class="text-amber-700" @click="load">刷新进度</button>
     </div>
     <form v-else-if="data?.canApply && applying" class="space-y-3" @submit.prevent="submit">
@@ -45,7 +45,7 @@ type Application = {
 type BuyerStatus = { canApply: boolean, application?: Application, refundableAmount?: number | string }
 type ApiResult<T> = { code: number, message?: string, data: T }
 
-const props = defineProps<{ orderNo: string, amount: number | string }>()
+const props = defineProps<{ orderNo: string, orderStatus: number, amount: number | string }>()
 const emit = defineEmits<{ refunded: [] }>()
 const api = useApi()
 const auth = useAuthStore()
@@ -79,6 +79,12 @@ onMounted(() => {
     loadError.value = ''
     void load()
   }, { immediate: true, flush: 'sync' })
+  watch(() => props.orderStatus, () => {
+    // A cancellation conflict can reveal a paid order after the initial lookup.
+    if (submitting.value || awaitingResult.value || data.value?.application) return
+    data.value = undefined
+    void load()
+  })
 })
 onBeforeUnmount(() => { operationId++ })
 

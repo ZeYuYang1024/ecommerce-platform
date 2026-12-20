@@ -107,6 +107,32 @@ test('重新查询时服务端明确拒绝的退款可以编辑金额', async ({
 })
 
 for (const merchant of [false, true]) {
+  test(`${merchant ? '商家' : '平台'}售后审核按本次申请金额确认退款`, async ({ page }) => {
+    await page.addInitScript(merchant => {
+      localStorage.setItem('token', 'mock-token')
+      if (merchant) localStorage.setItem('type', 'merchant')
+    }, merchant)
+    const path = merchant ? '/merchant/orders' : '/orders'
+    const orders = `**/api/v1/admin${path}`
+    const orderNo = 'ORD-PARTIAL'
+    await page.route(`${orders}?*`, route => route.fulfill({ json: { code: 200, data: {
+      records: [{ id: '1', orderNo, payAmount: 100 }], total: 1,
+    } } }))
+    await page.route(`${orders}/after-sales?*`, route => route.fulfill({ json: { code: 200, data: {
+      records: [{ id: '2', orderNo, amount: '78.50', status: 'PENDING' }], total: 1,
+    } } }))
+
+    await page.goto(path)
+    await page.getByRole('button', { name: '售后申请' }).click()
+    const dialog = page.getByRole('dialog', { name: '售后申请' })
+    await dialog.getByRole('button', { name: '同意', exact: true }).click()
+    const confirmation = page.getByRole('dialog', { name: '同意退款' })
+    await expect(confirmation).toContainText(orderNo)
+    await expect(confirmation).toContainText('本次申请金额 ¥78.50')
+    await expect(confirmation).not.toContainText('全额退款')
+    await confirmation.getByRole('button', { name: '取消' }).click()
+  })
+
   test(`${merchant ? '商家' : '平台'}订单显示中文状态和独立的退款、履约状态`, async ({ page }) => {
     await page.addInitScript(merchant => {
       localStorage.setItem('token', 'mock-token')
