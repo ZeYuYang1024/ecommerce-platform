@@ -331,8 +331,19 @@ async function loadItems(currentView) {
 async function loadCheckout() {
   if (!auth.isLogin || confirmedCheckout.value || submitting.value || loading.value || openingOrder.value) return
   const key = checkoutStorageKey()
-  const saved = uni.getStorageSync(key)
-  if (confirmedOrderNo(saved)) {
+  let saved
+  let confirmed
+  try {
+    saved = uni.getStorageSync(key)
+    confirmed = confirmedOrderNo(saved)
+    if (!confirmed) pendingAddressId.value = uni.getStorageSync(checkoutAddressSelectionKey()) || ''
+  } catch {
+    pendingOrder.value = null
+    selectedAddressId.value = null
+    error.value = '无法读取结算信息和所选地址，请重试'
+    return
+  }
+  if (confirmed) {
     pendingOrder.value = null
     confirmedCheckout.value = { key, order: saved }
     if (saved.cartLines?.length) {
@@ -343,7 +354,6 @@ async function loadCheckout() {
     return
   }
   pendingOrder.value = saved?.id ? saved : null
-  pendingAddressId.value = uni.getStorageSync(checkoutAddressSelectionKey()) || ''
   if (pendingAddressId.value) selectedAddressId.value = null
   retryOriginal.value = false
   editPending.value = false
@@ -465,8 +475,13 @@ function selectAddress(id) {
 function applyAddress(id) {
   if (pendingAddressId.value) {
     const key = checkoutAddressSelectionKey()
-    if (uni.getStorageSync(key) !== pendingAddressId.value) return
-    uni.removeStorageSync(key)
+    try {
+      if (uni.getStorageSync(key) !== pendingAddressId.value) return
+      uni.removeStorageSync(key)
+    } catch {
+      error.value = '无法确认所选地址，请重试'
+      return
+    }
     pendingAddressId.value = ''
   }
   selectedAddressId.value = id

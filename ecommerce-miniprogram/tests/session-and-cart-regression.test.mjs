@@ -2190,6 +2190,71 @@ test('a new address submits its default checkbox value', async () => {
   assert.deepEqual(submitted, [0, 1])
 })
 
+for (const confirmedByLookup of [false, true]) {
+  test(`checkout address retries only storage after ${confirmedByLookup ? 'lookup' : 'direct'} confirmation`, async () => {
+    const methods = []
+    const events = []
+    const attempts = []
+    let created
+    const page = await createAddressPage(async ({ method = 'GET', data }) => {
+      methods.push(method)
+      if (method === 'GET') return { code: 200, data: created ? [buyerAddress, created] : [buyerAddress] }
+      created = { ...data, id: 42 }
+      return confirmedByLookup ? { code: 408 } : { code: 200, data: created }
+    }, { fromCheckout: '1', uni: {
+      setStorageSync(key, id) {
+        attempts.push([key, id])
+        if (attempts.length <= 2) throw new Error('storage full')
+      },
+      showToast: ({ title }) => events.push(title),
+      navigateBack: () => events.push('back')
+    } })
+    const { receiverName, receiverPhone } = buyerAddress
+    Object.assign(page.form.value, { receiverName, receiverPhone, detail: '新增地址' })
+    await page.saveAddress()
+    assert.equal(page.formLocked.value, true)
+    assert.match(events[0], /已保存.*重试/)
+    page.editAddress(buyerAddress)
+    await page.setDefault({ ...buyerAddress, isDefault: 0 })
+    await page.removeAddress(buyerAddress)
+    await page.saveAddress()
+    assert.equal(page.form.value.detail, '新增地址')
+    assert.equal(events.includes('保存成功'), false)
+    assert.equal(events.includes('back'), false)
+    await page.saveAddress()
+    assert.equal(page.formLocked.value, false)
+    assert.equal(page.form.value.detail, '')
+    assert.deepEqual(events.slice(-2), ['保存成功', 'back'])
+    assert.deepEqual(attempts, Array(3).fill(['checkoutAddressId:test-token', '42']))
+    assert.deepEqual(methods, confirmedByLookup ? ['GET', 'GET', 'POST', 'GET'] : ['GET', 'GET', 'POST'])
+  })
+}
+
+test('failed checkout address selection cannot carry over to another session or survive unload', async () => {
+  for (const leave of ['switch', 'unload']) {
+    const writes = []
+    const page = await createAddressPage(async ({ method }) =>
+      method ? { code: 200, data: { id: 42 } } : { code: 200, data: [] }, {
+      fromCheckout: '1', uni: {
+        setStorageSync(key) { writes.push(key); throw new Error('storage full') },
+        navigateBack: () => assert.fail('unexpected return')
+      }
+    })
+    const { receiverName, receiverPhone, detail } = buyerAddress
+    Object.assign(page.form.value, { receiverName, receiverPhone, detail })
+    await page.saveAddress()
+    page.hide()
+    if (leave === 'switch') {
+      page.changeSession('other-buyer')
+      await page.show()
+      assert.equal(page.form.value.detail, '')
+    } else page.unload()
+    await page.saveAddress()
+    assert.equal(page.formLocked.value, false)
+    assert.deepEqual(writes, ['checkoutAddressId:test-token'])
+  }
+})
+
 test('an uncertain first address save recognizes the server-set default address', async () => {
   const events = []
   let addresses = []
@@ -2213,7 +2278,7 @@ test('an uncertain first address save recognizes the server-set default address'
   assert.equal(page.pendingSave.value, null)
   assert.equal(page.form.value.detail, '')
   assert.equal(writes, 1)
-  assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
+  assert.deepEqual(events, [['checkoutAddressId:test-token', 'new-address'], '保存成功', 'back'])
 })
 
 test('an uncertain address save recovers after another session changes the default', async () => {
@@ -2239,7 +2304,7 @@ test('an uncertain address save recovers after another session changes the defau
   await page.saveAddress()
   assert.equal(page.pendingSave.value, null)
   assert.equal(writes, 1)
-  assert.deepEqual(events, ['保存成功', ['checkoutAddressId:test-token', 'new-address'], 'back'])
+  assert.deepEqual(events, [['checkoutAddressId:test-token', 'new-address'], '保存成功', 'back'])
 })
 
 test('an uncertain address creation with no new match can explicitly resume without reposting', async () => {
@@ -2366,7 +2431,7 @@ async function verifyAmbiguousAddress(receipt, fromCheckout) {
   assert.equal(page.form.value.detail, '')
   assert.equal(writes, 1)
   assert.deepEqual(events, fromCheckout === '0' ? ['保存成功']
-    : ['保存成功', ['checkoutAddressId:test-token', secondMatch.id], 'back'])
+    : [['checkoutAddressId:test-token', secondMatch.id], '保存成功', 'back'])
 }
 
 test('an address creation waits for a successful baseline lookup before writing', async () => {
@@ -3393,7 +3458,7 @@ test('payment reloads on return and clears the order if the status check expires
       return {
         code: 200,
         data: {
-          orderNo: 'ORDER-1', status: orderStatus, compensationRefundPending,
+          orderNo: 'ORDER-1', status: orderStatus, totalAmount: 10, compensationRefundPending,
           paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
         }
       }

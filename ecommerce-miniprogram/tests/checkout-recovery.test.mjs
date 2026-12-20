@@ -1021,6 +1021,48 @@ test('returning from payment consumes the original buy-now page and a new page c
   assert.deepEqual(second.navigations, ['/pages/payment/index?orderNo=ORDER-2'])
 })
 
+for (const operation of ['get', 'delete']) {
+  test(`checkout blocks the old address until selection storage recovers from a failed ${operation}`, async () => {
+    const storage = new Map()
+    const posts = []
+    const page = createCheckout({
+      storage, options: productOptions,
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (params.method === 'POST') {
+          posts.push(params.data.receiverAddress)
+          return { code: 408 }
+        }
+        const result = buyNowRequest(params)
+        if (params.url.endsWith('/addresses')) result.data.push(alternate)
+        return result
+      }
+    })
+    page.show()
+    await flush()
+    assert.equal(page.address.value.id, 'address')
+    page.goAddresses()
+    storage.set(addressKey, alternate.id)
+    storage[operation] = key => {
+      if (key === addressKey) throw new Error('storage unavailable')
+      return Map.prototype[operation].call(storage, key)
+    }
+    page.show()
+    await flush()
+    assert.equal(page.address.value, undefined)
+    assert.match(page.error.value, /地址.*重试/)
+    await page.submitOrder()
+    assert.deepEqual(posts, [])
+    delete storage[operation]
+    assert.equal(storage.get(addressKey), alternate.id)
+    await page.loadCheckout()
+    assert.equal(storage.has(addressKey), false)
+    assert.equal(page.address.value.id, alternate.id)
+    await page.submitOrder()
+    assert.deepEqual(posts, [alternate.detail])
+  })
+}
+
 for (const manual of [false, true]) {
   test(`checkout waits for a missing new address until ${manual ? 'explicit selection' : 'refresh'}`, async () => {
     const first = { ...alternate, id: 1, detail: '原地址' }
