@@ -129,8 +129,8 @@ test('postJsonSse should throw when response body is empty', async () => {
   )
 })
 
-test('postJsonSse should decode split UTF-8 characters and release the stream reader', async () => {
-  const bytes = new TextEncoder().encode('\uFEFFevent:chunk\r\ndata: 中文🙂\r\n\r\n')
+test('postJsonSse should decode split UTF-8 and discard an incomplete terminal frame at EOF', async () => {
+  const bytes = new TextEncoder().encode('\uFEFFevent:chunk\r\ndata: 中文🙂\r\n\r\nevent:done\ndata:123\n')
   const body = new ReadableStream({
     start(controller) {
       for (const byte of bytes) {
@@ -149,6 +149,89 @@ test('postJsonSse should decode split UTF-8 characters and release the stream re
   })
 
   assert.deepEqual(events, [{ event: 'chunk', data: '中文🙂' }])
+  assert.equal(body.locked, false)
+})
+
+for (const terminal of ['done', 'error']) {
+  test(`postJsonSse should finish on ${terminal} without waiting for EOF or cancellation`, { timeout: 1000 }, async () => {
+    const events = []
+    const encoder = new TextEncoder()
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('event:answer\ndata:{"answer":"ok"}\n\n'))
+        controller.enqueue(encoder.encode(`event:${terminal}\ndata:first\ndata:second\n`))
+        controller.enqueue(encoder.encode('\nevent:chunk\ndata:late\n\nevent:done\ndata:duplicate\n\n'))
+        controller.enqueue(encoder.encode('event:chunk\ndata:later\n\n'))
+      },
+      cancel() {
+        cancelled = true
+        if (terminal === 'error') throw new Error('cancel failed')
+        return new Promise(() => {})
+      },
+    })
+
+    await postJsonSse({
+      url: 'http://example.test/stream',
+      payload: { question: 'test' },
+      fetchImpl: async () => new Response(body),
+      onEvent: (event) => events.push(event),
+    })
+
+    assert.deepEqual(events, [
+      { event: 'answer', data: { answer: 'ok' } },
+      { event: terminal, data: 'first\nsecond' },
+    ])
+    assert.equal(cancelled, true)
+    assert.equal(body.locked, false)
+  })
+}
+
+test('postJsonSse should propagate read failures and release the reader', async () => {
+  const failure = new Error('read failed')
+  const body = new ReadableStream({
+    pull() {
+      throw failure
+    },
+  })
+
+  await assert.rejects(
+    () => postJsonSse({
+      url: 'http://example.test/stream',
+      payload: { question: 'test' },
+      fetchImpl: async () => new Response(body),
+      onEvent: assert.fail,
+    }),
+    (error) => error === failure,
+  )
+  assert.equal(body.locked, false)
+})
+
+test('postJsonSse should forward external aborts while waiting for a terminal frame', async () => {
+  const abort = new AbortController()
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('event:chunk\ndata:test\n\nevent:done\ndata:123\n'))
+      abort.signal.addEventListener('abort', () => controller.error(abort.signal.reason))
+    },
+  })
+
+  await assert.rejects(
+    () => postJsonSse({
+      url: 'http://example.test/stream',
+      payload: { question: 'test' },
+      signal: abort.signal,
+      fetchImpl: async (url, { signal }) => {
+        assert.equal(signal, abort.signal)
+        return new Response(body)
+      },
+      onEvent({ event }) {
+        assert.equal(event, 'chunk')
+        abort.abort()
+      },
+    }),
+    (error) => error === abort.signal.reason,
+  )
   assert.equal(body.locked, false)
 })
 
