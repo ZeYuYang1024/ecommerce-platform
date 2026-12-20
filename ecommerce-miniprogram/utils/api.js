@@ -20,16 +20,22 @@ export function request(options) {
         ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}),
         ...(options.header || {})
       },
-      success(res) {
-        if (res.statusCode === 401 && requestToken && requestSession === sessionVersion) clearSession()
-        if (res.statusCode >= 400) {
+      success({ statusCode, data }) {
+        if (statusCode === 401 && requestToken && requestSession === sessionVersion) clearSession()
+        if (statusCode >= 400) {
+          // A gateway error cannot tell us whether a write reached the service.
+          const uncertain = statusCode === 408 || statusCode === 499 || (statusCode >= 500 && statusCode < 600)
+          const businessCode = data?.code
           resolve({
-            code: res.data?.code || res.statusCode,
-            message: res.data?.message || (res.statusCode === 401 ? '请先登录' : '请求失败，请稍后重试'),
+            statusCode,
+            businessCode,
+            uncertain,
+            code: uncertain || statusCode === 401 || businessCode === 200 ? statusCode : businessCode || statusCode,
+            message: data?.message || (statusCode === 401 ? '请先登录' : '请求失败，请稍后重试'),
             data: null
           })
         } else {
-          resolve(res.data || { code: res.statusCode, message: '', data: null })
+          resolve({ ...(data || { code: statusCode, message: '', data: null }), statusCode })
         }
       },
       fail() {

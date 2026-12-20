@@ -69,13 +69,23 @@ const orderData = status => ({
 test('an HTTP 499 payment stays pending when the first lookup misses a late commit', async () => {
   const calls = []
   let lookup = { code: 50010001 }
-  const page = await createPaymentPage(async ({ url, method = 'GET' }) => {
-    calls.push([method, url])
-    if (url === '/api/v1/payment/pay') return { code: 499 }
-    if (url === '/api/v1/payment/orders/ORDER-1') return lookup
-    assert.equal(url, '/api/v1/orders/no/ORDER-1')
-    return { code: 200, data: orderData(0) }
+  const api = (await readFile(new URL('../utils/api.js', import.meta.url), 'utf8'))
+    .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
+    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+  const request = runInNewContext(`${api}\nrequest`, {
+    token: { value: 'session-a' }, sessionVersion: 0,
+    uni: {
+      request({ url, method, success }) {
+        const path = new URL(url).pathname
+        calls.push([method, path])
+        if (path === '/api/v1/payment/pay') return success({ statusCode: 499, data: { code: 400 } })
+        if (path === '/api/v1/payment/orders/ORDER-1') return success({ statusCode: 200, data: lookup })
+        assert.equal(path, '/api/v1/orders/no/ORDER-1')
+        success({ statusCode: 200, data: { code: 200, data: orderData(0) } })
+      }
+    }
   })
+  const page = await createPaymentPage(request)
   assert.equal(page.payable.value, true)
 
   await page.pay()

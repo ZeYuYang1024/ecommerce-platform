@@ -25,22 +25,23 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-function createCouponPage(request) {
+function createCouponPage(request, { storage = new Map(), buyer = 'first-buyer', showModal } = {}) {
   const lifecycle = {}
   const clock = { now: Date.parse('2026-01-01T15:59:59Z'), timers: new Map() }
   const toasts = []
   const toastIcons = []
   let tokenChanged
-  function changeToken(token) {
+  function changeToken(token, userId = token) {
+    auth.userInfo = token ? { userId } : null
     auth.token = token
     tokenChanged()
   }
   const auth = {
-    token: 'first-session',
+    token: 'first-session', userInfo: { userId: buyer },
     get isLogin() { return Boolean(this.token) },
     logout: () => changeToken('')
   }
-  const page = runInNewContext(`${setup}\n({ tab, lists, couponCards, retryList, claiming, claim, pendingClaims, checkingClaims, retryClaimResults })`, {
+  const page = runInNewContext(`${setup}\n({ tab, lists, couponCards, retryList, claiming, claim, pendingClaims, endClaimCheck, checkingClaims, retryClaimResults })`, {
     couponDisplay, parsePlatformTime,
     Date: { now: () => clock.now },
     setTimeout(callback, delay) {
@@ -61,7 +62,13 @@ function createCouponPage(request) {
     onUnload: callback => { lifecycle.unload = callback },
     useAuthStore: () => auth,
     request: options => request(options, auth.token),
-    uni: { showToast({ title, icon }) { toasts.push(title); toastIcons.push(icon) } }
+    uni: {
+      getStorageSync: key => structuredClone(storage.get(key)),
+      setStorageSync: (key, value) => storage.set(key, structuredClone(value)),
+      removeStorageSync: key => storage.delete(key),
+      showModal,
+      showToast({ title, icon }) { toasts.push(title); toastIcons.push(icon) }
+    }
   })
   return { ...page, ...lifecycle, toasts, toastIcons, changeToken, clock }
 }
@@ -842,3 +849,114 @@ test('switching accounts ignores an old claim rejection without refreshing the n
   checkClaimSessionSwitch({ code: 70010005, message: '优惠券尚不可领取' }))
 test('a late coupon claim 401 cannot log out the next buyer', () =>
   checkClaimSessionSwitch({ code: 401 }))
+
+test('a restored claim compares the original buyer and template snapshot before allowing another claim', async () => {
+  const storage = new Map()
+  const template = { id: 42, name: '双份券', perUserLimit: 2 }
+  const previous = { id: '42', userCouponId: '9007199254740993' }
+  let owned = [previous, { id: '43', userCouponId: 'other' }]
+  let writes = 0
+  let unavailable = false
+  const api = (await readFile(new URL('utils/api.js', root), 'utf8'))
+    .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
+    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+  const request = runInNewContext(`${api}\nrequest`, {
+    token: { value: 'first-session' }, sessionVersion: 0,
+    uni: {
+      request({ url, method, success: respond }) {
+        if (method === 'POST') {
+          writes++
+          unavailable = true
+          return respond({ statusCode: 499, data: { code: 400 } })
+        }
+        if (url.endsWith(summaries)) {
+          return respond(unavailable ? { statusCode: 503 } : { statusCode: 200, data: snapshot(owned) })
+        }
+        respond({ statusCode: 200, data: success(url.endsWith(available) ? [template] : owned) })
+      }
+    }
+  })
+  const first = createCouponPage(request, { storage })
+  await first.show()
+  await first.claim(42)
+  first.unload()
+  assert.deepEqual([...storage.values()][0][0].previousIds, [previous.userCouponId])
+
+  const restored = createCouponPage(request, { storage })
+  await restored.show()
+  await restored.claim('42')
+  assert.equal(writes, 1)
+  assert.equal(restored.pendingClaims.size, 1)
+  restored.changeToken('second', 'other-buyer')
+  await flush()
+  assert.equal(restored.pendingClaims.size, 0)
+  unavailable = false
+  restored.changeToken('renewed', 'first-buyer')
+  await flush()
+  assert.equal(restored.pendingClaims.size, 1)
+  owned = [...owned, { id: 42, userCouponId: '9007199254740994' }]
+  await restored.retryClaimResults()
+  assert.equal(restored.pendingClaims.size, 0)
+  assert.equal(storage.size, 0)
+  assert.equal(writes, 1)
+  assert.equal(restored.tab.value, 1)
+})
+
+test('claim intents are durable before POST and a late success cannot erase a replacement after ending a check', async () => {
+  const storage = new Map()
+  const late = deferred()
+  let writes = 0
+  let modal
+  const request = async ({ url, method }) => {
+    if (method === 'POST') return ++writes === 1 ? late.promise : { code: 408 }
+    return url === summaries ? snapshot([]) : success([])
+  }
+  const first = createCouponPage(request, { storage })
+  await first.show()
+  const posting = first.claim('42')
+  await flush()
+  first.unload()
+  const next = createCouponPage(request, { storage, showModal(options) { modal = options } })
+  await next.show()
+  const original = next.pendingClaims.get('42')
+  assert.ok(original)
+  await next.claim(42)
+  assert.equal(writes, 1)
+  next.endClaimCheck(original)
+  modal.success({ confirm: false })
+  assert.equal(storage.size, 1)
+  next.endClaimCheck(original)
+  modal.success({ confirm: true })
+  assert.equal(storage.size, 0)
+  assert.equal(writes, 1)
+  await next.claim(42)
+  const replacement = next.pendingClaims.get('42')
+  assert.notEqual(replacement.id, original.id)
+  late.resolve({ code: 200 })
+  await posting
+  assert.equal([...storage.values()][0][0].id, replacement.id)
+  assert.equal(writes, 2)
+  assert.deepEqual(first.toasts, [])
+})
+
+test('claim storage failures prevent writes and definite success or rejection removes only that template', async () => {
+  const storage = new Map()
+  const writes = []
+  const page = createCouponPage(async ({ url, method }) => {
+    if (method === 'POST') {
+      writes.push(url)
+      return { code: [499, 70010005, 200][writes.length - 1] }
+    }
+    return url === summaries ? snapshot([]) : success([])
+  }, { storage })
+  await page.show()
+  storage.set = () => { throw new Error('full') }
+  await page.claim(41)
+  assert.equal(writes.length, 0)
+  delete storage.set
+  await page.claim(42)
+  await page.claim(43)
+  await page.claim(44)
+  assert.deepEqual([...storage.values()][0].map(item => item.templateId), ['42'])
+  assert.deepEqual([...page.pendingClaims.keys()], ['42'])
+})

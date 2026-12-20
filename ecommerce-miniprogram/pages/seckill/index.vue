@@ -492,7 +492,8 @@ async function submitPending(context, pending, payload, originalItem) {
       }
     }
     if (current()) {
-      recoveryMessage.value = result.message || (result.code === 95010003 ? '秒杀库存不足' : '秒杀提交结果未确认，请查询原请求')
+      const fallback = result.code === 95010003 ? '秒杀库存不足' : '秒杀提交结果未确认，请查询原请求'
+      recoveryMessage.value = result.uncertain ? fallback : result.message || fallback
     }
     return
   }
