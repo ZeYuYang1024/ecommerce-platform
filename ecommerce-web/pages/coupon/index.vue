@@ -226,13 +226,22 @@ function claimLabel(template: { id: string | number; claimLimitReached?: boolean
   return session.confirmed[id] ? '再领一张' : '立即领取'
 }
 
+function validCouponId(id: unknown) {
+  if (typeof id === 'string') return /^[1-9]\d*$/.test(id)
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0
+}
+
 async function claimHoldings(templateId: string) {
-  const res = await api.get<{ code: number; data?: { id: string | number; userCouponId: string | number }[] }>(
+  const res = await api.get<{ code: number; data?: ({ id?: unknown; userCouponId?: unknown } | null)[] }>(
     '/coupons/mine/summaries', undefined, { cache: 'no-store', signal: AbortSignal.timeout(couponRequestTimeout) },
   ).catch(() => null)
   if (res?.code !== 200 || !Array.isArray(res.data)) return null
-  return res.data.filter(coupon => String(coupon.id) === templateId && coupon.userCouponId != null)
-    .map(coupon => String(coupon.userCouponId))
+  const holdings: string[] = []
+  for (const coupon of res.data) {
+    if (!coupon || !validCouponId(coupon.id) || !validCouponId(coupon.userCouponId)) return null
+    if (String(coupon.id) === templateId) holdings.push(String(coupon.userCouponId))
+  }
+  return holdings
 }
 
 async function reconcileClaim(session: ClaimSession, templateId: string, review: ClaimReview) {

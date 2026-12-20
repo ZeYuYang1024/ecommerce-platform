@@ -35,19 +35,27 @@ const api = useApi()
 const categories = ref<Categories>([])
 const loading = ref(true)
 const errorMsg = ref('')
+const categoryController = new AbortController()
+
+onBeforeUnmount(() => categoryController.abort())
 
 async function fetchCategories() {
   loading.value = true
   errorMsg.value = ''
+  const signal = AbortSignal.any([categoryController.signal, AbortSignal.timeout(5000)])
   try {
-    const res = await api.get<{ code: number; message?: string; data?: Categories }>('/categories')
+    const res = await api.get<{ code: number; message?: string; data?: Categories }>('/categories', undefined, { signal })
+    signal.throwIfAborted()
     if (res?.code !== 200) throw new Error(res?.message || '分类加载失败')
     if (!Array.isArray(res.data)) throw new Error('分类加载失败')
     categories.value = res.data
   } catch (error) {
-    errorMsg.value = error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
+    if (!categoryController.signal.aborted) {
+      errorMsg.value = signal.aborted ? '分类加载超时，请重试'
+        : error instanceof Error && !(error instanceof TypeError) ? error.message : '分类加载失败'
+    }
   } finally {
-    loading.value = false
+    if (!categoryController.signal.aborted) loading.value = false
   }
 }
 

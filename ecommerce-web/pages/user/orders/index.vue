@@ -162,11 +162,17 @@ async function fetchOrders(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const res: any = await api.get('/orders', { page: requestedPage, size: pageSize }, { cache: 'no-store', signal })
+    const res = await api.get<{ code: number; message?: string; data?: { records?: unknown; total?: number | string } }>(
+      '/orders', { page: requestedPage, size: pageSize }, { cache: 'no-store', signal },
+    )
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '订单加载失败，请重试')
-    const records = res.data?.records || []
-    const orderTotal = Number(res.data?.total || 0)
+    const { records, total: rawTotal } = res.data ?? {}
+    const orderTotal = typeof rawTotal === 'string' && /^\d+$/.test(rawTotal) ? Number(rawTotal) : rawTotal
+    if (!Array.isArray(records) || records.some(order => !order || typeof order !== 'object' || Array.isArray(order))
+      || typeof orderTotal !== 'number' || !Number.isSafeInteger(orderTotal) || orderTotal < 0) {
+      throw new Error('订单加载失败，请重试')
+    }
     const lastPage = Math.max(1, Math.ceil(orderTotal / pageSize))
     if (records.length === 0 && requestedPage > lastPage) {
       if (orderTotal > 0) {

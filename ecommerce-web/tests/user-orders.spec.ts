@@ -232,6 +232,32 @@ test.describe('PC User Orders', () => {
     expect(queries).toEqual(['?page=1&size=10', '?page=1&size=12', '?page=2&size=10'])
   })
 
+  test('订单分页响应异常时原页重试，接受数字字符串总数', async ({ page }) => {
+    const invalid = [
+      undefined, { total: 0 }, { records: {}, total: 41 }, { records: [null], total: 41 },
+      ...[undefined, null, false, '', ' ', 'abc', -1, 1.5, '2.9', '1e2'].map(total => ({ records: [], total })),
+    ]
+    const order = { ...MOCK_ORDERS[0], items: [] }
+    const responses = [...invalid, { records: [order], total: '41' }]
+    const queries: string[] = []
+    await page.route('**/api/v1/orders?*', route => {
+      queries.push(new URL(route.request().url()).search)
+      return route.fulfill({ json: { code: 200, data: responses.shift() } })
+    })
+
+    await page.goto('/user/orders?page=3&size=20')
+    for (const _ of invalid) {
+      await expect(page.getByRole('alert')).toHaveText('订单加载失败，请重试')
+      await expect(page).toHaveURL(/orders\?page=3&size=20$/)
+      await expect(page.getByText('暂无订单')).toHaveCount(0)
+      await page.getByRole('button', { name: '重试加载订单' }).click()
+    }
+    await expect(page.getByRole('article')).toContainText(order.orderNo)
+    await expect(page.locator('.page-btn.active')).toHaveText('3')
+    await expect(page.getByText('共 41 条')).toBeVisible()
+    expect(queries).toEqual(Array(invalid.length + 1).fill('?page=3&size=20'))
+  })
+
   test('订单分页请求遇到业务失败后按原页码和页大小重试', async ({ page }) => {
     const queries: Record<string, string>[] = []
     await page.route(/\/api\/v1\/orders(?:\?.*)?$/, route => {
