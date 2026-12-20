@@ -15,7 +15,12 @@
       <div class="bg-white rounded-2xl border border-gray-100 p-6">
         <div class="flex justify-between items-center mb-4">
           <span class="text-sm text-gray-400 font-mono">订单号: {{ order.orderNo }}</span>
-          <span v-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
+          <span v-if="refundCheck === 'checking'" role="status" class="text-sm text-amber-700">正在核对订单状态…</span>
+          <div v-else-if="refundCheck === 'unconfirmed'" class="text-right text-sm">
+            <p role="alert" class="text-red-600">暂未确认订单状态</p>
+            <button type="button" class="mt-2 text-amber-700" @click="showRefunded">重试查询订单状态</button>
+          </div>
+          <span v-else-if="pendingStatus" role="status" class="text-sm text-amber-700">{{ pendingStatus }}</span>
           <span v-else-if="refundPending" role="status" class="text-sm text-amber-700">退款中</span>
           <span v-else :class="statusClass(order.status)" class="text-sm font-medium">{{ formatOrderStatus(order.status, order.statusText) }}</span>
         </div>
@@ -43,7 +48,7 @@
           <span class="text-xl font-bold text-amber-600">¥{{ order.totalAmount }}</span>
         </div>
         <p v-if="cancellation?.phase === 'rejected'" role="alert" class="mt-4 text-sm text-red-600">{{ cancellation.message }}</p>
-        <div v-if="order.status === 0 && !pendingStatus" class="mt-4 flex gap-3">
+        <div v-if="refundCheck === 'idle' && order.status === 0 && !pendingStatus" class="mt-4 flex gap-3">
           <div v-if="paymentExpired(order)" class="flex-1 py-3 text-sm text-gray-500">
             已超过支付时限
             <NuxtLink :to="`/payment/${order.orderNo}`" class="ml-2 text-amber-700">查询支付结果</NuxtLink>
@@ -55,7 +60,7 @@
         <NuxtLink v-else-if="refundPending" :to="`/payment/${encodeURIComponent(order.orderNo)}`" class="mt-4 inline-block text-sm text-amber-700">查询退款进度</NuxtLink>
       </div>
       <OrderTracking v-if="[2, 3].includes(Number(order.status))" :key="order.orderNo" :order-no="order.orderNo" />
-      <OrderAfterSale :key="order.orderNo" :order-no="order.orderNo" :amount="order.totalAmount" @refunded="showRefunded" />
+      <OrderAfterSale :key="order.orderNo" :order-no="order.orderNo" :order-status="order.status" :amount="order.totalAmount" @refunded="showRefunded" />
     </div>
   </div>
 </template>
@@ -78,6 +83,7 @@ const paymentExpired = usePaymentDeadline(() => order.value ? [order.value] : []
 const cancellation = computed(() => cancellations.value[order.value?.orderNo])
 const pendingStatus = computed(() => order.value ? cancellationStatus(order.value) : '')
 const refundPending = computed(() => order.value && isCompensationRefundPending(order.value))
+const refundCheck = ref<'idle' | 'checking' | 'unconfirmed'>('idle')
 const orderNotFoundCode = 40010001
 
 let requestId = 0
@@ -85,6 +91,7 @@ let requestId = 0
 async function fetchOrder() {
   const currentRequest = ++requestId
   const id = route.params.id
+  refundCheck.value = 'idle'
   errorMsg.value = ''
   canRetryLoad.value = false
   loadedOrder.value = null
@@ -123,17 +130,23 @@ function statusClass(status: number) {
 
 async function showRefunded() {
   const current = loadedOrder.value
-  if (!current || !auth.isLoggedIn) return
-  try {
-    const result = await api.get<{ code: number; data?: OrderStatus }>(
-      `/orders/no/${encodeURIComponent(current.orderNo)}`)
-    if (loadedOrder.value === current && result.code === 200 && result.data) {
-      current.status = result.data.status
-      current.statusText = result.data.statusText
-      current.compensationRefundPending = result.data.compensationRefundPending
-    }
-  } catch {
-    // The separately displayed refund status remains available on request failure.
+  if (!current || !auth.isLoggedIn || order.value.status === 5 || refundCheck.value === 'checking') return
+  const currentRequest = requestId
+  refundCheck.value = 'checking'
+  const result = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
+    `/orders/no/${encodeURIComponent(current.orderNo)}`, undefined, {
+      cache: 'no-store', signal: AbortSignal.timeout(5000),
+    }).catch(() => null)
+  if (currentRequest !== requestId) return
+  // The order may lag behind the confirmed after-sale refund.
+  const latest = result?.code === 200 ? result.data : undefined
+  if (!latest || latest.orderNo !== current.orderNo || latest.status !== 5) {
+    refundCheck.value = 'unconfirmed'
+    return
   }
+  current.status = latest.status
+  current.statusText = latest.statusText
+  current.compensationRefundPending = latest.compensationRefundPending
+  refundCheck.value = 'idle'
 }
 </script>
