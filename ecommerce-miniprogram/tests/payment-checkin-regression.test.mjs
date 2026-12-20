@@ -1,3 +1,4 @@
+import { parsePlatformTime } from '../utils/platformTime.js'
 import * as paymentRequests from '../utils/paymentRequestState.js'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -33,7 +34,7 @@ test('stale payment loads cannot overwrite latest data or clear its loading stat
   assert.equal(state.loading, false)
 })
 
-async function createPaymentPage(request) {
+async function createPaymentPage(request, now = Date.now) {
   const source = await readFile(new URL('../pages/payment/index.vue', import.meta.url), 'utf8')
   const setup = source.match(/<script setup>([\s\S]+?)<\/script>/)[1].replace(/^import .+$/gm, '')
   const ref = value => ({ value })
@@ -41,7 +42,7 @@ async function createPaymentPage(request) {
   const token = ref('session-a')
   const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, error, paymentUnknown })`, {
     ...paymentRequests, ref, computed: get => ({ get value() { return get() } }),
-    token, parsePlatformTime: Date.parse, request,
+    token, parsePlatformTime, request, Date: { now },
     watch(_source, callback) { tokenChanged = callback },
     onLoad(callback) { callback({ orderNo: 'ORDER-1' }) },
     onShow(callback) { show = callback }, onHide(callback) { hide = callback }, onUnload() {}, setInterval() {}, clearInterval() {}
@@ -64,6 +65,74 @@ async function createPaymentPage(request) {
 const orderData = status => ({
   id: '1', orderNo: 'ORDER-1', status, totalAmount: 10,
   paymentExpiresAt: new Date(Date.now() + 60000).toISOString()
+})
+
+test('payment requires a known pending status, a valid Shanghai deadline and a verified unpaid lookup', async () => {
+  let now = Date.parse('2026-06-01T01:59:59Z')
+  const pending = { ...orderData('0'), paymentExpiresAt: '2026-06-01 10:00:00' }
+  let order = { ...pending, status: null }
+  let lookup = { code: 50010001 }
+  let posts = 0
+  const page = await createPaymentPage(async ({ url }) => {
+    if (url.endsWith('/pay')) {
+      posts++
+      return { code: 200, data: { orderNo: 'ORDER-1', status: '1' } }
+    }
+    if (url.includes('/payment/orders/')) return lookup
+    return { code: 200, data: order }
+  }, () => now)
+
+  for (const invalid of [
+    ...[null, undefined, '', ' ', false, [], [0], '00', 9].map(status => ({ status })),
+    ...[undefined, null, '', 'invalid', 123, {}].map(paymentExpiresAt => ({ paymentExpiresAt }))
+  ]) {
+    order = { ...pending, ...invalid }
+    await page.load()
+    await page.pay()
+    assert.equal(posts, 0)
+    assert.equal(page.payable.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    assert.match(page.error.value, /查询/)
+  }
+
+  order = pending
+  lookup = { code: 503 }
+  await page.load()
+  await page.pay()
+  assert.equal(posts, 0)
+  assert.equal(page.paymentUnknown.value, true)
+  lookup = { code: 50010001 }
+  await page.load()
+  assert.equal(page.payable.value, true)
+  now += 1000
+  await page.pay()
+  assert.equal(posts, 0)
+  assert.equal(page.payable.value, false)
+
+  order = { ...pending, status: 0, paymentExpiresAt: '2026-06-01T10:01:00+08:00' }
+  await page.load()
+  await page.pay()
+  assert.equal(posts, 1)
+  assert.equal(page.paid.value, true)
+})
+
+test('invalid payment details cannot roll back a confirmed payment or refund', async () => {
+  let order = orderData('1')
+  const page = await createPaymentPage(async ({ url }) => url.includes('/payment/orders/')
+    ? { code: 50010001 } : { code: 200, data: order })
+  assert.equal(page.paid.value, true)
+  order = { ...orderData(null), paymentExpiresAt: {} }
+  await page.load()
+  assert.equal(page.paid.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  order = orderData('5')
+  await page.load()
+  assert.equal(page.refunded.value, true)
+  order = { ...orderData('0'), paymentExpiresAt: null }
+  await page.load()
+  assert.equal(page.refunded.value, true)
+  assert.equal(page.paymentUnknown.value, false)
+  assert.equal(page.payable.value, false)
 })
 
 test('an HTTP 499 payment stays pending when the first lookup misses a late commit', async () => {

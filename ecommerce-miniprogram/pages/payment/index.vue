@@ -42,11 +42,15 @@ const paymentUnknown = ref(false)
 const error = ref('')
 const now = ref(Date.now())
 const expiredByServer = ref(false)
-const pending = computed(() => Number(order.value?.status) === 0)
-const refunded = computed(() => Number(order.value?.status) === 5)
-const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
+const orderStatus = computed(() => parseOrderStatus(order.value?.status))
+const pending = computed(() => orderStatus.value === 0)
+const refunded = computed(() => orderStatus.value === 5)
+const expiresAt = computed(() => {
+  const deadline = order.value?.paymentExpiresAt
+  return typeof deadline === 'string' ? parsePlatformTime(deadline) : NaN
+})
 const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
-const payable = computed(() => Boolean(token.value) && !loading.value && pending.value &&
+const payable = computed(() => Boolean(token.value) && !loading.value && pending.value && Number.isFinite(expiresAt.value) &&
   !paid.value && !refunding.value && !paymentUnknown.value && !expired.value)
 const paymentNotFoundCode = 50010001
 const paymentAlreadyPaidCode = 50010002
@@ -103,6 +107,11 @@ function stopClock() {
   clearInterval(clock)
 }
 
+function parseOrderStatus(status) {
+  if (typeof status === 'string' && /^[0-5]$/.test(status)) return Number(status)
+  return Number.isInteger(status) && status >= 0 && status <= 5 ? status : null
+}
+
 function paymentRecordStatus(record) {
   if (record?.orderNo !== orderNo) return 'unknown'
   if (record.status === 1 || record.status === '1') return 'paid'
@@ -128,7 +137,7 @@ function applyPaymentStatus(status) {
   else if (status === 'refunding' || confirmedPayment === 'refunding') confirmedPayment = 'refunding'
   else if (status === 'paid') confirmedPayment = 'paid'
   if (confirmedPayment) status = confirmedPayment
-  paid.value = status === 'paid' && Number(order.value?.status) !== 4
+  paid.value = status === 'paid' && orderStatus.value !== 4
   refunding.value = status === 'refunding'
   if (status === 'refunded') order.value = { ...order.value, status: 5 }
   paymentUnknown.value = status === 'unknown'
@@ -164,7 +173,7 @@ async function load() {
       else error.value = result.message || '订单加载失败'
       return
     }
-    const loadedStatus = Number(result.data.status)
+    const loadedStatus = parseOrderStatus(result.data.status)
     const lookupStatus = loadedStatus === 5 ? null : await checkPayment()
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     order.value = result.data
@@ -180,9 +189,9 @@ async function load() {
       applyPaymentStatus('unknown')
     } else if ([1, 2, 3].includes(loadedStatus) || lookupStatus === 'paid') {
       applyPaymentStatus('paid')
-    } else if (loadedStatus !== 0) {
+    } else if (loadedStatus === 4) {
       applyPaymentStatus('closed')
-    } else if (firstCheck || paymentCheckReason === 'notPayable') {
+    } else if (!pending.value || !Number.isFinite(expiresAt.value) || firstCheck || paymentCheckReason === 'notPayable') {
       applyPaymentStatus('unknown')
     } else {
       applyPaymentStatus(lookupStatus)
