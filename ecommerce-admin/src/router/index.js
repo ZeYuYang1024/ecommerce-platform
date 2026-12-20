@@ -1,3 +1,4 @@
+import { parseJwtPayload } from '@/utils/auth'
 import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
@@ -18,7 +19,7 @@ const routes = [
     component: () => import('@/layout/index.vue'),
     redirect: '/dashboard',
     children: [
-      { path: 'dashboard', name: 'Dashboard', component: () => import('@/views/dashboard/index.vue'), meta: { title: '数据概览' } },
+      { path: 'dashboard', name: 'Dashboard', component: () => import('@/views/dashboard/index.vue'), meta: { title: '数据概览', opsPermission: 'dashboard', icon: 'DataAnalysis' } },
       { path: 'merchant/dashboard', name: 'MerchantDashboard', component: () => import('@/views/merchant/dashboard.vue'), meta: { title: '商家中心' } },
       { path: 'merchant/products', name: 'MerchantProducts', component: () => import('@/views/merchant/products.vue'), meta: { title: '商品管理' } },
       { path: 'merchant/products/create', name: 'MerchantProductCreate', component: () => import('@/views/product/form.vue'), meta: { title: '新增商品' } },
@@ -43,18 +44,18 @@ const routes = [
       { path: 'products/:id', name: 'ProductDetail', component: () => import('@/views/product/detail.vue'), meta: { title: '商品详情' } },
       { path: 'products/:id/edit', name: 'ProductEdit', component: () => import('@/views/product/form.vue'), meta: { title: '编辑商品' } },
       { path: 'categories', name: 'Categories', component: () => import('@/views/category/index.vue'), meta: { title: '类目管理' } },
-      { path: 'brands', name: 'Brands', component: () => import('@/views/brand/index.vue'), meta: { title: '品牌管理' } },
+      { path: 'brands', name: 'Brands', component: () => import('@/views/brand/index.vue'), meta: { title: '品牌管理', opsPermission: 'brands', icon: 'Collection' } },
       { path: 'reviews', name: 'Reviews', component: () => import('@/views/review/index.vue'), meta: { title: '评论管理' } },
-      { path: 'knowledge', name: 'Knowledge', component: () => import('@/views/knowledge/documents.vue'), meta: { title: '知识库' } },
-      { path: 'knowledge/chat', name: 'KnowledgeChat', component: () => import('@/views/knowledge/chat.vue'), meta: { title: '知识问答工作台' } },
+      { path: 'knowledge', name: 'Knowledge', component: () => import('@/views/knowledge/documents.vue'), meta: { title: '知识库', opsPermission: 'knowledge', icon: 'Notebook' } },
+      { path: 'knowledge/chat', name: 'KnowledgeChat', component: () => import('@/views/knowledge/chat.vue'), meta: { title: '知识问答工作台', opsPermission: 'knowledge', icon: 'ChatLineRound' } },
       { path: 'inventory', name: 'Inventory', component: () => import('@/views/inventory/index.vue'), meta: { title: '库存管理' } },
       { path: 'coupons', name: 'Coupons', component: () => import('@/views/coupon/list.vue'), meta: { title: '优惠券管理' } },
       { path: 'seckill', name: 'Seckill', component: () => import('@/views/seckill/list.vue'), meta: { title: '秒杀管理' } },
-      { path: 'orders', name: 'Orders', component: () => import('@/views/order/list.vue'), meta: { title: '订单管理' } },
-      { path: 'payments', name: 'Payments', component: () => import('@/views/payment/list.vue'), meta: { title: '支付管理' } },
-      { path: 'reconciliation', name: 'Reconciliation', component: () => import('@/views/reconciliation/index.vue'), meta: { title: '对账管理' } },
-      { path: 'reconciliation/:id', name: 'ReconciliationDetail', component: () => import('@/views/reconciliation/detail.vue'), meta: { title: '对账明细' } },
-      { path: 'settlement', name: 'Settlement', component: () => import('@/views/settlement/index.vue'), meta: { title: '日终结算' } },
+      { path: 'orders', name: 'Orders', component: () => import('@/views/order/list.vue'), meta: { title: '订单管理', opsPermission: 'orders', icon: 'Document' } },
+      { path: 'payments', name: 'Payments', component: () => import('@/views/payment/list.vue'), meta: { title: '支付管理', opsPermission: 'payments', icon: 'Money' } },
+      { path: 'reconciliation', name: 'Reconciliation', component: () => import('@/views/reconciliation/index.vue'), meta: { title: '对账管理', opsPermission: 'reconciliation', icon: 'RefreshRight' } },
+      { path: 'reconciliation/:id', name: 'ReconciliationDetail', component: () => import('@/views/reconciliation/detail.vue'), meta: { title: '对账明细', opsPermission: 'reconciliation' } },
+      { path: 'settlement', name: 'Settlement', component: () => import('@/views/settlement/index.vue'), meta: { title: '日终结算', opsPermission: 'settlement', icon: 'TrendCharts' } },
       { path: 'users', name: 'Users', component: () => import('@/views/user/list.vue'), meta: { title: '用户管理' } },
       { path: 'roles', name: 'Roles', component: () => import('@/views/role/index.vue'), meta: { title: '角色管理' } },
       { path: 'permissions', name: 'Permissions', component: () => import('@/views/permission/index.vue'), meta: { title: '权限管理' } },
@@ -80,31 +81,31 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach((to, from, next) => {
+// 网关先限制 ops 可访问的接口，再校验令牌中的权限。明细页继承同一权限，不单列菜单。
+const opsPages = routes.find(route => route.path === '/').children
+  .filter(({ meta }) => meta.opsPermission && meta.icon)
+  .map(({ name, meta }) => ({
+    name, permission: meta.opsPermission, icon: meta.icon,
+    title: name === 'KnowledgeChat' ? '知识问答' : meta.title,
+  }))
+
+router.beforeEach(to => {
+  if (to.meta.noAuth) return
   const token = localStorage.getItem('token')
-  const type = localStorage.getItem('type')
+  if (!token) return '/login'
 
-  if (!to.meta.noAuth && !token) {
-    next('/login')
-  } else {
-    if (type === 'merchant' && !to.meta.noAuth) {
-      if (to.path === '/dashboard') {
-        next('/merchant/dashboard')
-        return
-      }
-      if (!to.path.startsWith('/merchant/')) {
-        next('/merchant/dashboard')
-        return
-      }
-    }
+  const claims = parseJwtPayload(token)
+  const type = claims?.type ?? localStorage.getItem('type')
+  to.meta.userType = type
+  if (type === 'merchant' && !to.path.startsWith('/merchant/')) return '/merchant/dashboard'
+  if (type !== 'ops') return
 
-    if (to.path === '/dashboard') {
-      if (type === 'merchant') next('/merchant/dashboard')
-      else next()
-    } else {
-      next()
-    }
-  }
+  const pages = claims
+    ? opsPages.filter(page => Array.isArray(claims.permissions) && claims.permissions.includes(page.permission))
+    : opsPages
+  if (!pages.length) return '/login'
+  if (!pages.some(page => page.permission === to.meta.opsPermission)) return { name: pages[0].name }
+  to.meta.opsMenu = pages
 })
 
 export default router

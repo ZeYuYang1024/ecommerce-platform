@@ -255,3 +255,60 @@ test.describe('Auth Guard & Layout', () => {
     await expect(page).toHaveURL(/\/merchant\/dashboard$/)
   })
 })
+
+test.describe('运营权限', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } }))
+  })
+
+  test('运营权限按网关范围和令牌取交集，订单只可查看和筛选', async ({ page }) => {
+    await page.addInitScript(() => {
+      const permissions = ['dashboard', 'orders', 'coupons', 'seckill', 'products', 'users', 'merchants']
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ type: 'ops', permissions })) + '.sig')
+      localStorage.setItem('type', 'super_admin')
+    })
+    await page.route('**/api/v1/admin/orders?*', route => route.fulfill({ json: { code: 200, data: {
+      total: 2, records: [
+        { orderNo: 'ORD-SHIP', status: 1, inventoryReserved: true },
+        { orderNo: 'ORD-REFUND', status: 4, compensationRefundPending: true },
+      ],
+    } } }))
+    await page.goto('/payments')
+    await expect(page).toHaveURL('/dashboard')
+    await expect(page.locator('.nav-item')).toHaveText(['数据概览', '订单管理'])
+    await page.getByRole('link', { name: '订单管理' }).click()
+    await expect(page.getByText('ORD-SHIP')).toBeVisible()
+    await expect(page.getByText('ORD-REFUND')).toBeVisible()
+    await expect(page.getByRole('button', { name: /售后申请|发货|释放过期占用|重试补偿退款/ })).toHaveCount(0)
+    await page.locator('.toolbar .el-select').click()
+    const filtered = page.waitForRequest('**/api/v1/admin/orders?*status=1')
+    await page.getByRole('option', { name: '已支付' }).click()
+    await filtered
+  })
+
+  test('运营没有概览权限时回到获授权的页面，允许对账明细', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'ops')
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ permissions: ['reconciliation'] })) + '.sig')
+    })
+    await page.goto('/dashboard')
+    await expect(page).toHaveURL('/reconciliation')
+    await expect(page.locator('.nav-item')).toHaveText(['对账管理'])
+    await page.goto('/reconciliation/123')
+    await expect(page.locator('.crumb')).toHaveText('对账明细')
+  })
+
+  test('运营没有可用权限时返回登录页且不请求后台数据', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'ops')
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ permissions: [] })) + '.sig')
+    })
+    const requests: string[] = []
+    page.on('request', request => {
+      if (request.url().includes('/api/v1/admin/')) requests.push(request.url())
+    })
+    await page.goto('/orders')
+    await expect(page).toHaveURL('/login')
+    expect(requests).toEqual([])
+  })
+})

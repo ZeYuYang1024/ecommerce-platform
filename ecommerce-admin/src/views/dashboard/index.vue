@@ -2,11 +2,11 @@
   <div class="dashboard">
     <div class="greeting">
       <h1>{{ greeting }}，{{ username }}</h1>
-      <p>平台管理后台 · 商家入驻审核</p>
+      <p>{{ isOps ? '平台运营概览' : '平台管理后台 · 商家入驻审核' }}</p>
     </div>
 
-    <div class="stat-grid">
-      <div class="stat-card" @click="$router.push('/merchants?status=1')">
+    <div class="stat-grid" :class="{ interactive: !isOps }">
+      <div class="stat-card" @click="!isOps && $router.push('/merchants?status=1')">
         <div class="stat-icon-box" style="background: rgba(200, 150, 62, 0.12); color: var(--accent);">
           <el-icon :size="24"><Shop /></el-icon>
         </div>
@@ -16,7 +16,7 @@
         </div>
         <div class="stat-spark"></div>
       </div>
-      <div class="stat-card warn" @click="$router.push('/merchants?status=0')">
+      <div class="stat-card warn" @click="!isOps && $router.push('/merchants?status=0')">
         <div class="stat-icon-box" style="background: rgba(217, 119, 6, 0.10); color: var(--orange);">
           <el-icon :size="24"><Clock /></el-icon>
         </div>
@@ -26,7 +26,7 @@
         </div>
         <div class="stat-spark orange"></div>
       </div>
-      <div class="stat-card" @click="$router.push('/products')">
+      <div class="stat-card" @click="!isOps && $router.push('/products')">
         <div class="stat-icon-box" style="background: rgba(5, 150, 105, 0.10); color: var(--green);">
           <el-icon :size="24"><Goods /></el-icon>
         </div>
@@ -36,7 +36,7 @@
         </div>
         <div class="stat-spark green"></div>
       </div>
-      <div class="stat-card" @click="$router.push('/users')">
+      <div class="stat-card" @click="!isOps && $router.push('/users')">
         <div class="stat-icon-box" style="background: rgba(59, 130, 246, 0.10); color: var(--blue);">
           <el-icon :size="24"><User /></el-icon>
         </div>
@@ -50,20 +50,15 @@
 
     <!-- Bento-style second row -->
     <div class="bento-grid">
-      <div class="quick-card">
+      <div v-if="quickLinks.length" class="quick-card">
         <div class="quick-info">
           <h2>快速操作</h2>
-          <p>审核商家入驻 · 管理平台类目</p>
+          <p v-if="!isOps">审核商家入驻 · 管理平台类目</p>
         </div>
         <div class="quick-links">
-          <el-button type="primary" size="large" @click="$router.push('/merchants?status=0')">
-            <el-icon style="margin-right:6px"><Shop /></el-icon> 商家审核
-          </el-button>
-          <el-button size="large" @click="$router.push('/categories')">
-            <el-icon style="margin-right:6px"><Grid /></el-icon> 类目管理
-          </el-button>
-          <el-button size="large" @click="$router.push('/users')">
-            <el-icon style="margin-right:6px"><User /></el-icon> 用户管理
+          <el-button v-for="(link, index) in quickLinks" :key="link.title" :type="index === 0 ? 'primary' : 'default'"
+            size="large" @click="$router.push(link.to)">
+            <el-icon style="margin-right:6px"><component :is="link.icon" /></el-icon> {{ link.title }}
           </el-button>
         </div>
       </div>
@@ -84,7 +79,18 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import axios from 'axios'
+
+const { userType, opsMenu } = useRoute().meta
+const isOps = userType === 'ops'
+const quickLinks = isOps
+  ? opsMenu.filter(entry => entry.name !== 'Dashboard').slice(0, 3).map(entry => ({ ...entry, to: { name: entry.name } }))
+  : [
+      { title: '商家审核', icon: 'Shop', to: '/merchants?status=0' },
+      { title: '类目管理', icon: 'Grid', to: '/categories' },
+      { title: '用户管理', icon: 'User', to: '/users' },
+    ]
 
 const username = ref(localStorage.getItem('username') || '管理员')
 const merchantCount = ref('--')
@@ -160,10 +166,10 @@ onMounted(loadStats)
   overflow: hidden;
   cursor: default;
 }
-.stat-card:has(.stat-icon-box) {
+.interactive .stat-card {
   cursor: pointer;
 }
-.stat-card:hover {
+.interactive .stat-card:hover {
   border-color: var(--border-default);
   box-shadow: var(--shadow-md);
   transform: translateY(-2px);

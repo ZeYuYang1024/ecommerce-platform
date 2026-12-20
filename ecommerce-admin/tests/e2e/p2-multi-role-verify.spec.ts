@@ -244,35 +244,39 @@ test.describe('P2 Multi-Role UI Verification', () => {
   // 4. 侧边栏角色隐藏验证（UI 层面） / sidebar role hiding verification (UI level)
   // ==========================================
   test('sidebar: merchant type hides restricted sections', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
-
-    // 切换为 merchant 角色 / change type to merchant
-    await page.evaluate(() => localStorage.setItem('type', 'merchant'))
-    await page.reload()
-    await page.waitForTimeout(2000)
-
-    const body = await page.textContent('body')
-    expect(body).toBeTruthy()
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'merchant')
+      const claims = { type: 'merchant', merchantId: 2001, permissions: ['orders', 'products', 'coupons', 'seckill'] }
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify(claims)) + '.sig')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: { total: 0 } } }))
+    await page.goto('/users')
+    await expect(page).toHaveURL('/merchant/dashboard')
+    const nav = page.getByRole('navigation')
+    for (const path of ['products', 'orders', 'coupons', 'seckill']) {
+      await expect(nav.locator(`a[href="/merchant/${path}"]`)).toBeVisible()
+    }
+    await expect(nav.locator('a:not([href^="/merchant/"])')).toHaveCount(0)
+    await page.goto('/orders')
+    await expect(page).toHaveURL('/merchant/dashboard')
   })
 
   test('sidebar: ops type hides merchant and user management', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
-
-    // 切换为 ops 角色 / change type to ops
-    await page.evaluate(() => localStorage.setItem('type', 'ops'))
-    await page.reload()
-    await page.waitForTimeout(2000)
-
-    const body = await page.textContent('body')
-    expect(body).toBeTruthy()
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'ops')
+      const permissions = ['dashboard', 'brands', 'orders', 'payments', 'reconciliation', 'settlement',
+        'knowledge', 'seckill', 'coupons', 'merchants', 'users', 'products', 'categories']
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ type: 'ops', permissions })) + '.sig')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: {} } }))
+    await page.goto('/dashboard')
+    await expect(page.locator('.nav-item')).toHaveText([
+      '数据概览', '品牌管理', '知识库', '知识问答', '订单管理', '支付管理', '对账管理', '日终结算',
+    ])
+    for (const path of ['/merchants/1', '/users', '/products', '/categories', '/coupons', '/seckill', '/merchant/payments']) {
+      await page.goto(path, { waitUntil: 'domcontentloaded' })
+      await expect(page).toHaveURL('/dashboard')
+    }
   })
 
   // ==========================================

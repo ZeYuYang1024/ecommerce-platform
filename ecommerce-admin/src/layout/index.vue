@@ -19,22 +19,16 @@
       </div>
 
       <nav class="nav">
-        <template v-if="isOps">
-          <div class="nav-section">营销工具</div>
-
-          <router-link to="/coupons" class="nav-item" :class="{ active: $route.path === '/coupons' }">
-            <el-icon><Present /></el-icon>
-            <span>优惠券管理</span>
-            <span v-if="$route.path === '/coupons'" class="active-dot"></span>
-          </router-link>
-          <router-link to="/seckill" class="nav-item" :class="{ active: $route.path === '/seckill' }">
-            <el-icon><Lightning /></el-icon>
-            <span>秒杀管理</span>
-            <span v-if="$route.path === '/seckill'" class="active-dot"></span>
+        <template v-if="$route.meta.userType === 'ops'">
+          <router-link v-for="entry in $route.meta.opsMenu" :key="entry.name" :to="{ name: entry.name }"
+            class="nav-item" :class="{ active: isActiveOpsPage(entry) }">
+            <el-icon><component :is="entry.icon" /></el-icon>
+            <span>{{ entry.title }}</span>
+            <span v-if="isActiveOpsPage(entry)" class="active-dot"></span>
           </router-link>
         </template>
 
-        <template v-else-if="isMerchant">
+        <template v-else-if="$route.meta.userType === 'merchant'">
           <router-link to="/merchant/dashboard" class="nav-item" :class="{ active: $route.path === '/merchant/dashboard' }">
             <el-icon><DataAnalysis /></el-icon>
             <span>工作台</span>
@@ -265,7 +259,7 @@
         </div>
       </header>
       <div class="content">
-        <router-view />
+        <router-view :key="$route.name" />
       </div>
     </main>
   </div>
@@ -273,16 +267,16 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Box, Check, Download, List, Money, OfficeBuilding, Upload, Van } from '@element-plus/icons-vue'
 import { clearAuthContext } from '@/utils/auth'
 
 const router = useRouter()
 const username = ref(localStorage.getItem('username') || '管理员')
-const userType = ref(localStorage.getItem('type') || 'super_admin')
-const isSuperAdmin = computed(() => userType.value === 'super_admin')
-const isOps = computed(() => userType.value === 'ops')
-const isMerchant = computed(() => userType.value === 'merchant')
+const route = useRoute()
+function isActiveOpsPage(entry) {
+  return route.name === entry.name || (entry.name === 'Reconciliation' && route.name === 'ReconciliationDetail')
+}
 const time = ref('')
 
 const fulfillmentIcons = { Box, Check, Download, List, Money, OfficeBuilding, Upload, Van }
