@@ -40,7 +40,7 @@ async function createPaymentPage(request, now = Date.now) {
   const ref = value => ({ value })
   let show, hide, tokenChanged
   const token = ref('session-a')
-  const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, error, paymentUnknown })`, {
+  const page = runInNewContext(`${setup}\n({ load, pay, order, paid, refunding, refunded, payable, amountText, error, paymentUnknown })`, {
     ...paymentRequests, ref, computed: get => ({ get value() { return get() } }),
     token, parsePlatformTime, request, Date: { now },
     watch(_source, callback) { tokenChanged = callback },
@@ -114,6 +114,71 @@ test('payment requires a known pending status, a valid Shanghai deadline and a v
   await page.pay()
   assert.equal(posts, 1)
   assert.equal(page.paid.value, true)
+})
+
+async function createAmountPage(totalAmount) {
+  const order = { ...orderData(0), totalAmount }
+  const posts = []
+  const page = await createPaymentPage(async ({ url, method, data }) => {
+    if (method === 'POST') {
+      posts.push(data.amount)
+      return { code: 200, data: { orderNo: 'ORDER-1', status: 1 } }
+    }
+    if (url.includes('/payment/orders/')) return { code: 50010001 }
+    return { code: 200, data: { ...order } }
+  })
+  return { page, order, posts }
+}
+
+test('payment requires a valid amount before submitting and rechecks it after a refresh', async () => {
+  const { page, order, posts } = await createAmountPage(null)
+  for (const totalAmount of [null, undefined, '', ' ', false, true, [], [1], {}, NaN, Infinity,
+    'NaN', 'Infinity', '0xff', '1e3', -1, '-0.01', 0.001, '2.345', Number.MAX_SAFE_INTEGER]) {
+    order.totalAmount = totalAmount
+    await page.load()
+    assert.equal(page.payable.value, false)
+    assert.equal(page.paymentUnknown.value, true)
+    assert.match(page.error.value, /金额.*查询/)
+    assert.equal(page.amountText.value, '—')
+    await page.pay()
+  }
+  assert.deepEqual(posts, [])
+
+  order.totalAmount = '12.30'
+  await page.load()
+  assert.equal(page.payable.value, true)
+  assert.equal(page.amountText.value, '¥12.30')
+  await page.pay()
+  assert.deepEqual(posts, ['12.30'])
+  assert.equal(page.paid.value, true)
+})
+
+test('payment preserves exact amounts including zero and blocks repeated taps', async () => {
+  for (const [amount, label] of [[0, '¥0.00'], ['0.00', '¥0.00'], ['75000000000000.01', '¥75000000000000.01']]) {
+    const { page, posts } = await createAmountPage(amount)
+    assert.equal(page.amountText.value, label)
+    assert.equal(page.payable.value, true)
+    await Promise.all([page.pay(), page.pay()])
+    await page.pay()
+    assert.deepEqual(posts, [amount])
+  }
+})
+
+test('payment and refund confirmations take precedence over missing amounts', async () => {
+  let lookup = { code: 50010001 }
+  const page = await createPaymentPage(async ({ url }) => url.includes('/payment/orders/')
+    ? lookup : { code: 200, data: { ...orderData(0), totalAmount: null } })
+  for (const [status, flag] of [[1, 'paid'], [2, 'refunding'], [3, 'refunded']]) {
+    lookup = { code: 200, data: { orderNo: 'ORDER-1', status } }
+    await page.load()
+    assert.equal(page[flag].value, true)
+    lookup = { code: 50010001 }
+    await page.load()
+    assert.equal(page[flag].value, true)
+    assert.equal(page.payable.value, false)
+    assert.equal(page.paymentUnknown.value, false)
+    assert.equal(page.error.value, '')
+  }
 })
 
 test('invalid payment details cannot roll back a confirmed payment or refund', async () => {

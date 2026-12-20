@@ -19,9 +19,9 @@
         </view>
         <text class="detail">{{ fullAddress(item) }}</text>
         <view class="actions">
-          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null || pendingSave !== null" @click="setDefault(item)">设为默认</button>
-          <button class="action default-action" :disabled="pendingSave !== null || (addressMutation !== null && addressMutation.type !== 'default')" @click="editAddress(item)">编辑</button>
-          <button class="action default-action danger" :disabled="addressMutation !== null || pendingSave !== null" @click="removeAddress(item)">删除</button>
+          <button v-if="item.isDefault !== 1" class="action default-action" :disabled="addressMutation !== null || formLocked" @click="setDefault(item)">设为默认</button>
+          <button class="action default-action" :disabled="formLocked || (addressMutation !== null && addressMutation.type !== 'default')" @click="editAddress(item)">编辑</button>
+          <button class="action default-action danger" :disabled="addressMutation !== null || formLocked" @click="removeAddress(item)">删除</button>
         </view>
       </view>
     </view>
@@ -46,14 +46,15 @@
         <text>设为默认地址</text>
       </label>
       <button v-if="editingId" :disabled="formLocked" @click="resetForm">取消编辑</button>
-      <text v-if="pendingSave" class="save-status" role="alert">
+      <text v-if="savedAddress" class="save-status" role="alert">地址已保存，但结算页尚未选中此地址。请重试。</text>
+      <text v-else-if="pendingSave" class="save-status" role="alert">
         {{ canResumeEditing && pendingSave.id == null ? '暂未查到新增地址，原请求仍可能生效。再次保存前请核对地址列表。' : '地址保存结果待确认' }}
       </text>
       <button v-if="canResumeEditing" @click="resumeEditing">
         {{ pendingSave.id == null ? '放弃核对并保留草稿' : '列表与提交内容不一致，返回编辑' }}
       </button>
       <button class="btn-primary" :disabled="addressMutation !== null || (pendingSave !== null && loading)" @click="saveAddress">
-        {{ pendingSave ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
+        {{ savedAddress ? '重试并返回结算' : pendingSave ? '核对保存结果' : submitting ? '保存中...' : '保存地址' }}
       </button>
     </view>
   </view>
@@ -69,8 +70,9 @@ const loading = ref(false)
 const loadError = ref('')
 const addressMutation = shallowRef(null)
 const pendingSave = shallowRef(null)
+const savedAddress = shallowRef(null)
 const submitting = computed(() => addressMutation.value?.type === 'save')
-const formLocked = computed(() => submitting.value || pendingSave.value !== null)
+const formLocked = computed(() => submitting.value || pendingSave.value !== null || savedAddress.value !== null)
 const canResumeEditing = computed(() => pendingSave.value?.noMatch === true && !loading.value && !loadError.value)
 const addresses = ref([])
 const form = ref({
@@ -87,7 +89,6 @@ const editingId = ref(null)
 let defaultCheckboxChanged = false
 let addressRequest = 0
 let visible = false
-let savedAddress = null
 onHide(() => {
   visible = false
   addressRequest++
@@ -98,7 +99,7 @@ onUnload(() => {
   addressRequest++
   addressMutation.value = null
   pendingSave.value = null
-  savedAddress = null
+  savedAddress.value = null
 })
 onShow(() => {
   visible = true
@@ -113,7 +114,7 @@ watch(token, () => {
   loading.value = false
   addressMutation.value = null
   pendingSave.value = null
-  savedAddress = null
+  savedAddress.value = null
   resetForm()
   if (visible && token.value) void fetchAddresses()
 }, { flush: 'sync' })
@@ -187,7 +188,7 @@ function resetForm() {
 }
 
 function editAddress(item) {
-  if (pendingSave.value || (addressMutation.value && addressMutation.value.type !== 'default')) return
+  if (formLocked.value || (addressMutation.value && addressMutation.value.type !== 'default')) return
   editingId.value = item.id
   defaultCheckboxChanged = false
   const { receiverName, receiverPhone, province, city, district, detail, isDefault } = item
@@ -207,6 +208,7 @@ function syncEditingDefault({ keepMissingDraft = false } = {}) {
 
 async function saveAddress() {
   if (!visible || !token.value || addressMutation.value) return
+  if (savedAddress.value) return finishSave()
   if (pendingSave.value) {
     if (!loading.value) return fetchAddresses()
     return
@@ -242,7 +244,7 @@ async function saveAddress() {
       if (visible) uni.showToast({ title: res.message || '保存失败', icon: 'none' })
       return
     }
-    savedAddress = { newId }
+    savedAddress.value = { newId }
     if (visible && !finishSave()) void fetchAddresses()
   } finally {
     if (addressMutation.value === mutation) addressMutation.value = null
@@ -265,7 +267,7 @@ function confirmPendingSave() {
     return
   }
   pendingSave.value = null
-  savedAddress = { newId: id == null ? matches[0].id : null }
+  savedAddress.value = { newId: id == null ? matches[0].id : null }
   if (visible) finishSave()
 }
 
@@ -276,13 +278,21 @@ function resumeEditing() {
 }
 
 function finishSave() {
-  if (!savedAddress) return false
-  const { newId } = savedAddress
-  savedAddress = null
+  if (!savedAddress.value) return false
+  const { newId } = savedAddress.value
+  if (fromCheckout && newId != null) {
+    try {
+      uni.setStorageSync(checkoutAddressSelectionKey(), String(newId))
+    } catch {
+      // The server already created the address. Retry only the checkout selection.
+      uni.showToast({ title: '地址已保存，选址失败，请重试', icon: 'none' })
+      return true
+    }
+  }
+  savedAddress.value = null
   resetForm()
   uni.showToast({ title: '保存成功', icon: 'success' })
   if (!fromCheckout) return false
-  if (newId != null) uni.setStorageSync(checkoutAddressSelectionKey(), String(newId))
   uni.navigateBack()
   return true
 }
@@ -313,7 +323,7 @@ function removeAddress(item) {
 }
 
 async function changeAddress(item, type) {
-  if (!visible || !token.value || addressMutation.value || pendingSave.value) return
+  if (!visible || !token.value || addressMutation.value || formLocked.value) return
   const deleting = type === 'delete'
   const mutation = { type, id: String(item.id), successTitle: deleting ? '删除成功' : '设置成功' }
   addressMutation.value = mutation

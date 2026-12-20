@@ -9,7 +9,7 @@
     <view v-else-if="order" class="card">
       <text class="title">{{ paid ? '支付成功' : refunded ? '订单已退款' : refunding ? '退款中' : '订单支付' }}</text>
       <text class="muted">订单号 {{ order.orderNo }}</text>
-      <text class="amount">¥{{ Number(order.totalAmount).toFixed(2) }}</text>
+      <text class="amount">{{ amountText }}</text>
       <text v-if="payable" class="muted">演示环境使用模拟支付，无需付款。</text>
       <text v-else-if="!paid && !refunded && !refunding && !paymentUnknown && expired && !error" class="muted">订单已超过支付时限。</text>
       <text v-else-if="!paid && !refunded && !refunding && !paymentUnknown && !error" class="muted">当前订单不可支付。</text>
@@ -50,7 +50,19 @@ const expiresAt = computed(() => {
   return typeof deadline === 'string' ? parsePlatformTime(deadline) : NaN
 })
 const expired = computed(() => expiredByServer.value || (pending.value && now.value >= expiresAt.value))
-const payable = computed(() => Boolean(token.value) && !loading.value && pending.value && Number.isFinite(expiresAt.value) &&
+const paymentAmount = computed(() => {
+  const amount = order.value?.totalAmount
+  if (typeof amount !== 'number' && typeof amount !== 'string') return null
+  // Keep decimal strings exact when formatting and posting the order amount.
+  const match = /^(\d+)(?:\.(\d{1,2})0*)?$/.exec(String(amount))
+  if (!match) return null
+  const cents = (match[2] || '').padEnd(2, '0')
+  if (!Number.isSafeInteger(Number(match[1] + cents))) return null
+  return { raw: amount, text: `¥${Number(match[1])}.${cents}` }
+})
+const amountText = computed(() => paymentAmount.value?.text ?? '—')
+const payable = computed(() => Boolean(token.value) && !loading.value && pending.value &&
+  paymentAmount.value != null && Number.isFinite(expiresAt.value) &&
   !paid.value && !refunding.value && !paymentUnknown.value && !expired.value)
 const paymentNotFoundCode = 50010001
 const paymentAlreadyPaidCode = 50010002
@@ -193,6 +205,9 @@ async function load() {
       applyPaymentStatus('closed')
     } else if (!pending.value || !Number.isFinite(expiresAt.value) || firstCheck || paymentCheckReason === 'notPayable') {
       applyPaymentStatus('unknown')
+    } else if (lookupStatus === 'unpaid' && paymentAmount.value == null && !expired.value && !confirmedPayment) {
+      applyPaymentStatus('unknown')
+      error.value = '订单金额异常，请重新查询'
     } else {
       applyPaymentStatus(lookupStatus)
       if (wasUnknown && lookupStatus === 'unpaid' && !confirmedPayment && !expired.value) {
@@ -220,7 +235,7 @@ async function pay() {
       url: '/api/v1/payment/pay',
       method: 'POST',
       timeout: 10000,
-      data: { orderNo, orderId: order.value.id, amount: order.value.totalAmount, payMethod: 'mock' }
+      data: { orderNo, orderId: order.value.id, amount: paymentAmount.value.raw, payMethod: 'mock' }
     }).catch(() => ({ code: -1 }))
     if (!isCurrentPaymentRequest(requestState, requestId)) return
     if (!Number.isInteger(result?.code) || result.code === paymentAlreadyPaidCode) {
