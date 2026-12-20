@@ -1,6 +1,8 @@
 import { test, expect } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 
+const renamedLevel = { name: '臻享会员', levelCode: 'GOLD', sortOrder: 3 }
+
 const mockTest = test.extend({
   page: async ({ page }, use) => {
     await page.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
@@ -8,6 +10,9 @@ const mockTest = test.extend({
       localStorage.setItem('token', 'mock-token')
       localStorage.setItem('username', 'admin')
     })
+    await page.route('**/api/v1/admin/member/levels', route => route.fulfill({
+      json: { code: 200, data: [renamedLevel] },
+    }))
     await use(page)
   },
 })
@@ -18,11 +23,11 @@ const scenarios = [
     path: '/member/profiles',
     endpoint: '/api/v1/admin/member/profiles',
     select: '.toolbar-right .el-select',
-    option: '金卡会员',
+    option: renamedLevel.name,
     parameter: 'levelCode',
     value: 'GOLD',
     oldRow: { userId: 'member-old' },
-    currentRow: { userId: 'member-gold', level: { name: '金卡会员', sortOrder: 3 } },
+    currentRow: { userId: 'member-gold', level: renamedLevel },
     oldText: 'member-old',
     currentText: 'member-gold'
   },
@@ -127,6 +132,35 @@ for (const scenario of scenarios) {
     }
   })
 }
+
+mockTest('会员等级选项加载失败不影响列表，重试显示改名后的等级', async ({ page }) => {
+  await page.route('**/api/v1/admin/member/levels', route => route.fulfill({
+    json: { code: 503, message: '会员等级暂不可用' },
+  }), { times: 1 })
+  await page.route('**/api/v1/admin/member/profiles?*', route => route.fulfill({
+    json: { code: 200, data: { records: [{ userId: '101', level: renamedLevel }], total: 1 } },
+  }))
+  await page.goto('/member/profiles')
+  await expect(page.getByRole('cell', { name: renamedLevel.name })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveText('会员等级暂不可用')
+  await page.getByRole('button', { name: '重试加载等级' }).click()
+  await page.locator('.toolbar-right .el-select').click()
+  await expect(page.getByRole('option')).toHaveText([renamedLevel.name])
+})
+
+mockTest('会员成长进度仅在下一级门槛为有效正数时显示', async ({ page }) => {
+  const records = ['0', 0, '-10', '无效', 'Infinity', '100'].map((nextLevelGrowth, index) => ({
+    userId: String(101 + index), growthValue: '25', nextLevelGrowth,
+  }))
+  await page.route('**/api/v1/admin/member/profiles?*', route => route.fulfill({
+    json: { code: 200, data: { records, total: records.length } },
+  }))
+  await page.goto('/member/profiles')
+  await expect(page.getByRole('cell', { name: '101', exact: true })).toBeVisible()
+  await expect(page.getByRole('progressbar')).toHaveCount(1)
+  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25')
+  await expect(page.getByText(/^\s*\/ /)).toHaveText(['/ 100'])
+})
 
 mockTest.describe('会员等级管理', () => {
   const levelsUrl = '**/api/v1/admin/member/levels'

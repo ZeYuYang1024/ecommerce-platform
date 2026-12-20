@@ -96,3 +96,38 @@ test('本店库存加载失败保留错误，按原筛选重试仅访问商家�
     '/api/v1/admin/merchant/inventory', { skuId: '101', stockStatus: '1', page: '2', size: '50' },
   ]))
 })
+
+test('商家库存拒绝小数，按完整 SKU ID 仅向本店提交最大库存', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('token', 'mock-token')
+    localStorage.setItem('type', 'merchant')
+    localStorage.setItem('merchantId', '2001')
+  })
+  const skuId = '9223372036854775807'
+  const path = '/api/v1/admin/merchant/inventory'
+  const requests: string[] = []
+  const updates: unknown[] = []
+  await page.route(/\/api\/v1\/admin\/(merchant\/)?inventory\b/, route => {
+    const request = route.request()
+    requests.push(`${request.method()} ${new URL(request.url()).pathname}`)
+    if (request.method() === 'POST') {
+      updates.push(request.postDataJSON())
+      return route.fulfill({ json: { code: 200 } })
+    }
+    return route.fulfill({ json: { code: 200, data: { records: [{ skuId, totalStock: 10 }], total: 1 } } })
+  })
+
+  await page.goto('/merchant/inventory')
+  await page.getByRole('button', { name: '更新库存' }).click()
+  const stock = page.getByLabel('新总库存')
+  const confirm = page.getByRole('button', { name: '确认更新' })
+  await stock.fill('2.6')
+  await confirm.click()
+  await expect(stock).toHaveValue('2.6')
+  expect(updates).toHaveLength(0)
+  await stock.fill('2147483647')
+  await confirm.click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect.poll(() => requests).toEqual([`GET ${path}`, `POST ${path}/${skuId}`, `GET ${path}`])
+  expect(updates).toEqual([{ totalStock: 2147483647 }])
+})

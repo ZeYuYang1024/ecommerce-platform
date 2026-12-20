@@ -6,11 +6,13 @@
         <p class="page-desc">查看用户等级、成长值与积分余额</p>
       </div>
       <div class="toolbar-right">
-        <el-select v-model="filterLevel" placeholder="筛选等级" clearable style="width: 140px" @change="handleFilterChange">
-          <el-option label="普通会员" value="REGULAR" />
-          <el-option label="银卡会员" value="SILVER" />
-          <el-option label="金卡会员" value="GOLD" />
-          <el-option label="钻石会员" value="DIAMOND" />
+        <template v-if="levelsError">
+          <span role="alert">{{ levelsError }}</span>
+          <el-button link type="primary" @click="fetchLevels">重试加载等级</el-button>
+        </template>
+        <el-select v-else v-model="filterLevel" placeholder="筛选等级" clearable style="width: 140px"
+          :loading="levelsLoading" @change="handleFilterChange">
+          <el-option v-for="level in levels" :key="level.levelCode" :label="level.name" :value="level.levelCode" />
         </el-select>
       </div>
     </div>
@@ -36,11 +38,11 @@
           <template #default="{ row }">
             <div>
               <span class="font-mono value-text">{{ row.growthValue }}</span>
-              <span v-if="row.nextLevelGrowth" class="progress-hint">&nbsp;/ {{ row.nextLevelGrowth }}</span>
+              <span v-if="row.growthPercent !== null" class="progress-hint">&nbsp;/ {{ row.nextLevelGrowth }}</span>
             </div>
             <el-progress
-              v-if="row.nextLevelGrowth"
-              :percentage="Math.min(100, Math.round((row.growthValue / row.nextLevelGrowth) * 100))"
+              v-if="row.growthPercent !== null"
+              :percentage="row.growthPercent"
               :stroke-width="4"
               :show-text="false"
               style="margin-top: 4px"
@@ -94,12 +96,22 @@ const loadError = ref('')
 const page = ref(1)
 const size = ref(20)
 const total = ref(0)
+const levels = ref([])
+const levelsLoading = ref(false)
+const levelsError = ref('')
 const filterLevel = ref('')
 let latestListRequest = 0
 
 function tagType(order) {
   const map = { 2: 'success', 3: 'warning', 4: 'danger' }
   return map[order] || 'primary'
+}
+
+function growthPercent({ growthValue, nextLevelGrowth }) {
+  const threshold = Number(nextLevelGrowth)
+  const growth = Number(growthValue)
+  if (!Number.isFinite(threshold) || threshold <= 0 || !Number.isFinite(growth)) return null
+  return Math.max(0, Math.min(100, Math.round((growth / threshold) * 100)))
 }
 
 function handleSizeChange() {
@@ -110,6 +122,20 @@ function handleSizeChange() {
 function handleFilterChange() {
   page.value = 1
   fetchData()
+}
+
+async function fetchLevels() {
+  levelsLoading.value = true
+  levelsError.value = ''
+  try {
+    const { data } = await axios.get('/api/v1/admin/member/levels')
+    if (data?.code !== 200 || !Array.isArray(data.data)) throw new Error(data?.message)
+    levels.value = data.data
+  } catch (error) {
+    levelsError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '会员等级加载失败'
+  } finally {
+    levelsLoading.value = false
+  }
 }
 
 async function fetchData() {
@@ -126,7 +152,7 @@ async function fetchData() {
     const { data } = await axios.get('/api/v1/admin/member/profiles', { params })
     if (requestId !== latestListRequest) return
     if (data?.code !== 200) throw new Error(data?.message)
-    profiles.value = data.data?.records || []
+    profiles.value = (data.data?.records || []).map(row => ({ ...row, growthPercent: growthPercent(row) }))
     total.value = Number(data.data?.total) || profiles.value.length
   } catch (error) {
     if (requestId !== latestListRequest) return
@@ -136,6 +162,7 @@ async function fetchData() {
   }
 }
 
+fetchLevels()
 fetchData()
 onUnmounted(() => { latestListRequest++ })
 </script>

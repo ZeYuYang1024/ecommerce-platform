@@ -1048,15 +1048,28 @@ test('创建入库单时校验 SKU 和数量，保留完整的 SKU ID', async ({
   expect(submitted).toHaveLength(0)
 
   await sku.fill(' 9223372036854775807 ')
-  await quantity.fill('1.5')
-  await confirm.click()
-  await expect(page.getByText(/第 1 行.*数量/)).toBeVisible()
+  for (const invalid of ['0', '-1', '1.5', '', '1e2', '2147483648']) {
+    await quantity.fill(invalid)
+    await confirm.click()
+    await expect(quantity).toHaveValue(invalid)
+    await expect(page.getByText(/第 1 行.*数量/).last()).toBeVisible()
+  }
   expect(submitted).toHaveLength(0)
 
-  await quantity.fill('2')
+  await quantity.fill('2147483647')
+  await dialog.getByRole('button', { name: '添加明细' }).click()
+  await sku.last().fill('101')
+  await quantity.last().fill('0')
+  await confirm.click()
+  await expect(page.getByText(/第 2 行.*数量/)).toBeVisible()
+  expect(submitted).toHaveLength(0)
+  await quantity.last().fill('1')
   await confirm.click()
   await expect(dialog).toBeHidden()
-  expect(submitted).toMatchObject([{ items: [{ skuId: '9223372036854775807', quantity: 2 }] }])
+  expect(submitted).toMatchObject([{ items: [
+    { skuId: '9223372036854775807', quantity: 2147483647 },
+    { skuId: '101', quantity: 1 },
+  ] }])
 })
 
 test('库区类型按服务端编码回显，增删改同步更新库位的库区选项', async ({ page }) => {
@@ -1272,6 +1285,51 @@ test('仓库、库区和库位操作被业务拒绝时显示服务端错误', as
     await expect(page.getByText('已删除', { exact: true })).toHaveCount(0)
     await expect(panel.getByRole('button', { name: '删除' })).toBeVisible()
   }
+})
+
+test('编辑仓库保存期间锁定表单，失败后保留草稿并可修改重试', async ({ page }) => {
+  const warehouse = { id: '1', warehouseName: '测试仓', warehouseCode: 'WH-1', warehouseType: 0, stockMode: 1 }
+  const names: string[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/warehouses**', async route => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      return route.fulfill({ json: { code: 200, data: { records: [warehouse], total: 1 } } })
+    }
+    names.push(request.postDataJSON().warehouseName)
+    if (names.length === 1) {
+      await pending
+      return route.fulfill({ status: 503, json: { message: '仓库服务繁忙' } })
+    }
+    return route.fulfill({ json: { code: 200 } })
+  })
+
+  await page.goto('/warehouse/list')
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑仓库' })
+  const name = dialog.getByPlaceholder('如 上海中心仓')
+  const save = dialog.getByRole('button', { name: '确认' })
+  await name.fill('中心仓')
+  try {
+    await save.click()
+    await expect.poll(() => names).toEqual(['中心仓'])
+    await expect(name).toBeDisabled()
+    await expect(dialog.getByPlaceholder('仓库详细地址')).toBeDisabled()
+    await expect(dialog.getByRole('combobox', { name: '库存模式' })).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect(page.getByText('仓库服务繁忙')).toBeVisible()
+  await expect(name).toHaveValue('中心仓')
+  await expect(dialog.getByPlaceholder('如 WH-SH-001')).toBeDisabled()
+  await name.fill('上海中心仓')
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(names).toEqual(['中心仓', '上海中心仓'])
 })
 
 test('仓库取消编辑后新增不带旧地址，提交整数枚举且业务拒绝时保留表单', async ({ page }) => {
