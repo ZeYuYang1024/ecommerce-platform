@@ -92,7 +92,10 @@ let paymentRejection: number | undefined
 let paymentRetryBlocked = false
 const orderStatus = computed(() => order.value?.status)
 const compensationRefundPending = computed(() => orderStatus.value === 4 && order.value.compensationRefundPending === true)
-const expiresAt = computed(() => parsePlatformTime(order.value?.paymentExpiresAt))
+const expiresAt = computed(() => {
+  const deadline = order.value?.paymentExpiresAt
+  return typeof deadline === 'string' ? parsePlatformTime(deadline) : NaN
+})
 const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
 const canPay = computed(() => auth.isLoggedIn && orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
 const paymentStatus = computed(() => {
@@ -181,8 +184,8 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   let orderConfirmed = mode === 'initial'
   if (status === 3) {
     order.value.status = 5
-  } else if (paymentRejection || (status === 1 && !orderConfirmed)) {
-    const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string } }>(
+  } else if (paymentRejection || (status === 1 && !orderConfirmed) || (mode === 'manual' && notFound)) {
+    const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string; paymentExpiresAt?: string } }>(
       `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
     ).catch(() => null)
     if (context !== paymentContext) return
@@ -193,6 +196,7 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
       && ((!compensationRefundPending.value && !refundInProgress) || current.status === 5)) {
       order.value.status = current.status
       order.value.compensationRefundPending = current.compensationRefundPending
+      order.value.paymentExpiresAt = current.paymentExpiresAt
       orderConfirmed = true
     }
   }
@@ -200,7 +204,8 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   refunding.value = refundInProgress && !closed
   paid.value = status === 1 && orderConfirmed && !closed && !refunding.value
   // The original submission may still commit after the automatic lookup.
-  const noPayment = mode !== 'automatic' && notFound && orderStatus.value === 0 && !paymentRejection && !paymentRetryBlocked
+  const noPayment = mode !== 'automatic' && notFound && orderConfirmed && orderStatus.value === 0
+    && Number.isFinite(expiresAt.value) && !order.value.compensationRefundPending && !paymentRejection && !paymentRetryBlocked
   paymentUnknown.value = !paid.value && !closed && !noPayment
   now.value = Date.now()
   if (paymentUnknown.value && !refunding.value) {

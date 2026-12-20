@@ -12,6 +12,21 @@ test.describe('PC User Member', () => {
     ])
   })
 
+  test('会员零倍率按原值展示，字符串零门槛隐藏成长进度', async ({ page }) => {
+    const profile = { level: { pointsMultiplier: 0 }, growthValue: 0, nextLevelGrowth: '0', availablePoints: 0 }
+    await page.route('**/api/v1/member/profile', route => route.fulfill({ json: { code: 200, data: profile } }))
+    await page.route('**/api/v1/member/check-in/status', route => route.fulfill({
+      json: { code: 200, data: { checkedToday: false, pointsAwardedToday: 0 } },
+    }))
+    await page.goto('/user')
+    await expect(page.getByText('积分倍率 0x', { exact: true })).toBeVisible()
+    await expect(page.getByText(/下一等级/)).toHaveCount(0)
+    profile.nextLevelGrowth = '100'
+    await page.reload()
+    await expect(page.getByText('下一等级 100')).toBeVisible()
+    await expect(page.getByText('成长值 0')).toBeVisible()
+  })
+
   test('member center uses a single api prefix for member requests', async ({ page }) => {
     const requestedUrls: string[] = []
 

@@ -186,6 +186,32 @@ test.describe('PC Cart', () => {
     expect(removed).toBe(true)
   })
 
+  test('购物车连续减量到一件后禁用减号，队列丢弃多余请求', async ({ page }) => {
+    const item = { skuId: 11, name: '测试商品', quantity: 2, price: 12, checked: true }
+    const adjustments: number[] = []
+    await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [item] } }))
+    await page.route('**/api/v1/cart/items/11/quantity-adjustment', route => {
+      const { delta } = route.request().postDataJSON()
+      adjustments.push(delta)
+      item.quantity += delta
+      return route.fulfill({ json: { code: 200 } })
+    })
+    await page.reload()
+    const row = page.getByRole('group', { name: item.name })
+    const minus = row.getByRole('button', { name: '−' })
+    await minus.evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    await expect(page.getByRole('button', { name: '去结算' })).toBeEnabled()
+    expect(adjustments).toEqual([-1])
+    await expect(row.getByText('1', { exact: true })).toBeVisible()
+    await expect(minus).toBeDisabled()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await row.getByRole('button', { name: '+' }).click()
+    await expect(minus).toBeEnabled()
+  })
+
   test('rapid quantity clicks apply in order and rejected updates are visible', async ({ page }) => {
     const item = { skuId: 11, spuId: 12, name: '测试商品', quantity: 1, price: 12, checked: true }
     let available = true
