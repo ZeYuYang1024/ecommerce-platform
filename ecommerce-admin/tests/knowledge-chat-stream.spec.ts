@@ -169,6 +169,73 @@ test('platform knowledge chat page should show login expired message on 401 stre
 })
 
 for (const [type, path] of [['ops', '/knowledge/chat'], ['merchant', '/merchant/knowledge/chat']]) {
+  test(`${path} 空闲超时取消请求，收到事件后重新计时并保留已有回答`, async ({ page }) => {
+    await page.addInitScript(type => {
+      localStorage.setItem('type', type)
+      localStorage.setItem('token', 'mock-token')
+      if (type === 'merchant') localStorage.setItem('merchantId', '9001')
+    }, type)
+    await page.goto(path)
+    await page.clock.install()
+    const state = await page.evaluateHandle(({ chunk, answer, done }) => {
+      const original = window.fetch
+      const state = { requests: 0, aborts: 0 }
+      window.fetch = async (url, init) => {
+        if (!String(url).endsWith('/knowledge/chat/stream')) return original(url, init)
+        const request = ++state.requests
+        const signal = init!.signal!
+        signal.addEventListener('abort', () => { state.aborts++ })
+        if (request === 1) {
+          return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+        }
+        return new Response(new ReadableStream({
+          start(controller) {
+            signal.addEventListener('abort', () => controller.error(new DOMException('取消', 'AbortError')))
+            const send = (frames: string) => controller.enqueue(new TextEncoder().encode(frames))
+            if (request === 2) setTimeout(() => send(chunk), 40_000)
+            else if (request === 3) send(answer)
+            else send(done)
+          },
+        }))
+      }
+      return state
+    }, { chunk: sse('chunk', '部分回答'), answer: sse('answer', { answer: '完整回答' }),
+      done: sse('chunk', '恢复正常') + sse('done', 'ok') })
+
+    const input = page.getByPlaceholder('输入问题或调试语句')
+    const answers = page.locator('.conversation-panel .assistant .message-content')
+    await input.fill('未收到响应')
+    await input.press('Enter')
+    await expect(input).toBeDisabled()
+    await page.clock.fastForward(61_000)
+    await expect(input).toBeEnabled()
+    await expect(answers.first()).toHaveText('问答响应超时，请重试')
+
+    await input.fill('部分响应')
+    await input.press('Enter')
+    await page.clock.fastForward(40_000)
+    await expect(answers.nth(1)).toHaveText('部分回答')
+    await page.clock.fastForward(30_000)
+    await expect(input).toBeDisabled()
+    await page.clock.fastForward(31_000)
+    await expect(input).toBeEnabled()
+    await expect(answers.nth(1)).toHaveJSProperty('textContent', '部分回答\n\n问答响应超时，请重试')
+
+    await input.fill('收到答案但未关闭')
+    await input.press('Enter')
+    await expect(answers.nth(2)).toHaveText('完整回答')
+    await page.clock.fastForward(61_000)
+    await expect(input).toBeEnabled()
+    await expect(answers.nth(2)).toHaveText('完整回答')
+
+    await input.fill('重试')
+    await input.press('Enter')
+    await expect(input).toBeEnabled()
+    await page.clock.fastForward(61_000)
+    await expect(answers.last()).toHaveText('恢复正常')
+    expect(await state.jsonValue()).toEqual({ requests: 4, aborts: 3 })
+  })
+
   test(`${path} 读取失败保留片段或最终答案，收到终止事件即可继续发送`, async ({ page }) => {
     await page.addInitScript(type => {
       localStorage.setItem('type', type)

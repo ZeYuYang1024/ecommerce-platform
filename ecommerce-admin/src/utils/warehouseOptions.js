@@ -6,6 +6,7 @@ export function useWarehouseOptions({ lazy = false } = {}) {
   let version = 0
   const warehouses = reactive({
     options: [],
+    checkable: computed(() => warehouses.options.filter(w => w.status == null || w.status === 1)),
     managed: computed(() => warehouses.options.filter(w => w.stockMode === 1 && w.status === 1)),
     loading: false,
     loaded: false,
@@ -53,14 +54,37 @@ export function useWarehouseOptions({ lazy = false } = {}) {
   return warehouses
 }
 
-export function WarehouseOptionsStatus({ source, managed }) {
+export function WarehouseOptionsStatus({ source, managed, checkable }) {
   if (source.loading) return h('span', { role: 'status' }, '仓库选项加载中…')
-  const options = managed ? source.managed : source.options
+  const options = managed ? source.managed : checkable ? source.checkable : source.options
+  const emptyMessage = managed ? '暂无已启用的托管仓' : checkable ? '暂无可盘点的仓库' : '暂无仓库'
   if (!source.error && (!source.loaded || options.length)) return null
   return h('div', [
-    h('span', { role: source.error ? 'alert' : 'status' }, source.error || (managed ? '暂无已启用的托管仓' : '暂无仓库')),
+    h('span', { role: source.error ? 'alert' : 'status' }, source.error || emptyMessage),
     h(ElButton, { link: true, type: 'primary', onClick: source.reload }, () => source.error ? '重试加载仓库' : '刷新仓库')
   ])
+}
+
+export function useWarehouseActions(refreshList) {
+  const submitting = reactive(new Set())
+  const refreshing = reactive(new Set())
+  const isPending = id => submitting.has(String(id)) || refreshing.has(String(id))
+
+  async function run(id, action) {
+    const key = String(id)
+    if (isPending(key)) return
+    submitting.add(key)
+    try {
+      if (!await action()) return
+      refreshing.add(key)
+    } finally {
+      submitting.delete(key)
+    }
+    return refreshList({ background: true })
+  }
+
+  // 最新列表请求结束时，统一解锁已提交成功的单据，不影响还在提交的单据。
+  return { isPending, run, finishRefresh: () => refreshing.clear() }
 }
 
 export function newShippingRequestId() {

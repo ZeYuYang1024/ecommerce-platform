@@ -200,6 +200,8 @@ async function send() {
   assistant.loading = false
   if (completed) {
     assistant.content ||= '暂无回答'
+  } else if (failure?.name === 'TimeoutError') {
+    assistant.content += (assistant.content ? '\n\n' : '') + '问答响应超时，请重试'
   } else if (failure?.status === 401) {
     assistant.content = '登录已失效，请重新登录'
   } else if (failure && !events.value.length) {

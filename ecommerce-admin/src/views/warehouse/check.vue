@@ -44,8 +44,10 @@
         <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="showDetail(row)">查看明细</el-button>
-            <el-button v-if="row.status === 0" size="small" type="success" @click="completeCheck(row)">提交盘点</el-button>
-            <el-button v-if="row.status === 2" size="small" type="warning" @click="approveDifference(row)">确认差异</el-button>
+            <el-button v-if="row.status === 0" size="small" type="success"
+              :loading="actions.isPending(row.id)" :disabled="actions.isPending(row.id)" @click="completeCheck(row)">提交盘点</el-button>
+            <el-button v-if="row.status === 2" size="small" type="warning"
+              :loading="actions.isPending(row.id)" :disabled="actions.isPending(row.id)" @click="approveDifference(row)">确认差异</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -59,9 +61,9 @@
       <el-form :model="form" label-width="100px" :disabled="creating">
         <el-form-item label="仓库" required>
           <el-select v-model="form.warehouseId" placeholder="请选择仓库" style="width: 100%">
-            <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
+            <el-option v-for="w in warehouses.checkable" :key="w.id" :label="w.warehouseName" :value="w.id" />
           </el-select>
-          <WarehouseOptionsStatus :source="warehouses" />
+          <WarehouseOptionsStatus :source="warehouses" :checkable="true" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -131,7 +133,7 @@
 <script setup>
 import { computed, ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
-import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
+import { useWarehouseActions, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
@@ -141,6 +143,7 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const warehouses = useWarehouseOptions()
+const actions = useWarehouseActions(fetchData)
 const warehouseNames = computed(() => new Map(warehouses.options.map(w => [String(w.id), w.warehouseName])))
 const query = reactive({ warehouseId: null, status: null })
 let submittedFilters = { ...query }
@@ -189,10 +192,10 @@ function changePage(page) {
   return fetchData()
 }
 
-const fetchData = async () => {
+async function fetchData({ background = false } = {}) {
   const version = ++listRequestVersion
   const requestedPage = currentPage.value
-  loading.value = true
+  if (!background) loading.value = true
   loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/checks', {
@@ -212,7 +215,10 @@ const fetchData = async () => {
     tableData.value = []
     loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '盘点单加载失败'
   } finally {
-    if (version === listRequestVersion) loading.value = false
+    if (version === listRequestVersion) {
+      loading.value = false
+      actions.finishRefresh()
+    }
   }
 }
 
@@ -223,7 +229,7 @@ const showCreateDialog = () => {
 
 const submitCreate = async () => {
   if (creating.value) return
-  if (!form.warehouseId) {
+  if (!form.warehouseId || !warehouses.checkable.some(w => w.id === form.warehouseId)) {
     ElMessage.warning('请选择仓库')
     return
   }
@@ -317,14 +323,16 @@ const submitRecord = async () => {
 const completeCheck = (row) => submitCheckAction(row, 'complete', '提交盘点', '确认提交已录入的实盘数量？')
 const approveDifference = (row) => submitCheckAction(row, 'approve-difference', '确认差异', '确认按这张盘点单调整库存？')
 
-async function submitCheckAction(row, action, label, message) {
-  try { await ElMessageBox.confirm(message, label, { type: 'warning' }) } catch { return }
-  try {
-    const { data } = await axios.put(`/api/v1/admin/warehouse/checks/${row.id}/${action}`)
-    if (data.code !== 200) throw new Error(data.message)
-    ElMessage.success(`${label}成功`)
-    await fetchData()
-  } catch (error) { ElMessage.error(error.message || '操作失败') }
+function submitCheckAction(row, action, label, message) {
+  return actions.run(row.id, async () => {
+    try { await ElMessageBox.confirm(message, label, { type: 'warning' }) } catch { return }
+    try {
+      const { data } = await axios.put(`/api/v1/admin/warehouse/checks/${row.id}/${action}`)
+      if (data.code !== 200) throw new Error(data.message)
+      ElMessage.success(`${label}成功`)
+      return true
+    } catch (error) { ElMessage.error(error.response?.data?.message || error.message || '操作失败') }
+  })
 }
 
 onMounted(fetchData)
