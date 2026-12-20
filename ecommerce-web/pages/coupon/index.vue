@@ -229,6 +229,17 @@ function refreshClaimLists(session: ClaimSession) {
   return active ? claimRefresh : undefined
 }
 
+function couponPage(data: { records?: unknown; total?: unknown } | undefined, message: string) {
+  const { records, total: raw } = data ?? {}
+  const total = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+  if (!Array.isArray(records) || records.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+    || (row.endTime != null && typeof row.endTime !== 'string'))
+    || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
+    throw new Error(message)
+  }
+  return { records: records.map(withExpiry), total }
+}
+
 async function fetchAvailable() {
   const request = ++availableRequest
   const token = auth.token
@@ -242,7 +253,8 @@ async function fetchAvailable() {
     const res: any = await api.get(token ? '/coupons/available/me' : '/coupons/available', { page, size }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '可领取优惠券加载失败')
-    availableTotal.value = Number(res.data?.total || 0)
+    const { records, total } = couponPage(res.data, '可领取优惠券加载失败')
+    availableTotal.value = total
     const lastPage = Math.max(1, Math.ceil(availableTotal.value / size))
     if (page > lastPage) {
       availablePage.value = lastPage
@@ -251,7 +263,7 @@ async function fetchAvailable() {
         return
       }
     }
-    available.value = (res.data?.records || []).map(withExpiry)
+    available.value = records
   } catch (error) {
     if (isCurrent()) availableError.value = signal.aborted ? '可领取优惠券加载超时' : error instanceof Error ? error.message : '可领取优惠券加载失败'
   } finally {
@@ -271,8 +283,9 @@ async function fetchMy() {
     const res: any = await api.get('/coupons/mine', { page: myPage.value, size: mySize.value }, { cache: 'no-store', signal })
     if (!isCurrent()) return
     if (res?.code !== 200) throw new Error(res?.message || '我的优惠券加载失败')
-    owned.value = (res.data?.records || []).map(withExpiry)
-    myTotal.value = res.data?.total || 0
+    const { records, total } = couponPage(res.data, '我的优惠券加载失败')
+    owned.value = records
+    myTotal.value = total
   } catch (error) {
     if (isCurrent()) {
       myError.value = signal.aborted ? '我的优惠券加载超时' : error instanceof Error ? error.message : '我的优惠券加载失败'
@@ -283,7 +296,7 @@ async function fetchMy() {
 }
 
 function claimableTemplate(templateId: string) {
-  if (availableLoading.value) return
+  if (availableLoading.value || availableError.value) return
   return available.value.find(template => String(template.id) === templateId
     && !template.claimLimitReached && template.expiresAt > couponNow.value)
 }

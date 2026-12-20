@@ -88,11 +88,19 @@ async function fetchTransactions() {
   const signal = AbortSignal.any([controller.signal, timeout])
   try {
     const response = await api.get<TransactionsResponse>('/member/points/transactions',
-      { page: page.value, size: size.value }, { signal })
+      { page: page.value, size: size.value }, { cache: 'no-store', signal })
     signal.throwIfAborted()
-    if (response.code !== 200 || !response.data) throw new Error(response.message || '积分明细加载失败')
-    records.value = response.data.records || []
-    total.value = Number(response.data.total) || 0
+    if (response?.code !== 200) throw new Error(response?.message || '积分明细加载失败')
+    const { records: rows, total: raw } = response.data ?? {}
+    const count = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row)
+      || (row.createdAt != null && typeof row.createdAt !== 'string')
+      || (row.expireAt != null && typeof row.expireAt !== 'string'))
+      || typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+      throw new Error('积分明细加载失败')
+    }
+    records.value = rows
+    total.value = count
   } catch (error) {
     if (!controller.signal.aborted) {
       loadError.value = timeout.aborted ? '积分明细加载超时' : error instanceof Error ? error.message : '积分明细加载失败'
