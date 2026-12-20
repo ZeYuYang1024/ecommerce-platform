@@ -316,8 +316,11 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
       expect(orderSql(compose, `UPDATE message_outbox SET status = ${sending}, next_retry_at = '2000-01-01 00:00:00'
                        WHERE id = ${id} AND status = ${sent}; SELECT ROW_COUNT()`)).toBe('1')
       await expect.poll(status, { timeout: 30_000 }).toBe(String(sent))
-      await expect.poll(() => readFileSync(log).subarray(logOffset).toString('utf-8'), { timeout: 30_000 })
-        .toContain(`Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`)
+      const duplicateEvent = `Skip duplicated inventory event: topic=order-created orderNo=${orderNo}`
+      await expect.poll(() => readFileSync(log).subarray(logOffset).includes(duplicateEvent), {
+        message: `Expected the replay for ${orderNo} to be skipped in ${log}`,
+        timeout: 30_000,
+      }).toBe(true)
       expect(await getAvailableStock()).toBe(stockBefore - 1)
       expect((await getOrder()).status).toBe(1)
     })
