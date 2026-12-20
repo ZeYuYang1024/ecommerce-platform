@@ -103,24 +103,31 @@ export async function postJsonSse({
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-  const parser = createSseEventStreamParser(onEvent)
+  let reachedEof = false
+  let receivedTerminal = false
+  const parser = createSseEventStreamParser((frame) => {
+    // A single read can contain more frames after the terminal event.
+    if (receivedTerminal) return
+    receivedTerminal = frame.event === 'done' || frame.event === 'error'
+    onEvent(frame)
+  })
 
   try {
-    while (true) {
+    while (!receivedTerminal) {
       const { value, done } = await reader.read()
       if (done) {
-        break
+        reachedEof = true
+        parser.pushChunk(decoder.decode())
+        parser.flush()
+        return
       }
 
       parser.pushChunk(decoder.decode(value, { stream: true }))
     }
-
-    parser.pushChunk(decoder.decode())
-    parser.flush()
-  } catch (error) {
-    void reader.cancel().catch(() => {})
-    throw error
   } finally {
+    if (!reachedEof) {
+      void reader.cancel().catch(() => {})
+    }
     reader.releaseLock()
   }
 }
