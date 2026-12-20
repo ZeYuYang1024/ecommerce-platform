@@ -850,35 +850,75 @@ test('switching accounts ignores an old claim rejection without refreshing the n
 test('a late coupon claim 401 cannot log out the next buyer', () =>
   checkClaimSessionSwitch({ code: 401 }))
 
-test('a restored claim compares the original buyer and template snapshot before allowing another claim', async () => {
+async function createCouponRequest(send) {
+  const api = (await readFile(new URL('utils/api.js', root), 'utf8'))
+    .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
+    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
+  return runInNewContext(`${api}\nrequest`, {
+    token: { value: 'first-session' }, sessionVersion: 0, uni: { request: send }
+  })
+}
+
+test('an empty claim response after switching buyers leaves the original claim available for reconciliation', async () => {
+  const storage = new Map()
+  const late = deferred()
+  let writes = 0
+  const request = await createCouponRequest(({ method, url, success: respond }) => {
+    if (method === 'POST') {
+      writes++
+      return late.resolve(respond)
+    }
+    respond({ statusCode: 200, data: url.endsWith(summaries) ? snapshot([]) : success([]) })
+  })
+  const page = createCouponPage(request, { storage })
+  await page.show()
+  const posting = page.claim(42)
+  const respond = await late.promise
+  const original = page.pendingClaims.get('42')
+  page.changeToken('second-session', 'second-buyer')
+  respond({ statusCode: 200, data: '' })
+  await posting
+  await flush()
+  assert.equal(page.pendingClaims.size, 0)
+  assert.deepEqual(page.toasts, [])
+  page.changeToken('renewed', 'first-buyer')
+  await flush()
+  assert.equal(page.pendingClaims.get('42')?.id, original.id)
+  await page.claim(42)
+  assert.equal(writes, 1)
+})
+
+test('a restored claim compares the original buyer and template snapshot before allowing another claim',
+  () => verifyRestoredClaim({ statusCode: 499, data: { code: 400 } }))
+
+for (const data of ['', null, {}, { code: '200' }, { code: 0 }]) {
+  test(`claim keeps the buyer's record after HTTP 200 with body ${JSON.stringify(data)}`,
+    () => verifyRestoredClaim({ statusCode: 200, data }))
+}
+
+async function verifyRestoredClaim(response) {
   const storage = new Map()
   const template = { id: 42, name: '双份券', perUserLimit: 2 }
   const previous = { id: '42', userCouponId: '9007199254740993' }
   let owned = [previous, { id: '43', userCouponId: 'other' }]
   let writes = 0
   let unavailable = false
-  const api = (await readFile(new URL('utils/api.js', root), 'utf8'))
-    .replace(/^import .+$|^export default .+$/gm, '').replace(/^export /gm, '')
-    .replace('import.meta.env.VITE_API_BASE_URL', 'undefined')
-  const request = runInNewContext(`${api}\nrequest`, {
-    token: { value: 'first-session' }, sessionVersion: 0,
-    uni: {
-      request({ url, method, success: respond }) {
-        if (method === 'POST') {
-          writes++
-          unavailable = true
-          return respond({ statusCode: 499, data: { code: 400 } })
-        }
-        if (url.endsWith(summaries)) {
-          return respond(unavailable ? { statusCode: 503 } : { statusCode: 200, data: snapshot(owned) })
-        }
-        respond({ statusCode: 200, data: success(url.endsWith(available) ? [template] : owned) })
-      }
+  const request = await createCouponRequest(({ url, method, success: respond }) => {
+    if (method === 'POST') {
+      writes++
+      unavailable = true
+      return respond(response)
     }
+    if (url.endsWith(summaries)) {
+      return respond(unavailable ? { statusCode: 503 } : { statusCode: 200, data: snapshot(owned) })
+    }
+    respond({ statusCode: 200, data: success(url.endsWith(available) ? [template] : owned) })
   })
   const first = createCouponPage(request, { storage })
   await first.show()
   await first.claim(42)
+  assert.deepEqual(first.toasts, [])
+  assert.equal(first.pendingClaims.size, 1)
   first.unload()
   assert.deepEqual([...storage.values()][0][0].previousIds, [previous.userCouponId])
 
@@ -900,7 +940,8 @@ test('a restored claim compares the original buyer and template snapshot before 
   assert.equal(storage.size, 0)
   assert.equal(writes, 1)
   assert.equal(restored.tab.value, 1)
-})
+  assert.deepEqual(restored.toasts, ['已查到新优惠券'])
+}
 
 test('claim intents are durable before POST and a late success cannot erase a replacement after ending a check', async () => {
   const storage = new Map()

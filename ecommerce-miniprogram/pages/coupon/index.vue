@@ -356,6 +356,11 @@ function claimBlocked(template) {
   return template?.claimLimitReached || parsePlatformTime(template?.endTime) <= now.value
 }
 
+function isUncertain(code) {
+  if (code === 200) return false
+  return !Number.isSafeInteger(code) || code < 400 || code === 408 || code === 499 || (code >= 500 && code < 600)
+}
+
 async function claim(templateId) {
   if (!auth.isLogin) { goLogin(); return }
   if (!visible || claiming.value !== null || checkingClaims.value || hasPendingClaim(templateId)) return
@@ -388,9 +393,12 @@ async function claim(templateId) {
       if (hasPendingClaim(templateId)) await checkClaimResults()
       return
     }
-    const res = await request({ url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`, method: 'POST' })
-      .catch(() => ({ code: -1 }))
-    const uncertain = !Number.isInteger(res.code) || res.code === -1 || res.code === 408 || res.code === 499 || (res.code >= 500 && res.code < 600)
+    const res = await request({
+      url: `/api/v1/coupons/claim?templateId=${encodeURIComponent(templateId)}`,
+      method: 'POST',
+      requireBusinessCode: true
+    }).catch(() => ({ code: -1 }))
+    const uncertain = isUncertain(res.code)
     const settled = !uncertain && clearClaim(key, record)
     if (session !== sessionVersion) return
     if (res.code === 401) {

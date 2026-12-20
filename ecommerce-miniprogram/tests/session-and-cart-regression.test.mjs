@@ -1805,6 +1805,30 @@ async function createAddressPage(request, { fromCheckout = '0', uni = {}, autoSh
 
 const buyerAddress = { id: '41', receiverName: '买家', receiverPhone: '13800000000', detail: '原地址', isDefault: 1 }
 
+const malformedReceipts = ['', null, {}, { code: '200' }, { code: 0 }]
+
+test('empty address edit, default and deletion receipts cannot confirm a change against an unchanged list', async () => {
+  const other = { ...buyerAddress, id: '42', isDefault: 0 }
+  const toasts = []
+  const methods = []
+  const { request } = await createApi(({ method, success }) => {
+    methods.push(method)
+    success({ statusCode: 200, data: method === 'GET' ? { code: 200, data: [buyerAddress, other] } : '' })
+  })
+  const page = await createAddressPage(request, {
+    uni: { showModal: async () => ({ confirm: true }), showToast: toast => toasts.push(toast) }
+  })
+  await page.setDefault(other)
+  await page.removeAddress(other)
+  page.editAddress(buyerAddress)
+  page.form.value.detail = '新地址'
+  await page.saveAddress()
+  assert.deepEqual(methods, ['GET', 'PUT', 'GET', 'DELETE', 'GET', 'PUT', 'GET'])
+  assert.deepEqual(toasts.map(toast => toast.icon), ['none', 'none'])
+  assert.equal(page.formLocked.value, true)
+  assert.equal(page.form.value.detail, '新地址')
+})
+
 test('address validation rejects blank required fields and overlong input before locking or writing', async () => {
   const limits = { receiverName: 64, receiverPhone: 20, province: 64, city: 64, district: 64, detail: 256 }
   const draft = Object.fromEntries(Object.entries(limits).map(([field, length]) =>
@@ -2293,6 +2317,11 @@ test('a late address creation lookup cannot unlock the next buyer’s draft', as
 test('a failed or ambiguous address lookup retains the draft and retries with reads only',
   () => verifyAmbiguousAddress({ code: 408 }, '0'))
 
+for (const body of malformedReceipts) {
+  test(`address creation reconciles HTTP 200 with body ${JSON.stringify(body)} without reposting`,
+    () => verifyAmbiguousAddress(body, '1'))
+}
+
 for (const id of [undefined, ' ', buyerAddress.id]) {
   test(`checkout retains the draft until a unique address is found after receiving ID ${JSON.stringify(id)}`,
     () => verifyAmbiguousAddress({ code: 200, data: { id } }, '1'))
@@ -2306,12 +2335,13 @@ async function verifyAmbiguousAddress(receipt, fromCheckout) {
   let readResult = { code: 200, data: [oldAddress] }
   const events = []
   let writes = 0
-  const page = await createAddressPage(async ({ method }) => {
-    if (!method) return readResult
+  const { request } = await createApi(({ method, success }) => {
+    if (method === 'GET') return success({ statusCode: 200, data: readResult })
     writes++
     readResult = { code: 503, message: '暂时无法加载地址' }
-    return receipt
-  }, { fromCheckout, uni: {
+    success({ statusCode: 200, data: receipt })
+  })
+  const page = await createAddressPage(request, { fromCheckout, uni: {
     showToast: ({ title }) => events.push(title),
     setStorageSync: (...args) => events.push(args),
     navigateBack: () => events.push('back')
@@ -2682,6 +2712,33 @@ test('successful cancellation restores the order when a concurrent detail refres
   assert.equal(page.loadError.value, '')
 })
 
+for (const body of malformedReceipts) {
+  test(`cancellation waits for order confirmation after HTTP 200 with body ${JSON.stringify(body)}`, async () => {
+    let status = 0
+    let writes = 0
+    const { request } = await createApi(({ method, url, success }) => {
+      if (method === 'PUT') {
+        writes++
+        return success({ statusCode: 200, data: body })
+      }
+      const data = url.endsWith('/after-sale') ? { canApply: false } : { ...pendingOrderDetail, status }
+      success({ statusCode: 200, data: { code: 200, data } })
+    })
+    const page = await createOrderDetailPage(request)
+    await page.load()
+    await page.cancel()
+    assert.equal(page.order.value.status, 0)
+    assert.equal(page.actionError.value, '暂未确认取消结果，请重新查询')
+    assert.equal(page.canPay.value, false)
+    await page.cancel()
+    status = 4
+    await page.recheckAction()
+    assert.equal(page.order.value.status, 4)
+    assert.equal(page.actionError.value, '')
+    assert.equal(writes, 1)
+  })
+}
+
 test('rejected cancellation reports the error and reloads the current order', async () => {
   let detailQueries = 0
   const page = await createOrderDetailPage(async ({ url, method }) => {
@@ -2998,6 +3055,33 @@ test('a paid order keeps its refund draft but waits for fresh eligibility before
   assert.equal(page.reason.value, refundApplication.reason)
   await page.submitAfterSale()
   assert.deepEqual(writes, [refundApplication.reason])
+})
+
+test('a refund response without a business code retains the draft until the application is found', async () => {
+  let writes = 0
+  let lookup = { code: 200, data: { canApply: true } }
+  const { request } = await createApi(({ method, url, success }) => {
+    if (method === 'POST') {
+      writes++
+      lookup = { code: 503 }
+      return success({ statusCode: 200, data: { data: refundApplication } })
+    }
+    success({ statusCode: 200, data: url.endsWith('/after-sale') ? lookup
+      : { code: 200, data: { ...pendingOrderDetail, status: 1 } } })
+  })
+  const page = await createOrderDetailPage(request)
+  await page.load()
+  await flush()
+  page.reason.value = refundApplication.reason
+  await page.submitAfterSale()
+  assert.equal(page.actionError.value, '暂未确认退款申请结果，请重新查询')
+  assert.equal(page.reason.value, refundApplication.reason)
+  await page.submitAfterSale()
+  lookup = { code: 200, data: { application: refundApplication } }
+  await page.recheckAction()
+  assert.equal(page.actionError.value, '')
+  assert.equal(page.afterSale.value.application, refundApplication)
+  assert.equal(writes, 1)
 })
 
 test('uncertain refund submission clears the draft and error when the after-sale lookup finds an application', async () => {
