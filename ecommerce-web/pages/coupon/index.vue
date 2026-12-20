@@ -106,23 +106,28 @@ let availableRequest = 0
 const couponRequestTimeout = 5000
 const staleClaimCodes = new Set([70010001, 70010002, 70010003, 70010004, 70010005])
 type ClaimResult = { code?: number; message?: string }
-type ClaimReview = { name: string; baseline: string[]; checked: boolean; foundNewCoupon: boolean }
+type ClaimRecord = { requestId: string; name: string; baseline: string[] }
+type ClaimReview = ClaimRecord & { checked: boolean; foundNewCoupon: boolean }
 type ClaimSession = {
-  token: string | null
+  version: number
+  username?: string | null
+  storageKey: string | null
   claiming: string | null
   pending: Record<string, ClaimReview>
   confirmed: Record<string, boolean>
   refreshVersion: number
 }
-const newClaimSession = (token: string | null): ClaimSession => ({ token, claiming: null, pending: {}, confirmed: {}, refreshVersion: 0 })
-const claimSession = useState('coupon-claims', () => newClaimSession(null))
+const newClaimSession = (version: number): ClaimSession => ({
+  version, username: auth.username, storageKey: null, claiming: null, pending: {}, confirmed: {}, refreshVersion: 0,
+})
+const claimSession = useState('coupon-claims', () => newClaimSession(-1))
 let active = true
 onBeforeUnmount(() => {
   active = false
   clearTimeout(couponTimer)
   document.removeEventListener('visibilitychange', refreshCouponTime)
 })
-const isCurrentSession = (session: ClaimSession) => session === claimSession.value && session.token === auth.token
+const isCurrentSession = (session: ClaimSession) => session === claimSession.value && session.version === auth.sessionVersion && session.username === auth.username
 
 const myPage = ref(1)
 const mySize = ref(10)
@@ -134,14 +139,81 @@ let claimRefresh: Promise<void[]> | undefined
 
 function statusLabel(s: number) { return ['可使用','已使用','已过期','不可使用'][s]||'' }
 
-watch(() => auth.token, () => {
+async function claimStorageKey(token: string) {
+  try {
+    const claims = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const buyerId = JSON.parse(atob(claims)).sub
+    if (typeof buyerId === 'string' && buyerId) return `coupon-claims:buyer:${buyerId}`
+  } catch {
+    // Older sessions may only expose a username or an opaque token.
+  }
+  if (auth.username) return `coupon-claims:name:${auth.username}`
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  return `coupon-claims:session:${btoa(String.fromCharCode(...new Uint8Array(digest)))}`
+}
+
+function storedClaims(key: string): Record<string, ClaimRecord> {
+  const records = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+  if (!records || typeof records !== 'object' || Array.isArray(records)) throw new Error('领取核对记录格式异常')
+  return records
+}
+
+function restoreClaims(session: ClaimSession, key: string) {
+  const pending: Record<string, ClaimReview> = {}
+  for (const [id, record] of Object.entries(storedClaims(key))) {
+    if (!validCouponId(id) || typeof record?.requestId !== 'string' || !record.requestId
+      || !Array.isArray(record.baseline) || !record.baseline.every(validCouponId)) {
+      throw new Error('领取核对记录不完整')
+    }
+    pending[id] = { ...record, checked: false, foundNewCoupon: false }
+  }
+  session.pending = pending
+  session.storageKey = key
+}
+
+// Replace or remove only the exact attempt the buyer reviewed.
+function updateClaim(session: ClaimSession, id: string, previousId?: string, next?: ClaimRecord) {
+  const key = session.storageKey
+  if (!isCurrentSession(session) || !key) return false
+  try {
+    const records = storedClaims(key)
+    if (records[id]?.requestId !== previousId) {
+      restoreClaims(session, key)
+      return false
+    }
+    if (next) records[id] = next
+    else delete records[id]
+    if (Object.keys(records).length) sessionStorage.setItem(key, JSON.stringify(records))
+    else sessionStorage.removeItem(key)
+    delete session.pending[id]
+    return true
+  } catch {
+    if (active) alert('无法保存领取核对记录，请检查浏览器存储后重试')
+    return false
+  }
+}
+
+watch([() => auth.sessionVersion, () => auth.username], async () => {
   owned.value = []
   myTotal.value = 0
   myPage.value = 1
   if (import.meta.client) {
     available.value = []
-    const token = auth.token || null
-    if (claimSession.value.token !== token) claimSession.value = newClaimSession(token)
+    availableLoading.value = true
+    if (!isCurrentSession(claimSession.value) || !claimSession.value.storageKey) {
+      claimSession.value = newClaimSession(auth.sessionVersion)
+      const session = claimSession.value
+      if (auth.token) {
+        const token = auth.token
+        try {
+          const key = await claimStorageKey(token)
+          if (!active || !isCurrentSession(session) || token !== auth.token) return
+          restoreClaims(session, key)
+        } catch {
+          // Keep writes disabled if the previous attempt cannot be read.
+        }
+      }
+    }
     void fetchAvailable()
     void fetchMy()
   }
@@ -273,7 +345,7 @@ async function checkClaim(templateId: string) {
 function finishCheck(templateId: string) {
   const session = claimSession.value
   if (isCurrentSession(session) && session.claiming === null && session.pending[templateId]?.checked) {
-    delete session.pending[templateId]
+    updateClaim(session, templateId, session.pending[templateId].requestId)
   }
 }
 
@@ -285,6 +357,10 @@ async function claim(templateId: string, another = false) {
   const session = claimSession.value
   const pending = session.pending[templateId]
   if (!isCurrentSession(session) || session.claiming !== null) return
+  if (!session.storageKey) {
+    alert('无法读取领取核对记录，请检查浏览器存储后刷新')
+    return
+  }
   if (pending && (!another || !pending.checked || !confirm('上次领取仍可能成功。结束核对后，将另外提交一次领取。继续吗？'))) return
   session.claiming = templateId
   try {
@@ -296,7 +372,11 @@ async function claim(templateId: string, another = false) {
       alert('暂时无法核对已持有的优惠券，请重试')
       return
     }
-    delete session.pending[templateId]
+    const record = {
+      requestId: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''),
+      name: template.name || '优惠券', baseline,
+    }
+    if (!updateClaim(session, templateId, pending?.requestId, record)) return
     const res = await api.post<ClaimResult>(`/coupons/claim?templateId=${encodeURIComponent(templateId)}`, undefined, {
       signal: AbortSignal.timeout(couponRequestTimeout),
     })
@@ -308,14 +388,19 @@ async function claim(templateId: string, another = false) {
       })
     if (!isCurrentSession(session)) return
     const code = res?.code
+    const rejected = typeof code === 'number' && Number.isInteger(code)
+      && ((code >= 400 && code < 500 && code !== 408 && code !== 499) || staleClaimCodes.has(code))
+    if (code !== 200 && !rejected) {
+      const review = { ...record, checked: false, foundNewCoupon: false }
+      session.pending[templateId] = review
+      await reconcileClaim(session, templateId, review)
+      return
+    }
+    if (!updateClaim(session, templateId, record.requestId)) return
     if (code === 200) {
       session.confirmed[templateId] = true
       if (active) alert('领取成功')
       await refreshClaimLists(session)
-    } else if (typeof code !== 'number' || !Number.isInteger(code) || code === 408 || code === 499 || (code >= 500 && code < 600)) {
-      const review = { name: template.name, baseline, checked: false, foundNewCoupon: false }
-      session.pending[templateId] = review
-      await reconcileClaim(session, templateId, review)
     } else {
       if (staleClaimCodes.has(code)) await refreshClaimLists(session)
       if (active && isCurrentSession(session)) alert(res?.message || '领取失败')

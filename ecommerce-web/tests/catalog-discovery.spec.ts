@@ -1437,3 +1437,53 @@ test('秒杀异常回执保留原请求和收货信息，查询取得有效订�
   expect(queries).toEqual(statuses.map(() => submissions[0].clientRequestId))
   expect(submissions).toHaveLength(1)
 })
+
+test('秒杀场次结束且原请求无预留无订单，只有主动确认才移除当前买家的原记录', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-a', url: baseURL! },
+    { name: 'username', value: 'user-a', url: baseURL! },
+  ])
+  const key = 'seckill-request:name:user-a:42'
+  let posts = 0
+  let orderCode = 500
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/seckill/order')) posts++
+    if (path.endsWith('/orders/no/SK-42')) return route.fulfill({ json: { code: orderCode } })
+    const data = path.includes('/seckill/order-requests/') ? { orderNo: 'SK-42', reserved: false, canRetry: false }
+      : path.endsWith('/seckill/sessions') ? { records: [], total: 0 } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/seckill')
+  await page.evaluate(key => {
+    sessionStorage.setItem(key, JSON.stringify({ id: 'original' }))
+    sessionStorage.setItem('seckill-request:name:user-b:42', JSON.stringify({ id: 'other' }))
+  }, key)
+  await page.reload()
+  const query = page.getByRole('button', { name: '查询提交结果' })
+  const finish = page.getByRole('button', { name: '结束核对' })
+  await query.click()
+  await expect(page.getByRole('alert')).toContainText('暂时无法确认秒杀订单')
+  await expect(finish).toHaveCount(0)
+  orderCode = 40010001
+  await query.click()
+  await expect(page.getByText(/原请求仍可能成功/)).toBeVisible()
+  await finish.click()
+  await expect(query).toBeEnabled()
+  const savedId = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key) || 'null')?.id, key)
+  expect(await savedId()).toBe('original')
+  await page.evaluate(key => sessionStorage.setItem(key, JSON.stringify({ id: 'newer' })), key)
+  page.on('dialog', dialog => dialog.accept())
+  await finish.click()
+  await expect(finish).toHaveCount(0)
+  expect(await savedId()).toBe('newer')
+  await query.click()
+  await finish.click()
+  await expect(query).toHaveCount(0)
+  expect(await savedId()).toBeUndefined()
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('seckill-request:name:user-b:42')!).id)).toBe('other')
+  await page.reload()
+  await expect(page.getByText('暂无秒杀活动')).toBeVisible()
+  await expect(query).toHaveCount(0)
+  expect(posts).toBe(0)
+})
