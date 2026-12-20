@@ -3,10 +3,10 @@
     <div class="toolbar">
       <div>
         <span class="section-label">订单管理</span>
-        <p class="page-desc">查看和管理平台所有订单</p>
+        <p class="page-desc">{{ readOnly ? '查看平台所有订单' : '查看和管理平台所有订单' }}</p>
       </div>
       <div class="toolbar-right">
-        <AfterSalesDialog @reviewed="fetchData" />
+        <AfterSalesDialog v-if="!readOnly" @reviewed="fetchData" />
         <el-select v-model="statusFilter" placeholder="订单状态" style="width:140px" clearable @change="handleFilterChange">
           <el-option v-for="status in [0, 1, 2, 3, 4, 5]" :key="status" :label="formatOrderStatus(status)" :value="status" />
         </el-select>
@@ -54,7 +54,7 @@
             <span class="font-mono time-text">{{ row.createdAt }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="190" align="center" fixed="right">
+        <el-table-column v-if="!readOnly" label="操作" width="190" align="center" fixed="right">
           <template #default="{ row }">
             <template v-if="row.status === 1">
               <el-button size="small" type="warning" :disabled="!canShip(row)" @click="openShipDialog(row)">发货</el-button>
@@ -82,7 +82,7 @@
     </el-card>
 
     <!-- 发货弹窗 -->
-    <el-dialog v-model="shipDialogVisible" title="订单发货" width="500px"
+    <el-dialog v-if="!readOnly" v-model="shipDialogVisible" title="订单发货" width="500px"
       :show-close="!shipSubmitting" :close-on-click-modal="!shipSubmitting" :close-on-press-escape="!shipSubmitting">
       <el-alert v-if="unconfirmed" :title="unconfirmed.message" type="warning" :closable="false" />
       <el-form :model="shipForm" :disabled="shipSubmitting || !!unconfirmed" label-width="100px">
@@ -117,12 +117,14 @@
 
 <script setup>
 import { computed, ref, reactive, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
 import { newShippingRequestId, postShipping, shipmentOutcome, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import AfterSalesDialog from '@/components/AfterSalesDialog.vue'
 import { formatOrderStatus } from '../../../../frontend-shared/orderStatus.mjs'
 
+const readOnly = useRoute().meta.userType === 'ops'
 const loading = ref(false)
 const loadError = ref('')
 const tableData = ref([])
