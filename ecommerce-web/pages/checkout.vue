@@ -163,12 +163,17 @@
         </section>
         <p v-if="pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
         <p v-if="pendingOrderMissing && pendingCouponInvalid" class="mt-2 text-sm text-amber-800">上次提交的优惠券已失效或无法确认，请核对应付金额后提交修改后的订单。</p>
+        <p v-if="amountReview && !submitting" role="alert" class="mt-3 text-sm text-amber-800">
+          订单金额已变化，提交时应付 ¥{{ (amountReview.expected / 100).toFixed(2) }}，实际应付 ¥{{ (amountReview.actual / 100).toFixed(2) }}。请核对后再支付。
+        </p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
           <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
           <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
-          <button v-if="legacyCartReview" type="button" @click="finishLegacyCartReview">已核对购物车</button>
+          <button v-if="legacyCartReview || amountReview?.path" type="button" :disabled="submitting" @click="finishReview">
+            {{ legacyCartReview ? '已核对购物车' : '确认金额并去支付' }}
+          </button>
         </div>
       </div>
     </div>
@@ -176,7 +181,7 @@
 </template>
 
 <script setup lang="ts">
-import { acceptedCartLines, checkoutSignature, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
+import { acceptedCartSnapshot, amountCents, checkoutSignature, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
 import { checkoutCouponOptions } from '~/utils/couponDisplay'
 import { orderItemName, orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
@@ -207,8 +212,10 @@ type PendingCheckout = {
   cartLines?: CartLine[]
   cartSnapshots?: CartSnapshot[]
   reviewRequired?: boolean
+  expectedCents?: number
+  confirmedOrderNo?: string
 }
-type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutPayload> & { orderNo: string; status: number } }
+type CheckoutResult = { code: number; message?: string; data?: Partial<CheckoutPayload> & { orderNo: string; status: number; totalAmount?: unknown } }
 const orderNotFound = 40010001
 const checkoutConflict = 40010020
 const itemUnavailable = 40010016
@@ -223,6 +230,7 @@ const pendingOrderMissing = ref(false)
 const allowPendingCorrection = ref(false)
 const confirmedOrderPath = ref('')
 const legacyCartReview = ref(false)
+const amountReview = ref<{ expected: number; actual: number; path?: string } | null>(null)
 let active = true
 let checkoutSession = 0
 const checkoutStorageKey = computed(() => {
@@ -429,6 +437,7 @@ onMounted(() => {
     allowPendingCorrection.value = false
     confirmedOrderPath.value = ''
     legacyCartReview.value = false
+    amountReview.value = null
     submitting.value = false
     orderError.value = ''
     coupons.value = []
@@ -455,6 +464,9 @@ onMounted(() => {
     const key = checkoutStorageKey.value
     if (key) {
       pendingCheckout.value = readPendingCheckout(key)
+      if (pendingCheckout.value?.confirmedOrderNo) {
+        confirmedOrderPath.value = `/user/orders/${encodeURIComponent(pendingCheckout.value.confirmedOrderNo)}`
+      }
       if (pendingCheckout.value) void checkPendingCheckout()
     }
     void loadAddresses()
@@ -725,14 +737,27 @@ function clearPendingCheckout(key: string | null, id: string) {
   allowPendingCorrection.value = false
   confirmedOrderPath.value = ''
   legacyCartReview.value = false
+  amountReview.value = null
 }
 
-async function finishLegacyCartReview() {
+async function finishReview() {
   const pending = pendingCheckout.value
-  if (submitting.value || !legacyCartReview.value || !pending) return
-  const confirmedPath = confirmedOrderPath.value
-  clearPendingCheckout(checkoutStorageKey.value, pending.id)
-  await router.push(confirmedPath)
+  if (submitting.value || !pending || (!legacyCartReview.value && !amountReview.value?.path)) return
+  if (legacyCartReview.value && amountReview.value) {
+    legacyCartReview.value = false
+    orderError.value = ''
+    return
+  }
+  const key = checkoutStorageKey.value
+  submitting.value = true
+  try {
+    const failure = await router.push(amountReview.value?.path ?? confirmedOrderPath.value)
+    if (pendingCheckout.value !== pending) return
+    if (failure) orderError.value = '订单已生成，打开失败，请重试查询'
+    else clearPendingCheckout(key, pending.id)
+  } finally {
+    if (pendingCheckout.value === pending || !pendingCheckout.value) submitting.value = false
+  }
 }
 
 async function loadCoupons() {
@@ -792,7 +817,7 @@ async function submitOrder() {
     addressId: addr.id,
     ...retainCartSnapshots(previous, previous ? savedPayload(previous) : undefined, payload, previous && !previous.cartSnapshots?.length && !previous.cartLines ? [] : currentItems.map(item => ({
       skuId: item.skuId, quantity: item.quantity, lineId: item.lineId ?? '', addedCount: item.addedCount ?? 0
-    })))
+    })), totalCents.value - couponDiscountCents.value)
   }
   const key = checkoutStorageKey.value
   try {
@@ -827,6 +852,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
   const isCurrent = () => active && isSameCheckout()
   submitting.value = true
   pendingOrderMissing.value = false
+  amountReview.value = null
+  legacyCartReview.value = false
   if (action !== 'lookup') allowPendingCorrection.value = false
   orderError.value = ''
   try {
@@ -899,6 +926,10 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       }
     }
     if (isConfirmedCheckout(result)) {
+      if (pending.confirmedOrderNo && pending.confirmedOrderNo !== result.data.orderNo) {
+        orderError.value = confirmedLookupError
+        return
+      }
       const closed = [4, 5].includes(result.data.status)
       if (matchedSubmission && closed) {
         orderError.value = '上次结算的订单已关闭，请重新提交'
@@ -906,15 +937,30 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         return
       }
       const orderNo = encodeURIComponent(result.data.orderNo)
-      const orderPath = result.data.status === 0 ? `/payment/${orderNo}` : `/user/orders/${orderNo}`
-      confirmedOrderPath.value = orderPath
-      const lines = acceptedCartLines(pending, result.data, matchedSubmission)
+      const detailsPath = `/user/orders/${orderNo}`
+      const orderPath = result.data.status === 0 ? `/payment/${orderNo}` : detailsPath
+      const { lines, expectedCents } = acceptedCartSnapshot(pending, result.data, matchedSubmission)
+      const actual = amountCents(result.data.totalAmount)
+      const invalidAmount = result.data.status === 0 && actual === undefined
+      if (result.data.status === 0 && actual !== undefined && expectedCents !== undefined && actual !== expectedCents) {
+        amountReview.value = { expected: expectedCents, actual }
+      }
+      const holdPayment = invalidAmount || !!amountReview.value
+      confirmedOrderPath.value = holdPayment ? detailsPath : orderPath
+      if (holdPayment && !pending.confirmedOrderNo) {
+        // A later lookup miss must never re-enable order creation, even after a reload.
+        pending = { ...pending, confirmedOrderNo: result.data.orderNo }
+        pendingCheckout.value = pending
+        if (key) sessionStorage.setItem(key, JSON.stringify(pending))
+      }
+      if (invalidAmount) {
+        orderError.value = '订单金额异常，请重新查询或查看订单。'
+        return
+      }
       if (!lines && !closed) {
         legacyCartReview.value = true
         orderError.value = '已找到原订单。请核对购物车里的已购商品后继续。'
-        return
-      }
-      if (lines?.length && !closed) {
+      } else if (lines?.length && !closed) {
         try {
           const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines }, {
             signal: AbortSignal.timeout(checkoutRequestTimeout)
@@ -927,6 +973,9 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         if (!isCurrent()) return
         void cart.fetchCart()
       }
+      // Show the price change even on cleanup failure, but only allow payment after recovery.
+      if (amountReview.value) amountReview.value.path = orderPath
+      if (legacyCartReview.value || amountReview.value) return
       const failure = await router.push(orderPath)
       if (isSameCheckout()) {
         if (failure) orderError.value = '订单已生成，打开失败，请重试查询'
