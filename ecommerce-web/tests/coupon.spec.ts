@@ -367,6 +367,63 @@ test('另一标签页领取同模板时，本页超时的请求仍待确认', as
   expect(originalSubmissions).toBe(1)
 })
 
+test('持券快照不完整时禁止领取或结束核对，恢复后只读重查', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
+  const coupon = { id: '14', name: '待核对优惠券' }
+  const existing = { id: 14, userCouponId: '9007199254740993' }
+  const invalid = [null, { id: '14' }, { userCouponId: 29 }, { id: '15', userCouponId: '' },
+    { id: false, userCouponId: 29 }, { id: 14, userCouponId: 0 }]
+  let holdings: unknown[] = []
+  let claims = 0
+  const dialogs: string[] = []
+  const errors: Error[] = []
+  page.on('pageerror', error => errors.push(error))
+  page.on('dialog', dialog => {
+    dialogs.push(dialog.message())
+    return dialog.accept()
+  })
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/coupons/available/me?*', route => route.fulfill({
+    json: { code: 200, data: { records: [coupon], total: 1 } },
+  }))
+  await page.route('**/api/v1/coupons/mine?*', route => route.fulfill({
+    json: { code: 200, data: { records: [], total: 0 } },
+  }))
+  await page.route('**/api/v1/coupons/mine/summaries', route => route.fulfill({ json: { code: 200, data: holdings } }))
+  await page.route('**/api/v1/coupons/claim?templateId=14', route => {
+    claims++
+    holdings = [existing, { id: 14 }]
+    return route.abort()
+  })
+
+  await page.goto('/coupon')
+  const claim = page.getByRole('button', { name: '立即领取' })
+  for (const entry of invalid) {
+    holdings = [existing, entry]
+    await claim.click()
+    await expect(claim).toBeEnabled()
+    expect(claims).toBe(0)
+  }
+  expect(dialogs).toEqual(Array(invalid.length).fill('暂时无法核对已持有的优惠券，请重试'))
+  holdings = [existing]
+  await claim.click()
+  const query = page.getByRole('button', { name: '查询领取结果' })
+  const finish = page.getByRole('button', { name: /结束核对/ })
+  await expect(query).toBeEnabled()
+  await expect(finish).toHaveCount(0)
+  holdings = [existing, { id: '14', userCouponId: '9007199254740992' }, null]
+  await query.click()
+  await expect(query).toBeEnabled()
+  await expect(finish).toHaveCount(0)
+  await expect(page.getByRole('status')).not.toContainText('已查到新券')
+  holdings.pop()
+  await query.click()
+  await expect(finish).toBeEnabled()
+  await expect(page.getByRole('status')).toContainText('已查到新券')
+  expect(claims).toBe(1)
+  expect(errors).toEqual([])
+})
+
 test('首笔领取未写入时继续核对，只有明确另领才发出第二笔请求', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const coupon = { id: '14', name: '可重复领取券', type: 'FLAT', discountAmount: 5 }

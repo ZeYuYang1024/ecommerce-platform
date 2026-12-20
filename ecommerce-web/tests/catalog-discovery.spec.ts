@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { normalizeCategoryId } from '../utils/catalogQuery'
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
+})
+
 test('分类 ID 保留 Java Long 范围内的十进制精度', () => {
   expect(normalizeCategoryId(' 0009007199254740993 ')).toBe('9007199254740993')
   expect(normalizeCategoryId('9223372036854775807')).toBe('9223372036854775807')
@@ -172,6 +176,28 @@ test('商品目录从 URL 恢复分页，翻页保留已提交的筛选条件', 
     secondPage, thirdPage, thirdPage, thirdPage, firstPage, { ...firstPage, page: '2' },
     newKeyword, newKeywordSecondPage, { ...newKeyword, categoryId: '3' }, newKeywordSecondPage,
   ])
+})
+
+test('分页跳转忽略小数和越界输入，仅请求有效整数页', async ({ page }) => {
+  const pages: string[] = []
+  await page.route('**/api/v1/categories', route => route.fulfill({ json: { code: 200, data: [] } }))
+  await page.route('**/api/v1/products?*', route => {
+    const number = new URL(route.request().url()).searchParams.get('page')!
+    pages.push(number)
+    const records = [{ id: '31', name: '商品页' + number, minPrice: 10 }]
+    return route.fulfill({ json: { code: 200, data: { records, total: 36 } } })
+  })
+  await page.goto('/products?size=12')
+  const input = page.getByRole('spinbutton')
+  for (const value of ['2.9', '0', '4', '']) {
+    await input.fill(value)
+    await input.press('Enter')
+    await expect(page.locator('.page-btn.active')).toHaveText('1')
+  }
+  await input.fill('3')
+  await input.press('Enter')
+  await expect(page.getByText('商品页3')).toBeVisible()
+  expect(pages).toEqual(['1', '3'])
 })
 
 test('商品目录页码越界时返回最后一页，没有匹配商品时显示空结果', async ({ page }) => {
@@ -493,7 +519,10 @@ for (const path of ['/products', '/search']) {
     const cancelled: string[] = []
     page.on('requestfailed', request => cancelled.push(new URL(request.url()).pathname))
     try {
-      await page.goto(path + '?' + new URLSearchParams(filters))
+      await Promise.all([
+        page.waitForRequest(categoryPath),
+        page.goto(path + '?' + new URLSearchParams(filters)),
+      ])
       const input = page.getByPlaceholder('搜索商品...')
       await expect(input).toHaveValue('已提交')
       await input.fill('尚未提交')
@@ -547,7 +576,6 @@ test('父分类搜索可以重试分类加载，并支持选择子分类', async
 
 test('首页访客登录后返回秒杀活动并加载场次和商品', async ({ page }) => {
   const requests: { path: string; token?: string }[] = []
-  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/**', route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
@@ -656,7 +684,6 @@ test('秒杀切换账号后重新加载场次并丢弃迟到的旧场次响应',
 })
 
 test('秒杀场次超时或数据异常后重试原页，不显示空列表', async ({ page, baseURL }) => {
-  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const pages: number[] = []
   await page.route('**/api/v1/**', route => {
@@ -684,7 +711,6 @@ test('秒杀场次超时或数据异常后重试原页，不显示空列表', as
 })
 
 test('秒杀商品第二页超时后保留已加载商品，重试可加载第 21 件商品', async ({ page, baseURL }) => {
-  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
   await page.route('**/api/v1/seckill/sessions?*', route => route.fulfill({
@@ -775,8 +801,36 @@ test('商品分类收到无效数据时允许重试，成功返回空数组后�
   await expect(retry).toHaveCount(0)
 })
 
+test('商品分类超时取消请求后可重试，离页时取消未完成的请求', async ({ page }) => {
+  const path = '**/api/v1/categories'
+  let calls = 0
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route(path, async route => {
+    if (++calls === 2) return route.fulfill({ json: { code: 200, data: [{ id: 2, name: '恢复分类' }] } })
+    await pending
+    return route.abort()
+  })
+  try {
+    const failed = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/v1/categories'))
+    await page.goto('/categories')
+    await expect(page.getByRole('alert')).toHaveText('分类加载超时，请重试', { timeout: 8000 })
+    await failed
+    await page.getByRole('button', { name: '重试' }).click()
+    await expect(page.getByRole('link', { name: '恢复分类' })).toBeVisible()
+
+    const [request] = await Promise.all([page.waitForRequest(path), page.reload()])
+    await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: req => req === request, timeout: 3000 }),
+      page.getByRole('banner').getByRole('link', { name: '登录' }).click(),
+    ])
+    await expect(page).toHaveURL(/\/login/)
+  } finally {
+    release()
+  }
+})
+
 test('商品分类子类直接打开自己的商品目录', async ({ page }) => {
-  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/categories', route => route.fulfill({
     json: { code: 200, data: [{ id: '10', name: '家电', children: [{ id: '11', name: '电视' }] }] }
   }))
@@ -1248,7 +1302,6 @@ test('秒杀切换会话时释放旧请求并保留原幂等键', async ({ page,
 for (const order of ['分页先返回', '库存先返回', '切换账号'] as const) {
   test(`秒杀分页重建时按场次和商品合并库存核验结果（${order}）`, async ({ page, baseURL }) => {
     await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
-    await page.route('https://fonts.googleapis.com/**', route => route.abort())
     const items = Array.from({ length: 22 }, (_, index) => ({
       id: String(index + 1), name: `商品 ${index + 1}`, remainingCount: 1, seckillPrice: 5, originalPrice: 10,
     }))

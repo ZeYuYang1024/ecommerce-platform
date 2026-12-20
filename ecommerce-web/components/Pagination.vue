@@ -69,8 +69,8 @@ function onSizeChange() {
 }
 
 function doJump() {
-  const n = parseInt(jumpInput.value)
-  if (n >= 1 && n <= totalPages.value) {
+  const n = Number(jumpInput.value)
+  if (Number.isSafeInteger(n) && n >= 1 && n <= totalPages.value) {
     jumpInput.value = ''
     goPage(n)
   }
