@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
+import { useWarehouseActions } from '../src/utils/warehouseOptions.js'
 
 test('编辑库位只能改名称和容量，库区按 ID 显示名称', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
@@ -977,6 +978,198 @@ for (const { endpoint, path, numberField, status, nextStatus, action, label } of
     ])
   })
 }
+
+test('仓储操作同步拦截相同 ID，列表刷新不解锁仍在提交的单据', async () => {
+  let writes = 0
+  let refreshes = 0
+  const actions = useWarehouseActions(() => { refreshes++ })
+  const submit = () => { writes++; return true }
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  const pending = actions.run(1, async () => {
+    await waiting
+    return submit()
+  })
+  await actions.run('1', submit)
+  await actions.run('2', submit)
+  await actions.run(2, submit)
+  expect([writes, refreshes]).toEqual([1, 1])
+  actions.finishRefresh()
+  expect(actions.isPending('1')).toBe(true)
+  expect(actions.isPending('2')).toBe(false)
+  release()
+  await pending
+  expect([writes, refreshes]).toEqual([2, 2])
+  actions.finishRefresh()
+  expect(actions.isPending(1)).toBe(false)
+})
+
+for (const { path, numberField, status, action, label } of [
+  { path: 'check', numberField: 'checkNo', status: 0, action: 'complete', label: '提交盘点' },
+  { path: 'check', numberField: 'checkNo', status: 2, action: 'approve-difference', label: '确认差异' },
+  { path: 'outbound', numberField: 'outboundNo', status: 0, action: 'pick', label: '开始拣货' },
+  { path: 'outbound', numberField: 'outboundNo', status: 1, action: 'ship', label: '确认发货' },
+]) {
+  test(`${label}按单据 ID 锁定至刷新完成，取消和失败后可重试`, async ({ page }) => {
+    const list = `**/api/v1/admin/warehouse/${path}s`
+    const id = '9223372036854775806'
+    let attempts = 0
+    let refreshing = false
+    let releasePut!: () => void
+    let releaseRefresh!: () => void
+    const pendingPut = new Promise<void>(resolve => { releasePut = resolve })
+    const pendingRefresh = new Promise<void>(resolve => { releaseRefresh = resolve })
+    await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+      json: { code: 200, data: { records: [] } },
+    }))
+    await page.route(`${list}?*`, async route => {
+      const records = [{ id: '9223372036854775807', [numberField]: '单据乙', status }]
+      if (attempts === 2) {
+        refreshing = true
+        await pendingRefresh
+      } else {
+        records.unshift({ id, [numberField]: '单据甲', status })
+      }
+      return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+    })
+    await page.route(`${list}/${id}/${action}`, async route => {
+      expect(route.request().method()).toBe('PUT')
+      if (++attempts === 1) {
+        await pendingPut
+        return route.fulfill({ json: { code: 500, message: '单据处理失败' } })
+      }
+      return route.fulfill({ json: { code: 200 } })
+    })
+
+    await page.goto(`/warehouse/${path}`)
+    const button = (name: string) => page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: label })
+    const first = button('单据甲')
+    const other = button('单据乙')
+    const dialog = page.getByRole('dialog', { name: label })
+    const confirm = dialog.getByRole('button', { name: '确定' })
+    await first.click()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(first).toBeEnabled()
+    expect(attempts).toBe(0)
+    try {
+      await first.click()
+      await confirm.click()
+      await expect.poll(() => attempts).toBe(1)
+      await expect(first).toBeDisabled()
+      await expect(other).toBeEnabled()
+      await page.getByRole('button', { name: '查询', exact: true }).click()
+      await expect(page.locator('.el-loading-mask')).toBeHidden()
+      await expect(first).toBeDisabled()
+      await first.dispatchEvent('click')
+      await expect(dialog).toBeHidden()
+      releasePut()
+      await expect(page.getByText('单据处理失败')).toBeVisible()
+      await first.click()
+      await confirm.click()
+      await expect.poll(() => refreshing).toBe(true)
+      await expect(first).toBeDisabled()
+      await other.click()
+      await dialog.getByRole('button', { name: '取消' }).click()
+      await expect(other).toBeEnabled()
+      await expect(first).toBeDisabled()
+    } finally {
+      releasePut()
+      releaseRefresh()
+    }
+    await expect(first).toHaveCount(0)
+    expect(attempts).toBe(2)
+  })
+}
+
+test('两张出库单先后拣货，最新列表生效即可确认发货，无需等待旧刷新', async ({ page }) => {
+  const list = '**/api/v1/admin/warehouse/outbounds'
+  const picked = new Set<string>()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  await page.route(`${list}?*`, async route => {
+    const records = ['1', '2'].map(id => ({ id, outboundNo: `OUT-${id}`, status: picked.has(id) ? 1 : 0 }))
+    if (picked.size === 1) await delayed
+    return route.fulfill({ json: { code: 200, data: { records, total: 2 } } })
+  })
+  await page.route(`${list}/*/pick`, route => {
+    picked.add(route.request().url().split('/').at(-2)!)
+    return route.fulfill({ json: { code: 200 } })
+  })
+  await page.goto('/warehouse/outbound')
+  const pick = async (id: string) => {
+    const row = page.getByRole('row').filter({ hasText: `OUT-${id}` })
+    await row.getByRole('button', { name: '开始拣货' }).click()
+    const refresh = page.waitForRequest(`${list}?*`)
+    await page.getByRole('dialog', { name: '开始拣货' }).getByRole('button', { name: '确定' }).click()
+    await refresh
+  }
+  try {
+    await pick('1')
+    await pick('2')
+    const ship = page.getByRole('button', { name: '确认发货' })
+    await expect(ship).toHaveCount(2)
+    await expect(ship.first()).toBeEnabled()
+    await expect(ship.last()).toBeEnabled()
+  } finally {
+    release()
+  }
+})
+
+test('出库状态 2 的筛选与列表均为已出库', async ({ page }) => {
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: [] } },
+  }))
+  await page.route('**/api/v1/admin/warehouse/outbounds?*', route => {
+    const records = new URL(route.request().url()).searchParams.get('status') === '2'
+      ? [{ id: '1', outboundNo: 'OUT-1', status: 2, statusText: '已出库' }] : []
+    return route.fulfill({ json: { code: 200, data: { records, total: records.length } } })
+  })
+  await page.goto('/warehouse/outbound')
+  await page.getByRole('combobox', { name: '状态' }).press('Enter')
+  await page.getByRole('option', { name: '已出库' }).click()
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+  await expect(page.getByRole('cell', { name: '已出库' })).toBeVisible()
+})
+
+test('停用仓仅可筛选，盘点创建保留启用轻仓、托管仓及缺失状态的仓库', async ({ page }) => {
+  const records = [
+    { id: '1', warehouseName: '停用仓', stockMode: 1, status: 0 },
+    { id: '2', warehouseName: '轻仓', stockMode: 0, status: 1 },
+    { id: '3', warehouseName: '托管仓', stockMode: 1, status: 1 },
+    { id: '4', warehouseName: '历史仓' },
+    { id: '5', warehouseName: '未标状态仓', status: null },
+  ]
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records } },
+  }))
+  await page.route('**/api/v1/admin/warehouses?*', route => route.fulfill({
+    json: { code: 200, data: { records: records.slice(0, 1) } },
+  }), { times: 1 })
+  const writes: unknown[] = []
+  await page.route('**/api/v1/admin/warehouse/checks**', route => {
+    if (route.request().method() === 'POST') writes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { code: 200, data: { records: [], total: 0 } } })
+  })
+  await page.goto('/warehouse/check')
+  await page.getByRole('button', { name: '新增盘点单' }).click()
+  const dialog = page.getByRole('dialog', { name: '新增盘点单' })
+  await expect(dialog.getByText('暂无可盘点的仓库')).toBeVisible()
+  await dialog.getByRole('button', { name: '确认创建' }).click()
+  await expect(page.locator('.el-message')).toHaveText('请选择仓库')
+  expect(writes).toEqual([])
+  await dialog.getByRole('button', { name: '刷新仓库' }).click()
+  await dialog.getByRole('combobox').press('Enter')
+  await expect(page.getByRole('option')).toHaveText(['轻仓', '托管仓', '历史仓', '未标状态仓'])
+  await page.getByRole('option', { name: '轻仓' }).click()
+  await dialog.getByRole('button', { name: '确认创建' }).click()
+  await expect(dialog).toBeHidden()
+  expect(writes).toEqual([{ warehouseId: '2' }])
+  await page.getByRole('combobox', { name: '仓库' }).press('Enter')
+  await expect(page.getByRole('option')).toHaveText(records.map(w => w.warehouseName))
+})
 
 test('创建盘点单时只填写仓库', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))

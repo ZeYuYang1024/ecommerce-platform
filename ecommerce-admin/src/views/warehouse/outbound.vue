@@ -12,7 +12,7 @@
           <el-select v-model="query.status" placeholder="全部" clearable>
             <el-option label="待拣货" :value="0" />
             <el-option label="拣货中" :value="1" />
-            <el-option label="已发货" :value="2" />
+            <el-option label="已出库" :value="2" />
             <el-option label="已送达" :value="3" />
             <el-option label="已取消" :value="4" />
           </el-select>
@@ -60,8 +60,10 @@
         <el-table-column prop="createdAt" label="创建时间" width="160" />
         <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.status === 0" size="small" type="warning" @click="startPick(row)">开始拣货</el-button>
-            <el-button v-if="row.status === 1" size="small" type="success" @click="confirmShip(row)">确认发货</el-button>
+            <el-button v-if="row.status === 0" size="small" type="warning"
+              :loading="actions.isPending(row.id)" :disabled="actions.isPending(row.id)" @click="startPick(row)">开始拣货</el-button>
+            <el-button v-if="row.status === 1" size="small" type="success"
+              :loading="actions.isPending(row.id)" :disabled="actions.isPending(row.id)" @click="confirmShip(row)">确认发货</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -74,7 +76,7 @@
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
 import axios from 'axios'
-import { useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
+import { useWarehouseActions, useWarehouseOptions, WarehouseOptionsStatus } from '@/utils/warehouseOptions'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const loading = ref(false)
@@ -84,6 +86,7 @@ const currentPage = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
 const warehouses = useWarehouseOptions()
+const actions = useWarehouseActions(fetchData)
 const query = reactive({ warehouseId: null, status: null })
 const filters = ref({ ...query })
 let requestVersion = 0
@@ -92,10 +95,10 @@ const outboundStatusTag = (status) => {
   return status === 0 ? 'warning' : status === 1 ? 'primary' : status === 2 ? 'success' : 'info'
 }
 
-const fetchData = async () => {
+async function fetchData({ background = false } = {}) {
   const version = ++requestVersion
   const requestedPage = currentPage.value
-  loading.value = true
+  if (!background) loading.value = true
   loadError.value = ''
   try {
     const { data } = await axios.get('/api/v1/admin/warehouse/outbounds', {
@@ -115,7 +118,10 @@ const fetchData = async () => {
     tableData.value = []
     loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '出库单查询失败'
   } finally {
-    if (version === requestVersion) loading.value = false
+    if (version === requestVersion) {
+      loading.value = false
+      actions.finishRefresh()
+    }
   }
 }
 
@@ -131,7 +137,7 @@ function changePage(page) {
   return fetchData()
 }
 
-const updateOutbound = async (row, action, title) => {
+const updateOutbound = (row, action, title) => actions.run(row.id, async () => {
   try {
     await ElMessageBox.confirm(`确认出库单 ${row.outboundNo} 执行「${title}」？`, title, { type: 'warning' })
   } catch { return }
@@ -139,11 +145,11 @@ const updateOutbound = async (row, action, title) => {
     const { data } = await axios.put(`/api/v1/admin/warehouse/outbounds/${row.id}/${action}`)
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success('操作成功')
-    await fetchData()
+    return true
   } catch (error) {
-    ElMessage.error(error.message || '出库操作失败')
+    ElMessage.error(error.response?.data?.message || error.message || '出库操作失败')
   }
-}
+})
 
 const startPick = row => updateOutbound(row, 'pick', '开始拣货')
 const confirmShip = row => updateOutbound(row, 'ship', '确认发货')
