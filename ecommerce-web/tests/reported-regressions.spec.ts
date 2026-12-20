@@ -233,6 +233,7 @@ test('个人资料切回相同令牌后仅当前会话的 401 清除登录', asy
   }, token)
   try {
     await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
+    await page.getByPlaceholder('输入头像链接').fill('/first.png')
     await save.click()
     await expect.poll(() => saves).toBe(1)
     await switchAccount('buyer-b')
@@ -246,6 +247,7 @@ test('个人资料切回相同令牌后仅当前会话的 401 清除登录', asy
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   await expect(page.getByRole('heading', { name: '账号 A' })).toBeVisible()
 
+  await page.getByPlaceholder('输入头像链接').fill('/second.png')
   await save.click()
   await expect(page.getByText('请先登录后查看个人资料')).toBeVisible()
   await expect(page.getByRole('heading', { name: '账号 A' })).toHaveCount(0)
@@ -297,6 +299,38 @@ test('其他页面解绑后，仅保存头像不会重新绑定旧手机号', as
   await expect(phone).toHaveValue('')
 })
 
+test('仅修改或解绑手机号时保留其他页面更新的头像，主动清空头像时只提交头像', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  const profile = { phone: '13800000000' as string | null, avatar: '/old.png' }
+  const saves: unknown[] = []
+  await page.route('**/api/v1/auth/me', route => {
+    if (route.request().method() === 'PUT') {
+      const fields = route.request().postDataJSON()
+      saves.push(fields)
+      Object.assign(profile, fields)
+      if (profile.phone === '') profile.phone = null
+    }
+    return route.fulfill({ json: { code: 200, data: profile } })
+  })
+  await page.goto('/user/settings')
+  const phone = page.getByPlaceholder('输入手机号')
+  const avatar = page.getByPlaceholder('输入头像链接')
+  const save = page.getByRole('button', { name: '保存', exact: true })
+  await expect(avatar).toHaveValue('/old.png')
+  await expect(save).toBeDisabled()
+  for (const number of ['13900000000', '']) {
+    profile.avatar = number ? '/new.png' : '/latest.png'
+    await phone.fill(number)
+    await save.click()
+    await expect(page.getByText('保存成功')).toBeVisible()
+    await expect(avatar).toHaveValue(profile.avatar)
+  }
+  await avatar.clear()
+  await save.click()
+  await expect(page.getByText('保存成功')).toBeVisible()
+  expect(saves).toEqual([{ phone: '13900000000' }, { phone: '' }, { avatar: '' }])
+})
+
 test('仅含分隔符和换行符的手机号按解绑提交', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   await page.route('**/api/v1/auth/me', route => route.fulfill({
@@ -332,7 +366,7 @@ test('清空已绑定的手机号时规范空白，服务端返回 null 后再�
   await page.getByPlaceholder('输入头像链接').fill('/new.png')
   await save.click()
   await expect(page.getByText('保存成功')).toBeVisible()
-  expect(saves).toEqual([{ phone: '', avatar: '' }, { avatar: '/new.png' }])
+  expect(saves).toEqual([{ phone: '' }, { avatar: '/new.png' }])
 })
 
 test('解绑返回 500 时保留草稿并提示核对手机号', async ({ page, baseURL }) => {
@@ -371,7 +405,7 @@ test('解绑回执缺少手机号或仍返回空字符串时不提示保存成�
 test('个人资料保存成功仅在当前草稿与确认值一致时显示', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
   const initial = { username: '账号 A', phone: '13800000000', avatar: '' }
-  const first = { phone: '13900000000', avatar: '' }
+  const first = { phone: '13900000000' }
   const second = { phone: '13700000000', avatar: '/avatar.png' }
   const saves: Array<typeof first> = []
   let releaseFirstSave!: () => void
@@ -422,6 +456,7 @@ test('切换账号取消旧资料保存且不影响当前表单', async ({ page,
   })
   await page.goto('/user/settings')
   await expect(page.getByRole('heading', { name: '原账号' })).toBeVisible()
+  await page.getByPlaceholder('输入头像链接').fill('/first.png')
   const pending = page.waitForRequest(req => req.url().endsWith('/auth/me') && req.method() === 'PUT')
   await page.getByRole('button', { name: '保存', exact: true }).click()
   const oldSave = await pending

@@ -89,13 +89,17 @@ import { parsePlatformTime } from '~/utils/platformTime'
 type Session = { id: string | number; name: string; startTime: string; endTime: string; status: number }
 type Item = { id: string | number; remainingCount: number | string }
 type SeckillItem = Item & { name: string; seckillPrice: number; originalPrice: number }
-type ItemPage = { records: SeckillItem[]; page: number; total: number; hasMore: boolean; loading: boolean; error: string }
+type StockCheck = { version: number; pending: boolean; remainingCount: Item['remainingCount'] }
+type ItemPage = {
+  records: SeckillItem[]; page: number; total: number; hasMore: boolean; loading: boolean; error: string
+  stockChecks: Record<string, StockCheck>
+}
 type OrderPayload = { itemId: string | number; receiverName: string; receiverPhone: string; receiverAddress: string }
 type Address = {
   isDefault?: number; receiverName: string; receiverPhone: string
   province?: string | null; city?: string | null; district?: string | null; detail: string
 }
-type PendingRequest = { id: string; payload?: OrderPayload; signature?: string; name?: string }
+type PendingRequest = { id: string; sessionId?: string; payload?: OrderPayload; signature?: string; name?: string }
 type RequestStatus = { code: number; message?: string; data?: { orderNo: string; reserved: boolean; canRetry: boolean } }
 
 const auth = useAuthStore()
@@ -135,6 +139,7 @@ const pendingStorageKey = computed(() => accountKey.value && `seckill-orders:${a
 let orderAction: AbortController | undefined
 let countdownTimer: ReturnType<typeof setInterval> | undefined
 let sessionRequestVersion = 0
+let stockVersion = 0
 const itemPageSize = 20
 const orderRequestTimeout = 5000
 const stockInsufficient = 95010003
@@ -208,9 +213,12 @@ function uniqueItems(records: SeckillItem[]) {
 async function loadItems(sessionId: Session['id']) {
   if (!auth.isLoggedIn) return
   const version = sessionRequestVersion
-  itemsBySession.value[sessionId] ??= { records: [], page: 0, total: 0, hasMore: true, loading: false, error: '' }
+  itemsBySession.value[sessionId] ??= {
+    records: [], page: 0, total: 0, hasMore: true, loading: false, error: '', stockChecks: {},
+  }
   const state = itemsBySession.value[sessionId]
   if (state.loading || !state.hasMore) return
+  const stockAtStart = stockVersion
   const nextPage = state.page + 1
   state.loading = true
   state.error = ''
@@ -228,6 +236,11 @@ async function loadItems(sessionId: Session['id']) {
       total = refreshed.total
     }
     if (records.length !== Math.min(loadedSize, total)) throw new Error('秒杀商品列表已变化，请重试')
+    // A rebuilt page may contain stock from before a concurrent rejection or detail check.
+    for (const item of records) {
+      const check = state.stockChecks[item.id]
+      if (check && (check.pending || check.version > stockAtStart)) item.remainingCount = check.remainingCount
+    }
     state.records = records
     state.total = total
     state.page = nextPage
@@ -363,23 +376,28 @@ function orderRequestSignal(action: AbortController, timeout = orderRequestTimeo
   return AbortSignal.any([action.signal, AbortSignal.timeout(timeout)])
 }
 
-async function refreshRejectedItemStock(itemId: string) {
-  const version = sessionRequestVersion
-  for (const [sessionId, state] of Object.entries(itemsBySession.value)) {
-    const item = state.records.find(record => String(record.id) === itemId)
-    if (!item) continue
-    item.remainingCount = 0
-    const result = await api.get<{ code: number; data?: { item: Item } }>(
-      `/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`,
-      undefined, { cache: 'no-store', signal: AbortSignal.timeout(orderRequestTimeout) }
-    ).catch(() => null)
-    if (version !== sessionRequestVersion || result?.code !== 200) return
-    const fresh = result.data?.item
-    if (fresh && String(fresh.id) === itemId && /^\d+$/.test(String(fresh.remainingCount))) {
-      item.remainingCount = fresh.remainingCount
-    }
-    return
-  }
+async function refreshRejectedItemStock(itemId: string, sessionId?: string) {
+  // Older saved requests predate sessionId.
+  sessionId ??= Object.keys(itemsBySession.value).find(id =>
+    itemsBySession.value[id].records.some(item => String(item.id) === itemId))
+  if (!sessionId) return
+  const state = itemsBySession.value[sessionId]
+  if (!state) return
+  const version = ++stockVersion
+  state.stockChecks[itemId] = { version, pending: true, remainingCount: 0 }
+  const item = state.records.find(record => String(record.id) === itemId)
+  if (item) item.remainingCount = 0
+  const result = await api.get<{ code: number; data?: { item: Item } }>(
+    `/seckill/sessions/${encodeURIComponent(sessionId)}/items/${encodeURIComponent(itemId)}`,
+    undefined, { cache: 'no-store', signal: AbortSignal.timeout(orderRequestTimeout) }
+  ).catch(() => null)
+  if (state !== itemsBySession.value[sessionId] || state.stockChecks[itemId].version !== version) return
+  const fresh = result?.code === 200 ? result.data?.item : undefined
+  const remainingCount = fresh && String(fresh.id) === itemId && /^\d+$/.test(String(fresh.remainingCount))
+    ? fresh.remainingCount : 0
+  state.stockChecks[itemId] = { version: ++stockVersion, pending: false, remainingCount }
+  const current = state.records.find(record => String(record.id) === itemId)
+  if (current) current.remainingCount = remainingCount
 }
 
 async function submitRequest(owner: string, pending: PendingRequest, payload: OrderPayload, action: AbortController) {
@@ -402,7 +420,7 @@ async function submitRequest(owner: string, pending: PendingRequest, payload: Or
     if (response && [95010001, 95010002, stockInsufficient, 95010004, 95010005, 95010006, 95010007, 95010009].includes(response.code)) {
       sessionStorage.removeItem(storageKey)
       refreshPendingRequests()
-      if (response.code === stockInsufficient) void refreshRejectedItemStock(itemId)
+      if (response.code === stockInsufficient) void refreshRejectedItemStock(itemId, pending.sessionId)
     }
     throw new Error(response?.message || '秒杀提交结果未确认，请查询原请求')
   }
@@ -532,7 +550,7 @@ async function placeOrder(item: SeckillItem, session: Session) {
     const payload = { itemId: item.id, ...receiver }
     const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID() : `sk-${Date.now()}-${Math.random().toString(36).slice(2)}`
-    const pending = { id, payload, name: item.name }
+    const pending = { id, sessionId: String(session.id), payload, name: item.name }
     sessionStorage.setItem(`${requestPrefix(owner)}${itemId}`, JSON.stringify(pending))
     refreshPendingRequests()
     await submitRequest(owner, pending, payload, action)

@@ -1212,3 +1212,81 @@ test('秒杀切换会话时释放旧请求并保留原幂等键', async ({ page,
   }
   await expect(page).toHaveURL(/\/seckill$/)
 })
+
+for (const order of ['分页先返回', '库存先返回', '切换账号'] as const) {
+  test(`秒杀分页重建时按场次和商品合并库存核验结果（${order}）`, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+    await page.route('https://fonts.googleapis.com/**', route => route.abort())
+    const items = Array.from({ length: 22 }, (_, index) => ({
+      id: String(index + 1), name: `商品 ${index + 1}`, remainingCount: 1, seckillPrice: 5, originalPrice: 10,
+    }))
+    const detailPath = '/api/v1/seckill/sessions/41/items/1'
+    let releaseDetail!: () => void
+    let releasePage!: () => void
+    const detail = new Promise<void>(resolve => { releaseDetail = resolve })
+    const rebuild = new Promise<void>(resolve => { releasePage = resolve })
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      const otherAccount = route.request().headers().authorization === 'Bearer buyer-b'
+      if (url.pathname === detailPath) {
+        await detail
+        return route.fulfill({ json: { code: 200, data: { item: { id: 1, remainingCount: order === '库存先返回' ? 0 : 3 } } } })
+      }
+      if (url.pathname.endsWith('/seckill/order')) {
+        return route.fulfill({ json: { code: 95010003, message: '库存不足' } })
+      }
+      if (url.pathname.endsWith('/seckill/items')) {
+        const size = Number(url.searchParams.get('size'))
+        const offset = (Number(url.searchParams.get('page')) - 1) * size
+        if (size === 40) await rebuild
+        const total = size === 20 && !offset ? 21 : 22
+        const records = items.slice(offset, offset + size)
+        if (otherAccount) records[0] = { ...items[0], remainingCount: 7 }
+        return route.fulfill({ json: { code: 200, data: { records, total } } })
+      }
+      const data = url.pathname.endsWith('/seckill/sessions') ? { total: 1, records: [{
+        id: '41', name: '模拟场次', status: 1, startTime: new Date(Date.now() - 60000).toISOString(),
+        endTime: new Date(Date.now() + 60000).toISOString(),
+      }] } : url.pathname.endsWith('/users/addresses') ? [{ receiverName: '买家', receiverPhone: '12345678', detail: '模拟地址' }]
+        : []
+      await route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/seckill')
+    const card = page.locator('.grid > div').filter({ has: page.getByText('商品 1', { exact: true }) })
+    const last = page.getByText('商品 22', { exact: true })
+    const rebuilding = page.waitForRequest('**/seckill/items?*size=40')
+    const checking = page.waitForRequest(`**${detailPath}`)
+    try {
+      await page.getByRole('button', { name: '加载更多商品' }).click()
+      const listRequest = await rebuilding
+      await card.getByRole('button', { name: '立即秒杀' }).click()
+      const detailRequest = await checking
+      await expect(card.getByRole('button', { name: '已售罄' })).toBeDisabled()
+      if (order === '切换账号') {
+        await page.evaluate(() => {
+          const auth = (document.getElementById('__nuxt') as any).__vue_app__.config.globalProperties.$pinia._s.get('auth')
+          auth.token = 'buyer-b'
+        })
+        await expect(card.getByText('剩余 7 件')).toBeVisible()
+      }
+      if (order === '分页先返回') {
+        releasePage()
+        await expect(last).toBeVisible()
+        await expect(card.getByRole('button', { name: '已售罄' })).toBeDisabled()
+      }
+      releaseDetail()
+      await (await detailRequest.response())?.finished()
+      releasePage()
+      await (await listRequest.response())?.finished()
+      if (order !== '切换账号') await expect(last).toBeVisible()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const count = order === '切换账号' ? 7 : order === '库存先返回' ? 0 : 3
+      await expect(card.getByText(`剩余 ${count} 件`)).toBeVisible()
+      await expect(card.getByRole('button')).toBeEnabled({ enabled: count > 0 })
+      if (order === '切换账号') await expect(last).toHaveCount(0)
+    } finally {
+      releaseDetail()
+      releasePage()
+    }
+  })
+}
