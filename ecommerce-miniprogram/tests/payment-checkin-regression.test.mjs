@@ -512,7 +512,7 @@ async function createMemberPage(request) {
   const clock = { now: Date.parse('2026-01-01T15:59:59Z'), timers: new Map() }
   let show, hide, unload, tokenChanged
   const page = runInNewContext(
-    `${setup}\n;({ member, memberStatus, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
+    `${setup}\n;({ member, memberStatus, showGrowth, progressPercent, checkInStatus, checkedIn, doCheckIn, fetchMember, fetchCheckInStatus })`,
     {
       ref: value => ({ value }), computed: get => ({ get value() { return get() } }),
       useAuthStore: () => auth, request,
@@ -574,6 +574,36 @@ test('member profile and check-in status retry independently after an outage', a
   assert.equal(page.checkedIn.value, true)
   assert.deepEqual(page.toasts, ['今日已签到'])
   assert.deepEqual(queries.slice(4), ['/api/v1/member/check-in', profileUrl])
+})
+
+test('invalid member points require retry and a real zero balance is displayable', async () => {
+  let data
+  const page = await createMemberPage(async () => ({ code: 200, data }))
+  for (const value of [undefined, null, '', ' ', false, [], -1, 1.5, 'oops', Infinity]) {
+    data = value === undefined ? {} : { availablePoints: value }
+    await page.fetchMember()
+    assert.equal(page.memberStatus.value, 'error')
+    assert.equal(page.member.value, null)
+  }
+  data = { availablePoints: 0 }
+  await page.fetchMember()
+  assert.equal(page.memberStatus.value, 'ready')
+  assert.equal(page.member.value.availablePoints, 0)
+})
+
+test('member growth uses a positive threshold and bounds the progress bar', async () => {
+  let data
+  const page = await createMemberPage(async () => ({ code: 200, data }))
+  for (const [growthValue, nextLevelGrowth, expected] of [
+    [5, '0', null], [5, -1, null], [5, 'bad', null], [-1, 10, null], [Infinity, 10, null],
+    [0, 10, 0], [5, 8, 63], [12, 10, 100]
+  ]) {
+    data = { availablePoints: 10, growthValue, nextLevelGrowth }
+    await page.fetchMember()
+    assert.equal(page.memberStatus.value, 'ready')
+    assert.equal(page.showGrowth.value, expected !== null)
+    assert.equal(page.progressPercent.value, expected ?? 0)
+  }
 })
 
 test('changing accounts invalidates previous member data and check-in status responses', async () => {

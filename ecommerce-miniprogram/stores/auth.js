@@ -25,9 +25,10 @@ export function useAuthStore() {
       data: { username, password },
       auth: false
     })
-    if (isCurrentLogin(attempt) && res.code === 200 && res.data?.token) {
-      attempt.token = res.data.token
-      saveSession(res.data)
+    if (isCurrentLogin(attempt) && res.code === 200) {
+      const saved = saveSession(res.data)
+      attempt.token = token.value
+      if (!saved) return { code: -1, message: '登录失败' }
     }
     return res
   }

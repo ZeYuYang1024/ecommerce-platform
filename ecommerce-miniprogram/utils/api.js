@@ -34,6 +34,8 @@ export function request(options) {
             message: data?.message || (statusCode === 401 ? '请先登录' : '请求失败，请稍后重试'),
             data: null
           })
+        } else if (options.requireBusinessCode && !Number.isSafeInteger(data?.code)) {
+          resolve({ statusCode, code: -1, uncertain: true, message: '请求结果待确认', data: null })
         } else {
           resolve({ ...(data || { code: statusCode, message: '', data: null }), statusCode })
         }

@@ -49,7 +49,8 @@ async function fetchCart() {
     // Only the latest refresh can publish cart data.
     if (pending !== latestFetch) return latestFetch
     if (res.code === 200) {
-      const list = Array.isArray(res.data) ? res.data : (res.data?.items || [])
+      const list = Array.isArray(res.data) ? res.data : res.data?.items
+      if (!Array.isArray(list)) return { code: -1, message: '购物车数据异常，请刷新' }
       items.value = list.map(item => ({ ...item, checked: item.checked !== false }))
     }
     return res
@@ -155,7 +156,7 @@ async function addToCart(item) {
       }
     }
     const res = confirmed ? { code: 200 }
-      : await request({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
+      : await cartMutation({ url: '/api/v1/cart/items', method: 'POST', data: pending.data })
     const uncertain = isUncertain(res)
     if (res.code === 200 || (session === sessionVersion && res.code !== 401 && !uncertain)) {
       try {
@@ -175,13 +176,21 @@ async function addToCart(item) {
   }
 }
 
+async function cartMutation(options) {
+  const result = await request({ ...options, requireBusinessCode: true })
+  const code = result?.code
+  // A malformed receipt cannot prove that the service rejected the write.
+  if (code === 200 || (Number.isSafeInteger(code) && code >= 400)) return result
+  return { ...result, code: -1 }
+}
+
 function isUncertain(result) {
   return result.code === -1 || result.code === 408 || result.code === 499 || (result.code >= 500 && result.code < 600)
 }
 
 async function adjustQuantity(skuId, delta) {
   const session = sessionVersion
-  const res = await request({
+  const res = await cartMutation({
     url: `/api/v1/cart/items/${encodeURIComponent(skuId)}/quantity-adjustment`,
     method: 'POST',
     data: { delta }
@@ -198,7 +207,7 @@ async function adjustQuantity(skuId, delta) {
 
 async function removeItem(skuId) {
   const session = sessionVersion
-  const res = await request({ url: `/api/v1/cart/items/${encodeURIComponent(skuId)}`, method: 'DELETE' })
+  const res = await cartMutation({ url: `/api/v1/cart/items/${encodeURIComponent(skuId)}`, method: 'DELETE' })
   if (session !== sessionVersion) return { code: 401 }
   if (res.code === 200) items.value = items.value.filter(item => item.skuId !== skuId)
   else if (!isUncertain(res)) return res

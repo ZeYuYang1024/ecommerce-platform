@@ -17,11 +17,10 @@ const readPageScript = async path => withoutImports(
   (await readSource(path)).match(/<script setup>([\s\S]+?)<\/script>/)[1]
 )
 
-async function createLoginFlow(request) {
+async function createLoginFlow(request, storage = new Map()) {
   const sessionScript = withoutImports(await readSource('../utils/session.js')).replace(/^export /gm, '')
   const authScript = withoutImports(await readSource('../stores/auth.js')).replace(/^export /gm, '')
   const setup = await readPageScript('../pages/login/index.vue')
-  const storage = new Map()
   const session = runInNewContext(`${sessionScript}\n;({ token, userInfo, saveSession, clearSession })`, {
     shallowRef: ref,
     uni: {
@@ -113,6 +112,66 @@ test('login rejects blank credentials and preserves spaces in valid credentials'
   await login.doLogin()
   assert.deepEqual(credentials, [{ username: ' buyer ', password: ' password ' }])
   assert.equal(login.actions.at(-1), 'navigateBack')
+})
+
+test('a failed login write cannot publish a partial session, even briefly or after restart', async () => {
+  for (const failAt of [1, 2]) {
+    const storage = new Map()
+    const request = ({ data }) => loginSuccess(data.username)
+    const { auth, page } = await createLoginFlow(request, storage)
+    const observed = []
+    storage.set = (key, value) => {
+      observed.push([auth.token, auth.userInfo])
+      if (observed.length === failAt) throw new Error('storage full')
+      return Map.prototype.set.call(storage, key, value)
+    }
+    const login = page('buyer')
+    await login.doLogin()
+    assert.deepEqual(observed, Array(failAt).fill(['', null]))
+    assert.deepEqual(login.actions, ['登录失败'])
+    assert.equal(auth.isLogin, false)
+    assert.equal(auth.userInfo, null)
+    assert.equal(storage.size, 0)
+    assert.equal((await createLoginFlow(request, storage)).auth.isLogin, false)
+
+    await login.doLogin()
+    assert.equal(login.actions.at(-1), 'navigateBack')
+    const restarted = await createLoginFlow(request, storage)
+    assert.equal(restarted.auth.token, 'token-buyer')
+    assert.equal(restarted.auth.userInfo.userId, 'buyer')
+  }
+})
+
+test('a failed account switch leaves neither the previous token nor the new buyer on restart', async () => {
+  const storage = new Map([['token', 'old-token'], ['userInfo', { userId: 'old', username: 'old' }]])
+  const { auth, page } = await createLoginFlow(() => loginSuccess('new'), storage)
+  assert.equal(auth.token, 'old-token')
+  storage.set = (key, value) => {
+    if (key === 'token') throw new Error('token write failed')
+    return Map.prototype.set.call(storage, key, value)
+  }
+  const login = page('new')
+  await login.doLogin()
+  assert.deepEqual(login.actions, ['登录失败'])
+  assert.equal(auth.isLogin, false)
+  assert.equal(auth.userInfo, null)
+  assert.equal(storage.size, 0)
+  assert.equal((await createLoginFlow(null, storage)).auth.isLogin, false)
+})
+
+test('startup discards incomplete credentials and login rejects a missing buyer ID', async () => {
+  for (const saved of [{ token: 'old' }, { userInfo: { userId: 'old' } }, { token: 'old', userInfo: {} }]) {
+    const storage = new Map(Object.entries(saved))
+    const { auth, page } = await createLoginFlow(() => ({ code: 200, data: { token: 'new' } }), storage)
+    assert.equal(auth.isLogin, false)
+    assert.equal(auth.userInfo, null)
+    assert.equal(storage.size, 0)
+    const login = page('new')
+    await login.doLogin()
+    assert.deepEqual(login.actions, ['登录失败'])
+    assert.equal(auth.isLogin, false)
+    assert.equal(storage.size, 0)
+  }
 })
 
 test('logging out invalidates an in-flight login even when there is no saved token', async () => {
@@ -1185,6 +1244,56 @@ test('retrying a late cart addition replays the same request until it is confirm
   assert.equal(cart.items[0].quantity, 4)
 })
 
+test('malformed cart add responses survive restart and only an explicit negative receipt permits replay', async () => {
+  for (const body of [{}, null, '', { code: '200' }, { code: 0 }, { code: 401.5 }]) {
+    const storage = new Map()
+    const calls = []
+    const writes = []
+    const committed = body !== null
+    const { request } = await createApi(({ url, method, data, success }) => {
+      calls.push(method)
+      if (method === 'POST') {
+        writes.push({ ...data })
+        success({ statusCode: 200, data: writes.length === 1 ? body : { code: 200 } })
+      } else if (url.includes('/add-requests/')) {
+        assert.ok(url.endsWith(`/add-requests/${writes[0].clientRequestId}?skuId=41&quantity=2`))
+        success({ statusCode: 200, data: { code: 200, data: committed } })
+      } else {
+        success({ statusCode: 200, data: { code: 200, data: [{ skuId: '41', quantity: 2 }] } })
+      }
+    })
+    const { cart } = await createCartStore(request, { storage })
+    const result = await cart.addToCart({ skuId: '41', quantity: 2, name: '原商品' })
+    assert.match(result.message, /待确认/)
+    assert.equal(cart.hasPendingAddition(41), true)
+    const { cart: restarted } = await createCartStore(request, { storage })
+    assert.equal(restarted.hasPendingAddition(41), true)
+    assert.equal((await restarted.addToCart({ skuId: '41', quantity: 9 })).code, 200)
+    assert.deepEqual(calls, committed ? ['POST', 'GET', 'GET'] : ['POST', 'GET', 'POST', 'GET'])
+    if (!committed) assert.deepEqual(writes[1], writes[0])
+    assert.equal(storage.size, 0)
+  }
+})
+
+test('empty cart writes require reconciliation while other empty success responses keep their status', async () => {
+  let snapshot = [{ skuId: '41', quantity: 1 }]
+  const { request } = await createApi(({ success, method }) => success({
+    statusCode: 200, data: method === 'GET' ? { code: 200, data: snapshot } : ''
+  }))
+  assert.equal((await request({ url: '/api/v1/users/addresses/1', method: 'DELETE' })).code, 200)
+  const { cart } = await createCartStore(request)
+  await cart.fetchCart()
+  snapshot = [{ skuId: '41', quantity: 2 }]
+  assert.match((await cart.adjustQuantity('41', 1)).message, /待确认/)
+  assert.equal(cart.items[0].quantity, 2)
+  snapshot = null
+  assert.equal((await cart.removeItem('41')).needsRefresh, true)
+  assert.equal(cart.items.length, 1)
+  snapshot = []
+  assert.equal((await cart.removeItem('41')).code, 200)
+  assert.equal(cart.items.length, 0)
+})
+
 test('a restarted mini program confirms a committed addition using the request saved before the POST', async () => {
   const storage = new Map()
   const firstResponse = deferredResponse()
@@ -2045,7 +2154,7 @@ test('a new address submits its default checkbox value', async () => {
     assert.equal(url, '/api/v1/users/addresses')
     assert.equal(method, 'POST')
     submitted.push(data.isDefault)
-    return { code: 200 }
+    return { code: 200, data: { id: submitted.length } }
   })
   const { receiverName, receiverPhone, detail } = buyerAddress
   Object.assign(page.form.value, { receiverName, receiverPhone, detail })
@@ -2181,7 +2290,15 @@ test('a late address creation lookup cannot unlock the next buyer’s draft', as
   assert.equal(page.form.value.detail, '另一买家的草稿')
 })
 
-test('a failed or ambiguous address lookup retains the draft and retries with reads only', async () => {
+test('a failed or ambiguous address lookup retains the draft and retries with reads only',
+  () => verifyAmbiguousAddress({ code: 408 }, '0'))
+
+for (const id of [undefined, ' ', buyerAddress.id]) {
+  test(`checkout retains the draft until a unique address is found after receiving ID ${JSON.stringify(id)}`,
+    () => verifyAmbiguousAddress({ code: 200, data: { id } }, '1'))
+}
+
+async function verifyAmbiguousAddress(receipt, fromCheckout) {
   const oldAddress = { ...buyerAddress, isDefault: 0 }
   const firstMatch = { ...oldAddress, id: '42' }
   const secondMatch = { ...oldAddress, id: '43', isDefault: 1 }
@@ -2193,8 +2310,12 @@ test('a failed or ambiguous address lookup retains the draft and retries with re
     if (!method) return readResult
     writes++
     readResult = { code: 503, message: '暂时无法加载地址' }
-    return { code: 408 }
-  }, { uni: { showToast: ({ title }) => events.push(title) } })
+    return receipt
+  }, { fromCheckout, uni: {
+    showToast: ({ title }) => events.push(title),
+    setStorageSync: (...args) => events.push(args),
+    navigateBack: () => events.push('back')
+  } })
   Object.assign(page.form.value, { receiverName: oldAddress.receiverName, receiverPhone: oldAddress.receiverPhone, detail: oldAddress.detail })
   await page.saveAddress()
   assert.equal(page.loadError.value, '暂时无法加载地址')
@@ -2214,8 +2335,9 @@ test('a failed or ambiguous address lookup retains the draft and retries with re
   assert.equal(page.pendingSave.value, null)
   assert.equal(page.form.value.detail, '')
   assert.equal(writes, 1)
-  assert.deepEqual(events, ['保存成功'])
-})
+  assert.deepEqual(events, fromCheckout === '0' ? ['保存成功']
+    : ['保存成功', ['checkoutAddressId:test-token', secondMatch.id], 'back'])
+}
 
 test('an address creation waits for a successful baseline lookup before writing', async () => {
   let queryFails = false
