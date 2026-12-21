@@ -1,6 +1,7 @@
 package com.ecommerce.order.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.OrderInventoryMessage;
@@ -29,6 +30,7 @@ import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.outbox.CouponReleaseOutboxService;
+import feign.FeignException;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -424,6 +426,30 @@ class OrderServiceImplTest {
             verify(outboxService).enqueue(eq("order"), anyString(), eq("order-created"), any(OrderInventoryMessage.class));
             verify(rocketMQTemplate, never()).syncSend(eq("order-created"), any(OrderInventoryMessage.class));
         }
+    }
+
+    @Test
+    void cartServerErrorAllowsRetryOfOnlyThePurchasedQuantity() {
+        when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
+        when(orderMapper.selectById(1L)).thenReturn(order);
+        OrderItem item = new OrderItem();
+        item.setOrderId(1L);
+        item.setSkuId(42L);
+        item.setQuantity(1);
+        when(itemMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(item));
+
+        var requested = List.of(new CheckoutCartLine(42L, 2, "first", 0L),
+                new CheckoutCartLine(43L, 1, "second", 0L));
+        var purchased = List.of(new CheckoutCartLine(42L, 1, "first", 0L));
+        when(cartClient.removePurchased(1L, 1L, purchased))
+                .thenThrow(FeignException.InternalServerError.class)
+                .thenReturn(Result.ok());
+
+        Result<Void> failure = service.cleanPurchasedCartItems(1L, order.getOrderNo(), requested);
+        assertThat(failure.getCode()).isEqualTo(503);
+        assertThat(failure.getMessage()).contains("请重试");
+        assertThat(service.cleanPurchasedCartItems(1L, order.getOrderNo(), requested).getCode()).isEqualTo(200);
+        verify(cartClient, times(2)).removePurchased(1L, 1L, purchased);
     }
 
     @Nested

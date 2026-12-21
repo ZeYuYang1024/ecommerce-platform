@@ -23,6 +23,7 @@ import com.ecommerce.common.result.Result;
 import com.ecommerce.common.transaction.DistributedTransactionContext;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.order.client.CartClient;
+import com.ecommerce.order.client.CartClientFallback;
 import com.ecommerce.order.client.CouponClient;
 import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
@@ -45,6 +46,7 @@ import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.service.OrderService;
 import com.ecommerce.order.transaction.OrderTransactionCoordinator;
+import feign.FeignException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -311,7 +313,13 @@ public class OrderServiceImpl implements OrderService {
             }
         }
         if (eligible.isEmpty()) return Result.ok();
-        return cartClient.removePurchased(userId, order.getId(), eligible);
+        try {
+            return cartClient.removePurchased(userId, order.getId(), eligible);
+        } catch (FeignException.FeignServerException failure) {
+            // Without a circuit breaker Feign propagates 5xx directly instead of invoking the fallback.
+            log.warn("Cart cleanup failed for orderId={}, status={}", order.getId(), failure.status());
+            return CartClientFallback.unavailable();
+        }
     }
 
     private OrderVO existingCheckout(Order order, String fingerprint) {

@@ -71,6 +71,38 @@ test.describe('PC Checkout', () => {
     await page.waitForURL('**/payment/202605101200000001')
   })
 
+  test('购物车清理返回业务码 503 时保留原订单，重试成功后才进入支付页', async ({ page }) => {
+    const orderNo = '202605101200000001'
+    const submissions: { clientRequestId: string }[] = []
+    const cleanups: unknown[] = []
+    await page.route('**/api/v1/orders', route => {
+      submissions.push(route.request().postDataJSON())
+      return route.fallback()
+    })
+    await page.route('**/api/v1/orders/checkout/*', route => {
+      expect(new URL(route.request().url()).pathname).toBe(`/api/v1/orders/checkout/${submissions[0].clientRequestId}`)
+      return route.fulfill({ json: {
+        code: 200, data: { ...submissions[0], orderNo, status: 0, totalAmount: '15998.00' },
+      } })
+    })
+    await page.route(`**/api/v1/orders/no/${orderNo}/cart-cleanup`, route => {
+      cleanups.push(route.request().postDataJSON())
+      return route.fulfill({ json: cleanups.length === 1
+        ? { code: 503, message: '购物车更新暂不可用，请重试' } : { code: 200 } })
+    })
+
+    const submit = page.getByRole('button', { name: '提交订单', exact: true })
+    await submit.click()
+    await expect(page.getByText(/购物车更新失败/)).toBeVisible()
+    await expect(page).toHaveURL('/checkout')
+    await expect(submit).toBeDisabled()
+    await page.getByRole('button', { name: '查询上次订单' }).click()
+    await expect(page).toHaveURL(`/payment/${orderNo}`)
+    expect(submissions).toHaveLength(1)
+    expect(cleanups).toHaveLength(2)
+    expect(cleanups[1]).toEqual(cleanups[0])
+  })
+
   test('P1: not logged in redirects', async ({ page }) => {
     await page.context().clearCookies()
     await page.goto('/checkout')
