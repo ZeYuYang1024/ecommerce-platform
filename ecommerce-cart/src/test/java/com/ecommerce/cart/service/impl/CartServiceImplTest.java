@@ -410,6 +410,35 @@ class CartServiceImplTest {
 
         @Test
         @SuppressWarnings("unchecked")
+        void checkoutCleanupSkipsMissingQuantitiesAndCleansValidLines() {
+            ValueOperations<String, String> values = mock(ValueOperations.class);
+            when(redisTemplate.opsForValue()).thenReturn(values);
+            when(hashOps.get("cart:user:1", "1")).thenReturn("{\"skuId\":1,\"lineId\":\"bad\"}");
+            when(hashOps.get("cart:user:1", "2")).thenReturn("{\"skuId\":2,\"quantity\":1,\"lineId\":\"valid\"}");
+
+            service.removePurchased(1L, 9L, List.of(new CheckoutCartLine(1L, 1, "bad", 0L),
+                    new CheckoutCartLine(2L, 1, "valid", 0L)));
+
+            verify(hashOps, never()).delete("cart:user:1", "1");
+            verify(hashOps).delete("cart:user:1", "2");
+            verify(values).set("cart:user:1:checkout:9", "true");
+            verify(redisTemplate).exec();
+        }
+
+        @Test
+        void checkoutCleanupReleasesWatchWhenCartReadFails() {
+            when(hashOps.get("cart:user:1", "1")).thenThrow(new IllegalStateException("cart read failed"));
+
+            assertThatThrownBy(() -> service.removePurchased(1L, 9L, List.of(new CheckoutCartLine(1L, 1, "line", 0L))))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("cart read failed");
+
+            verify(redisTemplate).unwatch();
+            verify(redisTemplate, never()).multi();
+            verify(redisTemplate, never()).discard();
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
         void checkoutCleanupRecalculatesRemainingQuantityAfterWatchConflict() {
             ValueOperations<String, String> values = mock(ValueOperations.class);
             when(redisTemplate.opsForValue()).thenReturn(values);
