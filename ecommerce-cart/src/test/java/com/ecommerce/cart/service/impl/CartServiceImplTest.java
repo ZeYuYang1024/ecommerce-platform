@@ -2,6 +2,7 @@ package com.ecommerce.cart.service.impl;
 
 import com.ecommerce.cart.common.CartErrorCode;
 import com.ecommerce.cart.client.ProductClient;
+import com.ecommerce.cart.config.RedisConfig;
 import com.ecommerce.cart.dto.CartItem;
 import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.SkuBatchVO;
@@ -11,9 +12,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.HashOperations;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
@@ -24,13 +27,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class CartServiceImplTest {
 
-    private RedisTemplate<String, Object> redisTemplate;
+    private StringRedisTemplate redisTemplate;
     private HashOperations<String, Object, Object> hashOps;
     private CartServiceImpl service;
     private ProductClient products;
@@ -38,7 +42,7 @@ class CartServiceImplTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        redisTemplate = mock(RedisTemplate.class);
+        redisTemplate = mock(StringRedisTemplate.class);
         hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn(hashOps);
         doAnswer(invocation -> ((SessionCallback) invocation.getArgument(0)).execute(redisTemplate))
@@ -157,7 +161,7 @@ class CartServiceImplTest {
     class AddRequestTests {
         private static final String CART_KEY = "cart:user:1";
         private static final String RECEIPT_KEY = "cart:user:1:add:add-1";
-        private ValueOperations<String, Object> values;
+        private ValueOperations<String, String> values;
 
         @BeforeEach
         @SuppressWarnings("unchecked")
@@ -359,6 +363,21 @@ class CartServiceImplTest {
     @Nested
     class RemoveTests {
         @Test
+        void checkoutCleanupSerializesReceiptEvenWhenLineIsAlreadyGone() {
+            RedisConnectionFactory factory = mock(RedisConnectionFactory.class);
+            RedisConnection connection = mock(RedisConnection.class, RETURNS_SELF);
+            when(factory.getConnection()).thenReturn(connection);
+            when(connection.exec()).thenReturn(List.of(true));
+            var template = new RedisConfig().redisTemplate(factory);
+
+            new CartServiceImpl(template, products).removePurchased(1L, 9L,
+                    List.of(new CheckoutCartLine(1L, 1, "line", 0L)));
+
+            verify(connection).set("cart:user:1:checkout:9".getBytes(UTF_8), "true".getBytes(UTF_8));
+            verify(connection).exec();
+        }
+
+        @Test
         void shouldRemoveItem() {
             service.removeItem(1L, 1L);
             verify(hashOps).delete("cart:user:1", "1");
@@ -367,7 +386,7 @@ class CartServiceImplTest {
         @Test
         @SuppressWarnings("unchecked")
         void checkoutCleanupPreservesLaterAdditionsAndRunsOnlyOnce() {
-            ValueOperations<String, Object> values = mock(ValueOperations.class);
+            ValueOperations<String, String> values = mock(ValueOperations.class);
             when(redisTemplate.opsForValue()).thenReturn(values);
             String receipt = "cart:user:1:checkout:9";
             when(redisTemplate.hasKey(receipt)).thenReturn(false, true);
@@ -391,8 +410,26 @@ class CartServiceImplTest {
 
         @Test
         @SuppressWarnings("unchecked")
+        void checkoutCleanupRecalculatesRemainingQuantityAfterWatchConflict() {
+            ValueOperations<String, String> values = mock(ValueOperations.class);
+            when(redisTemplate.opsForValue()).thenReturn(values);
+            when(hashOps.get("cart:user:1", "1")).thenReturn(
+                    "{\"skuId\":1,\"quantity\":1,\"lineId\":\"line\",\"addedCount\":0}",
+                    "{\"skuId\":1,\"quantity\":2,\"lineId\":\"line\",\"addedCount\":1}");
+            when(redisTemplate.exec()).thenReturn(List.of(), List.of(true, true));
+
+            service.removePurchased(1L, 9L, List.of(new CheckoutCartLine(1L, 1, "line", 0L)));
+
+            verify(hashOps).delete("cart:user:1", "1");
+            verify(hashOps).put(eq("cart:user:1"), eq("1"), contains("\"quantity\":1"));
+            verify(values, times(2)).set("cart:user:1:checkout:9", "true");
+            verify(redisTemplate, times(2)).exec();
+        }
+
+        @Test
+        @SuppressWarnings("unchecked")
         void checkoutCleanupDiscardsQueuedChangesWhenReceiptCannotBeWritten() {
-            ValueOperations<String, Object> values = mock(ValueOperations.class);
+            ValueOperations<String, String> values = mock(ValueOperations.class);
             when(redisTemplate.opsForValue()).thenReturn(values);
             when(hashOps.get("cart:user:1", "1")).thenReturn(
                     "{\"skuId\":1,\"quantity\":1,\"lineId\":\"first-line\",\"addedCount\":0}");
