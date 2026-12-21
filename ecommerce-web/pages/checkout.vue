@@ -947,8 +947,8 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       }
       const holdPayment = invalidAmount || !!amountReview.value
       confirmedOrderPath.value = holdPayment ? detailsPath : orderPath
-      if (holdPayment && !pending.confirmedOrderNo) {
-        // A later lookup miss must never re-enable order creation, even after a reload.
+      if (!pending.confirmedOrderNo) {
+        // Persist before cart cleanup so a reload and a lookup miss cannot reopen submission.
         pending = { ...pending, confirmedOrderNo: result.data.orderNo }
         pendingCheckout.value = pending
         if (key) sessionStorage.setItem(key, JSON.stringify(pending))
