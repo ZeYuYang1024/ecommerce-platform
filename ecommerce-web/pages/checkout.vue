@@ -171,6 +171,9 @@
           <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
           <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
+          <span v-else-if="cartReview === 'cleanup-failed'">
+            请在新窗口<NuxtLink to="/cart" target="_blank" class="underline">核对购物车</NuxtLink>，只移除不再需要的已购商品，再查询上次订单。
+          </span>
           <button v-if="legacyCartReview || amountReview?.path" type="button" :disabled="submitting" @click="finishReview">
             {{ legacyCartReview ? '已核对购物车' : '确认金额并去支付' }}
           </button>
@@ -229,7 +232,8 @@ const pendingCheckout = shallowRef<PendingCheckout | null>(null)
 const pendingOrderMissing = ref(false)
 const allowPendingCorrection = ref(false)
 const confirmedOrderPath = ref('')
-const legacyCartReview = ref(false)
+const cartReview = ref<'legacy' | 'cleanup-failed' | null>(null)
+const legacyCartReview = computed(() => cartReview.value === 'legacy')
 const amountReview = ref<{ expected: number; actual: number; path?: string } | null>(null)
 let active = true
 let checkoutSession = 0
@@ -436,7 +440,7 @@ onMounted(() => {
     pendingOrderMissing.value = false
     allowPendingCorrection.value = false
     confirmedOrderPath.value = ''
-    legacyCartReview.value = false
+    cartReview.value = null
     amountReview.value = null
     submitting.value = false
     orderError.value = ''
@@ -736,7 +740,7 @@ function clearPendingCheckout(key: string | null, id: string) {
   pendingOrderMissing.value = false
   allowPendingCorrection.value = false
   confirmedOrderPath.value = ''
-  legacyCartReview.value = false
+  cartReview.value = null
   amountReview.value = null
 }
 
@@ -744,7 +748,7 @@ async function finishReview() {
   const pending = pendingCheckout.value
   if (submitting.value || !pending || (!legacyCartReview.value && !amountReview.value?.path)) return
   if (legacyCartReview.value && amountReview.value) {
-    legacyCartReview.value = false
+    cartReview.value = null
     orderError.value = ''
     return
   }
@@ -843,6 +847,13 @@ function isConfirmedCheckout(result: CheckoutResult | null): result is CheckoutR
     && [0, 1, 2, 3, 4, 5].includes(result.data.status)
 }
 
+// A lost response or manual removal can leave nothing to clean. Never delete by SKU here.
+async function purchasedItemsAbsent(lines: CartLine[]) {
+  if (!await cart.fetchCart() || cart.pendingMutations) return false
+  const purchased = new Set(lines.map(line => String(line.skuId)))
+  return cart.items.every(item => /^[1-9]\d*$/.test(String(item?.skuId)) && !purchased.has(String(item.skuId)))
+}
+
 async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
   if (submitting.value) return
   const session = checkoutSession
@@ -853,7 +864,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
   submitting.value = true
   pendingOrderMissing.value = false
   amountReview.value = null
-  legacyCartReview.value = false
+  cartReview.value = null
   if (action !== 'lookup') allowPendingCorrection.value = false
   orderError.value = ''
   try {
@@ -958,7 +969,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         return
       }
       if (!lines && !closed) {
-        legacyCartReview.value = true
+        cartReview.value = 'legacy'
         orderError.value = '已找到原订单。请核对购物车里的已购商品后继续。'
       } else if (lines?.length && !closed) {
         try {
@@ -966,12 +977,18 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
             signal: AbortSignal.timeout(checkoutRequestTimeout)
           })
           if (cleanup.code !== 200) throw new Error('购物车更新失败')
+          if (!isCurrent()) return
+          void cart.fetchCart()
         } catch {
-          if (isCurrent()) orderError.value = '订单已生成，购物车更新失败。可重试查询或先查看订单。'
-          return
+          if (!isCurrent()) return
+          const recovered = action === 'lookup' && await purchasedItemsAbsent(lines)
+          if (!isCurrent()) return
+          if (!recovered) {
+            cartReview.value = 'cleanup-failed'
+            orderError.value = '订单已生成，购物车更新失败。可重试查询或先查看订单。'
+            return
+          }
         }
-        if (!isCurrent()) return
-        void cart.fetchCart()
       }
       // Show the price change even on cleanup failure, but only allow payment after recovery.
       if (amountReview.value) amountReview.value.path = orderPath
