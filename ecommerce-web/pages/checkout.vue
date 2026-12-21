@@ -972,18 +972,19 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         cartReview.value = 'legacy'
         orderError.value = '已找到原订单。请核对购物车里的已购商品后继续。'
       } else if (lines?.length && !closed) {
-        try {
-          const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines }, {
-            signal: AbortSignal.timeout(checkoutRequestTimeout)
-          })
-          if (cleanup.code !== 200) throw new Error('购物车更新失败')
-          if (!isCurrent()) return
-          void cart.fetchCart()
-        } catch {
-          if (!isCurrent()) return
-          const recovered = action === 'lookup' && await purchasedItemsAbsent(lines)
-          if (!isCurrent()) return
-          if (!recovered) {
+        // The buyer may have removed the purchased items in the review tab.
+        const alreadyRemoved = action === 'lookup' && await purchasedItemsAbsent(lines)
+        if (!isCurrent()) return
+        if (!alreadyRemoved) {
+          try {
+            const cleanup = await api.post<{ code: number }>(`/orders/no/${orderNo}/cart-cleanup`, { lines }, {
+              signal: AbortSignal.timeout(checkoutRequestTimeout)
+            })
+            if (cleanup.code !== 200) throw new Error('购物车更新失败')
+            if (!isCurrent()) return
+            void cart.fetchCart()
+          } catch {
+            if (!isCurrent()) return
             cartReview.value = 'cleanup-failed'
             orderError.value = '订单已生成，购物车更新失败。可重试查询或先查看订单。'
             return

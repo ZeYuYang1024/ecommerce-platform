@@ -113,7 +113,11 @@ test.describe('PC Checkout', () => {
     await page.route('**/api/v1/orders/checkout/*', route => route.fulfill({ json: {
       code: 200, data: { ...submissions[0], orderNo, status: 0, totalAmount: '16000.00' },
     } }))
-    await page.route(`**/api/v1/orders/no/${orderNo}/cart-cleanup`, route => route.fulfill({ status: 500 }))
+    let cleanups = 0
+    await page.route(`**/api/v1/orders/no/${orderNo}/cart-cleanup`, route => {
+      cleanups++
+      return route.fulfill({ status: 500 })
+    })
     await page.getByRole('button', { name: '提交订单', exact: true }).click()
     const error = page.getByText(/购物车更新失败/)
     await expect(error).toBeVisible()
@@ -127,6 +131,7 @@ test.describe('PC Checkout', () => {
     await expect(error).toBeVisible()
     await expect(confirm).toHaveCount(0)
     await expect(page.getByRole('link', { name: '核对购物车' })).toHaveAttribute('href', '/cart')
+    expect(cleanups).toBe(2)
 
     remaining = [other]
     await page.route('**/api/v1/cart', route => route.fulfill({ status: 503 }), { times: 1 })
@@ -135,8 +140,10 @@ test.describe('PC Checkout', () => {
     await expect(error).toBeVisible()
     await expect(confirm).toHaveCount(0)
 
+    const attemptsBeforeRecovery = cleanups
     await lookup.click()
     await expect(confirm).toBeEnabled()
+    expect(cleanups).toBe(attemptsBeforeRecovery)
     await expect(page).toHaveURL('/checkout')
     await confirm.click()
     await expect(page).toHaveURL(`/payment/${orderNo}`)
