@@ -2,6 +2,11 @@ import type { App } from 'vue'
 import { expect, test } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 
+test.beforeEach(async ({ context }) => {
+  // Cover both tabs when a second page recovers a pending refund.
+  await context.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
+
 test('退款响应丢失后重开弹窗仍查询并重试原请求', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
   const submissions: unknown[] = []

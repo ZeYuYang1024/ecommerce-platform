@@ -3,6 +3,10 @@ import type { Page } from '@playwright/test'
 import { test, expect } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
 
+test.beforeEach(async ({ context }) => {
+  await context.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
+
 test('merchant payments page should use merchant payment endpoint', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('token', 'mock-token')
