@@ -50,6 +50,10 @@ export const useChatStream = () => {
           handlers.onEvent?.(event)
         },
       })
+    } catch (error) {
+      // Reading an aborted response body can mask the idle timeout as AbortError.
+      signal.throwIfAborted()
+      throw error
     } finally {
       clearTimeout(timer)
     }

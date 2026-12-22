@@ -107,6 +107,7 @@
 <script setup lang="ts">
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { authDestinationQuery } from '~/utils/authDestination'
 import { createStreamingAssistantMessage } from '../../frontend-shared/chatMessageState.mjs'
 
 definePageMeta({
@@ -130,6 +131,9 @@ const lastRoute = ref('')
 const showDebugMeta = ref(false)
 const auth = useAuthStore()
 const route = useRoute()
+const router = useRouter()
+const sourceBeforeAuth = useState<string | undefined>('knowledge-source')
+let source: string | undefined
 const loginDestination = computed(() => ({ path: '/login', query: { returnTo: route.fullPath } }))
 const { streamKnowledgeChat } = useChatStream()
 let activeStream: AbortController | null = null
@@ -141,7 +145,19 @@ function renderAssistantMessage(content: string) {
 }
 
 onMounted(() => {
+  const back = window.history.state?.back
+  const fromAuth = typeof back === 'string' && /^\/(?:login|register)(?:[/?#]|$)/i.test(back)
+  const candidate = authDestinationQuery({ returnTo: fromAuth ? sourceBeforeAuth.value : back }).returnTo
+  sourceBeforeAuth.value = undefined
+  if (candidate) {
+    const previous = router.resolve(candidate)
+    if (previous.matched.length && previous.name !== route.name) source = candidate
+  }
   showDebugMeta.value = localStorage.getItem('kb_debug') === '1'
+})
+
+onBeforeRouteLeave(to => {
+  if (to.path === '/login' || to.path === '/register') sourceBeforeAuth.value = source
 })
 
 function stopStream() {
@@ -161,11 +177,8 @@ watch(() => auth.token, () => {
 onBeforeUnmount(stopStream)
 
 function goBack() {
-  if (import.meta.client && window.history.length > 1) {
-    window.history.back()
-    return
-  }
-  navigateTo('/')
+  if (source && window.history.state?.back === source) return router.back()
+  return navigateTo(source ?? '/', { replace: true })
 }
 
 function scrollBottom() {
@@ -223,6 +236,7 @@ async function send(quick?: string) {
           }
 
           if (event === 'chunk') {
+            if (finished) return
             aiMsg.loading = false
             aiMsg.content += typeof data === 'string' ? data : String(data ?? '')
             scrollBottom()

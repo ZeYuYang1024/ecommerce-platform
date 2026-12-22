@@ -1,8 +1,15 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
+  await page.route('https://fonts.googleapis.com/**', route => route.abort())
   await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
 })
+
+async function openPage(page: Page, path = '/knowledge') {
+  await page.goto(path)
+  // The server-rendered input is visible before Vue attaches its listeners.
+  await page.waitForFunction(() => !!(document.getElementById('__nuxt') as any)?.__vue_app__)
+}
 
 function sse(event: string, data: unknown, lineEnding = '\n') {
   return `event: ${event}${lineEnding}data: ${typeof data === 'string' ? data : JSON.stringify(data)}${lineEnding}${lineEnding}`
@@ -22,7 +29,7 @@ test('客服只继续当前页面的会话，不采用同一浏览器留下的�
       body: sse('start', '123456') + sse('answer', { answer: `回答 ${sessions.length}` }),
     })
   })
-  await page.goto('/knowledge')
+  await openPage(page)
   for (const turn of [1, 2]) {
     await page.getByPlaceholder('输入您的问题...').fill(`问题 ${turn}`)
     await page.getByRole('button', { name: '发送' }).click()
@@ -55,7 +62,7 @@ test('客服显示不同换行格式的流式文本并保留空格和引号', as
     })
   })
 
-  await page.goto('/knowledge')
+  await openPage(page)
   await page.getByPlaceholder('输入您的问题...').fill('平台退货规则是什么？')
   await page.getByRole('button', { name: '发送' }).click()
 
@@ -68,13 +75,13 @@ test('客服流提前结束时保留片段并提示中断，后续终止事件�
   const replies = [
     sse('chunk', '部分回复') + 'event: done\ndata: incomplete',
     sse('chunk', '完整回复') + sse('done', 'session'),
-    sse('chunk', '临时片段') + sse('answer', { answer: '最终回复' }),
+    sse('chunk', '临时片段') + sse('answer', { answer: '最终回复' }) + sse('chunk', '迟到片段') + sse('done', 'session'),
     sse('chunk', '临时片段') + sse('error', '服务繁忙'),
   ]
   await page.route('**/api/v1/knowledge/chat/stream', route => route.fulfill({
     contentType: 'text/event-stream', body: replies.shift(),
   }))
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   for (const expected of ['部分回复', '完整回复', '最终回复', '服务繁忙']) {
     await input.fill('如何退货？')
@@ -85,6 +92,7 @@ test('客服流提前结束时保留片段并提示中断，后续终止事件�
   }
   await expect(page.locator('.ai-msg').first()).toContainText('部分回复')
   await expect(page.getByText('临时片段')).toHaveCount(0)
+  await expect(page.locator('.ai-msg').nth(2)).toHaveText('最终回复')
 })
 
 test('客服读取部分回答后网络断开，保留已收到的内容并允许再次提问', async ({ page, baseURL }) => {
@@ -99,7 +107,7 @@ test('客服读取部分回答后网络断开，保留已收到的内容并允�
       })))
     }
   }, sse('chunk', '第一步是提交申请'))
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   await input.fill('如何退货？')
   await page.getByRole('button', { name: '发送' }).click()
@@ -126,7 +134,7 @@ test('客服流返回 401 时清除过期会话，登录后返回原地址', asy
   })
 
   const destination = '/knowledge?source=orders#chat'
-  await page.goto(destination)
+  await openPage(page, destination)
   await page.getByPlaceholder('输入您的问题...').fill('帮我查订单')
   await page.getByRole('button', { name: '发送' }).click()
 
@@ -144,6 +152,26 @@ test('客服流返回 401 时清除过期会话，登录后返回原地址', asy
   await page.getByRole('button', { name: '发送' }).click()
   await expect(page.getByText('登录后的客服回复')).toBeVisible()
   expect(streamTokens).toEqual(['Bearer expired-token', 'Bearer fresh-token'])
+  await page.route('**/api/v1/**', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+  await page.getByRole('button', { name: '返回' }).click()
+  await expect(page).toHaveURL('/')
+})
+
+test('从购物车进入客服，完成注册后返回原站内页面', async ({ page }) => {
+  await page.route('**/api/v1/auth/register', route => route.fulfill({
+    json: { code: 200, data: { token: 'new-token', username: 'buyer' } },
+  }))
+  const source = '/cart?tab=items#selected'
+  await openPage(page, source)
+  await page.getByRole('link', { name: '智能客服' }).click()
+  await page.getByRole('link', { name: '去登录' }).click()
+  await page.getByRole('link', { name: '立即注册' }).click()
+  await page.getByPlaceholder(/用户名/).fill('buyer')
+  await page.getByPlaceholder(/密码/).fill('test-pass')
+  await page.getByRole('button', { name: '注 册' }).click()
+  await expect(page.getByPlaceholder('输入您的问题...')).toBeVisible()
+  await page.getByRole('button', { name: '返回' }).click()
+  await expect(page).toHaveURL(source)
 })
 
 test('切换账号再切回后，客服旧流迟到的 401 不会清除当前会话', async ({ page, baseURL }) => {
@@ -180,7 +208,7 @@ test('切换账号再切回后，客服旧流迟到的 401 不会清除当前会
     })
   })
 
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   const send = page.getByRole('button', { name: '发送' })
   const oldRequest = page.waitForRequest(streamPath)
@@ -230,7 +258,7 @@ test('knowledge page should show light route and route only in debug mode', asyn
     })
   })
 
-  await page.goto('/knowledge')
+  await openPage(page)
   await page.getByPlaceholder('输入您的问题...').fill('平台退货规则是什么？')
   await page.getByRole('button', { name: '发送' }).click()
 
@@ -255,7 +283,7 @@ test('客服收到 done 或 error 后立即停止未关闭的流，并忽略后�
     sse('chunk', '回答完毕') + sse('done', 'session') + sse('chunk', '迟到的片段'),
     sse('error', '请稍后再试') + sse('chunk', '迟到的片段'),
   ])
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   for (const expected of ['回答完毕', '请稍后再试']) {
     await input.fill('查询订单')
@@ -282,13 +310,14 @@ test('客服等待首个事件或后续片段超时后取消请求，再次提�
       }
       return Promise.resolve(new Response(new ReadableStream({
         start(controller) {
-          signal.addEventListener('abort', () => controller.error(signal.reason))
+          // Browsers may report a generic AbortError while reading the response body.
+          signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')))
           setTimeout(() => controller.enqueue(new TextEncoder().encode(chunk)), 40_000)
         },
       })))
     }
   }, { chunk: sse('chunk', '部分内容'), done: sse('answer', { answer: '恢复正常' }) })
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   for (const turn of [1, 2, 3]) {
     await input.fill('查询订单')
@@ -312,6 +341,46 @@ test('客服等待首个事件或后续片段超时后取消请求，再次提�
   }
 })
 
+test('换号和返回站内来源会主动取消客服流，不提示超时', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'buyer-a', url: baseURL! }])
+  await page.addInitScript(chunk => {
+    const fetch = window.fetch.bind(window)
+    let cancelled = 0
+    window.fetch = (resource, options) => {
+      if (!String(resource).endsWith('/knowledge/chat/stream')) return fetch(resource, options)
+      const signal = options!.signal!
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(chunk))
+          signal.addEventListener('abort', () => {
+            document.documentElement.dataset.cancelled = `${++cancelled}:${signal.reason.name}`
+            controller.error(new DOMException('Aborted', 'AbortError'))
+          })
+        },
+      })))
+    }
+  }, sse('chunk', '尚未完成'))
+  await openPage(page, '/cart')
+  await page.getByRole('link', { name: '智能客服' }).click()
+  for (const turn of [1, 2]) {
+    await page.getByPlaceholder('输入您的问题...').fill('查询订单')
+    await page.getByRole('button', { name: '发送' }).click()
+    await expect(page.getByText('尚未完成')).toBeVisible()
+    if (turn === 1) {
+      await page.evaluate(() => {
+        const app = (document.getElementById('__nuxt') as any).__vue_app__
+        app.config.globalProperties.$pinia._s.get('auth').token = 'buyer-b'
+      })
+    } else {
+      await page.getByRole('button', { name: '返回' }).click()
+      await expect(page).toHaveURL('/cart')
+    }
+    await expect(page.locator('html')).toHaveAttribute('data-cancelled', `${turn}:AbortError`)
+    await expect(page.getByText('尚未完成')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toHaveCount(0)
+  }
+})
+
 test('客服异常 answer 不覆盖片段或会话，提示后允许重新提问', async ({ page, baseURL }) => {
   await page.context().addCookies([{ name: 'token', value: 'buyer-token', url: baseURL! }])
   const replies = [
@@ -325,7 +394,7 @@ test('客服异常 answer 不覆盖片段或会话，提示后允许重新提问
     sessions.push(route.request().postDataJSON().sessionId)
     return route.fulfill({ contentType: 'text/event-stream', body: replies.shift() + sse('done', 'valid') })
   })
-  await page.goto('/knowledge')
+  await openPage(page)
   const input = page.getByPlaceholder('输入您的问题...')
   for (const expected of ['片段一', '片段二', '', '恢复正常']) {
     await input.fill('查询订单')
