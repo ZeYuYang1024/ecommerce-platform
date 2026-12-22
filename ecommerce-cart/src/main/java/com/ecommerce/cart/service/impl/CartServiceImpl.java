@@ -10,8 +10,8 @@ import com.ecommerce.common.result.BusinessException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.redis.core.RedisOperations;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.SessionCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -37,11 +37,11 @@ public class CartServiceImpl implements CartService {
     private static final Pattern ADD_REQUEST_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
     private static final int MAX_TRANSACTION_ATTEMPTS = 5;
 
-    private final RedisTemplate<String, Object> redisTemplate;
+    private final StringRedisTemplate redisTemplate;
     private final ProductClient productClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public CartServiceImpl(RedisTemplate<String, Object> redisTemplate, ProductClient productClient) {
+    public CartServiceImpl(StringRedisTemplate redisTemplate, ProductClient productClient) {
         this.redisTemplate = redisTemplate;
         this.productClient = productClient;
     }
@@ -213,7 +213,7 @@ public class CartServiceImpl implements CartService {
                     @Override
                     public <K, V> Boolean execute(RedisOperations<K, V> operations) {
                         @SuppressWarnings("unchecked")
-                        RedisOperations<String, Object> cart = (RedisOperations<String, Object>) operations;
+                        RedisOperations<String, String> cart = (RedisOperations<String, String>) operations;
                         if (receipt == null) cart.watch(key);
                         else cart.watch(List.of(key, receipt.key()));
 
@@ -239,12 +239,7 @@ public class CartServiceImpl implements CartService {
                                         ADD_REQUEST_TTL_HOURS, TimeUnit.HOURS);
                             }
                         } catch (RuntimeException failure) {
-                            try {
-                                if (started) cart.discard();
-                                else cart.unwatch();
-                            } catch (RuntimeException cleanupFailure) {
-                                failure.addSuppressed(cleanupFailure);
-                            }
+                            abortCartUpdate(cart, started, failure);
                             throw failure;
                         }
                         // RedisTemplate returns an empty list when a watched key changed.
@@ -260,7 +255,7 @@ public class CartServiceImpl implements CartService {
     }
 
     private record AddReceipt(String key, String fingerprint) {
-        private boolean isCommitted(Object stored) {
+        private boolean isCommitted(String stored) {
             if (stored == null) return false;
             if (!fingerprint.equals(stored)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "加购请求标识已用于其他商品规格或数量");
@@ -290,47 +285,55 @@ public class CartServiceImpl implements CartService {
             Boolean committed = redisTemplate.execute(new SessionCallback<Boolean>() {
                 @Override
                 public <K, V> Boolean execute(RedisOperations<K, V> operations) {
-                    // The cart template uses StringRedisSerializer for both keys and values.
                     @SuppressWarnings("unchecked")
                     RedisOperations<String, String> cart = (RedisOperations<String, String>) operations;
                     cart.watch(List.of(key, receipt));
-                    if (Boolean.TRUE.equals(cart.hasKey(receipt))) {
-                        cart.unwatch();
-                        return true;
-                    }
-                    var items = cart.<String, String>opsForHash();
-                    Map<String, String> changes = new LinkedHashMap<>();
-                    for (CheckoutCartLine line : lines) {
-                        String field = line.skuId().toString();
-                        CartItem item = deserialize(items.get(key, field));
-                        if (item == null || !line.lineId().equals(Objects.requireNonNullElse(item.getLineId(), ""))) continue;
-                        long laterAdded = Math.max(0, addedCount(item) - line.addedCount());
-                        long purchased = Math.min(line.quantity(), Math.max(0, item.getQuantity() - laterAdded));
-                        if (purchased == 0) continue;
-                        item.setQuantity(item.getQuantity() - (int) purchased);
-                        changes.put(field, item.getQuantity() == 0 ? null : serialize(item));
-                    }
-                    cart.multi();
+                    boolean started = false;
                     try {
+                        if (Boolean.TRUE.equals(cart.hasKey(receipt))) {
+                            cart.unwatch();
+                            return true;
+                        }
+                        var items = cart.<String, String>opsForHash();
+                        Map<String, String> changes = new LinkedHashMap<>();
+                        for (CheckoutCartLine line : lines) {
+                            String field = line.skuId().toString();
+                            CartItem item = deserialize(items.get(key, field));
+                            if (item == null || item.getQuantity() == null || item.getQuantity() <= 0
+                                    || !line.lineId().equals(Objects.requireNonNullElse(item.getLineId(), ""))) continue;
+                            long laterAdded = Math.max(0, addedCount(item) - line.addedCount());
+                            long purchased = Math.min(line.quantity(), Math.max(0, item.getQuantity() - laterAdded));
+                            if (purchased == 0) continue;
+                            item.setQuantity(item.getQuantity() - (int) purchased);
+                            changes.put(field, item.getQuantity() == 0 ? null : serialize(item));
+                        }
+                        started = true;
+                        cart.multi();
                         changes.forEach((field, updated) -> {
                             if (updated == null) items.delete(key, field);
                             else items.put(key, field, updated);
                         });
                         cart.opsForValue().set(receipt, "true");
                     } catch (RuntimeException failure) {
-                        try {
-                            cart.discard();
-                        } catch (RuntimeException discardFailure) {
-                            failure.addSuppressed(discardFailure);
-                        }
+                        abortCartUpdate(cart, started, failure);
                         throw failure;
                     }
-                    return cart.exec() != null;
+                    // Even a no-op cleanup queues the receipt. An empty EXEC means WATCH failed.
+                    return !cart.exec().isEmpty();
                 }
             });
             if (Boolean.TRUE.equals(committed)) return;
         }
         throw new IllegalStateException("Cart changed repeatedly during checkout cleanup. Retry the request.");
+    }
+
+    private static void abortCartUpdate(RedisOperations<String, String> cart, boolean started, RuntimeException failure) {
+        try {
+            if (started) cart.discard();
+            else cart.unwatch();
+        } catch (RuntimeException cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
+        }
     }
 
     private String serialize(CartItem item) {
