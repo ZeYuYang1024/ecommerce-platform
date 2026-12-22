@@ -490,6 +490,7 @@ function applyAddress(id) {
 }
 
 const legacyCheckoutStorageKey = 'pending-checkout'
+const checkoutReadError = '无法读取结算记录，请重试'
 
 function checkoutStorageKey() {
   const buyer = auth.userInfo
@@ -530,7 +531,12 @@ function ownsCheckoutRecord(key, order) {
 }
 
 function checkCheckoutOwnership(key, order) {
-  if (ownsCheckoutRecord(key, order)) return true
+  try {
+    if (ownsCheckoutRecord(key, order)) return true
+  } catch {
+    submitError.value = checkoutReadError
+    return false
+  }
   // Retire this page after another page advanced or consumed its checkout.
   pendingOrder.value = null
   confirmedCheckout.value = { key, order: null }
@@ -553,8 +559,7 @@ function getOriginalPayload(order) {
   }
 }
 
-function createPendingOrder(recipient, purchased) {
-  const legacy = uni.getStorageSync(legacyCheckoutStorageKey)
+function createPendingOrder(recipient, purchased, legacy) {
   const legacySignature = JSON.stringify([recipient.id, ...purchased.map(item => [String(item.skuId), item.quantity]).sort()])
   const legacyId = legacy?.signature === legacySignature ? legacy.id : null
   const previous = pendingOrder.value
@@ -593,14 +598,18 @@ function openOrder(key, order, destination = 'auto') {
   // A checkout page can be restored after its original page stack has gone away.
   // redirectTo then fails; navigateTo is safe for both a fresh and restored stack.
   const success = () => {
-    if (currentSession() && !order.cartLines?.length && ownsCheckoutRecord(key, order)) {
+    openingOrder.value = false
+    if (!currentSession() || order.cartLines?.length) return
+    try {
+      if (!ownsCheckoutRecord(key, order)) return
       uni.removeStorageSync(key)
       if (order.amountReview) {
         // Once opened, the order detail remains accessible on return without another payment prompt.
         confirmedCheckout.value = { key, order: { ...order, amountReview: null, pay: false } }
       }
+    } catch {
+      submitError.value = '订单已提交，无法读取或清理结算记录，请重试'
     }
-    openingOrder.value = false
   }
   const fail = () => {
     if (canNavigate()) submitError.value = '订单已提交，打开失败，请重试'
@@ -711,9 +720,16 @@ async function submitOrder() {
   const key = checkoutStorageKey()
   const previous = pendingOrder.value
   if (previous && !checkCheckoutOwnership(key, previous)) return
-  if (!previous && uni.getStorageSync(key)?.id) return loadCheckout()
+  let legacy
+  try {
+    if (!previous && uni.getStorageSync(key)?.id) return loadCheckout()
+    legacy = uni.getStorageSync(legacyCheckoutStorageKey)
+  } catch {
+    submitError.value = checkoutReadError
+    return
+  }
   const action = previous ? 'update' : 'submit'
-  const order = createPendingOrder(recipient, items.value)
+  const order = createPendingOrder(recipient, items.value, legacy)
   try {
     uni.setStorageSync(key, order)
     if (order.legacy) uni.removeStorageSync(legacyCheckoutStorageKey)
@@ -762,6 +778,11 @@ function saveCheckoutConfirmation(key, pending, order, posted, status) {
   uni.setStorageSync(key, confirmation)
   pendingOrder.value = null
   confirmedCheckout.value = { key, order: confirmation }
+}
+
+function isCheckoutRejection({ code, uncertain }) {
+  return !uncertain && Number.isSafeInteger(code) && code !== 408 && code !== 499
+    && code >= 400 && (code < 500 || code >= 600)
 }
 
 async function handleOrderRejection(order, action, result, version) {
@@ -832,7 +853,7 @@ async function resolveOrder(order, action) {
         if (!stillPending()) return
       } else {
         posted = res.code === 200
-        if (!posted && res.code !== 408 && res.code !== 499 && res.code >= 400 && (res.code < 500 || res.code >= 600)) {
+        if (isCheckoutRejection(res)) {
           await handleOrderRejection(order, action, res, version)
           return
         }
