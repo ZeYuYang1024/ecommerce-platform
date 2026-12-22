@@ -86,7 +86,9 @@
           <div v-if="addressError || selectionMissing" class="mt-3 text-sm text-red-600">
             <span role="alert">{{ addressError || '暂未查到所选地址，请选择收货地址或重试加载' }}</span>
             <button v-if="!addressesReady || pendingAddressChange || selectionMissing" type="button" :disabled="savingAddr || addressesLoading || submitting" @click="loadAddresses()" class="ml-2 text-amber-700">重试加载收货地址</button>
-            <button v-if="canEndAddressCheck" type="button" @click="endAddressCheck" class="ml-2 text-amber-700">结束核对并保留草稿</button>
+            <button v-if="canEndAddressCheck" type="button" @click="endAddressCheck" class="ml-2 text-amber-700">
+              {{ pendingAddressChange?.kind === 'delete' ? '结束核对' : '结束核对并保留草稿' }}
+            </button>
             <button v-if="confirmedAddressOption && !addressReadyForOrder" type="button" :disabled="savingAddr || submitting" @click="useConfirmedAddress" class="ml-2 text-amber-700">使用已确认地址继续结算</button>
           </div>
           <p v-else-if="selectedAddressError && !(showAddrList && showAddressForm)" role="alert" class="mt-3 text-sm text-red-600">
@@ -227,6 +229,7 @@ const couponCartRejections = new Set([70010007, 70010011])
 const checkoutRequestTimeout = 5000
 const confirmedLookupError = '订单已生成，暂时无法查询。可重试查询或先查看订单。'
 const isUncertainCheckoutCode = (code?: number) => code === 408 || code === 499
+  || (code !== undefined && code >= 500 && code < 600)
 
 const pendingCheckout = shallowRef<PendingCheckout | null>(null)
 const pendingOrderMissing = ref(false)
@@ -573,15 +576,28 @@ function createdAddressMatches(change: Extract<AddressChange, { kind: 'create' }
 
 const canEndAddressCheck = computed(() => {
   const change = pendingAddressChange.value
-  return change?.kind === 'create' && addressListReady.value && !submitting.value
-    && createdAddressMatches(change, addresses.value).length === 0
+  if (!change || !addressListReady.value || submitting.value) return false
+  if (change.kind === 'create') return createdAddressMatches(change, addresses.value).length === 0
+  return change.kind === 'edit' || change.kind === 'delete'
 })
 
 function endAddressCheck() {
-  if (!canEndAddressCheck.value || !window.confirm('暂未查到新增地址，原操作仍可能生效。结束核对会保留草稿，再次保存可能产生重复地址。确定结束核对吗？')) return
+  const change = pendingAddressChange.value
+  if (!change || !canEndAddressCheck.value) return
+  const warning = change.kind === 'create' ? '暂未查到新增地址，原操作仍可能生效。结束核对会保留草稿，再次保存可能产生重复地址。'
+    : change.kind === 'edit' ? '暂未查到地址修改，原操作仍可能生效。结束核对会保留编辑草稿。'
+    : '该地址仍在列表中，原删除操作仍可能生效。请在下单前核对收货地址。'
+  if (!window.confirm(warning + '确定结束核对吗？')) return
   pendingAddressChange.value = null
   acceptedAddressId.value = null
   showAddrList.value = true
+  if (change.kind === 'delete') {
+    addressError.value = '已结束删除核对，原操作仍可能生效，请在下单前核对收货地址。'
+    return
+  }
+  if (change.kind === 'edit') {
+    editingAddress.value = addresses.value.find(address => address.id === change.id) ?? null
+  }
   showAddressForm.value = true
   addressError.value = '已保留草稿，原操作仍可能生效，请在再次保存前核对收货地址。'
 }
@@ -892,6 +908,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)
       }).catch((error: Error & { status?: number; body?: CheckoutResult }): CheckoutResult => {
+        if (isUncertainCheckoutCode(error.status)) throw error
         const code = error.body?.code
         if (code === itemUnavailable || code === checkoutConflict || (code !== undefined && couponRejections.has(code))) {
           return { code, message: error.message }
@@ -905,8 +922,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         if (!isCurrent()) return
       } else if (result?.code === 200) {
         matchedSubmission = true
-      } else if (result && Number.isInteger(result.code) && !isUncertainCheckoutCode(result.code)
-        && result.code >= 400 && (result.code < 500 || result.code >= 600)) {
+      } else if (result && Number.isInteger(result.code) && result.code >= 400 && !isUncertainCheckoutCode(result.code)) {
         orderError.value = result.message || '下单失败，请重试'
         const rejectedCoupon = couponRejections.has(result.code)
         const refreshCart = result.code === itemUnavailable || couponCartRejections.has(result.code)
