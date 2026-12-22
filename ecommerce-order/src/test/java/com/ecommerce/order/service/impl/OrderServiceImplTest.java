@@ -31,6 +31,7 @@ import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.outbox.CouponReleaseOutboxService;
 import feign.FeignException;
+import feign.RetryableException;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -428,8 +429,9 @@ class OrderServiceImplTest {
         }
     }
 
-    @Test
-    void cartServerErrorAllowsRetryOfOnlyThePurchasedQuantity() {
+    @ParameterizedTest
+    @ValueSource(classes = {FeignException.InternalServerError.class, RetryableException.class})
+    void cartFailureAllowsRetryOfOnlyThePurchasedQuantity(Class<? extends FeignException> failureType) {
         when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
         when(orderMapper.selectById(1L)).thenReturn(order);
         OrderItem item = new OrderItem();
@@ -442,7 +444,7 @@ class OrderServiceImplTest {
                 new CheckoutCartLine(43L, 1, "second", 0L));
         var purchased = List.of(new CheckoutCartLine(42L, 1, "first", 0L));
         when(cartClient.removePurchased(1L, 1L, purchased))
-                .thenThrow(FeignException.InternalServerError.class)
+                .thenThrow(failureType)
                 .thenReturn(Result.ok());
 
         Result<Void> failure = service.cleanPurchasedCartItems(1L, order.getOrderNo(), requested);

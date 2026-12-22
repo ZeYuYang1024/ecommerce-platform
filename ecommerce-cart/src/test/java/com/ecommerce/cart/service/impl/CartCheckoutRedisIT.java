@@ -4,7 +4,8 @@ import com.ecommerce.cart.client.ProductClient;
 import com.ecommerce.cart.config.RedisConfig;
 import com.ecommerce.cart.controller.CheckoutCartController;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -24,8 +25,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 // Run with -Dtest=CartCheckoutRedisIT against local Redis using SPRING_DATA_REDIS_PASSWORD.
 class CartCheckoutRedisIT {
-    @Test
-    void cleanupRemovesOnlyPurchasedLinesOncePerOrder() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void cleanupRemovesOnlyPurchasedLinesOncePerOrder(boolean purchasedLinePresent) throws Exception {
         var config = new RedisStandaloneConfiguration("127.0.0.1", 6379);
         config.setPassword(System.getenv("SPRING_DATA_REDIS_PASSWORD"));
         try (var context = new AnnotationConfigApplicationContext()) {
@@ -48,7 +50,9 @@ class CartCheckoutRedisIT {
             String purchased = "{\"skuId\":1,\"quantity\":1,\"checked\":true,\"lineId\":\"first\"}";
             String unchecked = "{\"skuId\":2,\"quantity\":1,\"checked\":false,\"lineId\":\"second\"}";
             try {
-                items.putAll(key, Map.of("1", purchased, "2", unchecked));
+                items.put(key, "2", unchecked);
+                // If the line is already gone the transaction only writes the receipt.
+                if (purchasedLinePresent) items.put(key, "1", purchased);
                 cleanup(mvc, userId);
 
                 assertThat(items.entries(key)).containsExactlyEntriesOf(Map.of("2", unchecked));

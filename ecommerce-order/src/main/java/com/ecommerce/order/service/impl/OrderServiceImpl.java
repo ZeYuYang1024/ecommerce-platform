@@ -47,6 +47,7 @@ import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.service.OrderService;
 import com.ecommerce.order.transaction.OrderTransactionCoordinator;
 import feign.FeignException;
+import feign.RetryableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
@@ -315,8 +316,8 @@ public class OrderServiceImpl implements OrderService {
         if (eligible.isEmpty()) return Result.ok();
         try {
             return cartClient.removePurchased(userId, order.getId(), eligible);
-        } catch (FeignException.FeignServerException failure) {
-            // Without a circuit breaker Feign propagates 5xx directly instead of invoking the fallback.
+        } catch (FeignException.FeignServerException | RetryableException failure) {
+            // Without a circuit breaker Feign propagates 5xx and transport failures directly.
             log.warn("Cart cleanup failed for orderId={}, status={}", order.getId(), failure.status());
             return CartClientFallback.unavailable();
         }
