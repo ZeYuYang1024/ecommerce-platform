@@ -35,6 +35,7 @@
 
 <script setup lang="ts">
 type Application = {
+  orderNo: string
   status: 'PENDING' | 'REJECTED' | 'REFUNDING' | 'REFUNDED' | 'FAILED'
   reason: string
   amount?: number | string
@@ -66,9 +67,11 @@ const refundLabel = computed(() => Number(shownAmount.value) < Number(props.amou
 
 const endpoint = computed(() => `/orders/no/${encodeURIComponent(props.orderNo)}/after-sale`)
 let operationId = 0
+let unverifiedSuccess = false
 onMounted(() => {
   watch([() => props.orderNo, () => auth.token], () => {
     operationId++
+    unverifiedSuccess = false
     data.value = undefined
     applying.value = false
     submitting.value = false
@@ -93,6 +96,11 @@ function load() {
   return queryStatus(++operationId)
 }
 
+function validApplication(application: Application | undefined): application is Application {
+  return application?.orderNo === props.orderNo && typeof application.status === 'string'
+    && Object.hasOwn(statuses, application.status)
+}
+
 function showStatus(status: BuyerStatus) {
   data.value = status
   awaitingResult.value = false
@@ -113,6 +121,10 @@ async function queryStatus(operation: number) {
     })
     if (operation !== operationId) return
     if (result?.code !== 200 || typeof result.data?.canApply !== 'boolean') throw new Error(result?.message)
+    const { application } = result.data
+    if (application != null && !validApplication(application)) throw new Error('无法核对售后申请')
+    // A stale empty lookup cannot overturn an existing application or a successful write.
+    if (application == null && (data.value?.application || unverifiedSuccess)) throw new Error('尚未查到原申请')
     showStatus(result.data)
   } catch {
     if (operation === operationId) loadError.value = '暂时无法查询售后进度'
@@ -133,7 +145,11 @@ async function submit() {
       signal: AbortSignal.timeout(5000),
     })
     if (operation !== operationId) return
-    if (result?.code !== 200 || !result.data?.status) throw new Error(result?.message)
+    if (result?.code !== 200) throw new Error(result?.message)
+    if (!validApplication(result.data)) {
+      unverifiedSuccess = true
+      throw new Error('暂未确认本订单的退款申请')
+    }
     showStatus({ canApply: false, application: result.data })
   } catch (error) {
     if (operation !== operationId) return

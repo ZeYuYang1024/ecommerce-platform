@@ -1,5 +1,11 @@
+import type { App } from 'vue'
+import type { Page } from '@playwright/test'
 import { test, expect } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
+
+test.beforeEach(async ({ context }) => {
+  await context.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
 
 test('merchant payments page should use merchant payment endpoint', async ({ page }) => {
   await page.addInitScript(() => {
@@ -224,4 +230,77 @@ test('支付筛选失败后按同一条件从真实网关重试 @live', async ({
   await expect(page.locator('.el-loading-mask')).toBeHidden()
   await expect(page.locator('.el-table__body tbody tr td:first-child')).toHaveText(data.records.map(row => row.paymentNo))
   await expect(page.locator('.el-pagination__total')).toContainText(String(data.total))
+})
+
+async function switchView(page: Page, path: string) {
+  await page.evaluate(async path => {
+    const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+    await root.__vue_app__.config.globalProperties.$router.push(path)
+  }, path)
+}
+
+test('支付路由双向切换重置筛选、分页、记录和退款弹窗', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  const requests: [string, Record<string, string>][] = []
+  await page.route('**/api/v1/admin/**', route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    requests.push([pathname, Object.fromEntries(searchParams)])
+    const prefix = pathname.includes('/merchant/') ? 'SHOP' : 'PLATFORM'
+    const paymentNo = prefix + '-' + searchParams.get('page')
+    return route.fulfill({ json: { code: 200, data: { total: 45, records: [
+      { paymentNo, orderNo: 'ORD-1', amount: 100, status: 1 },
+    ] } } })
+  })
+  await page.goto('/payments')
+  await expect(page.getByText('PLATFORM-1')).toBeVisible()
+  await page.locator('.toolbar .el-select').click()
+  await page.getByRole('option', { name: '已支付' }).click()
+  await page.locator('.el-pagination__sizes').click()
+  await page.getByRole('option', { name: /20/ }).click()
+  await page.locator('.btn-next').click()
+  await expect(page.getByText('PLATFORM-2')).toBeVisible()
+  await page.getByRole('button', { name: '退款', exact: true }).click()
+  await page.getByPlaceholder('必填').fill('平台退款')
+  await switchView(page, '/merchant/payments')
+  await expect(page.getByText('SHOP-1')).toBeVisible()
+  await expect(page.getByText('PLATFORM-2')).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.toolbar .el-select')).toContainText('支付状态')
+  expect(requests.at(-1)).toEqual(['/api/v1/admin/merchant/payment', { page: '1', size: '10' }])
+  await page.getByRole('button', { name: '退款', exact: true }).click()
+  await expect(page.getByPlaceholder('必填')).toHaveValue('')
+  await switchView(page, '/payments')
+  await expect(page.getByText('PLATFORM-1')).toBeVisible()
+  await expect(page.getByText('SHOP-1')).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(requests.at(-1)).toEqual(['/api/v1/admin/payment', { page: '1', size: '10' }])
+})
+
+test('支付路由切换后忽略商家迟到的列表响应', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const shop = '**/api/v1/admin/merchant/payment?*'
+  await page.route(shop, async route => {
+    await pending
+    await route.fulfill({ json: { code: 200, data: { total: 31, records: [{ paymentNo: 'SHOP-OLD' }] } } })
+  })
+  await page.route('**/api/v1/admin/payment?*', route => route.fulfill({
+    json: { code: 200, data: { total: 1, records: [{ paymentNo: 'PLATFORM' }] } },
+  }))
+  try {
+    const requested = page.waitForRequest(shop)
+    await page.goto('/merchant/payments')
+    await requested
+    await switchView(page, '/payments')
+    await expect(page.getByText('PLATFORM')).toBeVisible()
+    const completed = page.waitForResponse(shop)
+    release()
+    await (await completed).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByText('PLATFORM')).toBeVisible()
+    await expect(page.locator('.el-pagination__total')).toHaveText('共 1 条')
+  } finally {
+    release()
+  }
 })

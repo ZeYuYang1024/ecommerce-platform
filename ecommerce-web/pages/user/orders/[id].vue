@@ -107,11 +107,11 @@ async function fetchOrder() {
       code: error?.body?.code, message: error?.body?.message,
     }))
     if (currentRequest !== requestId) return
-    if (res?.code === 200 && res.data) {
+    if (res?.code === 200 && res.data?.orderNo === id) {
       loadedOrder.value = res.data
     } else {
       canRetryLoad.value = res?.code !== orderNotFoundCode
-      errorMsg.value = canRetryLoad.value ? res?.message || '订单加载失败，请重试' : '订单不存在'
+      errorMsg.value = canRetryLoad.value ? (res?.code !== 200 && res?.message) || '订单加载失败，请重试' : '订单不存在'
     }
   } finally {
     if (currentRequest === requestId) loading.value = false

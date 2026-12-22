@@ -1,5 +1,6 @@
 <template>
-  <div>
+  <el-alert v-if="sessionChanged" type="warning" title="登录信息已变更，请刷新页面" :closable="false" />
+  <div v-else>
     <div class="toolbar">
       <div>
         <span class="section-label">支付管理</span>
@@ -121,10 +122,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import axios from 'axios'
+import { getMerchantIdFromToken } from '@/utils/auth'
 import { formatDateTime } from '@/utils/dateTime'
 
 const route = useRoute()
@@ -149,11 +151,27 @@ const canSubmitRefund = computed(() => !refundSucceeded.value && (Boolean(refund
 const refundMessage = ref('')
 const refundStorageVersion = ref(0)
 
-const isMerchantView = computed(() => route.path.startsWith('/merchant/payments'))
-const listUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/payment' : '/api/v1/admin/payment'))
-const refundBaseUrl = computed(() => (isMerchantView.value ? '/api/v1/admin/merchant/payment' : '/api/v1/admin/payment'))
-const pageDesc = computed(() => (isMerchantView.value ? '查看本店订单关联的支付记录，并处理退款' : '查看平台支付记录，并处理退款'))
-const emptyDescription = computed(() => (isMerchantView.value ? '暂无本店支付记录' : '暂无支付记录'))
+// 布局按路由名创建独立实例。请求与本地退款记录始终属于首次加载时的租户。
+const isMerchantView = route.name === 'MerchantPayments'
+const paymentUrl = isMerchantView ? '/api/v1/admin/merchant/payment' : '/api/v1/admin/payment'
+const pageDesc = isMerchantView ? '查看本店订单关联的支付记录，并处理退款' : '查看平台支付记录，并处理退款'
+const emptyDescription = isMerchantView ? '暂无本店支付记录' : '暂无支付记录'
+const token = localStorage.getItem('token')
+const tokenMerchantId = getMerchantIdFromToken(token)
+const merchantId = currentMerchantId()
+const sessionChanged = ref(false)
+let disposed = false
+
+function currentMerchantId() {
+  return isMerchantView ? tokenMerchantId || localStorage.getItem('merchantId') || '' : ''
+}
+
+function ensureCurrentView() {
+  if (disposed || sessionChanged.value) return false
+  if (token === localStorage.getItem('token') && merchantId === currentMerchantId()) return true
+  sessionChanged.value = true
+  return false
+}
 
 function handleSizeChange() {
   page.value = 1
@@ -166,20 +184,21 @@ function statusType(status) {
 }
 
 async function fetchData() {
+  if (!ensureCurrentView()) return
   const requestId = ++latestListRequest
   loading.value = true
   loadError.value = ''
   tableData.value = []
   try {
-    const { data } = await axios.get(listUrl.value, {
+    const { data } = await axios.get(paymentUrl, {
       params: { status: statusFilter.value ?? undefined, page: page.value, size: size.value }
     })
-    if (requestId !== latestListRequest) return
+    if (requestId !== latestListRequest || !ensureCurrentView()) return
     if (data?.code !== 200) throw new Error(data?.message)
     tableData.value = data.data?.records || []
     total.value = Number(data.data?.total) || tableData.value.length
   } catch (error) {
-    if (requestId !== latestListRequest) return
+    if (requestId !== latestListRequest || !ensureCurrentView()) return
     loadError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '支付记录加载失败'
   } finally {
     if (requestId === latestListRequest) loading.value = false
@@ -192,7 +211,7 @@ function statusFilterChange() {
 }
 
 function refundStorageKey(orderNo) {
-  return `pending-refund:${refundBaseUrl.value}:${isMerchantView.value ? localStorage.getItem('merchantId') || '' : ''}:${orderNo}`
+  return `pending-refund:${paymentUrl}:${merchantId}:${orderNo}`
 }
 
 function savedRefund(orderNo) {
@@ -219,7 +238,7 @@ function forgetRefund(orderNo, attempt) {
 }
 
 function openRefund(row) {
-  if (refunding.value) return
+  if (!ensureCurrentView() || refunding.value) return
   refundForm.value = { ...row }
   refundSucceeded.value = false
   const saved = savedRefund(row.orderNo)
@@ -233,20 +252,21 @@ function openRefund(row) {
 }
 
 async function checkRefund() {
-  if (refunding.value || !refundAttempt.value) return
+  if (!ensureCurrentView() || refunding.value || !refundAttempt.value) return
   refunding.value = true
   try {
     await loadRefundResult(refundForm.value.orderNo, refundAttempt.value)
   } catch {
-    refundMessage.value = '退款结果暂无法确认，请继续查询'
+    if (ensureCurrentView()) refundMessage.value = '退款结果暂无法确认，请继续查询'
   } finally {
     refunding.value = false
   }
 }
 
 async function loadRefundResult(orderNo, attempt) {
-  const url = `${refundBaseUrl.value}/${encodeURIComponent(orderNo)}/refund-requests/${encodeURIComponent(attempt.id)}`
+  const url = `${paymentUrl}/${encodeURIComponent(orderNo)}/refund-requests/${encodeURIComponent(attempt.id)}`
   const { data } = await axios.get(url, { params: { t: Date.now() } })
+  if (!ensureCurrentView()) return
   if (data?.code !== 200 || !data.data) throw new Error(data?.message || '退款查询失败')
   if (!['SUCCESS', 'FAILED', 'REJECTED'].includes(data.data.status)) {
     refundMessage.value = data.data.status === 'PENDING'
@@ -263,7 +283,7 @@ async function loadRefundResult(orderNo, attempt) {
 }
 
 async function doRefund() {
-  if (refunding.value || !canSubmitRefund.value) return
+  if (!ensureCurrentView() || refunding.value || !canSubmitRefund.value) return
   const orderNo = refundForm.value.orderNo
   // A retry belongs to the request shown in this dialog, even if another tab changed storage.
   const saved = refundAttempt.value
@@ -294,13 +314,15 @@ async function doRefund() {
     }
     refundAttempt.value = attempt
     if (saved && await loadRefundResult(orderNo, attempt)) return
+    if (!ensureCurrentView()) return
     if (!matchesSavedRefund(orderNo, attempt)) {
       refundMessage.value = '退款记录已变更，请继续查询原退款结果'
       return
     }
-    const { data } = await axios.post(`${refundBaseUrl.value}/${encodeURIComponent(orderNo)}/${attempt.mode}`, {
+    const { data } = await axios.post(`${paymentUrl}/${encodeURIComponent(orderNo)}/${attempt.mode}`, {
       reason: attempt.reason, amount: attempt.amount, clientRequestId: attempt.id
     })
+    if (!ensureCurrentView()) return
     if (data.code !== 200) {
       if (data.code === 50010005 || (!saved && [400, 40010023, 40010024, 50010001, 50010003].includes(data.code))) {
         forgetRefund(orderNo, attempt)
@@ -312,6 +334,7 @@ async function doRefund() {
     }
     await loadRefundResult(orderNo, attempt)
   } catch (error) {
+    if (!ensureCurrentView()) return
     if (!saved && error.config?.method === 'post' && error.response?.status === 400) forgetRefund(orderNo, attempt)
     refundMessage.value = refundAttempt.value ? '退款结果暂无法确认，请查询或重试原退款'
       : error.response?.data?.message || error.message || '提交退款失败'
@@ -321,7 +344,7 @@ async function doRefund() {
 }
 
 onMounted(fetchData)
-onUnmounted(() => { latestListRequest++ })
+onBeforeUnmount(() => { disposed = true })
 </script>
 
 <style scoped>

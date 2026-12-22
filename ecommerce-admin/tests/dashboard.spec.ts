@@ -67,3 +67,21 @@ test.describe('Dashboard', () => {
     await page.waitForURL('**/categories')
   })
 })
+
+test('运营概览保留统计，只展示有权访问的快捷操作', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('type', 'ops')
+    const permissions = ['dashboard', 'orders', 'payments', 'merchants', 'categories', 'users']
+    localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ permissions })) + '.sig')
+  })
+  await page.route('**/api/v1/admin/dashboard/stats', route => route.fulfill({ json: { code: 200, data: DASHBOARD_STATS } }))
+  await page.route('**/api/v1/admin/payment?*', route => route.fulfill({ json: { code: 200, data: { records: [] } } }))
+  await page.goto('/dashboard')
+  await expect(page.locator('.stat-value')).toHaveText(['128', '7', '256', '1024'])
+  await expect(page.locator('.quick-links button')).toHaveText(['订单管理', '支付管理'])
+  await expect(page.locator('.greeting')).not.toContainText('商家入驻审核')
+  await page.locator('.stat-card').first().click()
+  await expect(page).toHaveURL('/dashboard')
+  await page.getByRole('button', { name: '支付管理' }).click()
+  await expect(page.getByText('暂无支付记录')).toBeVisible()
+})

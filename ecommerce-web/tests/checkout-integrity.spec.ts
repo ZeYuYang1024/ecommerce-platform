@@ -1,5 +1,5 @@
 import { expect, test as baseTest } from '@playwright/test'
-import { acceptedCartLines, retainCartSnapshots } from '../utils/checkoutSnapshot'
+import { acceptedCartSnapshot, amountCents, retainCartSnapshots } from '../utils/checkoutSnapshot'
 import { checkoutCouponOptions } from '../utils/couponDisplay'
 import { gatewayData, registerBuyer } from './liveGateway'
 
@@ -91,6 +91,16 @@ const addresses = Array.from({ length: 20 }, (_, index) => ({
   isDefault: Number(index === 0)
 }))
 
+test('按分校验订单金额，保留零金额并拒绝无效或超精度数值', () => {
+  for (const value of [undefined, null, false, [], {}, '', ' ', -1, '-0.01', NaN, Infinity, '1.001', '90071992547409.92']) {
+    expect(amountCents(value)).toBeUndefined()
+  }
+  expect(amountCents(0)).toBe(0)
+  expect(amountCents('0.00')).toBe(0)
+  expect(amountCents('8.0500')).toBe(805)
+  expect(amountCents(0.29)).toBe(29)
+})
+
 test('missing legacy cart lines are not attached to the old checkout payload', () => {
   const stalePayload = {
     receiverName: '收货人 1', receiverPhone: '13800000000', receiverAddress: '旧地址',
@@ -102,7 +112,7 @@ test('missing legacy cart lines are not attached to the old checkout payload', (
 
   expect(retained.cartSnapshots).toEqual([{ signature: JSON.stringify(['收货人 1', '13800000000', '新地址', '', [['41', 1]]]), lines: undefined }])
   expect(retained.cartLines).toBeUndefined()
-  expect(acceptedCartLines({ ...retained, cartLines: currentLines }, stalePayload, false)).toBeUndefined()
+  expect(acceptedCartSnapshot({ ...retained, cartLines: currentLines }, stalePayload, false).lines).toBeUndefined()
 })
 
 test('查询到原带券订单时只匹配原购物车快照', () => {
@@ -111,13 +121,13 @@ test('查询到原带券订单时只匹配原购物车快照', () => {
     userCouponId: '1987654321098765432', items: [{ skuId: 41, quantity: 1 }]
   }
   const originalLines = [{ skuId: 41, quantity: 1, lineId: 'original-line', addedCount: '3' }]
-  const original = retainCartSnapshots(null, undefined, originalPayload, originalLines)
+  const original = retainCartSnapshots(null, undefined, originalPayload, originalLines, 1500)
   const updatedPayload = { ...originalPayload, userCouponId: null }
   const updatedLines = [{ skuId: 41, quantity: 1, lineId: 'new-line', addedCount: '1' }]
-  const pending = retainCartSnapshots(original, originalPayload, updatedPayload, updatedLines)
+  const pending = retainCartSnapshots(original, originalPayload, updatedPayload, updatedLines, 2000)
 
-  expect(acceptedCartLines(pending, originalPayload, false)).toEqual(originalLines)
-  expect(acceptedCartLines(pending, updatedPayload, false)).toEqual(updatedLines)
+  expect(acceptedCartSnapshot(pending, originalPayload, false)).toEqual({ lines: originalLines, expectedCents: 1500 })
+  expect(acceptedCartSnapshot(pending, updatedPayload, false)).toEqual({ lines: updatedLines, expectedCents: 2000 })
 })
 
 for (const failure of [
@@ -140,7 +150,7 @@ for (const failure of [
       }
       if (pathname.endsWith('/orders') && request.method() === 'POST') {
         submittedCoupon = request.postDataJSON().userCouponId
-        return route.fulfill({ json: { code: 200, data: { orderNo: 'TEST-COUPON', status: 0 } } })
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'TEST-COUPON', status: 0, totalAmount: 15 } } })
       }
       const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
       return route.fulfill({ json: { code: 200, data } })
@@ -174,7 +184,7 @@ test('优惠券查询返回空响应时，明确选择无券后才以 null 下�
     }
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       submittedCoupons.push(request.postDataJSON().userCouponId)
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-EMPTY', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-EMPTY', status: 0, totalAmount: 20 } } })
     }
     const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
     return route.fulfill({ json: { code: 200, data } })
@@ -205,7 +215,7 @@ test('优惠券查询超时后可明确选择无券下单', async ({ page, baseU
     if (pathname === couponPath) return
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       submittedCoupon = request.postDataJSON().userCouponId
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-TIMEOUT', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON-TIMEOUT', status: 0, totalAmount: 20 } } })
     }
     const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
     return route.fulfill({ json: { code: 200, data } })
@@ -244,7 +254,7 @@ test('从购物车进入结算时等待最新商品，刷新失败后可重试',
     if (pathname.endsWith('/cart')) return route.fulfill({ json: { code: 200, data: [item] } })
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       submittedItems = request.postDataJSON().items
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'FRESH-CART', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'FRESH-CART', status: 0, totalAmount: 60 } } })
     }
     return route.fulfill({ json: { code: 200, data: pathname.endsWith('/addresses') ? addresses : [] } })
   })
@@ -316,7 +326,7 @@ test('结算商品图片重签期间可以提交订单', async ({ page, baseURL 
       return route.fulfill({ status: 503 })
     }
     if (pathname.endsWith('/orders') && route.request().method() === 'POST') {
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'IMAGE-CHECKOUT', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'IMAGE-CHECKOUT', status: 0, totalAmount: 20 } } })
     }
     const data = pathname.endsWith('/cart') ? [item] : pathname.endsWith('/addresses') ? addresses : []
     return route.fulfill({ json: { code: 200, data } })
@@ -539,7 +549,7 @@ for (const { title, create, refresh, omitCreatedId } of [
       } else if (pathname.endsWith('/cart')) {
         data = [cartRow(41, '在售商品')]
       } else if (pathname.endsWith('/orders') && request.method() === 'POST') {
-        data = { orderNo: 'ADDRESS-CHECKOUT', status: 0 }
+        data = { orderNo: 'ADDRESS-CHECKOUT', status: 0, totalAmount: 20 }
       }
       return route.fulfill({ json: { code: 200, data } })
     })
@@ -619,7 +629,7 @@ test('地址刷新失败时不能用已删除地址提交，重试后可明确�
     }
     if (pathname.endsWith('/orders') && request.method() === 'POST') {
       submitted = request.postDataJSON()
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'NO-COUPON', status: 0, totalAmount: 20 } } })
     }
     const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : []
     return route.fulfill({ json: { code: 200, data } })
@@ -1223,7 +1233,7 @@ test('同名店铺券按平台截止时间和券 ID 区分，结算提交所选�
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/orders') && route.request().method() === 'POST') {
       submitted = route.request().postDataJSON().userCouponId
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON', status: 0, totalAmount: 15 } } })
     }
     const data = path.endsWith('/cart') ? [{ ...cartRow(41, '店铺商品'), merchantId: 11 }]
       : path.endsWith('/addresses') ? addresses
@@ -1260,7 +1270,7 @@ test('店铺券只计算本店金额，空地区字段不会写入订单地址',
     const path = new URL(route.request().url()).pathname
     if (path.endsWith('/orders') && route.request().method() === 'POST') {
       submitted = route.request().postDataJSON()
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'SHOP-COUPON-ORDER', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'SHOP-COUPON-ORDER', status: 0, totalAmount: 70 } } })
     }
     const data = path.endsWith('/cart') ? [
       { ...cartRow(41, 'A 店商品'), merchantId, price: 30 },
@@ -1342,7 +1352,7 @@ test('带券订单响应丢失后按原请求查询，避免刷新后重新下�
     if (pathname.includes('/orders/checkout/')) {
       lookupCount++
       expect(pathname).toBe(`/api/v1/orders/checkout/${requestId}`)
-      return route.fulfill({ json: { code: 200, data: { ...submittedCheckout, orderNo: 'ORDER-RECOVERED', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { ...submittedCheckout, orderNo: 'ORDER-RECOVERED', status: 0, totalAmount: '8.05' } } })
     }
     if (pathname.endsWith('/orders/no/ORDER-RECOVERED/cart-cleanup')) {
       cleanupCount++
@@ -1388,7 +1398,7 @@ test('下单校验返回 HTTP 400 后可修正地址并重新提交', async ({ p
       submissions.push(request.postDataJSON())
       return submissions.length === 1
         ? route.fulfill({ status: 400, json: { code: 400, message: '收货地址不符合要求' } })
-        : route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-CORRECTED', status: 0 } } })
+        : route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-CORRECTED', status: 0, totalAmount: 20 } } })
     }
     const data = pathname.endsWith('/cart') ? [cartRow(41, '在售商品')] : pathname.endsWith('/addresses') ? addresses : []
     return route.fulfill({ json: { code: 200, data } })
@@ -1422,7 +1432,7 @@ for (const code of [null, 408, 499, '408']) {
       if (pathname.endsWith('/orders') && request.method() === 'POST') {
         submissions.push(request.postDataJSON())
         if (submissions.length === 1) return code ? route.fulfill({ json: { code } }) : route.abort()
-        return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RETRIED', status: 0 } } })
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-RETRIED', status: 0, totalAmount: 20 } } })
       }
       if (pathname.includes('/orders/checkout/')) {
         lookups.push(pathname)
@@ -1517,7 +1527,7 @@ for (const change of ['删除', '编辑'] as const) {
       if (pathname.endsWith('/orders') && request.method() === 'POST') {
         submissions.push(request.postDataJSON())
         if (submissions.length === 1) return route.abort()
-        return route.fulfill({ json: { code: 200, data: { orderNo: 'ADDRESS-CORRECTED', status: 0 } } })
+        return route.fulfill({ json: { code: 200, data: { orderNo: 'ADDRESS-CORRECTED', status: 0, totalAmount: 20 } } })
       }
       if (pathname.includes('/orders/checkout/')) {
         lookups.push(pathname)
@@ -1570,7 +1580,7 @@ test('下单、查询和购物车清理无响应后可继续恢复同一订单',
   ])
   const userCouponId = '1987654321098765432'
   const line = { skuId: 41, quantity: 1, lineId: 'checkout-line', addedCount: '3' }
-  const order = { orderNo: 'ORDER-TIMEOUT', status: 0 }
+  const order = { orderNo: 'ORDER-TIMEOUT', status: 0, totalAmount: 15 }
   const submissions: Record<string, unknown>[] = []
   const lookups: string[] = []
   const cleanups: unknown[] = []
@@ -1645,17 +1655,20 @@ test('下单、查询和购物车清理无响应后可继续恢复同一订单',
   await expect(page.getByText('订单已生成，购物车更新失败。可重试查询或先查看订单。')).toBeVisible()
   await expect(confirmed).toHaveAttribute('href', '/payment/ORDER-TIMEOUT')
   await expect(page.getByRole('button', { name: '提交订单', exact: true })).toBeDisabled()
-  expect(await storedCheckout()).toBe(originalCheckout)
-  await query.click()
+  const confirmedCheckout = { ...JSON.parse(originalCheckout!), confirmedOrderNo: order.orderNo }
+  expect(JSON.parse((await storedCheckout())!)).toEqual(confirmedCheckout)
   const confirmedLookupError = page.getByText('订单已生成，暂时无法查询。可重试查询或先查看订单。')
   for (const lookupCount of [4, 5]) {
+    if (lookupCount === 4) await query.click()
+    else await page.reload()
     await expect(query).toBeEnabled()
     await expect(confirmedLookupError).toBeVisible()
     await expect(retry).toHaveCount(0)
     expect(lookups).toHaveLength(lookupCount)
-    expect(await storedCheckout()).toBe(originalCheckout)
-    await query.click()
+    expect(JSON.parse((await storedCheckout())!)).toEqual(confirmedCheckout)
   }
+  await expect(confirmed).toHaveAttribute('href', '/user/orders/ORDER-TIMEOUT')
+  await query.click()
   await expect(page).toHaveURL(/\/payment\/ORDER-TIMEOUT$/)
   await expect.poll(storedCheckout).toBeNull()
   expect(lookups).toEqual(Array(6).fill('/api/v1/orders/checkout/' + submissions[0].clientRequestId))
@@ -1682,7 +1695,7 @@ test('缺失可信购物车快照的待处理订单不清理当前购物车商�
     const request = route.request()
     const { pathname } = new URL(request.url())
     if (pathname.includes('/orders/checkout/')) {
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-LEGACY', status: 0, items: [{ skuId: 41, quantity: 1 }] } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'ORDER-LEGACY', status: 0, totalAmount: 20, items: [{ skuId: 41, quantity: 1 }] } } })
     }
     if (pathname.endsWith('/cart-cleanup')) cleanupCount++
     const data = pathname.endsWith('/cart')
@@ -1725,7 +1738,7 @@ test('切换账号后丢弃旧购物车响应，结算使用当前账号', async
       data = addresses
     } else if (pathname.endsWith('/orders') && route.request().method() === 'POST') {
       submitted = { token, skuIds: route.request().postDataJSON().items.map((item: { skuId: number }) => item.skuId) }
-      data = { status: 0, orderNo: 'TEST-42' }
+      data = { status: 0, orderNo: 'TEST-42', totalAmount: 20 }
     }
     await route.fulfill({ json: { code: 200, data } })
   })
@@ -1815,7 +1828,7 @@ test('修改数量后的订单只使用匹配该订单的购物车快照', async
       if (requests.length === 1) return route.abort()
       return route.fulfill({ json: requests.length === 2
         ? { code: 40010016, message: '请调整购物车数量' }
-        : { code: 200, data: { orderNo: 'ORDER-UPDATED', status: 0 } } })
+        : { code: 200, data: { orderNo: 'ORDER-UPDATED', status: 0, totalAmount: 40 } } })
     }
     if (pathname.includes('/orders/checkout/')) return route.fulfill({ json: { code: 40010001 } })
     if (pathname.endsWith('/cart-cleanup')) cleanup = request.postDataJSON()
@@ -1856,7 +1869,7 @@ test('商品不可购时刷新购物车及优惠券，确认跳过商品后才�
       submissions.push(request.postDataJSON())
       return route.fulfill({ json: submissions.length === 1
         ? { code: 40010016, message: '商品不可购买' }
-        : { code: 200, data: { orderNo: 'AVAILABLE-ITEMS', status: 0 } } })
+        : { code: 200, data: { orderNo: 'AVAILABLE-ITEMS', status: 0, totalAmount: 20 } } })
     }
     if (pathname.endsWith('/cart')) {
       if (submissions.length === 1) await refreshingCart
@@ -1913,7 +1926,7 @@ for (const [code, message] of [
         couponsSubmitted.push(request.postDataJSON().userCouponId)
         return couponsSubmitted.length === 1
           ? route.fulfill({ status: code === 70010006 ? 400 : 200, json: { code, message } })
-          : route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON-REVIEWED', status: 0 } } })
+          : route.fulfill({ json: { code: 200, data: { orderNo: 'COUPON-REVIEWED', status: 0, totalAmount: code === 70010007 ? 8 : 20 } } })
       }
       if (pathname.endsWith('/cart')) {
         if (couponsSubmitted.length === 1) cartRefreshed = true
@@ -1971,7 +1984,7 @@ test('切换账号后，迟到的结算优惠券刷新不覆盖当前账号', as
         rejected = true
         return route.fulfill({ json: { code: 70010004, message: '优惠券已过期' } })
       }
-      return route.fulfill({ json: { code: 200, data: { orderNo: 'CURRENT-BUYER', status: 0 } } })
+      return route.fulfill({ json: { code: 200, data: { orderNo: 'CURRENT-BUYER', status: 0, totalAmount: 15 } } })
     }
     if (pathname.endsWith('/coupons/mine/summaries')) {
       if (old && rejected) await oldCoupons
@@ -2019,7 +2032,7 @@ for (const conflict of [false, true]) {
       { name: 'token', value: 'buyer-token', url: baseURL! },
       { name: 'username', value: 'buyer', url: baseURL! },
     ])
-    let receipt: { orderNo: unknown; status?: unknown } = { orderNo: {}, status: 4 }
+    let receipt: { orderNo: unknown; status?: unknown; totalAmount?: number } = { orderNo: {}, status: 4 }
     const posts: { clientRequestId: string }[] = []
     const lookups: string[] = []
     const cleanups: unknown[] = []
@@ -2063,7 +2076,7 @@ for (const conflict of [false, true]) {
       expect(await saved()).toEqual(original)
       expect(cleanups).toHaveLength(0)
     }
-    receipt = { orderNo: 'RECOVERED', status: 0 }
+    receipt = { orderNo: 'RECOVERED', status: 0, totalAmount: 20 }
     await query.click()
     await expect(page).toHaveURL(/\/payment\/RECOVERED$/)
     expect(posts).toHaveLength(1)
@@ -2115,4 +2128,72 @@ test('首次新增地址回执丢失，重查成功仍为空才能主动结束�
   await name.fill('修改草稿')
   await expect(page.getByRole('button', { name: '请选择收货地址' })).toBeDisabled()
   expect([creates, orders]).toEqual([1, 0])
+})
+
+test('结算金额变化须确认，刷新和异常回查保留原报价且不重复下单', async ({ page, baseURL }) => {
+  await page.context().addCookies([
+    { name: 'token', value: 'buyer-token', url: baseURL! },
+    { name: 'username', value: 'buyer', url: baseURL! },
+  ])
+  const posts: { clientRequestId: string }[] = []
+  const lookups: string[] = []
+  let amount: unknown = '15.01'
+  let missing = false
+  let cleanupFailed = false
+  await page.route('**/api/v1/**', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/orders')) posts.push(request.postDataJSON())
+    if (path.includes('/orders/checkout/')) {
+      lookups.push(path.split('/').at(-1)!)
+      if (missing) return route.fulfill({ json: { code: 40010001 } })
+    }
+    if (path.endsWith('/cart-cleanup') && cleanupFailed) return route.fulfill({ status: 503 })
+    const data = path.endsWith('/cart') ? [{ ...cartRow(41, '原商品'), price: posts.length ? 100 : 20 }]
+      : path.endsWith('/addresses') ? addresses
+      : path.endsWith('/coupons/mine/summaries') ? [{ userCouponId: '7', name: '测试券', status: 0, type: 'FLAT', discountAmount: 5 }]
+      : path.endsWith('/orders') || path.includes('/orders/checkout/')
+        ? { ...posts[0], orderNo: 'REPRICE', status: 0, totalAmount: amount } : []
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/checkout')
+  await page.getByLabel('优惠券', { exact: true }).selectOption('7')
+  const submit = page.getByRole('button', { name: '提交订单', exact: true })
+  await submit.click()
+  const confirm = page.getByRole('button', { name: '确认金额并去支付' })
+  const query = page.getByRole('button', { name: '查询上次订单' })
+  const details = page.getByRole('link', { name: '查看已生成的订单' })
+  await expect(confirm).toBeEnabled()
+  await expect(page.getByRole('alert')).toContainText('¥15.00')
+  await expect(page.getByRole('alert')).toContainText('¥15.01')
+  await expect(submit).toBeDisabled()
+  await expect(details).toHaveAttribute('href', '/user/orders/REPRICE')
+  missing = true
+  await page.reload()
+  await expect(query).toBeEnabled()
+  await expect(page.getByRole('button', { name: '重试上次提交' })).toHaveCount(0)
+  missing = false
+  amount = null
+  await query.click()
+  await expect(page.getByText(/订单金额异常/)).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  await expect(details).toHaveAttribute('href', '/user/orders/REPRICE')
+  amount = 16
+  cleanupFailed = true
+  await query.click()
+  await expect(page.getByText(/购物车更新失败/)).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('¥15.00')
+  await expect(page.getByRole('alert')).toContainText('¥16.00')
+  await expect(confirm).toHaveCount(0)
+  await expect(details).toHaveAttribute('href', '/user/orders/REPRICE')
+  cleanupFailed = false
+  amount = 0
+  await query.click()
+  await expect(page.getByRole('alert')).toContainText('¥15.00')
+  await expect(page.getByRole('alert')).toContainText('¥0.00')
+  await confirm.click()
+  await expect(page).toHaveURL('/payment/REPRICE')
+  expect(posts).toHaveLength(1)
+  expect(lookups).toEqual(Array(4).fill(posts[0].clientRequestId))
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('pending-checkout:buyer'))).toBeNull()
 })

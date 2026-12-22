@@ -263,21 +263,31 @@ test('buys and fully refunds a seeded SKU, restoring available stock', async ({ 
     /^\/api\/v1\/orders\/no\/[^/]+\/cart-cleanup$/.test(new URL(res.url()).pathname) && res.request().method() === 'POST')
   await page.getByRole('button', { name: '提交订单' }).click()
   const submission = await submitted
-  const { orderNo } = await result(submission)
-  expect(orderNo).toMatch(/^[A-Z0-9]+$/)
-  const checkout = submission.request().postDataJSON()
-  expect(checkout.clientRequestId).toBeTruthy()
-  expect(checkout.userCouponId).toBeNull()
-  const retried = await result(await request.post('/api/v1/orders', { headers, data: checkout }))
-  expect(retried.orderNo).toBe(orderNo)
-  await result(await cleaned)
-  await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
-  await expect.poll(async () => {
-    const cart = await result(await request.get('/api/v1/cart', { headers }))
-    return cart.map((item: { skuId: string | number }) => String(item.skuId))
-  }).toEqual([uncheckedSkuId])
+  const { id, orderNo } = await result(submission)
+  try {
+    expect(orderNo).toMatch(/^[A-Z0-9]+$/)
+    const checkout = submission.request().postDataJSON()
+    expect(checkout.clientRequestId).toBeTruthy()
+    expect(checkout.userCouponId).toBeNull()
+    const retried = await result(await request.post('/api/v1/orders', { headers, data: checkout }))
+    expect(retried.orderNo).toBe(orderNo)
+    await result(await cleaned)
+    await expect(page).toHaveURL(new RegExp(`/payment/${orderNo}$`))
+    await expect.poll(async () => {
+      const cart = await result(await request.get('/api/v1/cart', { headers }))
+      return cart.map((item: { skuId: string | number }) => String(item.skuId))
+    }).toEqual([uncheckedSkuId])
 
-  await expect.poll(getAvailableStock, { timeout: 30_000 }).toBe(stockBefore - 1)
+    await expect.poll(getAvailableStock, { timeout: 30_000 }).toBe(stockBefore - 1)
+  } catch (failure) {
+    // Release this run's stock reservation if checkout fails before payment.
+    try {
+      await result(await request.put(`/api/v1/orders/${id}/cancel`, { headers }))
+    } catch (cancellationFailure) {
+      throw new AggregateError([failure, cancellationFailure], 'Checkout and pending order cancellation both failed')
+    }
+    throw failure
+  }
 
   await page.getByRole('button', { name: '确认支付' }).click()
   await expect(page.getByText('支付成功！')).toBeVisible()

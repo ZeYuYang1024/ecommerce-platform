@@ -569,10 +569,60 @@ test.describe('PC User Orders', () => {
     await expect(page.getByText(/模拟私有收货地址/)).toHaveCount(0)
   })
 
+  test('订单详情与售后拒绝串单，异常刷新保留已确认申请并只读重查', async ({ page }) => {
+    const order = MOCK_ORDERS[1]
+    const path = `**/api/v1/orders/no/${order.orderNo}`
+    const pending = { orderNo: order.orderNo, status: 'PENDING', reason: '本单退款' }
+    const other = { orderNo: 'OTHER', status: 'REFUNDED', reason: '其他订单' }
+    const results = [
+      { canApply: true, application: other }, { canApply: true },
+      { canApply: true }, { canApply: false, application: { ...pending, orderNo: undefined } },
+      { canApply: false, application: pending }, { canApply: true }, { canApply: false, application: other },
+      { canApply: false, application: { ...pending, status: 'UNKNOWN' } },
+      { canApply: false, application: { ...pending, status: 'REFUNDING' } },
+    ]
+    let reads = 0
+    let posts = 0
+    await page.route(path, route => route.fulfill({ json: { code: 200,
+      data: ++reads === 1 ? { ...order, orderNo: 'OTHER', status: 0 } : order } }))
+    await page.route(`${path}/after-sale`, route => {
+      if (route.request().method() === 'POST') {
+        posts++
+        return route.fulfill({ json: { code: 200, data: other } })
+      }
+      return route.fulfill({ json: { code: 200, data: results.shift() } })
+    })
+    await page.goto(`/user/orders/${order.orderNo}`)
+    const retry = page.getByRole('button', { name: '重试售后查询' })
+    await expect(page.getByRole('button', { name: '重试加载订单' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '取消订单' })).toHaveCount(0)
+    await page.getByRole('button', { name: '重试加载订单' }).click()
+    await retry.click()
+    await page.getByRole('button', { name: '申请全额退款' }).click()
+    await page.getByLabel('退款原因').fill(pending.reason)
+    const submit = page.getByRole('button', { name: '提交退款申请' })
+    await submit.click()
+    for (let i = 0; i < 2; i++) {
+      await expect(retry).toBeEnabled()
+      await expect(submit).toBeDisabled()
+      await retry.click()
+    }
+    await page.getByRole('button', { name: '刷新进度' }).click()
+    for (let i = 0; i < 3; i++) {
+      await expect(retry).toBeVisible()
+      await expect(page.getByText('待审核', { exact: true })).toBeVisible()
+      await expect(page.getByText(/其他订单/)).toHaveCount(0)
+      await retry.click()
+    }
+    await expect(page.getByText('退款处理中', { exact: true })).toBeVisible()
+    expect(posts).toBe(1)
+    expect(reads).toBe(2)
+  })
+
   test('售后刷新失败后可重试，迟到的进度不会覆盖已退款状态', async ({ page }) => {
     const order = MOCK_ORDERS[1]
     const afterSalePath = `**/api/v1/orders/no/${order.orderNo}/after-sale`
-    const pending = { status: 'PENDING', reason: '测试退款原因' }
+    const pending = { orderNo: order.orderNo, status: 'PENDING', reason: '测试退款原因' }
     let releaseOld!: () => void
     const oldStatus = new Promise<void>(resolve => { releaseOld = resolve })
     let queries = 0
@@ -626,7 +676,7 @@ test.describe('PC User Orders', () => {
     await page.route(`${path}/after-sale`, route => {
       const status = ['FAILED', 'REFUNDING', 'REFUNDED'][methods.length]
       methods.push(route.request().method())
-      const application = { status, reason: '退款测试', refundNo: 'REFUND-42' }
+      const application = { orderNo: order.orderNo, status, reason: '退款测试', refundNo: 'REFUND-42' }
       return route.fulfill({ json: { code: 200, data: { canApply: false, application } } })
     })
 
@@ -672,7 +722,7 @@ test.describe('PC User Orders', () => {
       }
       if (++queries === 2) return
       const data = queries === 1 ? { canApply: true }
-        : { canApply: false, application: { status: 'PENDING', reason } }
+        : { canApply: false, application: { orderNo: order.orderNo, status: 'PENDING', reason } }
       return route.fulfill({ json: { code: 200, data } })
     })
     await page.goto(`/user/orders/${order.orderNo}`)
@@ -707,7 +757,7 @@ test.describe('PC User Orders', () => {
       if (route.request().method() === 'POST') {
         if (++attempts === 1) return route.abort()
         expect(route.request().postDataJSON()).toEqual({ reason })
-        return route.fulfill({ json: { code: 200, data: { status: 'PENDING', reason } } })
+        return route.fulfill({ json: { code: 200, data: { orderNo: order.orderNo, status: 'PENDING', reason } } })
       }
       if (++queries === 2) return route.fulfill({ status: 503 })
       return route.fulfill({ json: { code: 200, data: { canApply: true } } })

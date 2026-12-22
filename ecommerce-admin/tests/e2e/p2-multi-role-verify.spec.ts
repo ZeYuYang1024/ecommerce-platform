@@ -1,6 +1,14 @@
 import { test, expect } from '@playwright/test'
-import type { Response } from '@playwright/test'
+import type { Page, Response } from '@playwright/test'
 import { gatewayData, signInAdmin } from '../liveGateway'
+
+async function loginAsSuperAdmin(page: Page) {
+  await page.goto('/login')
+  await page.getByLabel('用户名', { exact: true }).fill('admin')
+  await page.getByLabel('密码', { exact: true }).fill('admin123')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await page.waitForURL('**/dashboard', { timeout: 10000 })
+}
 
 test.describe('P2 Multi-Role UI Verification', () => {
 
@@ -8,43 +16,24 @@ test.describe('P2 Multi-Role UI Verification', () => {
   // 1. SUPER_ADMIN 完整权限验证 / SUPER_ADMIN full permission verification
   // ==========================================
   test('super_admin: login stores correct type', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
 
     const type = await page.evaluate(() => localStorage.getItem('type'))
     expect(type).toBe('super_admin')
   })
 
   test('super_admin: sidebar shows ALL sections', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
 
     const sidebar = page.locator('.sidebar')
-    const sidebarText = await sidebar.textContent()
-
-    expect(sidebarText).toContain('商家管理')
-    expect(sidebarText).toContain('商品运营')
-    expect(sidebarText).toContain('交易管理')
-    expect(sidebarText).toContain('财务管理')
-    expect(sidebarText).toContain('用户管理')
-
-    const navItems = sidebar.locator('.nav-item')
-    const count = await navItems.count()
-    expect(count).toBeGreaterThanOrEqual(10)
+    for (const section of ['商家管理', '商品运营', '交易管理', '财务管理', '用户管理']) {
+      await expect(sidebar).toContainText(section)
+    }
+    await expect.poll(() => sidebar.locator('.nav-item').count()).toBeGreaterThanOrEqual(10)
   })
 
   test('super_admin: dashboard shows real numbers', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
     await page.waitForTimeout(1500)
 
     const statValues = page.locator('.stat-value')
@@ -149,11 +138,7 @@ test.describe('P2 Multi-Role UI Verification', () => {
     const merchantId = regResult.data.id
 
     // 以 super_admin 身份登录 / login as super_admin
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
 
     // 进入商家列表并筛选待审核 / navigate to merchant list, filter pending
     await page.goto('/merchants')
@@ -198,11 +183,7 @@ test.describe('P2 Multi-Role UI Verification', () => {
   // ==========================================
   test('merchant_admin: account creation and login', async ({ page }) => {
     // 以 super_admin 身份登录 / login as super_admin
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
 
     // 查找已审核通过的商家 / find approved merchant
     await page.goto('/merchants')
@@ -244,35 +225,39 @@ test.describe('P2 Multi-Role UI Verification', () => {
   // 4. 侧边栏角色隐藏验证（UI 层面） / sidebar role hiding verification (UI level)
   // ==========================================
   test('sidebar: merchant type hides restricted sections', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
-
-    // 切换为 merchant 角色 / change type to merchant
-    await page.evaluate(() => localStorage.setItem('type', 'merchant'))
-    await page.reload()
-    await page.waitForTimeout(2000)
-
-    const body = await page.textContent('body')
-    expect(body).toBeTruthy()
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'merchant')
+      const claims = { type: 'merchant', merchantId: 2001, permissions: ['orders', 'products', 'coupons', 'seckill'] }
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify(claims)) + '.sig')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: { total: 0 } } }))
+    await page.goto('/users')
+    await expect(page).toHaveURL('/merchant/dashboard')
+    const nav = page.getByRole('navigation')
+    for (const path of ['products', 'orders', 'coupons', 'seckill']) {
+      await expect(nav.locator(`a[href="/merchant/${path}"]`)).toBeVisible()
+    }
+    await expect(nav.locator('a:not([href^="/merchant/"])')).toHaveCount(0)
+    await page.goto('/orders')
+    await expect(page).toHaveURL('/merchant/dashboard')
   })
 
   test('sidebar: ops type hides merchant and user management', async ({ page }) => {
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
-
-    // 切换为 ops 角色 / change type to ops
-    await page.evaluate(() => localStorage.setItem('type', 'ops'))
-    await page.reload()
-    await page.waitForTimeout(2000)
-
-    const body = await page.textContent('body')
-    expect(body).toBeTruthy()
+    await page.addInitScript(() => {
+      localStorage.setItem('type', 'ops')
+      const permissions = ['dashboard', 'brands', 'orders', 'payments', 'reconciliation', 'settlement',
+        'knowledge', 'seckill', 'coupons', 'merchants', 'users', 'products', 'categories']
+      localStorage.setItem('token', 'header.' + btoa(JSON.stringify({ type: 'ops', permissions })) + '.sig')
+    })
+    await page.route('**/api/**', route => route.fulfill({ json: { code: 200, data: {} } }))
+    await page.goto('/dashboard')
+    await expect(page.locator('.nav-item')).toHaveText([
+      '数据概览', '品牌管理', '知识库', '知识问答', '订单管理', '支付管理', '对账管理', '日终结算',
+    ])
+    for (const path of ['/merchants/1', '/users', '/products', '/categories', '/coupons', '/seckill', '/merchant/payments']) {
+      await page.goto(path, { waitUntil: 'domcontentloaded' })
+      await expect(page).toHaveURL('/dashboard')
+    }
   })
 
   // ==========================================
@@ -295,11 +280,7 @@ test.describe('P2 Multi-Role UI Verification', () => {
     const merchantId = regResult.data.id
 
     // 管理员登录 / admin login
-    await page.goto('/login')
-    await page.fill('input[placeholder="请输入用户名"]', 'admin')
-    await page.fill('input[placeholder="请输入密码"]', 'admin123')
-    await page.click('button:has-text("登 录")')
-    await page.waitForURL('**/dashboard', { timeout: 10000 })
+    await loginAsSuperAdmin(page)
 
     // 审核前先筛选待审核记录 / audit - filter pending
     await page.goto('/merchants')

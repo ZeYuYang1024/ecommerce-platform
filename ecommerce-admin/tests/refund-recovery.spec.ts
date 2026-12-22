@@ -1,5 +1,11 @@
+import type { App } from 'vue'
 import { expect, test } from '@playwright/test'
 import { gatewayData, signInAdmin } from './liveGateway'
+
+test.beforeEach(async ({ context }) => {
+  // Cover both tabs when a second page recovers a pending refund.
+  await context.route('https://{fonts.googleapis.com,ui-avatars.com}/**', route => route.abort())
+})
 
 test('退款响应丢失后重开弹窗仍查询并重试原请求', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
@@ -340,4 +346,98 @@ test('售后筛选查询失败后重试从真实网关恢复 @live-admin-after-s
   await expect(error).toHaveCount(0)
   await expect(dialog.locator('.el-loading-mask')).toBeHidden()
   await expect(dialog.locator('.el-table__body tr td:first-child')).toHaveText(data.records.map(row => row.orderNo))
+})
+
+test('退款提交中切换商家支付页，重复点击只提交一次且原请求可恢复', async ({ page }) => {
+  const key = 'pending-refund:/api/v1/admin/payment::ORD-1'
+  await page.addInitScript(() => localStorage.setItem('token', 'mock-token'))
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const refunds: string[] = []
+  const post = '**/api/v1/admin/payment/ORD-1/refund'
+  await page.route('**/api/v1/admin/**', async route => {
+    const request = route.request()
+    const { pathname } = new URL(request.url())
+    if (pathname.endsWith('/payment')) {
+      const paymentNo = pathname.includes('/merchant/') ? 'SHOP' : 'PLATFORM'
+      return route.fulfill({ json: { code: 200, data: { total: 1, records: [
+        { paymentNo, orderNo: 'ORD-1', amount: 100, status: 1 },
+      ] } } })
+    }
+    refunds.push(pathname)
+    if (request.method() === 'POST') await pending
+    return route.fulfill({ json: { code: 200, data: { status: 'SUCCESS' } } })
+  })
+  const navigate = (path: string) => page.evaluate(async path => {
+    const root = document.querySelector<HTMLElement & { __vue_app__: App }>('#app')!
+    await root.__vue_app__.config.globalProperties.$router.push(path)
+  }, path)
+  try {
+    await page.goto('/payments')
+    const refund = page.getByRole('button', { name: '退款', exact: true })
+    await refund.click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByPlaceholder('必填').fill('平台申请')
+    const request = page.waitForRequest(post)
+    await dialog.getByRole('button', { name: '确认退款' }).evaluate((button: HTMLButtonElement) => {
+      button.click()
+      button.click()
+    })
+    const { clientRequestId } = (await request).postDataJSON()
+    await navigate('/merchant/payments')
+    await expect(page.getByText('SHOP')).toBeVisible()
+    await refund.click()
+    await dialog.getByPlaceholder('必填').fill('本店申请')
+    const completed = page.waitForResponse(post)
+    release()
+    await (await completed).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(dialog.getByPlaceholder('必填')).toHaveValue('本店申请')
+    await expect(dialog.getByRole('button', { name: '确认退款' })).toBeEnabled()
+    expect(refunds).toEqual(['/api/v1/admin/payment/ORD-1/refund'])
+    expect(JSON.parse((await page.evaluate(key => localStorage.getItem(key), key))!)).toMatchObject({ id: clientRequestId })
+    await navigate('/payments')
+    await page.getByRole('button', { name: '查看退款' }).click()
+    await expect(dialog.getByRole('status')).toContainText('退款成功')
+    expect(refunds).toEqual(['/api/v1/admin/payment/ORD-1/refund', '/api/v1/admin/payment/ORD-1/refund-requests/' + clientRequestId])
+    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBeNull()
+  } finally {
+    release()
+  }
+})
+
+test('商家重试前核对结果时切换账号，不用新会话提交原退款', async ({ page }) => {
+  const key = 'pending-refund:/api/v1/admin/merchant/payment:2001:ORD-1'
+  const attempt = { id: 'original', mode: 'refund', amount: '10', reason: '退差价' }
+  await page.addInitScript(({ key, attempt }) => {
+    localStorage.setItem('type', 'merchant')
+    localStorage.setItem('token', 'old-token')
+    localStorage.setItem('merchantId', '2001')
+    localStorage.setItem(key, JSON.stringify(attempt))
+  }, { key, attempt })
+  await page.route('**/api/v1/admin/merchant/payment?*', route => route.fulfill({
+    json: { code: 200, data: { total: 1, records: [{ paymentNo: 'PAY-1', orderNo: 'ORD-1', status: 1 }] } },
+  }))
+  const calls: string[] = []
+  await page.route('**/api/v1/admin/merchant/payment/ORD-1/**', async route => {
+    calls.push(route.request().method())
+    if (calls.length === 2) {
+      await page.evaluate(() => {
+        localStorage.setItem('token', 'new-token')
+        localStorage.setItem('merchantId', '2002')
+      })
+    }
+    await route.fulfill({ json: { code: 200, data: { status: 'UNKNOWN' } } })
+  })
+  await page.goto('/merchant/payments')
+  await page.getByRole('button', { name: '查看退款' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('status')).toContainText('暂未确认')
+  await dialog.getByRole('button', { name: '重试原退款' }).click()
+  await expect(page.getByRole('alert')).toContainText('请刷新')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('PAY-1')).toHaveCount(0)
+  expect(calls).toEqual(['GET', 'GET'])
+  expect(JSON.parse((await page.evaluate(key => localStorage.getItem(key), key))!)).toEqual(attempt)
+  expect(await page.evaluate(key => localStorage.getItem(key), key.replace(':2001:', ':2002:'))).toBeNull()
 })

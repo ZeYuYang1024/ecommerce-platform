@@ -352,6 +352,25 @@ test.describe('PC User Member', () => {
     expect(writes).toBe(2)
   })
 
+  test('积分明细分页异常保留原页并允许重试', async ({ page }) => {
+    const invalid = [{ total: 0 }, { records: [null], total: 0 }, { records: [1], total: 0 },
+      { records: [], total: -1 }, { records: [], total: '' }, { records: [], total: '9007199254740992' }]
+    await page.route('**/api/v1/member/points/transactions?*', route => {
+      const current = new URL(route.request().url()).searchParams.get('page')
+      const data = (current === '2' && invalid.shift()) || {
+        records: [{ id: 1, remark: '积分第' + current + '页', direction: 'EARN', amount: 5, balanceAfter: 5 }], total: '35',
+      }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/user/points')
+    await page.getByRole('button', { name: '2', exact: true }).click()
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await expect(page.getByRole('alert')).toBeVisible()
+      await page.getByRole('button', { name: '重新加载' }).click()
+    }
+    await expect(page.getByText('积分第2页')).toBeVisible()
+  })
+
   test('积分明细超时后重试当前页并忽略迟到的明细', async ({ page }) => {
     const requests: [string | null, string | null][] = []
     let deliverLateResponse!: () => Promise<void>

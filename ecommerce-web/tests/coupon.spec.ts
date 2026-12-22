@@ -763,3 +763,29 @@ test('无法保存领取基线时禁止提交，存储恢复后允许领取', as
   await expect(page.getByRole('button', { name: '再领一张' })).toBeEnabled()
   expect(posts).toBe(1)
 })
+
+test('优惠券分页异常不当作空列表，两个列表均重试原页', async ({ page, baseURL }) => {
+  await page.context().addCookies([{ name: 'token', value: 'mock-token', url: baseURL! }])
+  await page.route('**/api/v1/cart', route => route.fulfill({ json: { code: 200, data: [] } }))
+  for (const endpoint of ['available/me', 'mine']) {
+    const invalid = [{ total: 0 }, { records: [null], total: 0 }, { records: [[]], total: 0 },
+      { records: [], total: -1 }, { records: [], total: '1.5' }, { records: [], total: '9007199254740992' }]
+    await page.route(`**/api/v1/coupons/${endpoint}?*`, route => {
+      const current = new URL(route.request().url()).searchParams.get('page')
+      const data = (current === '2' && invalid.shift()) || {
+        records: [{ id: 1, userCouponId: 2, name: '优惠券第' + current + '页' }], total: '35',
+      }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+  }
+  await page.goto('/coupon')
+  for (const title of ['可领取优惠券', '我的优惠券']) {
+    const section = page.locator('section').filter({ has: page.getByRole('heading', { name: title }) })
+    await section.getByRole('button', { name: '2', exact: true }).click()
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await expect(section.getByRole('alert')).toBeVisible()
+      await section.getByRole('button', { name: '重试' }).click()
+    }
+    await expect(section.getByText('优惠券第2页')).toBeVisible()
+  }
+})

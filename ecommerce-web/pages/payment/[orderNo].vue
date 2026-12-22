@@ -22,7 +22,7 @@
 
       <div class="bg-white rounded-2xl border border-gray-100 p-6 h-fit sticky top-20">
         <div class="text-sm text-gray-500 flex justify-between py-2">
-          <span>订单金额</span><span>¥{{ order.totalAmount }}</span>
+          <span>订单金额</span><span v-if="validAmount">¥{{ order.totalAmount }}</span><span v-else>—</span>
         </div>
         <div class="border-t border-gray-100 mt-2 pt-4 flex justify-between">
           <span class="font-medium">{{ paymentStatus }}</span>
@@ -56,6 +56,7 @@
 </template>
 
 <script setup lang="ts">
+import { amountCents } from '~/utils/checkoutSnapshot'
 import type { OrderStatus } from '~/composables/useApi'
 import { orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
@@ -97,7 +98,8 @@ const expiresAt = computed(() => {
   return typeof deadline === 'string' ? parsePlatformTime(deadline) : NaN
 })
 const expired = computed(() => expiredByServer.value || (orderStatus.value === 0 && now.value >= expiresAt.value))
-const canPay = computed(() => auth.isLoggedIn && orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
+const validAmount = computed(() => amountCents(order.value?.totalAmount) !== undefined)
+const canPay = computed(() => auth.isLoggedIn && validAmount.value && orderStatus.value === 0 && !paid.value && !checkingPayment.value && !paymentUnknown.value && !expired.value)
 const paymentStatus = computed(() => {
   if (compensationRefundPending.value) return '退款中'
   if (checkingPayment.value) return '正在确认支付状态…'
@@ -185,15 +187,16 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   if (status === 3) {
     order.value.status = 5
   } else if (paymentRejection || (status === 1 && !orderConfirmed) || (mode === 'manual' && notFound)) {
-    const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string; paymentExpiresAt?: string } }>(
+    const latest = await api.get<{ code: number; data?: OrderStatus & { orderNo: string; paymentExpiresAt?: string; totalAmount?: unknown } }>(
       `/orders/no/${orderNo}`, undefined, { cache: 'no-store', signal: AbortSignal.timeout(5000) }
     ).catch(() => null)
     if (context !== paymentContext) return
     const current = latest?.code === 200 ? latest.data : undefined
     // A pending order may lag the payment event, but cannot resolve an explicit conflict.
     if (current && current.orderNo === order.value.orderNo
-      && ([1, 2, 3, 4, 5].includes(current.status) || (!paymentRejection && current.status === 0))
+      && ([1, 2, 3, 4, 5].includes(current.status) || (!paymentRejection && orderStatus.value === 0 && current.status === 0))
       && ((!compensationRefundPending.value && !refundInProgress) || current.status === 5)) {
+      order.value.totalAmount = current.totalAmount
       order.value.status = current.status
       order.value.compensationRefundPending = current.compensationRefundPending
       order.value.paymentExpiresAt = current.paymentExpiresAt
@@ -204,12 +207,13 @@ async function checkPaymentResult(mode: 'initial' | 'automatic' | 'manual') {
   refunding.value = refundInProgress && !closed
   paid.value = status === 1 && orderConfirmed && !closed && !refunding.value
   // The original submission may still commit after the automatic lookup.
-  const noPayment = mode !== 'automatic' && notFound && orderConfirmed && orderStatus.value === 0
+  const noPayment = mode !== 'automatic' && notFound && orderConfirmed && validAmount.value && orderStatus.value === 0
     && Number.isFinite(expiresAt.value) && !order.value.compensationRefundPending && !paymentRejection && !paymentRetryBlocked
   paymentUnknown.value = !paid.value && !closed && !noPayment
   now.value = Date.now()
   if (paymentUnknown.value && !refunding.value) {
-    errorMsg.value = '暂未确认支付结果，请继续查询'
+    errorMsg.value = orderStatus.value === 0 && !validAmount.value
+      ? '订单金额异常，请重新查询' : '暂未确认支付结果，请继续查询'
   } else if (mode === 'manual' && noPayment && !expired.value) {
     errorMsg.value = '暂未查到支付记录，可重试支付'
   }
