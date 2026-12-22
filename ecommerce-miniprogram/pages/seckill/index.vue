@@ -398,9 +398,7 @@ function requestPrefix() {
 }
 
 function seckillOrderNo(value) {
-  const orderNo = typeof value === 'string' ? value.trim() : ''
-  // Older clients could persist a stringified receipt instead of an order number.
-  return orderNo === '[object Object]' ? '' : orderNo
+  return typeof value === 'string' && /^SK[A-Za-z0-9_-]+$/.test(value) ? value : ''
 }
 
 function readPendingRequest(key) {

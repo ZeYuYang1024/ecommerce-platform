@@ -4961,7 +4961,7 @@ test('seckill ignores a stale finish dialog or a late negative lookup after a re
 })
 
 test('seckill retains the original request across malformed submission and recovery order numbers', async () => {
-  for (const invalid of [{ orderNo: 'SK1' }, ['SK1'], 123, true, '  ', null]) {
+  for (const invalid of [{ orderNo: 'SK1' }, ['SK1'], 123, true, '  ', null, '下单成功！', 'ORDER-1', 'SK', 'SK/1', ' SK1 ']) {
     const submissions = []
     const queries = []
     const navigations = []
@@ -5001,20 +5001,22 @@ test('seckill retains the original request across malformed submission and recov
   }
 })
 
-test('seckill recovers an old stringified object receipt by its request ID', async () => {
-  const queries = []
-  const navigations = []
-  const page = await createSeckillPurchasePage(async ({ url }) => {
-    queries.push(url)
-    if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SK1', reserved: true, canRetry: false } }
-    return { code: 200, data: { orderNo: 'SK1' } }
-  }, { navigateTo({ url, success }) { navigations.push(url); success() } })
-  page.storage.set(seckillPendingKey, { id: 'old-request', orderNo: '[object Object]' })
-  page.changeSession()
-  await page.recoverRequest('20')
-  assert.deepEqual(queries, ['/api/v1/seckill/order-requests/old-request?itemId=20', '/api/v1/orders/no/SK1'])
-  assert.deepEqual(navigations, ['/pages/payment/index?orderNo=SK1'])
-  assert.equal(page.storage.has(seckillPendingKey), false)
+test('seckill recovers malformed cached receipts by request ID', async () => {
+  for (const orderNo of ['[object Object]', '下单成功！', 'ORDER-1', 'SK?', ' SK1 ']) {
+    const queries = []
+    const navigations = []
+    const page = await createSeckillPurchasePage(async ({ url }) => {
+      queries.push(url)
+      if (url.includes('/order-requests/')) return { code: 200, data: { orderNo: 'SKa_1-B', reserved: true, canRetry: false } }
+      return { code: 200, data: { orderNo: 'SKa_1-B' } }
+    }, { navigateTo({ url, success }) { navigations.push(url); success() } })
+    page.storage.set(seckillPendingKey, { id: 'old-request', orderNo })
+    page.changeSession()
+    await page.recoverRequest('20')
+    assert.deepEqual(queries, ['/api/v1/seckill/order-requests/old-request?itemId=20', '/api/v1/orders/no/SKa_1-B'])
+    assert.deepEqual(navigations, ['/pages/payment/index?orderNo=SKa_1-B'])
+    assert.equal(page.storage.has(seckillPendingKey), false)
+  }
 })
 
 for (const [queryCount, stage] of ['before recovery', 'during status lookup', 'during order lookup'].entries()) {

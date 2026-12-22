@@ -584,8 +584,102 @@ test('a late rejection cannot delete a newer checkout revision with the same req
   assert.deepEqual(page.navigations, [])
 })
 
-for (const code of [408, -1, 504]) {
-  test(`checkout keeps the request and cart snapshot after an uncertain submit (${code})`, async () => {
+function blockStorageRead(storage, blockedKey) {
+  storage.get = name => {
+    if (name === blockedKey) throw new Error('storage unavailable')
+    return Map.prototype.get.call(storage, name)
+  }
+}
+
+for (const blockedKey of [key, 'pending-checkout']) {
+  test(`checkout stops on an unreadable ${blockedKey} and checks for a newer order on retry`, async () => {
+    const storage = new Map()
+    const calls = []
+    const page = createCheckout({
+      storage, options: productOptions,
+      request(params) {
+        if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+        if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
+        calls.push(params.url)
+        return { code: 503 }
+      }
+    })
+    page.show()
+    await flush()
+    blockStorageRead(storage, blockedKey)
+    await page.submitOrder()
+    assert.match(page.submitError.value, /读取.*重试/)
+    assert.equal(page.submitting.value, false)
+    assert.equal(storage.size, 0)
+    assert.deepEqual(calls, [])
+
+    delete storage.get
+    const newer = { id: 'another-page' }
+    storage.set(key, newer)
+    await page.submitOrder()
+    assert.equal(storage.get(key), newer)
+    assert.equal(page.pendingOrder.value, newer)
+    assert.deepEqual(calls, ['/api/v1/orders/checkout/another-page'])
+  })
+}
+
+test('failed ownership reads preserve the pending checkout and a replacement revision on recovery', async () => {
+  const storage = new Map()
+  const calls = []
+  const page = createCheckout({
+    storage, options: productOptions,
+    request(params) {
+      if (params.url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (!params.url.startsWith('/api/v1/orders')) return buyNowRequest(params)
+      calls.push(params.url)
+      blockStorageRead(storage, key)
+      return { code: 400 }
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  const saved = page.pendingOrder.value
+  assert.ok(saved?.id)
+  assert.match(page.submitError.value, /读取.*重试/)
+  await page.resolvePreviousOrder(false)
+  assert.equal(page.submitting.value, false)
+  assert.equal(page.pendingOrder.value, saved)
+  assert.match(page.submitError.value, /读取.*重试/)
+  delete storage.get
+  assert.equal(storage.get(key), saved)
+  const newer = { ...saved, revision: 'another-page' }
+  storage.set(key, newer)
+  await page.resolvePreviousOrder(true)
+  assert.equal(storage.get(key), newer)
+  assert.equal(page.pendingOrder.value, null)
+  assert.deepEqual(calls, ['/api/v1/orders'])
+})
+
+test('a failed ownership read after navigation preserves the confirmation and unlocks reopening', () => {
+  const saved = { id: 'request', orderNo: 'ORDER-1', pay: true }
+  const storage = new Map([[key, saved]])
+  let finish
+  const page = createCheckout({ storage, navigate: success => { finish = success } })
+  page.show()
+  blockStorageRead(storage, key)
+  finish()
+  assert.match(page.submitError.value, /读取.*重试/)
+  delete storage.get
+  assert.equal(storage.get(key), saved)
+  page.show()
+  page.openConfirmedOrder()
+  assert.deepEqual(page.navigations, [paymentUrl, paymentUrl])
+  finish()
+  assert.equal(storage.has(key), false)
+})
+
+for (const receipt of [
+  { code: 408 }, { code: -1 }, { code: 504 }, { code: 400, uncertain: true },
+  { code: '408' }, { code: '499' }, { code: '70010005' }, { code: [400] },
+  { code: 400.5 }, { code: Number.MAX_SAFE_INTEGER + 1 }
+]) {
+  test(`checkout keeps the request and cart snapshot after an uncertain submit (${JSON.stringify(receipt)})`, async () => {
     const storage = new Map()
     const line = { skuId: '41', quantity: 1, lineId: 'line-41', addedCount: 0 }
     const item = { ...line, checked: true, price: 10 }
@@ -593,6 +687,7 @@ for (const code of [408, -1, 504]) {
     const cleanups = []
     let posts = 0
     let lookupResult = { code: 503 }
+    const uncertainPost = await createCheckoutApi(({ success }) => success({ statusCode: 200, data: receipt }))
     const page = createCheckout({
       storage,
       cart: { items: [item], checkedItems: [item], fetchCart: async () => ({ code: 200 }) },
@@ -605,7 +700,7 @@ for (const code of [408, -1, 504]) {
         if (params.url.startsWith('/api/v1/orders')) {
           orders.push(structuredClone(params))
           if (params.method !== 'POST') return lookupResult
-          return ++posts === 1 ? { code } : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
+          return ++posts === 1 ? uncertainPost(params) : { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
         }
         const result = buyNowRequest(params)
         return { ...result, data: [...result.data, { ...result.data[0], id: 'other', detail: '新地址' }] }
@@ -616,6 +711,9 @@ for (const code of [408, -1, 504]) {
     await page.submitOrder()
     const saved = storage.get(key)
     assert.ok(saved?.id)
+    assert.equal(saved.id, orders[0].data.clientRequestId)
+    assert.equal(saved.payload.receiverAddress, '收货地址')
+    assert.deepEqual(structuredClone(saved.cartSnapshots[0].lines), [line])
     assert.deepEqual(structuredClone(saved.cartLines), [line])
     assert.equal(page.editPending.value, false)
     assert.equal(page.retryOriginal.value, false)
