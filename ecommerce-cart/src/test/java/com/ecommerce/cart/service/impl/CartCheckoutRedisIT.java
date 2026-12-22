@@ -1,11 +1,14 @@
 package com.ecommerce.cart.service.impl;
 
+import com.ecommerce.cart.client.ProductClient;
 import com.ecommerce.cart.config.RedisConfig;
 import com.ecommerce.cart.controller.CheckoutCartController;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -25,17 +28,18 @@ class CartCheckoutRedisIT {
     void cleanupRemovesOnlyPurchasedLinesOncePerOrder() throws Exception {
         var config = new RedisStandaloneConfiguration("127.0.0.1", 6379);
         config.setPassword(System.getenv("SPRING_DATA_REDIS_PASSWORD"));
-        var factory = new LettuceConnectionFactory(config);
-        factory.afterPropertiesSet();
-        try {
-            var redis = new RedisConfig().redisTemplate(factory);
-            redis.afterPropertiesSet();
-            var service = new CartServiceImpl(redis, ids -> {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(LettuceConnectionFactory.class, () -> new LettuceConnectionFactory(config));
+            context.registerBean(ProductClient.class, () -> ids -> {
                 throw new AssertionError("Checkout cleanup should not call the catalog");
             });
-            var mvc = MockMvcBuilders.standaloneSetup(new CheckoutCartController(service))
+            context.register(RedisConfig.class, CartServiceImpl.class, CheckoutCartController.class);
+            context.refresh();
+            var mvc = MockMvcBuilders.standaloneSetup(context.getBean(CheckoutCartController.class))
                     .setControllerAdvice(new GlobalExceptionHandler())
                     .build();
+            // Check the stored bytes independently of the service's configured serializers.
+            var redis = new StringRedisTemplate(context.getBean(LettuceConnectionFactory.class));
             // Negative IDs keep the fixture outside the application user ID range.
             long userId = ThreadLocalRandom.current().nextLong(Long.MIN_VALUE, 0);
             String key = "cart:user:" + userId;
@@ -57,8 +61,6 @@ class CartCheckoutRedisIT {
             } finally {
                 redis.delete(List.of(key, receipt));
             }
-        } finally {
-            factory.destroy();
         }
     }
 
