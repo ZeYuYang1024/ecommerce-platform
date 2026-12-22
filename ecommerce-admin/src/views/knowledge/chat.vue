@@ -111,21 +111,15 @@ function scrollBottom() {
   })
 }
 
-function recordEvent(event, data) {
-  const displayData = (() => {
-    if (event === 'answer' && typeof data === 'object' && data) {
-      return data.answer || '暂无回答'
-    }
-    if (typeof data === 'string') {
-      return data
-    }
-    return JSON.stringify(data)
-  })()
+function hasText(value) {
+  return typeof value === 'string' && value.trim().length > 0
+}
 
+function recordEvent(event, data) {
   events.value.push({
     event,
     label: eventLabelMap[event] || event,
-    data: displayData
+    data: typeof data === 'string' ? data : JSON.stringify(data)
   })
 }
 
@@ -154,9 +148,26 @@ async function send() {
       },
       ({ event, data }) => {
         if (controller.signal.aborted) return
+        if (event === 'answer') {
+          const answer = typeof data === 'string' ? data : data?.answer
+          const nextSession = data?.sessionId
+          if (!hasText(answer) || (nextSession !== undefined && !hasText(nextSession))) {
+            // 中止读取，避免后续 done 将无效回答标记为完成。
+            const message = '最终答案格式异常'
+            recordEvent('error', message)
+            throw new Error(message)
+          }
+          recordEvent(event, answer)
+          completed = true
+          assistant.loading = false
+          assistant.content = answer
+          if (nextSession) sessionId.value = nextSession
+          scrollBottom()
+          return
+        }
         recordEvent(event, data)
-        if (event === 'answer' || event === 'done' || event === 'error') completed = true
-        if (event === 'start' && typeof data === 'string') {
+        if (event === 'done' || event === 'error') completed = true
+        if (event === 'start' && hasText(data)) {
           sessionId.value = data
           return
         }
@@ -171,16 +182,6 @@ async function send() {
         if (event === 'chunk' && !completed) {
           assistant.loading = false
           assistant.content += typeof data === 'string' ? data : String(data ?? '')
-          scrollBottom()
-          return
-        }
-        if (event === 'answer') {
-          assistant.loading = false
-          const answer = typeof data === 'object' && data ? data.answer : data
-          assistant.content = answer || assistant.content || '暂无回答'
-          if (typeof data === 'object' && data?.sessionId) {
-            sessionId.value = data.sessionId
-          }
           scrollBottom()
           return
         }

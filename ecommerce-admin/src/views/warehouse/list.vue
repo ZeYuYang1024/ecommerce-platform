@@ -105,7 +105,11 @@
               <el-button type="primary" @click="showZoneAddDialog" :disabled="!zoneWarehouseId">新增库区</el-button>
             </div>
           </template>
-          <el-table :data="zoneTableData" v-loading="zoneLoading" stripe>
+          <div v-if="zoneError">
+            <span role="alert">{{ zoneError }}</span>
+            <el-button link type="primary" @click="fetchZones(zoneWarehouseId)">重试加载库区</el-button>
+          </div>
+          <el-table v-else :data="zoneTableData" v-loading="zoneLoading" stripe>
             <el-table-column prop="id" label="ID" width="80" />
             <el-table-column prop="zoneName" label="库区名称" width="150" />
             <el-table-column prop="zoneCode" label="库区编码" width="120" />
@@ -152,7 +156,7 @@
           <template #header>
             <div class="card-header">
               <div>
-                <el-select v-model="binWarehouseId" placeholder="选择仓库" @change="fetchBins" style="width: 200px">
+                <el-select v-model="binWarehouseId" placeholder="选择仓库" @change="refreshBins" style="width: 200px">
                   <el-option v-for="w in warehouses.options" :key="w.id" :label="w.warehouseName" :value="w.id" />
                 </el-select>
                 <WarehouseOptionsStatus :source="warehouses" />
@@ -160,7 +164,15 @@
               <el-button type="primary" @click="showBinAddDialog" :disabled="!zoneOptions.length || binLoading">新增库位</el-button>
             </div>
           </template>
-          <el-table :data="binTableData" v-loading="binLoading" stripe>
+          <div v-if="zoneOptionsError">
+            <span role="alert">{{ zoneOptionsError }}</span>
+            <el-button link type="primary" @click="fetchZones(binWarehouseId)">重试加载库区</el-button>
+          </div>
+          <div v-if="binError">
+            <span role="alert">{{ binError }}</span>
+            <el-button link type="primary" @click="fetchBins">重试加载库位</el-button>
+          </div>
+          <el-table v-else :data="binTableData" v-loading="binLoading" stripe>
             <el-table-column prop="id" label="ID" width="80" />
             <el-table-column prop="binName" label="库位名称" width="150" />
             <el-table-column prop="binCode" label="库位编码" width="120" />
@@ -332,6 +344,17 @@ const deleteEntry = async (url, name, refresh) => {
 }
 
 const deleteWarehouse = (row) => deleteEntry(`/api/v1/admin/warehouses/${row.id}`, row.warehouseName, () => {
+  if (String(zoneWarehouseId.value) === String(row.id)) {
+    zoneWarehouseId.value = null
+    zoneDialogVisible.value = false
+    resetZoneTable()
+  }
+  if (String(binWarehouseId.value) === String(row.id)) {
+    binWarehouseId.value = null
+    binDialogVisible.value = false
+    resetZoneOptions()
+    resetBinTable()
+  }
   fetchData()
   warehouses.reload()
 })
@@ -339,6 +362,7 @@ const deleteWarehouse = (row) => deleteEntry(`/api/v1/admin/warehouses/${row.id}
 // ========== 库区管理 ==========
 const zoneWarehouseId = ref(null)
 const zoneLoading = ref(false)
+const zoneError = ref('')
 const zoneTableData = ref([])
 const zoneDialogVisible = ref(false)
 const zoneIsEdit = ref(false)
@@ -350,6 +374,7 @@ const zoneTypes = [
 ]
 const zoneForm = ref(newZoneForm())
 const zoneOptions = ref([])
+const zoneOptionsError = ref('')
 let zoneTableRequest = 0
 let zoneOptionsRequest = 0
 
@@ -357,25 +382,34 @@ function newZoneForm() {
   return { zoneName: '', zoneCode: '', zoneType: 0, capacity: 0 }
 }
 
+function resetZoneTable() {
+  zoneError.value = ''
+  zoneTableData.value = []
+  zoneLoading.value = Boolean(zoneWarehouseId.value)
+  return ++zoneTableRequest
+}
+
+function resetZoneOptions() {
+  zoneOptionsError.value = ''
+  zoneOptions.value = []
+  return ++zoneOptionsRequest
+}
+
 const fetchZones = async (warehouseId) => {
   // 两个页签可选择不同仓库，同仓共享响应，切换时各自淘汰旧请求。
-  const tableId = zoneWarehouseId.value === warehouseId ? ++zoneTableRequest : null
-  const optionsId = binWarehouseId.value === warehouseId ? ++zoneOptionsRequest : null
-  if (tableId !== null) {
-    zoneTableData.value = []
-    zoneLoading.value = Boolean(warehouseId)
-  }
-  if (optionsId !== null) zoneOptions.value = []
+  const tableId = zoneWarehouseId.value === warehouseId ? resetZoneTable() : null
+  const optionsId = binWarehouseId.value === warehouseId ? resetZoneOptions() : null
   if (!warehouseId || (tableId === null && optionsId === null)) return
   try {
     const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/zones`)
-    if (data.code !== 200) throw new Error(data.message)
-    if (tableId === zoneTableRequest) zoneTableData.value = data.data || []
-    if (optionsId === zoneOptionsRequest) zoneOptions.value = data.data || []
+    if (data?.code !== 200) throw new Error(data?.message)
+    if (!Array.isArray(data.data)) throw new Error('库区列表数据格式有误')
+    if (tableId === zoneTableRequest) zoneTableData.value = data.data
+    if (optionsId === zoneOptionsRequest) zoneOptions.value = data.data
   } catch (error) {
-    if (tableId === zoneTableRequest || optionsId === zoneOptionsRequest) {
-      ElMessage.error(error.response?.data?.message || error.message || '库区加载失败')
-    }
+    const message = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '库区加载失败'
+    if (tableId === zoneTableRequest) zoneError.value = message
+    if (optionsId === zoneOptionsRequest) zoneOptionsError.value = message
   } finally {
     if (tableId === zoneTableRequest) zoneLoading.value = false
   }
@@ -395,11 +429,15 @@ const showZoneEditDialog = ({ id, zoneName, zoneCode, zoneType, capacity }) => {
 
 const submitZoneForm = async () => {
   if (savingZone.value) return
+  const { id, zoneType, capacity } = zoneForm.value
+  const zoneName = zoneForm.value.zoneName?.trim()
+  if (!zoneName) return ElMessage.warning('请输入库区名称')
+  const zoneCode = zoneIsEdit.value ? undefined : zoneForm.value.zoneCode.trim()
+  if (!zoneIsEdit.value && !zoneCode) return ElMessage.warning('请输入库区编码')
   savingZone.value = true
   try {
     const warehouseId = zoneWarehouseId.value
     const url = `/api/v1/admin/warehouses/${warehouseId}/zones`
-    const { id, zoneCode, zoneName, zoneType, capacity } = zoneForm.value
     const payload = { zoneName, capacity }
     // 历史记录可能含未定义的编码，省略该字段让服务端保留原值。
     if (zoneTypes.some(type => type.value === zoneType)) payload.zoneType = zoneType
@@ -425,6 +463,7 @@ const deleteZone = (row) => {
 // ========== 库位管理 ==========
 const binWarehouseId = ref(null)
 const binLoading = ref(false)
+const binError = ref('')
 const binTableData = ref([])
 const binDialogVisible = ref(false)
 const binIsEdit = ref(false)
@@ -439,20 +478,32 @@ function binZoneLabel(zoneId) {
   return zoneOptions.value.find(zone => String(zone.id) === String(zoneId))?.zoneName || String(zoneId)
 }
 
+function resetBinTable() {
+  binError.value = ''
+  binTableData.value = []
+  binLoading.value = Boolean(binWarehouseId.value)
+  return ++binRequest
+}
+
+function refreshBins() {
+  fetchZones(binWarehouseId.value)
+  fetchBins()
+}
+
 const fetchBins = async () => {
   const warehouseId = binWarehouseId.value
-  const requestId = ++binRequest
-  void fetchZones(warehouseId)
-  binTableData.value = []
-  binLoading.value = Boolean(warehouseId)
+  const requestId = resetBinTable()
   if (!warehouseId) return
   try {
     const { data } = await axios.get(`/api/v1/admin/warehouses/${warehouseId}/bins`)
     if (requestId !== binRequest) return
-    if (data.code !== 200) throw new Error(data.message)
-    binTableData.value = data.data || []
+    if (data?.code !== 200) throw new Error(data?.message)
+    if (!Array.isArray(data.data)) throw new Error('库位列表数据格式有误')
+    binTableData.value = data.data
   } catch (error) {
-    if (requestId === binRequest) ElMessage.error(error.message || '库位加载失败')
+    if (requestId === binRequest) {
+      binError.value = error.response?.data?.message || (axios.isAxiosError(error) ? '' : error.message) || '库位加载失败'
+    }
   } finally {
     if (requestId === binRequest) binLoading.value = false
   }
@@ -472,17 +523,24 @@ const showBinEditDialog = (row) => {
 
 const submitBinForm = async () => {
   if (savingBin.value) return
+  const { id, capacity, zoneId } = binForm
+  const binName = binForm.binName?.trim()
+  if (!binName) return ElMessage.warning('请输入库位名称')
+  const binCode = binIsEdit.value ? undefined : binForm.binCode.trim()
+  if (!binIsEdit.value && !binCode) return ElMessage.warning('请输入库位编码')
+  if (!binIsEdit.value && (!zoneId || !zoneOptions.value.some(zone => zone.id === zoneId))) {
+    return ElMessage.warning('请选择库区')
+  }
   savingBin.value = true
   try {
     const url = `/api/v1/admin/warehouses/${binWarehouseId.value}/bins`
-    const { id, binName, capacity, binCode, zoneId } = binForm
     const { data } = binIsEdit.value
       ? await axios.put(`${url}/${id}`, { binName, capacity })
       : await axios.post(url, { binName, capacity, binCode, zoneId })
     if (data.code !== 200) throw new Error(data.message)
     ElMessage.success(binIsEdit.value ? '编辑成功' : '新增成功')
     binDialogVisible.value = false
-    fetchBins()
+    refreshBins()
   } catch (error) {
     ElMessage.error(error.response?.data?.message || error.message || '库位保存失败')
   } finally {
@@ -490,7 +548,7 @@ const submitBinForm = async () => {
   }
 }
 
-const deleteBin = (row) => deleteEntry(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${row.id}`, row.binName, fetchBins)
+const deleteBin = (row) => deleteEntry(`/api/v1/admin/warehouses/${binWarehouseId.value}/bins/${row.id}`, row.binName, refreshBins)
 
 onMounted(fetchData)
 </script>

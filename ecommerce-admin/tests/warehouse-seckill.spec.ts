@@ -1265,6 +1265,105 @@ test('创建入库单时校验 SKU 和数量，保留完整的 SKU ID', async ({
   ] }])
 })
 
+for (const label of ['库区', '库位']) {
+  test(`${label}拦截空白必填项，修正后新增，编辑兼容无编码的历史数据`, async ({ page }) => {
+    const isBin = label === '库位'
+    const writes: unknown[] = []
+    const zoneId = '1987654321098765432'
+    await page.route('**/api/v1/admin/warehouses**', route => {
+      const request = route.request()
+      if (request.method() !== 'GET') writes.push(request.postDataJSON())
+      const data = request.url().endsWith('/zones') ? [{ id: zoneId, zoneName: '存储区一', zoneType: 0, capacity: 5 }]
+        : request.url().endsWith('/bins') ? [{ id: '3', binName: '旧库位', zoneId, capacity: 5 }]
+          : { records: [{ id: '1', warehouseName: '测试仓' }], total: 1 }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    await page.goto('/warehouse/list')
+    await page.getByRole('tab', { name: label + '管理' }).click()
+    const panel = page.getByRole('tabpanel')
+    await panel.getByText('选择仓库').click()
+    await page.getByRole('option', { name: '测试仓' }).click()
+    await panel.getByRole('button', { name: '新增' + label }).click()
+    const dialog = page.getByRole('dialog')
+    const name = dialog.getByPlaceholder(isBin ? '如 A-01-01' : '如 A区')
+    const code = dialog.getByPlaceholder(isBin ? '如 BIN-A-0101' : '如 Z-A-001')
+    const save = dialog.getByRole('button', { name: '确认' })
+    await name.fill('   ')
+    await save.click()
+    await expect(page.getByText('请输入' + label + '名称')).toBeVisible()
+    await name.fill(' 新名称 ')
+    await code.fill('   ')
+    await save.click()
+    await expect(page.getByText('请输入' + label + '编码')).toBeVisible()
+    await code.fill(' A-1 ')
+    if (isBin) {
+      await save.click()
+      await expect(page.locator('.el-message').getByText('请选择库区')).toBeVisible()
+      await dialog.getByText('请选择库区').click()
+      await page.getByRole('option', { name: '存储区一' }).click()
+    }
+    expect(writes).toEqual([])
+    await save.click()
+    await expect(dialog).toBeHidden()
+    expect(writes).toEqual([isBin ? { binName: '新名称', binCode: 'A-1', zoneId, capacity: 0 }
+      : { zoneName: '新名称', zoneCode: 'A-1', zoneType: 0, capacity: 0 }])
+
+    await panel.getByRole('button', { name: '编辑' }).click()
+    await expect(code).toBeDisabled()
+    await name.fill('   ')
+    await save.click()
+    await expect(dialog).toBeVisible()
+    await name.fill(' 修改名称 ')
+    await save.click()
+    await expect(dialog).toBeHidden()
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toEqual(isBin ? { binName: '修改名称', capacity: 5 }
+      : { zoneName: '修改名称', zoneType: 0, capacity: 5 })
+  })
+}
+
+test('单仓库可分别重试库区表格、库位的库区选项和库位列表', async ({ page }) => {
+  let zones = 0
+  let bins = 0
+  await page.route('**/api/v1/admin/warehouses**', route => {
+    const url = route.request().url()
+    if (url.endsWith('/zones') && ++zones % 2 === 1) {
+      return route.fulfill({ json: { code: 503, message: '库区查询失败' } })
+    }
+    if (url.endsWith('/bins') && ++bins === 1) {
+      return route.fulfill({ status: 503, json: { message: '库位查询失败' } })
+    }
+    const data = url.endsWith('/zones') ? [{ id: '2', zoneName: '恢复库区' }]
+      : url.endsWith('/bins') ? [{ id: '3', binName: '恢复库位', zoneId: '2' }]
+        : { records: [{ id: '1', warehouseName: '测试仓' }], total: 1 }
+    return route.fulfill({ json: { code: 200, data } })
+  })
+  await page.goto('/warehouse/list')
+  const panel = page.getByRole('tabpanel')
+  for (const tab of ['库区管理', '库位管理']) {
+    await page.getByRole('tab', { name: tab }).click()
+    await panel.getByText('选择仓库').click()
+    await page.getByRole('option', { name: '测试仓' }).click()
+    await expect(page.getByRole('option')).toHaveCount(0)
+    await expect(panel.getByRole('alert').filter({ hasText: '库区查询失败' })).toBeVisible()
+    if (tab === '库区管理') {
+      await panel.getByRole('button', { name: '重试加载库区' }).click()
+      await expect(panel.getByRole('cell', { name: '恢复库区' })).toBeVisible()
+    }
+  }
+  await expect(panel.getByRole('alert').filter({ hasText: '库位查询失败' })).toBeVisible()
+  await panel.getByRole('button', { name: '重试加载库位' }).click()
+  await expect(panel.getByRole('cell', { name: '恢复库位' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: '新增库位' })).toBeDisabled()
+  await panel.getByRole('button', { name: '重试加载库区' }).click()
+  await expect(panel.getByRole('cell', { name: '恢复库区' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: '新增库位' })).toBeEnabled()
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  await page.getByRole('tab', { name: '库区管理' }).click()
+  await expect(panel.getByRole('cell', { name: '恢复库区' })).toBeVisible()
+  expect([zones, bins]).toEqual([4, 2])
+})
+
 test('库区类型按服务端编码回显，增删改同步更新库位的库区选项', async ({ page }) => {
   test.slow()
   const labels = ['存储区', '拣货区', '退货区']
@@ -1443,6 +1542,63 @@ test('切换库区所属仓库后，旧请求不能覆盖当前仓库的库区',
     releaseFirst()
   }
 })
+
+for (const sameWarehouse of [true, false]) {
+  test(`删除仓库后清除关联选择，${sameWarehouse ? '忽略迟到的库区和库位响应' : '保留其他仓库的库位和选项'}`, async ({ page }) => {
+    let records = [{ id: '1', warehouseName: '甲仓' }, { id: '2', warehouseName: '乙仓' }]
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    let zoneLoads = 0
+    await page.route('**/api/v1/admin/warehouses**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'DELETE') {
+        records = records.slice(1)
+        return route.fulfill({ json: { code: 200 } })
+      }
+      if (path.endsWith('/1/bins') || (path.endsWith('/1/zones') && ++zoneLoads > 1)) await delayed
+      const prefix = path.includes('/warehouses/1/') ? '甲' : '乙'
+      const data = path.endsWith('/zones') ? [{ id: '11', zoneName: prefix + '库区' }]
+        : path.endsWith('/bins') ? [{ id: '22', zoneId: '11', binName: prefix + '库位' }]
+          : { records, total: records.length }
+      return route.fulfill({ json: { code: 200, data } })
+    })
+    try {
+      await page.goto('/warehouse/list')
+      const panel = page.getByRole('tabpanel')
+      await page.getByRole('tab', { name: '库区管理' }).click()
+      await panel.getByText('选择仓库').click()
+      await page.getByRole('option', { name: '甲仓' }).click()
+      await expect(page.getByRole('option')).toHaveCount(0)
+      await expect(panel.getByRole('cell', { name: '甲库区' })).toBeVisible()
+      await page.getByRole('tab', { name: '库位管理' }).click()
+      await panel.getByText('选择仓库').click()
+      const pending = sameWarehouse ? ['zones', 'bins'].map(path =>
+        page.waitForResponse('**/api/v1/admin/warehouses/1/' + path)) : []
+      await page.getByRole('option', { name: sameWarehouse ? '甲仓' : '乙仓' }).click()
+      if (sameWarehouse) await expect.poll(() => zoneLoads).toBe(2)
+      else await expect(panel.getByRole('cell', { name: '乙库区' })).toBeVisible()
+
+      await page.getByRole('tab', { name: '仓库管理' }).click()
+      await panel.getByRole('row').filter({ hasText: '甲仓' }).getByRole('button', { name: '删除' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: '确定' }).click()
+      await expect(panel.getByRole('cell', { name: '甲仓' })).toHaveCount(0)
+      release()
+      await Promise.all(pending.map(async response => (await response).finished()))
+      await page.getByRole('tab', { name: '库区管理' }).click()
+      await expect(panel.getByText('选择仓库')).toBeVisible()
+      await expect(panel.getByRole('button', { name: '新增库区' })).toBeDisabled()
+      await expect(panel.getByRole('cell', { name: '甲库区' })).toHaveCount(0)
+      await page.getByRole('tab', { name: '库位管理' }).click()
+      await expect(panel.getByText(sameWarehouse ? '选择仓库' : '乙仓', { exact: true })).toBeVisible()
+      await expect(panel.getByRole('button', { name: '新增库位' })).toBeEnabled({ enabled: !sameWarehouse })
+      await expect(panel.getByRole('cell', { name: '甲库位' })).toHaveCount(0)
+      if (!sameWarehouse) await expect(panel.getByRole('cell', { name: '乙库区' })).toBeVisible()
+    } finally {
+      release()
+    }
+  })
+}
 
 test('仓库、库区和库位操作被业务拒绝时显示服务端错误', async ({ page }) => {
   const warehouse = { id: '1', warehouseName: '测试仓', status: 1 }

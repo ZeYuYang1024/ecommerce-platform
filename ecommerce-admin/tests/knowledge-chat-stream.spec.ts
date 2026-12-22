@@ -169,6 +169,45 @@ test('platform knowledge chat page should show login expired message on 401 stre
 })
 
 for (const [type, path] of [['ops', '/knowledge/chat'], ['merchant', '/merchant/knowledge/chat']]) {
+  test(`${path} 异常最终答案保留片段并提示重试，不污染后续会话`, async ({ page }) => {
+    await page.addInitScript(type => {
+      localStorage.setItem('type', type)
+      localStorage.setItem('token', 'mock-token')
+      if (type === 'merchant') localStorage.setItem('merchantId', '9001')
+    }, type)
+    const invalid = [
+      { answer: { text: '错误答案' }, sessionId: '错误会话' },
+      { answer: '   ', sessionId: '错误会话' },
+      { answer: '错误答案', sessionId: 123 },
+      { answer: '错误答案', sessionId: '  ' },
+      { sessionId: '错误会话' },
+      null,
+    ]
+    const sessions: unknown[] = []
+    await page.route(`**/api/v1/admin${path}/stream`, route => {
+      const index = sessions.length
+      sessions.push(route.request().postDataJSON().sessionId)
+      const body = index < invalid.length
+        ? (index === 0 ? sse('start', '有效会话') : '') + sse('chunk', '已收到片段')
+          + sse('answer', invalid[index]) + sse('done', 'ok')
+        : sse('answer', '正常回答')
+      return route.fulfill({ contentType: 'text/event-stream', body })
+    })
+    await page.goto(path)
+    const input = page.getByPlaceholder('输入问题或调试语句')
+    const answers = page.locator('.conversation-panel .assistant .message-content')
+    for (const index of invalid.keys()) {
+      await input.fill(`问题${index}`)
+      await input.press('Enter')
+      await expect(answers.nth(index)).toHaveText(/^已收到片段\s+.*请重试$/)
+      await expect(page.getByText('最终答案', { exact: true })).toHaveCount(0)
+    }
+    await input.fill('重试')
+    await input.press('Enter')
+    await expect(answers.last()).toHaveText('正常回答')
+    expect(sessions).toEqual([undefined, ...invalid.map(() => '有效会话')])
+  })
+
   test(`${path} 空闲超时取消请求，收到事件后重新计时并保留已有回答`, async ({ page }) => {
     await page.addInitScript(type => {
       localStorage.setItem('type', type)
