@@ -4,11 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.util.SnowflakeUtils;
+import org.apache.ibatis.exceptions.PersistenceException;
+import org.springframework.dao.DataAccessException;
 
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Supplier;
 
 public class OutboxServiceImpl implements OutboxService {
 
@@ -21,10 +26,16 @@ public class OutboxServiceImpl implements OutboxService {
 
     private final OutboxMapper outboxMapper;
     private final OutboxPayloadSerializer serializer;
+    private final Clock clock;
 
     public OutboxServiceImpl(OutboxMapper outboxMapper, OutboxPayloadSerializer serializer) {
+        this(outboxMapper, serializer, Clock.systemDefaultZone());
+    }
+
+    OutboxServiceImpl(OutboxMapper outboxMapper, OutboxPayloadSerializer serializer, Clock clock) {
         this.outboxMapper = outboxMapper;
         this.serializer = serializer;
+        this.clock = clock;
     }
 
     @Override
@@ -47,8 +58,8 @@ public class OutboxServiceImpl implements OutboxService {
         message.setStatus(status.getCode());
         message.setRetryCount(0);
         message.setMaxRetryCount(DEFAULT_MAX_RETRY_COUNT);
-        message.setNextRetryAt(LocalDateTime.now());
-        outboxMapper.insert(message);
+        message.setNextRetryAt(now());
+        persist("insertMessage", () -> outboxMapper.insert(message));
     }
 
     @Override
@@ -57,70 +68,79 @@ public class OutboxServiceImpl implements OutboxService {
         LambdaQueryWrapper<OutboxMessage> wrapper = new LambdaQueryWrapper<OutboxMessage>()
                 .in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(),
                         OutboxStatus.FAILED.getCode(), OutboxStatus.SENDING.getCode())
-                .le(OutboxMessage::getNextRetryAt, LocalDateTime.now())
+                .le(OutboxMessage::getNextRetryAt, now())
                 .apply("retry_count < max_retry_count")
                 .orderByAsc(OutboxMessage::getId);
-        return outboxMapper.selectPage(page, wrapper).getRecords();
+        return persist("loadPendingBatch", () -> outboxMapper.selectPage(page, wrapper)).getRecords();
     }
 
     @Override
-    public boolean markSending(OutboxMessage message) {
-        LocalDateTime now = LocalDateTime.now();
-        // next_retry_at is a lease while SENDING. Match its stored second precision.
-        LocalDateTime lease = now.plusSeconds(SEND_LEASE_SECONDS).truncatedTo(ChronoUnit.SECONDS);
-        OutboxMessage update = new OutboxMessage();
-        update.setStatus(OutboxStatus.SENDING.getCode());
-        update.setNextRetryAt(lease);
-        boolean claimed = outboxMapper.update(update, new LambdaUpdateWrapper<OutboxMessage>()
-                .eq(OutboxMessage::getId, message.getId())
+    public Optional<OutboxLease> markSending(OutboxMessage message) {
+        LocalDateTime now = now();
+        OutboxLease lease = new OutboxLease(message.getId(), now.plusSeconds(SEND_LEASE_SECONDS), message.getRetryCount());
+        LambdaUpdateWrapper<OutboxMessage> update = new LambdaUpdateWrapper<OutboxMessage>()
+                .set(OutboxMessage::getStatus, OutboxStatus.SENDING.getCode())
+                .set(OutboxMessage::getNextRetryAt, lease.leaseUntil())
+                .eq(OutboxMessage::getId, lease.messageId())
                 .eq(OutboxMessage::getStatus, message.getStatus())
                 .in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(),
                         OutboxStatus.FAILED.getCode(), OutboxStatus.SENDING.getCode())
-                .eq(OutboxMessage::getRetryCount, message.getRetryCount())
+                .eq(OutboxMessage::getRetryCount, lease.retryCount())
                 .eq(OutboxMessage::getNextRetryAt, message.getNextRetryAt())
                 .le(OutboxMessage::getNextRetryAt, now)
-                .apply("retry_count < max_retry_count")) == 1;
-        if (claimed) {
-            message.setStatus(OutboxStatus.SENDING.getCode());
-            message.setNextRetryAt(lease);
-        }
-        return claimed;
+                .apply("retry_count < max_retry_count");
+        return persist("markSending", () -> outboxMapper.update(null, update)) == 1
+                ? Optional.of(lease) : Optional.empty();
     }
 
     @Override
-    public void markSent(OutboxMessage message) {
-        OutboxMessage update = new OutboxMessage();
-        update.setStatus(OutboxStatus.SENT.getCode());
-        outboxMapper.update(update, currentLease(message).set(OutboxMessage::getLastError, null));
+    public boolean markSent(OutboxLease lease) {
+        LambdaUpdateWrapper<OutboxMessage> update = currentLease(lease)
+                .set(OutboxMessage::getStatus, OutboxStatus.SENT.getCode())
+                .set(OutboxMessage::getLastError, null);
+        return persist("markSent", () -> outboxMapper.update(null, update)) == 1;
     }
 
     @Override
-    public void markFailed(OutboxMessage message, String error) {
-        int nextRetryCount = (message.getRetryCount() == null ? 0 : message.getRetryCount()) + 1;
-        OutboxMessage update = new OutboxMessage();
-        update.setStatus(OutboxStatus.FAILED.getCode());
-        update.setRetryCount(nextRetryCount);
-        update.setLastError(trimError(error));
-        update.setNextRetryAt(LocalDateTime.now().plusSeconds(retryDelaySeconds(nextRetryCount)));
-        outboxMapper.update(update, currentLease(message));
+    public boolean markFailed(OutboxLease lease, String error) {
+        int nextRetryCount = lease.retryCount() + 1;
+        LambdaUpdateWrapper<OutboxMessage> update = currentLease(lease)
+                .set(OutboxMessage::getStatus, OutboxStatus.FAILED.getCode())
+                .set(OutboxMessage::getRetryCount, nextRetryCount)
+                .set(OutboxMessage::getLastError, trimError(error))
+                .set(OutboxMessage::getNextRetryAt, now().plusSeconds(retryDelaySeconds(nextRetryCount)));
+        return persist("markFailed", () -> outboxMapper.update(null, update)) == 1;
     }
 
-    private LambdaUpdateWrapper<OutboxMessage> currentLease(OutboxMessage message) {
+    @Override
+    public boolean markPermanentlyFailed(OutboxLease lease, String error) {
+        LambdaUpdateWrapper<OutboxMessage> update = currentLease(lease)
+                .set(OutboxMessage::getStatus, OutboxStatus.FAILED.getCode())
+                .set(OutboxMessage::getLastError, trimError(error))
+                .set(OutboxMessage::getNextRetryAt, now())
+                .setSql("retry_count = max_retry_count");
+        return persist("markPermanentlyFailed", () -> outboxMapper.update(null, update)) == 1;
+    }
+
+    private LambdaUpdateWrapper<OutboxMessage> currentLease(OutboxLease lease) {
         return new LambdaUpdateWrapper<OutboxMessage>()
-                .eq(OutboxMessage::getId, message.getId())
+                .eq(OutboxMessage::getId, lease.messageId())
                 .eq(OutboxMessage::getStatus, OutboxStatus.SENDING.getCode())
-                .eq(OutboxMessage::getNextRetryAt, message.getNextRetryAt());
+                .eq(OutboxMessage::getNextRetryAt, lease.leaseUntil())
+                .eq(OutboxMessage::getRetryCount, lease.retryCount());
     }
 
     @Override
     public Page<OutboxMessage> queryMessages(OutboxQuery query, int page, int size) {
         Page<OutboxMessage> request = new Page<>(Math.max(page, 1), Math.max(size, 1));
-        return outboxMapper.selectPage(request, buildQueryWrapper(query));
+        LambdaQueryWrapper<OutboxMessage> wrapper = buildQueryWrapper(query);
+        return persist("queryMessages", () -> outboxMapper.selectPage(request, wrapper));
     }
 
     @Override
     public OutboxSummary summarize(OutboxQuery query) {
-        List<OutboxMessage> messages = outboxMapper.selectList(buildQueryWrapper(withoutStatus(query)));
+        LambdaQueryWrapper<OutboxMessage> wrapper = buildQueryWrapper(withoutStatus(query));
+        List<OutboxMessage> messages = persist("summarize", () -> outboxMapper.selectList(wrapper));
         long pendingCount = countByStatus(messages, OutboxStatus.PENDING);
         long sendingCount = countByStatus(messages, OutboxStatus.SENDING);
         long sentCount = countByStatus(messages, OutboxStatus.SENT);
@@ -140,24 +160,25 @@ public class OutboxServiceImpl implements OutboxService {
 
     @Override
     public boolean retryMessage(Long id) {
-        OutboxMessage update = retryResetUpdate();
-        return outboxMapper.update(update, new LambdaUpdateWrapper<OutboxMessage>()
+        LambdaUpdateWrapper<OutboxMessage> update = retryResetUpdate(now())
                 .eq(OutboxMessage::getId, id)
-                .in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(), OutboxStatus.FAILED.getCode())) == 1;
+                .in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(), OutboxStatus.FAILED.getCode());
+        return persist("retryMessage", () -> outboxMapper.update(null, update)) == 1;
     }
 
     @Override
     public int retryBatch(OutboxQuery query, int limit) {
         validateRetryBatch(query, limit);
-        LambdaUpdateWrapper<OutboxMessage> wrapper = new LambdaUpdateWrapper<OutboxMessage>();
-        applyQueryFilters(wrapper, query);
+        LocalDateTime now = now();
+        LambdaUpdateWrapper<OutboxMessage> update = retryResetUpdate(now);
+        applyQueryFilters(update, query);
         if (query.getStatus() == null) {
-            wrapper.in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(), OutboxStatus.FAILED.getCode());
+            update.in(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode(), OutboxStatus.FAILED.getCode());
         } else if (query.getStatus() == OutboxStatus.SENDING.getCode()) {
-            wrapper.le(OutboxMessage::getNextRetryAt, LocalDateTime.now());
+            update.le(OutboxMessage::getNextRetryAt, now);
         }
-        wrapper.last("limit " + limit);
-        return outboxMapper.update(retryResetUpdate(), wrapper);
+        update.last("limit " + limit);
+        return persist("retryBatch", () -> outboxMapper.update(null, update));
     }
 
     private int retryDelaySeconds(int retryCount) {
@@ -173,12 +194,24 @@ public class OutboxServiceImpl implements OutboxService {
         return error.substring(0, MAX_ERROR_LENGTH);
     }
 
-    private OutboxMessage retryResetUpdate() {
-        OutboxMessage update = new OutboxMessage();
-        update.setStatus(OutboxStatus.PENDING.getCode());
-        update.setLastError(null);
-        update.setNextRetryAt(LocalDateTime.now());
-        return update;
+    private LambdaUpdateWrapper<OutboxMessage> retryResetUpdate(LocalDateTime now) {
+        return new LambdaUpdateWrapper<OutboxMessage>()
+                .set(OutboxMessage::getStatus, OutboxStatus.PENDING.getCode())
+                .set(OutboxMessage::getRetryCount, 0)
+                .set(OutboxMessage::getLastError, null)
+                .set(OutboxMessage::getNextRetryAt, now);
+    }
+
+    private LocalDateTime now() {
+        return LocalDateTime.now(clock).truncatedTo(ChronoUnit.SECONDS);
+    }
+
+    private <T> T persist(String operation, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (DataAccessException | PersistenceException ex) {
+            throw new OutboxPersistenceException(operation, ex);
+        }
     }
 
     private long countByStatus(List<OutboxMessage> messages, OutboxStatus status) {
@@ -212,6 +245,11 @@ public class OutboxServiceImpl implements OutboxService {
         }
         if (limit < 1 || limit > MAX_BATCH_RETRY_LIMIT) {
             throw new IllegalArgumentException("retry batch limit must be between 1 and " + MAX_BATCH_RETRY_LIMIT);
+        }
+        Integer status = query.getStatus();
+        if (status != null && status != OutboxStatus.PENDING.getCode()
+                && status != OutboxStatus.FAILED.getCode() && status != OutboxStatus.SENDING.getCode()) {
+            throw new IllegalArgumentException("retry batch supports only PENDING, FAILED or expired SENDING");
         }
     }
 
