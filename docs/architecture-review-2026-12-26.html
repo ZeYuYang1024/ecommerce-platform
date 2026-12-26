@@ -1,0 +1,2214 @@
+<title>电商平台架构审查</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="这是一份针对电商微服务平台的架构深度审查报告，覆盖订单、支付、库存、仓储、物流、商家、会员与公共模块。报告给出 9 个候选重构方案，每个方案包含代码证据、当前与目标依赖图、收益、成本风险和回归测试建议，供读者选择一个方案后再开始重构。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&display=swap">
+<style>
+:root {
+  --bg: #f3f6fb;
+  --surface: #ffffff;
+  --surface-2: #edf2f9;
+  --ink: #121a28;
+  --muted: #58657b;
+  --line: #d2dceb;
+  --accent: #1d4ed8;
+  --accent-soft: #e3ebff;
+  --danger: #b42318;
+  --danger-soft: #fde8e6;
+  --warn: #9a5b00;
+  --warn-soft: #fff1d6;
+  --ok: #0f6b4f;
+  --ok-soft: #e1f4ed;
+  --font-display: "Noto Serif SC", "Songti SC", serif;
+  --font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0c1320;
+    --surface: #141d2c;
+    --surface-2: #1a2639;
+    --ink: #e8eef8;
+    --muted: #9aa9c0;
+    --line: #2a3a54;
+    --accent: #82a9ff;
+    --accent-soft: #1b2c4d;
+    --danger: #ff9188;
+    --danger-soft: #3b1c1f;
+    --warn: #f2bb58;
+    --warn-soft: #36280f;
+    --ok: #74e3bb;
+    --ok-soft: #12352c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0c1320;
+  --surface: #141d2c;
+  --surface-2: #1a2639;
+  --ink: #e8eef8;
+  --muted: #9aa9c0;
+  --line: #2a3a54;
+  --accent: #82a9ff;
+  --accent-soft: #1b2c4d;
+  --danger: #ff9188;
+  --danger-soft: #3b1c1f;
+  --warn: #f2bb58;
+  --warn-soft: #36280f;
+  --ok: #74e3bb;
+  --ok-soft: #12352c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.75;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 1120px; margin: 0 auto; padding-block: 28px 64px; }
+h1, h2, h3, h4 { font-family: var(--font-display); font-weight: 700; line-height: 1.35; text-wrap: balance; margin: 0; }
+p { margin: 0; }
+ul, ol { margin: 0; padding-left: 1.25em; }
+li + li { margin-top: 6px; }
+code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  overflow-wrap: anywhere;
+}
+a { color: var(--accent); }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.hero {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--accent);
+  border-radius: 10px;
+  padding: 28px 30px;
+  display: grid;
+  gap: 18px;
+}
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+.hero h1 { font-size: clamp(32px, 5vw, 48px); letter-spacing: -0.01em; }
+.lead { max-width: 76ch; color: var(--muted); font-size: 16px; }
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+.stat {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+}
+.stat b { display: block; font-family: var(--font-display); font-size: 24px; line-height: 1.2; }
+.stat span { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+.section { margin-top: 34px; }
+.section-head { display: grid; gap: 8px; margin-bottom: 16px; }
+.section-head h2 { font-size: clamp(24px, 3.2vw, 32px); }
+.section-head p { color: var(--muted); max-width: 82ch; }
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 22px 24px;
+}
+.finding-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 14px;
+}
+.finding {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px 18px;
+}
+.finding h3 { font-size: 17px; margin-bottom: 6px; }
+.finding p { color: var(--muted); font-size: 14px; }
+.finding .tag { margin-bottom: 8px; }
+
+.badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.badge.confirmed { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+.badge.caution { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+.badge.danger { color: var(--danger); border-color: var(--danger); background: var(--danger-soft); }
+.badge.accent { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 13.5px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; color: var(--muted); font-weight: 500; background: var(--surface-2); }
+tr:last-child td { border-bottom: 0; }
+td code { white-space: nowrap; }
+
+.toc {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px 18px;
+}
+.toc a {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--ink);
+  padding: 8px 10px;
+  border-left: 2px solid var(--line);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface);
+}
+.toc a:hover { border-left-color: var(--accent); background: var(--surface-2); }
+.toc .num { font-family: var(--font-mono); font-size: 12px; color: var(--accent); padding-top: 2px; }
+
+.candidate {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 26px 28px;
+  margin-top: 26px;
+  scroll-margin-top: 16px;
+}
+.candidate-head { display: grid; gap: 10px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.candidate-head h3 { font-size: clamp(22px, 2.8vw, 28px); }
+.candidate-head .sub { color: var(--muted); font-size: 14px; max-width: 84ch; }
+.field { margin-top: 18px; }
+.field > h4 {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+.evidence-list { list-style: none; padding-left: 0; }
+.evidence-list li { padding-left: 14px; border-left: 2px solid var(--line); margin-top: 10px; }
+.evidence-list li:first-child { margin-top: 0; }
+.evidence-list .path { display: block; margin-bottom: 3px; color: var(--muted); font-size: 12.5px; }
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 14px 24px;
+}
+.two-col > div { min-width: 0; }
+.note {
+  border-left: 3px solid var(--warn);
+  background: var(--warn-soft);
+  padding: 10px 14px;
+  border-radius: 0 6px 6px 0;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.note strong { font-weight: 700; }
+.cost-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 10px;
+}
+.cost-item {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  font-size: 13.5px;
+}
+.cost-item span { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+
+.diagram-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr));
+  gap: 14px;
+}
+figure {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface-2);
+  min-width: 0;
+}
+.fig-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.fig-head .now { color: var(--danger); }
+.fig-head .target { color: var(--accent); }
+.svg-wrap { overflow-x: auto; padding-bottom: 2px; }
+.svg-wrap svg { display: block; width: 100%; min-width: 560px; height: auto; }
+figcaption { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.55; }
+
+.dg text { font-family: var(--font-body); fill: var(--ink); font-size: 11px; }
+.dg .t { font-size: 11.5px; font-weight: 700; }
+.dg .s { font-size: 10px; fill: var(--muted); }
+.dg .m { font-family: var(--font-mono); font-size: 9.5px; fill: var(--muted); }
+.dg .a { fill: var(--accent); }
+.dg .d { fill: var(--danger); }
+.dg .ok { fill: var(--ok); }
+.dg-box { fill: var(--surface); stroke: var(--line); stroke-width: 1.4; }
+.dg-soft { fill: var(--surface-2); stroke: var(--line); stroke-width: 1.4; }
+.dg-accent { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.6; }
+.dg-danger { fill: var(--danger-soft); stroke: var(--danger); stroke-width: 1.6; }
+.dg-ok { fill: var(--ok-soft); stroke: var(--ok); stroke-width: 1.6; }
+.dg-line { fill: none; stroke: var(--muted); stroke-width: 1.4; }
+.dg-accent-line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.dg-danger-line { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.dg-ok-line { fill: none; stroke: var(--ok); stroke-width: 1.6; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--muted); }
+.legend i.acc { border-top-color: var(--accent); }
+.legend i.dan { border-top: 2px dashed var(--danger); }
+
+.footer { margin-top: 28px; color: var(--muted); font-size: 12.5px; text-align: center; }
+@media (max-width: 560px) {
+  .hero { padding: 20px 18px; }
+  .panel, .candidate { padding: 18px 16px; }
+  .candidate { border-radius: 8px; }
+}
+</style>
+
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="m-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"></path>
+    </marker>
+    <marker id="m-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"></path>
+    </marker>
+    <marker id="m-danger" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--danger)"></path>
+    </marker>
+    <marker id="m-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="var(--ok)"></path>
+    </marker>
+  </defs>
+</svg>
+
+<div class="page">
+  <header class="hero">
+    <div class="kicker">Architecture Review · 2026-12-26 · commit 33f5c6b</div>
+    <h1>电商平台架构审查</h1>
+    <p class="lead">围绕订单、支付、库存、仓储、物流、商家、会员与公共基础设施八个域，按业务边界、模块深度、分布式一致性、数据依赖与可测试性五个方向，阅读实际调用链和测试，给出 9 个可独立选择的候选方案。本轮只分析，不修改代码。</p>
+    <div class="stats">
+      <div class="stat"><b>9</b><span>候选改进项</span></div>
+      <div class="stat"><b>8</b><span>审查业务域</span></div>
+      <div class="stat"><b>6</b><span>重复的 Outbox Publisher</span></div>
+      <div class="stat"><b>18</b><span>RocketMQ 监听器</span></div>
+      <div class="stat"><b>483</b><span>目标模块 @Test</span></div>
+      <div class="stat"><b>0</b><span>@SpringBootTest 基础设施测试</span></div>
+    </div>
+    <div class="meta-row">
+      <span>范围：ecommerce-order / payment / inventory / warehouse / logistics / merchant / member / common</span>
+      <span>证据基线：当前 master 工作区</span>
+      <span>状态：等待选择候选方案</span>
+    </div>
+  </header>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>结论摘要</h2>
+      <p>做得好的部分已经比较扎实：每个服务使用独立数据库，未发现跨库 SQL；Outbox 与业务写入同事务；库存消费者使用事件日志和订单锁做幂等；单元测试数量多且不依赖外部基础设施。主要问题集中在“同一业务事实被多个域各自维护”，以及公共机制被复制成多份，导致修改范围和验证成本扩散。</p>
+    </div>
+    <div class="finding-grid">
+      <article class="finding">
+        <div class="tag badges"><span class="badge danger">业务边界</span></div>
+        <h3>一次退款穿过订单、支付两边，且两边都用 Outbox 当状态表</h3>
+        <p>手工退款的状态（REJECTED / PENDING）靠 <code>message_outbox</code> 行是否存在来表达，支付还要通过 Feign 查询订单侧的 Outbox。消息投递日志变成了业务流程数据库。</p>
+      </article>
+      <article class="finding">
+        <div class="tag badges"><span class="badge danger">分布式</span></div>
+        <h3>收银台在本地数据库事务内同步调用会员与优惠券</h3>
+        <p><code>createOrder</code> 标了 <code>@Transactional</code>，内部却调用 <code>reservePoints</code>、<code>couponClient.use</code>，补偿依赖 catch 和事务回调；同一流程的库存却走 Outbox 异步，语义不对称。</p>
+      </article>
+      <article class="finding">
+        <div class="tag badges"><span class="badge danger">数据一致性</span></div>
+        <h3>逻辑库存与仓内物理库存是两套账本</h3>
+        <p>仓储每次变动都会发 <code>warehouse-stock-changed</code>，但全仓库没有任何消费者。入库、盘点、出库只改物理库存，订单侧只改逻辑库存，两者没有同步或对账。</p>
+      </article>
+      <article class="finding">
+        <div class="tag badges"><span class="badge caution">模块深度</span></div>
+        <h3>订单模块的公开接口过宽，控制器直接查库</h3>
+        <p><code>OrderService</code> 有 25 个方法，实现类 1051 行；<code>OrderController</code> 直接注入两个 Mapper 和商品客户端，在控制器里实现会员、对账、评价资格等查询。</p>
+      </article>
+      <article class="finding">
+        <div class="tag badges"><span class="badge caution">公共基础设施</span></div>
+        <h3>Outbox 投递循环被复制六份，异常行为各不相同</h3>
+        <p>六个模块各自实现轮询、占租约、反序列化、发送、标记成功或失败；未知 topic 在一个模块会按错误类型反序列化，在另一个模块会永久阻塞队头。</p>
+      </article>
+      <article class="finding">
+        <div class="tag badges"><span class="badge caution">可测试性</span></div>
+        <h3>测试铺得很广，但验证的是内部协作细节</h3>
+        <p>目标模块有 483 个 <code>@Test</code> 且不启动 Spring；但 <code>OrderServiceImplTest</code> 声明 10 个 <code>@Mock</code>，跨模块契约测试直接 import 库存与支付的实现类，重构内部结构会让大量测试失效。</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>总体依赖图与观察</h2>
+      <p>实线表示同步 Feign 调用，虚线表示 RocketMQ 事件。订单处于依赖中心：它对六个域有同步调用，同时又被支付、会员、物流反向同步调用，形成多个双向环。商家域几乎只做自身 CRUD，真正的归属规则散落在其他域。</p>
+    </div>
+    <div class="panel">
+      <div class="diagram-pair">
+        <figure>
+          <div class="fig-head"><span>当前跨域依赖（目标八个域）</span><span class="now">回环 + 悬空事件</span></div>
+          <div class="svg-wrap">
+            <svg class="dg" viewBox="0 0 940 470" role="img" aria-label="当前跨域依赖图：订单与会员、支付、物流、仓储双向依赖，商家域孤立，仓储库存变更事件没有消费者，所有模块依赖公共模块">
+              <rect class="dg-soft" x="18" y="18" width="180" height="58" rx="8"></rect>
+              <text class="t" x="108" y="40" text-anchor="middle">Product / Coupon / Cart</text>
+              <text class="s" x="108" y="58" text-anchor="middle">本报告范围外，作为外部依赖</text>
+
+              <rect class="dg-box" x="252" y="18" width="140" height="58" rx="8"></rect>
+              <text class="t" x="322" y="40" text-anchor="middle">Member</text>
+              <text class="s" x="322" y="58" text-anchor="middle">积分 / 成长 / 等级</text>
+
+              <rect class="dg-box" x="436" y="18" width="140" height="58" rx="8"></rect>
+              <text class="t" x="506" y="40" text-anchor="middle">Payment</text>
+              <text class="s" x="506" y="58" text-anchor="middle">支付 / 退款 / 结算对账</text>
+
+              <rect class="dg-box" x="720" y="18" width="190" height="58" rx="8"></rect>
+              <text class="t" x="815" y="38" text-anchor="middle">Merchant</text>
+              <text class="s" x="815" y="55" text-anchor="middle">仅 CRUD + 审核 + outbox</text>
+              <text class="s d" x="815" y="70" text-anchor="middle">归属规则不在本域</text>
+
+              <rect class="dg-accent" x="252" y="160" width="140" height="64" rx="8"></rect>
+              <text class="t a" x="322" y="185" text-anchor="middle" style="fill:var(--accent)">Order</text>
+              <text class="s" x="322" y="203" text-anchor="middle">订单 / 收银台 / 售后</text>
+
+              <rect class="dg-box" x="680" y="160" width="160" height="64" rx="8"></rect>
+              <text class="t" x="760" y="185" text-anchor="middle">Logistics</text>
+              <text class="s" x="760" y="203" text-anchor="middle">发货单 / 轨迹 / 仓配同步</text>
+
+              <rect class="dg-box" x="18" y="320" width="150" height="58" rx="8"></rect>
+              <text class="t" x="93" y="342" text-anchor="middle">Inventory</text>
+              <text class="s" x="93" y="360" text-anchor="middle">SKU 可售库存</text>
+
+              <rect class="dg-box" x="436" y="320" width="170" height="58" rx="8"></rect>
+              <text class="t" x="521" y="342" text-anchor="middle">Warehouse</text>
+              <text class="s" x="521" y="360" text-anchor="middle">物理库存 / 出入库 / 盘点</text>
+
+              <rect class="dg-danger" x="690" y="320" width="220" height="58" rx="8"></rect>
+              <text class="t d" x="800" y="342" text-anchor="middle" style="fill:var(--danger)">warehouse-stock-changed</text>
+              <text class="s" x="800" y="360" text-anchor="middle">只在仓储内生产，无任何消费者</text>
+
+              <rect class="dg-soft" x="18" y="412" width="892" height="42" rx="6"></rect>
+              <text class="t" x="464" y="438" text-anchor="middle" style="font-weight:500">ecommerce-common：34 个 DTO + OutboxService + DistributedTransactionContext + Tenant/JWT + Web/Redis/MyBatis 依赖（全部 7 个业务域依赖它）</text>
+
+              <path class="dg-line" d="M282 160 L230 78" marker-end="url(#m-gray)"></path>
+              <text class="m" x="215" y="115">Feign sku/coupon/cart</text>
+
+              <path class="dg-line" d="M292 160 L292 78" marker-end="url(#m-gray)"></path>
+              <path class="dg-line" d="M352 78 L352 158" marker-end="url(#m-gray)"></path>
+              <text class="m" x="228" y="140">sync 积分预订/释放</text>
+              <text class="m" x="358" y="128">sync 订单快照 + MQ</text>
+
+              <path class="dg-line" d="M392 185 L434 95" marker-end="url(#m-gray)"></path>
+              <path class="dg-line" d="M470 78 L420 160" marker-end="url(#m-gray)"></path>
+              <text class="m" x="392" y="112">sync 订单快照</text>
+              <text class="m" x="418" y="130">MQ 支付/退款结果</text>
+
+              <path class="dg-line" d="M392 192 L678 192" marker-end="url(#m-gray)"></path>
+              <text class="m" x="500" y="184">Feign fulfillment summary</text>
+              <path class="dg-line" d="M680 210 L392 210" marker-end="url(#m-gray)"></path>
+              <text class="m" x="500" y="226">Feign claim/snapshot + MQ shipped/delivered</text>
+
+              <path class="dg-line" d="M760 224 L760 318" marker-end="url(#m-gray)"></path>
+              <text class="m" x="718" y="278">Feign 出库/取消</text>
+              <path class="dg-line" d="M700 318 L700 226" marker-end="url(#m-gray)"></path>
+              <text class="m" x="600" y="278">MQ outbound-shipped</text>
+
+              <path class="dg-danger-line" d="M322 224 L400 250 L516 318" marker-end="url(#m-danger)"></path>
+              <text class="m d" x="360" y="260">Feign cancelUnshipped（订单域反向调用仓储）</text>
+
+              <path class="dg-line" d="M270 212 L168 320" marker-end="url(#m-gray)"></path>
+              <path class="dg-line" d="M150 320 L240 226" marker-end="url(#m-gray)"></path>
+              <text class="m" x="128" y="278">MQ order-created / cancelled / consumed</text>
+              <text class="m" x="152" y="296">MQ stock-reserved / 库存不足补偿</text>
+
+              <path class="dg-line" d="M18 345 L10 345" marker-end="url(#m-gray)"></path>
+              <path class="dg-line" d="M100 320 L110 78" marker-end="url(#m-gray)"></path>
+              <text class="m" x="12" y="240">Feign sku</text>
+
+              <path class="dg-danger-line" d="M560 320 L700 290 L798 380" marker-end="url(#m-danger)"></path>
+              <text class="m d" x="610" y="300">无消费者</text>
+            </svg>
+          </div>
+          <figcaption>订单域同时与会员、支付、物流形成双向依赖，并且直接调用仓储取消出库；仓储库存变更事件在代码中只有生产者与发布者，没有消费者。</figcaption>
+        </figure>
+        <div style="display:grid;gap:12px;align-content:start">
+          <div class="finding">
+            <h3>与用户关注点的对应关系</h3>
+            <ul>
+              <li><strong>业务边界：</strong>退款流程由订单与支付共同承担；积分抵扣规则一部分在订单；库存职责分属 Inventory 和 Warehouse；商家归属规则散落在其他域。</li>
+              <li><strong>模块深度：</strong>订单、支付、物流的服务实现偏大，控制器或消费者直接接触 Mapper；Outbox、发货占用等可靠机制被复制或拆散。</li>
+              <li><strong>分布式：</strong>Outbox 模式本身合理；问题在于复制、伪 Saga 抽象、事务内同步远程写、Outbox 被当成业务状态存储。</li>
+              <li><strong>数据与依赖：</strong>物理库存与逻辑库存脱节；公共模块同时承担基础设施和跨域契约，同构 DTO 需要手工双份维护。</li>
+              <li><strong>可测试性：</strong>全部是 Mockito 白盒单测，核心编排需要 mock 大量内部协作者；行锁、ON DUPLICATE KEY 等关键 SQL 语义没有真实数据库测试覆盖。</li>
+            </ul>
+          </div>
+          <div class="note"><strong>证据边界：</strong>代码层面的结构性问题均已定位到文件和方法；涉及“线上已经产生多少不一致数据”和“故障发生概率”的判断属于推断，报告里会单独标注，建议先用对账或日志验证。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>候选方案总表</h2>
+      <p>优先级是基于“对业务一致性与变更成本的影响 × 改造成本/风险”的工程判断，不是量化评分。9 个方案可以独立选择，部分方案之间存在先后关系，已在各节注明。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>编号</th><th>候选方案</th><th>主要域</th><th>建议优先级</th><th>问题确定性</th><th>改造成本</th><th>风险</th><th>核心判断</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>01</code></td><td><a href="#c1">统一 Outbox Relay，修掉未知 topic 行为</a></td><td>common</td><td>高（低风险速赢）</td><td>已确认</td><td>中低</td><td>低</td><td>六个发布器复制同一套可靠性逻辑，但异常分支不一致。</td></tr>
+          <tr><td><code>02</code></td><td><a href="#c2">移除空壳 Saga 上下文，建立显式事件契约</a></td><td>common / order / payment</td><td>中（清理认知负担）</td><td>已确认</td><td>低</td><td>低</td><td>DistributedTransactionContext 没有持久化也没有闭环，正在制造虚假安全感。</td></tr>
+          <tr><td><code>03</code></td><td><a href="#c3">收银台移出本地事务内的远程写，建立深模块 Checkout</a></td><td>order / member / coupon</td><td>高</td><td>已确认</td><td>高</td><td>高</td><td>数据库事务跨网络调用，补偿依赖进程存活，且与库存异步语义不一致。</td></tr>
+          <tr><td><code>04</code></td><td><a href="#c4">手工退款状态机移出 Outbox</a></td><td>order / payment</td><td>高</td><td>已确认</td><td>中高</td><td>高</td><td>Outbox 承担了业务状态表与跨服务查询接口，规则难以审计和测试。</td></tr>
+          <tr><td><code>05</code></td><td><a href="#c5">收敛发货占用与履约状态机</a></td><td>order / logistics / warehouse</td><td>高</td><td>已确认</td><td>高</td><td>高</td><td>同一物理发货在三个库有状态，订单和物流各有一套补偿引擎并互相调用。</td></tr>
+          <tr><td><code>06</code></td><td><a href="#c6">统一库存账本或建立明确的同步投影</a></td><td>inventory / warehouse</td><td>高</td><td>已确认</td><td>高</td><td>高</td><td>逻辑库存与物理库存互不同步，既有库存变更事件无人消费。</td></tr>
+          <tr><td><code>07</code></td><td><a href="#c7">把订单模块拆成窄接口的深模块，控制器去掉 Mapper</a></td><td>order</td><td>高</td><td>已确认</td><td>中</td><td>中</td><td>25 方法接口 + 1051 行实现 + 控制器直连数据库，变更影响面最大。</td></tr>
+          <tr><td><code>08</code></td><td><a href="#c8">拆分公共基础设施与契约，消除 DTO 双份维护</a></td><td>common / 多域</td><td>中</td><td>已确认</td><td>中低</td><td>低</td><td>所有模块依赖 common 的全部 DTO，副本注释要求人工同步。</td></tr>
+          <tr><td><code>09</code></td><td><a href="#c9">商家归属与租户上下文收敛为显式接口</a></td><td>merchant 及其他域</td><td>中</td><td>已确认（影响范围待业务确认）</td><td>中</td><td>中高</td><td>商家域只有 CRUD，归属规则在四个域各写一遍，还保留商品服务回查旧数据。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="toc" style="margin-top:16px">
+      <a href="#c1"><span class="num">01</span><span>统一 Outbox Relay</span></a>
+      <a href="#c2"><span class="num">02</span><span>移除空壳 Saga 上下文</span></a>
+      <a href="#c3"><span class="num">03</span><span>收银台事务边界与 Checkout 深模块</span></a>
+      <a href="#c4"><span class="num">04</span><span>手工退款状态机移出 Outbox</span></a>
+      <a href="#c5"><span class="num">05</span><span>发货占用与履约状态机收敛</span></a>
+      <a href="#c6"><span class="num">06</span><span>库存双账本同步</span></a>
+      <a href="#c7"><span class="num">07</span><span>订单模块深层化</span></a>
+      <a href="#c8"><span class="num">08</span><span>公共模块与契约归属</span></a>
+      <a href="#c9"><span class="num">09</span><span>商家归属与租户上下文</span></a>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>各域观察</h2>
+      <p>下面是基于源码结构和调用链的定性判断，用于解释候选方案的落点，不替代运行时指标。</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>域</th><th>内聚性</th><th>对外依赖</th><th>封装深度</th><th>主要观察</th></tr></thead>
+        <tbody>
+          <tr><td><strong>order</strong></td><td>低到中</td><td>7 个 Feign 客户端（其中 InventoryClient 未被使用）、6 个 MQ 监听器</td><td>浅：25 方法 Service、1051 行实现、控制器直连 Mapper</td><td>收银台、查询、履约状态、售后、商家归属、Outbox 管理混在一起；最高频变更文件。</td></tr>
+          <tr><td><strong>payment</strong></td><td>中</td><td>order（同步快照、手工退款入口、对账）</td><td>中：452 行支付服务 + 对账/结算各自独立</td><td>退款、补偿退款、手工退款结果查询共用同一 Outbox 通道；与订单形成资金状态闭环。</td></tr>
+          <tr><td><strong>inventory</strong></td><td>中高</td><td>product（SKU 信息/归属）</td><td>中高：库存操作集中、事件日志与锁清晰</td><td>库存扣减/释放/消费自身内聚；与仓储物理库存完全隔离。</td></tr>
+          <tr><td><strong>warehouse</strong></td><td>中</td><td>无 Feign 出站；本地 5 个服务</td><td>中：业务服务存在，但 438 行控制器与内部控制器直连 Mapper</td><td>入库、出库、盘点、物理库存各自更新；租户头解析在 34 个接口重复。</td></tr>
+          <tr><td><strong>logistics</strong></td><td>中</td><td>order、warehouse</td><td>中：866 行发货服务 + 独立 ManagedOutboundService</td><td>发货、轨迹、承运商、仓配同步同一域内；占用订单与取消出库的分布式流程埋在定时器里。</td></tr>
+          <tr><td><strong>merchant</strong></td><td>低（作为业务域）</td><td>auth</td><td>浅：572 行总计，CRUD + 审核 + Outbox</td><td>没有拥有“商家归属”这一核心概念，规则散落在订单、支付、库存、物流、仓储。</td></tr>
+          <tr><td><strong>member</strong></td><td>中</td><td>order（同步查询）</td><td>中：积分、成长、等级、预订、退款补偿分散为多个服务</td><td>积分抵扣金额与比例由订单计算和持久化，积分规则由会员域持有；会员同时经 MQ 与内部 HTTP 提供退款补偿入口。</td></tr>
+          <tr><td><strong>common</strong></td><td>混合</td><td>被所有模块依赖</td><td>中：OutboxService 有一定深度，但包内混杂基础设施与契约</td><td>34 个 DTO、事务上下文、租户、JWT、Web/Redis/MyBatis 依赖放在同一 artifact。</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============================== C1 ============================== -->
+  <section class="candidate" id="c1">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">01</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：高（低风险速赢）</span>
+        <span class="badge">成本：中低</span>
+        <span class="badge">风险：低</span>
+      </div>
+      <h3>统一 Outbox Relay，修掉未知 topic 的差异化行为</h3>
+      <p class="sub">六个业务模块各自实现了几乎相同的 Outbox 投递循环；差异只存在于 topic 到 payload 类型的映射，但异常分支的不一致已经形成实际缺陷。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>每个启用 Outbox 的服务都维护一个自己的 Publisher：加载待发送批次、抢占租约、反序列化 JSON、同步发送 RocketMQ、标记成功或失败。这段可靠性逻辑被复制了六份。新增事件时要在业务代码和发布器的 switch 里各改一次；未知 topic 在不同模块中有四种行为：按错误的默认类型反序列化、抛异常后重试、或者根本不标记发送而永久留在队头。此外订单与支付各自暴露了一套相同语义的 Outbox 管理端接口和 VO。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-order/.../outbox/OrderOutboxPublisher.java:38-60</code></span>与 <code>InventoryOutboxPublisher.java:39-51</code>、<code>WarehouseOutboxPublisher.java:36-50</code>、<code>LogisticsOutboxPublisher.java:36-50</code>、<code>MerchantOutboxPublisher.java:41-57</code>、<code>PaymentOutboxPublisher.java:48-73</code>：六份同构的 load → markSending → readValue → syncSend → markSent/markFailed 循环。</li>
+        <li><span class="path"><code>OrderOutboxPublisher.publishPending</code> 第 43-52 行</span>：<code>default -&gt; OrderInventoryMessage.class</code>。任何新增订单 topic 若忘记加入 switch，都会被当成库存消息反序列化后再发送。</li>
+        <li><span class="path"><code>InventoryOutboxPublisher.publishPendingMessages</code> 第 43-46 行</span>：非 <code>order-stock-reserved</code> 一律按 <code>OrderPaidMessage</code> 反序列化。</li>
+        <li><span class="path"><code>MerchantOutboxPublisher.publishPendingMessages</code> 第 46-50 行</span>：未知 topic 下 <code>type == null</code> 时直接 <code>continue</code>，既不 <code>markSending</code> 也不 <code>markFailed</code>。该行会一直留在 PENDING 并被每轮批次优先取到，形成队头阻塞。</li>
+        <li><span class="path"><code>ecommerce-order/.../controller/AdminOrderController.java:40-70</code> 与 <code>ecommerce-payment/.../controller/AdminPaymentController.java:34-68</code></span>：两套查询/汇总/重试接口；<code>OrderServiceImpl:666-686</code> 与 <code>PaymentServiceImpl:353-373</code> 的实现也几乎相同；<code>OutboxMessageVO</code> 在两个模块各有一份。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>六份实现与未知 topic 分支均直接来自代码，已确认。队头阻塞的实际影响取决于是否已经存在未知 topic 的历史消息，可用 <code>SELECT topic, status, COUNT(*) FROM message_outbox GROUP BY topic, status</code> 核对。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：每个服务一份发布器</span><span class="now">重复 + 行为漂移</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 250" role="img" aria-label="当前 Outbox 依赖：六个业务模块各自维护 OutboxPublisher，内部有 topic 到 payload 类型的 switch，分别连接自己的 message_outbox 表和 RocketMQ">
+            <rect class="dg-danger" x="20" y="18" width="240" height="160" rx="8"></rect>
+            <text class="t" x="140" y="42" text-anchor="middle" style="fill:var(--danger)">6 个模块各持一份 OutboxPublisher</text>
+            <text class="s" x="38" y="66">Order / Payment / Inventory</text>
+            <text class="s" x="38" y="84">Warehouse / Logistics / Merchant</text>
+            <text class="s" x="38" y="106">相同循环：load → markSending →</text>
+            <text class="s" x="38" y="122">readValue → syncSend → markSent/Failed</text>
+            <text class="s" x="38" y="144">差异仅在 topic → payload class 的 switch</text>
+            <text class="s d" x="38" y="164">未知 topic：默认类型 / 抛异常 / 静默跳过</text>
+
+            <rect class="dg-box" x="315" y="58" width="130" height="62" rx="8"></rect>
+            <text class="t" x="380" y="82" text-anchor="middle">message_outbox</text>
+            <text class="s" x="380" y="100" text-anchor="middle">各自服务数据库</text>
+
+            <rect class="dg-box" x="505" y="58" width="135" height="62" rx="8"></rect>
+            <text class="t" x="572" y="82" text-anchor="middle">RocketMQ</text>
+            <text class="s" x="572" y="100" text-anchor="middle">按 topic 投递</text>
+
+            <path class="dg-line" d="M260 89 L313 89" marker-end="url(#m-gray)"></path>
+            <text class="m" x="262" y="80">轮询 / 租约</text>
+            <path class="dg-line" d="M445 89 L503 89" marker-end="url(#m-gray)"></path>
+            <text class="m" x="452" y="80">syncSend</text>
+
+            <rect class="dg-soft" x="20" y="200" width="620" height="36" rx="6"></rect>
+            <text class="s" x="330" y="222" text-anchor="middle">新增事件 = 业务代码 + 发布器 switch 两处修改；Admin 管理端接口和 VO 在 Order/Payment 双份维护</text>
+          </svg>
+        </div>
+        <figcaption>同一种可靠性机制在六个模块内重复实现，且未知 topic 的异常策略没有统一。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：公共 Relay + 声明式 topic 注册</span><span class="target">深模块</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 250" role="img" aria-label="目标 Outbox 架构：各业务模块注册 TopicDescriptor，公共 OutboxRelay 负责轮询、租约、重试、序列化与发送，通过 OutboxTransport 连接各服务数据库和 RocketMQ">
+            <rect class="dg-soft" x="18" y="24" width="165" height="158" rx="8"></rect>
+            <text class="t" x="100" y="48" text-anchor="middle">各业务模块</text>
+            <text class="s" x="34" y="72">order / payment</text>
+            <text class="s" x="34" y="90">inventory / warehouse</text>
+            <text class="s" x="34" y="108">logistics / merchant</text>
+            <text class="s" x="34" y="132">只声明：</text>
+            <text class="m" x="34" y="150">TopicDescriptor(topic,</text>
+            <text class="m" x="34" y="164">payloadType, aggregateType)</text>
+
+            <rect class="dg-accent" x="235" y="18" width="225" height="170" rx="10"></rect>
+            <text class="t a" x="347" y="44" text-anchor="middle" style="fill:var(--accent)">common OutboxRelay（深模块）</text>
+            <text class="s" x="255" y="70">loadPendingBatch / markSending（租约）</text>
+            <text class="s" x="255" y="88">反序列化：按注册表查找类型</text>
+            <text class="s" x="255" y="106">syncSend → markSent / markFailed</text>
+            <text class="s" x="255" y="124">指数退避、最大重试、批次上限</text>
+            <text class="s" x="255" y="142">未知 topic → markFailed + 告警</text>
+            <text class="s" x="255" y="160">统一 Admin 查询 / 重试接口</text>
+
+            <rect class="dg-box" x="505" y="34" width="135" height="55" rx="8"></rect>
+            <text class="t" x="572" y="56" text-anchor="middle">message_outbox</text>
+            <text class="s" x="572" y="74" text-anchor="middle">各服务数据库</text>
+
+            <rect class="dg-box" x="505" y="116" width="135" height="55" rx="8"></rect>
+            <text class="t" x="572" y="138" text-anchor="middle">RocketMQ</text>
+            <text class="s" x="572" y="156" text-anchor="middle">经 OutboxTransport</text>
+
+            <path class="dg-accent-line" d="M183 105 L233 105" marker-end="url(#m-accent)"></path>
+            <text class="m" x="184" y="96">注册描述</text>
+            <path class="dg-line" d="M460 62 L503 62" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M460 105 L503 143" marker-end="url(#m-gray)"></path>
+            <text class="m" x="468" y="122">发送</text>
+
+            <rect class="dg-ok" x="18" y="202" width="622" height="34" rx="6"></rect>
+            <text class="s ok" x="329" y="223" text-anchor="middle">Transport 以接口留在 common，RocketMQ 适配器由各服务提供（common 不强制引入 RocketMQ 依赖）</text>
+          </svg>
+        </div>
+        <figcaption>可靠性逻辑只实现一次；业务模块剩余的接口只有一个描述符注册动作。未知 topic 统一失败并可见，而不是默默卡住。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>同一可靠性机制存在六种行为，测试和排障要分别理解，新增模块还可能复制出第七种。</li>
+          <li>未知 topic 的默认分支会静默发送错误类型的 payload；商户模块则让毒消息永久占据队头，后续消息可能被饿死。</li>
+          <li>管理端查询/重试接口和 VO 复制在订单与支付，接口演进需要双份修改。</li>
+          <li>“topic 到 payload 类型”的映射本应由事件契约本身声明，现在却藏在发送端的 if/switch 里。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>Relay 是典型深模块：接口极小（注册描述符、驱动批次），内部封装租约、序列化、重试、退避、失败标记。</li>
+          <li>新增事件只需在发布方定义一次 <code>TopicDescriptor</code>，消费者和发布器都不再维护平行列表。</li>
+          <li>Transport 作为窄接口留在公共层，各服务用自己的 RocketMQ 适配器，避免公共模块强依赖消息中间件。</li>
+          <li>租约与重试语义拥有一套测试，行为可预测且可观测。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>删除 6 个 Publisher 主体约 250-300 行重复代码，以及订单/支付的重复 Outbox 管理实现。</li>
+        <li>统一毒消息处理：未知 topic 明确失败、可查询、可重试，不再阻塞后续消息。</li>
+        <li>新事件接入从“改业务 + 改发送端 switch + 改测试”降为“声明一个描述符”。</li>
+        <li>Admin 侧拥有一个一致的 Outbox 视图，便于运维与 AI Agent 定位消息卡点。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>涉及 6 个模块的 outbox 包、common 新增 Relay 与 Transport 接口、订单/支付管理接口收口。</div>
+        <div class="cost-item"><span>风险</span>低到中：必须保持现有 payload JSON 格式和租约/退避语义；不同模块的 batch-size 配置需要保留。</div>
+        <div class="cost-item"><span>兼容</span>先保留旧 Publisher 类作为薄适配层，逐个模块切换；历史未知 topic 先查清楚再决定重试或归档。</div>
+        <div class="cost-item"><span>注意</span>common 不能无条件引入 RocketMQ starter，否则不需要 MQ 的模块会多出依赖。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>为每个现有 topic 建立 JSON 往返契约测试：序列化后按注册表反序列化得到同一类型和字段。</li>
+        <li>Relay 单测：批次上限、租约抢占冲突、发送成功/失败、退避时间、达到最大重试后不再拉取、未知 topic 被标记失败而不阻塞后续消息。</li>
+        <li>Transport 适配器用假实现验证调用次数与失败传播；不需要启动真实 RocketMQ。</li>
+        <li>模块切换前后对比：同一批历史 message_outbox 记录发送出的 topic 与 payload 字节级一致。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C2 ============================== -->
+  <section class="candidate" id="c2">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">02</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：中</span>
+        <span class="badge">成本：低</span>
+        <span class="badge">风险：低</span>
+      </div>
+      <h3>移除空壳 Saga 上下文，改为显式的事件元数据契约</h3>
+      <p class="sub">名为分布式事务上下文的对象从未持久化，也没有任何生产代码把它推进到完成或失败状态；它只是把几个字符串字段塞进消息里。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p><code>DistributedTransactionContext</code> 定义了一套看似完整的状态机（INIT、PROCESSING、SUCCESS、FAILED、COMPENSATED），但在生产代码中只有两处创建它并调用一次 <code>BEGIN</code>：订单创建的 <code>OrderTransactionCoordinator.startOrderCreated</code> 和支付成功的 <code>PaymentServiceImpl.startTransaction</code>。<code>COMPLETE</code>、<code>FAIL</code>、<code>COMPENSATE</code> 从未被业务调用，状态也没有映射到数据库。消费者大多忽略 <code>transactionId</code>；只有库存模块在生成补偿幂等键时使用 <code>idempotencyKey</code>。这让人误以为存在一个统管的 Saga 协调器，实际上的幂等与补偿完全由各消费者各自实现。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-common/.../transaction/DistributedTransactionContext.java:1-126</code></span>：纯内存对象，构造参数是 <code>transactionId</code>、<code>businessNo</code>、<code>idempotencyKey</code>，状态字段没有持久化出口。</li>
+        <li><span class="path"><code>ecommerce-order/.../transaction/OrderTransactionCoordinator.java:17-32</code></span>：只调用 <code>context.apply(BEGIN, "order-created", null)</code>，然后取出两个字符串构造 <code>OrderInventoryMessage</code>。</li>
+        <li><span class="path"><code>ecommerce-payment/.../service/impl/PaymentServiceImpl.java:106-116, 430-435</code></span>：创建上下文后只复制 <code>transactionId</code> 和 <code>idempotencyKey</code> 到 <code>OrderPaidMessage</code>。</li>
+        <li><span class="path">全仓检索</span>：除 common 自身与上述生产者和单元测试外，没有 <code>DistributedTransactionContext</code> 的存储、读回或状态推进调用；<code>DistributedTransactionEvent</code> 的 <code>COMPLETE/FAIL/COMPENSATE</code> 只出现在 common 测试中。</li>
+        <li><span class="path"><code>ecommerce-inventory/.../service/impl/InventoryMessageServiceImpl.java:148-153</code></span>：库存用 <code>idempotencyKey + ":compensate"</code> 派生补偿键，这是下游对消息字段的主要消费方式。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>“没有持久化、没有闭环”是代码事实。是否曾经计划实现真正的 Saga 属于历史意图，本报告无法验证；无论原意如何，当前抽象在运行时没有提供它声称的能力。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：内存上下文到消息字段</span><span class="now">没有写入方之外的生命周期</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 250" role="img" aria-label="当前分布式事务上下文：订单和支付创建内存上下文并只执行 BEGIN，把 transactionId 和 idempotencyKey 复制进消息，库存用它派生补偿键，订单和会员消费者基本忽略">
+            <rect class="dg-box" x="18" y="26" width="130" height="42" rx="8"></rect>
+            <text class="t" x="83" y="52" text-anchor="middle">Order</text>
+            <rect class="dg-box" x="18" y="84" width="130" height="42" rx="8"></rect>
+            <text class="t" x="83" y="110" text-anchor="middle">Payment</text>
+
+            <rect class="dg-danger" x="190" y="26" width="210" height="100" rx="8"></rect>
+            <text class="t d" x="295" y="50" text-anchor="middle" style="fill:var(--danger)">DistributedTransactionContext</text>
+            <text class="s" x="205" y="72">new + BEGIN 后 status = PROCESSING</text>
+            <text class="s" x="205" y="90">无仓储、无表、无读回</text>
+            <text class="s d" x="205" y="109">COMPLETE / FAIL / COMPENSATE 无调用方</text>
+
+            <rect class="dg-box" x="450" y="26" width="190" height="66" rx="8"></rect>
+            <text class="t" x="545" y="48" text-anchor="middle">消息字段</text>
+            <text class="m" x="466" y="66">transactionId / idempotencyKey</text>
+            <text class="m" x="466" y="82">随 Outbox → RocketMQ</text>
+
+            <rect class="dg-soft" x="190" y="158" width="450" height="64" rx="8"></rect>
+            <text class="t" x="415" y="180" text-anchor="middle">消费者实际使用方式</text>
+            <text class="s" x="205" y="198">inventory：仅用 idempotencyKey 派生补偿键</text>
+            <text class="s" x="205" y="214">order / member / payment：忽略，或各用自己的表/Outbox 做幂等</text>
+
+            <path class="dg-line" d="M148 47 L188 62" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M148 105 L188 98" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M400 76 L448 62" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M545 92 L545 156" marker-end="url(#m-gray)"></path>
+            <text class="m" x="552" y="130">无状态回传</text>
+          </svg>
+        </div>
+        <figcaption>上下文对象只活在一次方法调用里，留下的产物是两个字符串字段；没有组件能查询它的状态或推进它。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：把字段提升为显式事件契约</span><span class="target">二选一，推荐左侧</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 250" role="img" aria-label="目标事件契约：发布者定义显式事件元数据 eventId、correlationId、occurredAt，经 Outbox 和 RocketMQ 投递，每个消费者使用本地幂等机制；若未来确实需要 Sagas，再建立持久化状态表">
+            <rect class="dg-accent" x="18" y="26" width="220" height="120" rx="8"></rect>
+            <text class="t a" x="128" y="50" text-anchor="middle" style="fill:var(--accent)">显式 EventEnvelope 契约</text>
+            <text class="m" x="36" y="74">eventId：全局唯一事件标识</text>
+            <text class="m" x="36" y="92">correlationId：业务流程关联号</text>
+            <text class="m" x="36" y="110">occurredAt / aggregateNo</text>
+            <text class="s" x="36" y="132">字段含义与幂等责任写进契约文档</text>
+
+            <rect class="dg-box" x="270" y="48" width="130" height="62" rx="8"></rect>
+            <text class="t" x="335" y="72" text-anchor="middle">Outbox</text>
+            <text class="s" x="335" y="90" text-anchor="middle">仅负责可靠投递</text>
+
+            <rect class="dg-box" x="435" y="48" width="105" height="62" rx="8"></rect>
+            <text class="t" x="487" y="72" text-anchor="middle">RocketMQ</text>
+
+            <rect class="dg-ok" x="250" y="148" width="390" height="62" rx="8"></rect>
+            <text class="t ok" x="445" y="170" text-anchor="middle" style="fill:var(--ok)">每个消费者拥有本地幂等</text>
+            <text class="s" x="266" y="188">库存：inventory_event_log + order lock</text>
+            <text class="s" x="266" y="203">订单：条件状态迁移 / shipping claim；会员：业务锁 + bizKey</text>
+
+            <path class="dg-accent-line" d="M240 86 L268 80" marker-end="url(#m-accent)"></path>
+            <path class="dg-line" d="M402 80 L433 80" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M487 110 L487 146" marker-end="url(#m-gray)"></path>
+
+            <rect class="dg-danger" x="18" y="170" width="205" height="55" rx="8"></rect>
+            <text class="s d" x="32" y="190" style="fill:var(--danger)">删除：common/transaction 包</text>
+            <text class="s d" x="32" y="208" style="fill:var(--danger)">删除：OrderTransactionCoordinator</text>
+            <text class="s" x="32" y="222">若未来确需 Saga：再建持久化表，不预埋空壳</text>
+          </svg>
+        </div>
+        <figcaption>推荐直接删除空壳抽象，把消息里真正需要的关联字段文档化；只有当业务出现跨多步补偿的显式需求时，再引入持久化 Saga 状态表。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>名字和状态机暗示“系统会统一追踪并补偿分布式事务”，但实际没有任何组件承担这个职责，误导维护者与 AI Agent。</li>
+          <li>公共模块多出无实际深度的 <code>transaction</code> 包，增加理解成本和共享内核体积。</li>
+          <li>测试断言 <code>transactionId</code> 非空，进一步强化了这个假象，却没有验证任何真正的协调行为。</li>
+          <li>每个消费者仍然各自实现幂等，真正的规则反而没有集中写在契约里。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>把“做什么”和“看起来像什么”对齐：消息契约只声明关联标识与幂等要求，消费者各负其责。</li>
+          <li>删除死抽象后，公共模块更小，新的开发者不会误以为只需调用 <code>apply(COMPLETE)</code> 就能获得 Saga 能力。</li>
+          <li>如果未来确实需要编排长流程，可以基于真实需求设计持久化状态与恢复机制，而不是从空壳开始猜。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>移除误导性抽象与无调用方的状态枚举。</li>
+        <li>事件契约字段含义清晰，消费者幂等策略可被单独审查。</li>
+        <li>减少公共模块中需要所有服务编译的类。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>删除 common transaction 包、订单 Coordinator；保留消息中已有的 transactionId/idempotencyKey 字段名以兼容在途消息。</div>
+        <div class="cost-item"><span>风险</span>低：需要更新相关单元测试的构造参数和断言，不改变任何运行时业务语义。</div>
+        <div class="cost-item"><span>兼容</span>字段保留并标注为兼容字段，待确认没有在途消息后再从 DTO 移除。</div>
+        <div class="cost-item"><span>依赖</span>可与候选 08（契约归属）合并执行。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>所有消息 DTO 的 JSON 序列化/反序列化往返测试，确保字段名与格式不变。</li>
+        <li>重放测试：同一消息重复投递时，库存、订单、会员各自仍只生效一次。</li>
+        <li>全仓编译与静态检索确认不再有对 <code>DistributedTransactionContext</code> 的引用。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C3 ============================== -->
+  <section class="candidate" id="c3">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">03</span>
+        <span class="badge confirmed">问题结构已确认</span>
+        <span class="badge caution">线上发生次数待核对</span>
+        <span class="badge">优先级：高</span>
+        <span class="badge">成本：高</span>
+        <span class="badge">风险：高</span>
+      </div>
+      <h3>收银台移出本地事务内的远程写，收敛为 Checkout 深模块</h3>
+      <p class="sub">创建订单的数据库事务包含对商品、优惠券、会员的同步 HTTP 调用，且对优惠券和积分使用与库存完全不同的补偿机制。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p><code>OrderServiceImpl.createOrder</code> 标注 <code>@Transactional</code>，在同一个本地数据库事务里完成：读取商品 SKU 快照、查询并占用优惠券、计算并预订会员积分、写订单和明细、写 Outbox。优惠券的释放依赖事务 <code>afterCompletion</code> 回调里开新事务写 Outbox；积分的释放在 catch 块里直接同步调用会员服务。进程在“远端成功、本地提交或回滚未完成”的窗口崩溃时，事务回调不会执行，优惠券可能保持已使用，积分预订单要等到会员侧孤儿任务过期后、且订单查询返回 404 才会释放。与此同时，同一收银台的库存锁定却走 Outbox 异步消息，导致同一业务流程混用同步与异步两套语义。此外积分抵扣比例、整除校验和金额扣减计算放在订单模块，而积分资产与规则属于会员域。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-order/.../service/impl/OrderServiceImpl.java:126-243</code></span>：<code>@Transactional createOrder</code>；第 150 行调用 <code>loadSkuSnapshots</code>（Feign 商品服务），第 223 行 <code>reservePointsIfNeeded</code>（Feign 会员），第 231 行 <code>couponClient.use</code>（Feign 优惠券），第 220 行写 Outbox。</li>
+        <li><span class="path"><code>OrderServiceImpl.java:270-282</code></span>：<code>releaseCouponIfCheckoutRollsBack</code> 注册 <code>TransactionSynchronization.afterCompletion</code>，只在当前 JVM 正常回调时通过 <code>REQUIRES_NEW</code> 的 <code>CouponReleaseOutboxService</code> 写入释放消息。</li>
+        <li><span class="path"><code>OrderServiceImpl.java:239-242, 986-999</code></span>：catch 中 <code>releaseReservedPointsQuietly</code> 同步调用会员释放接口并吞掉异常。</li>
+        <li><span class="path"><code>OrderServiceImpl.java:968-984</code></span>：<code>calculatePointsDeduction</code> 在订单域读取 <code>member.points.deduction.*</code> 配置并校验整除、计算抵扣金额；<code>PointsReservationServiceImpl</code> 在会员域只看到预订请求。</li>
+        <li><span class="path"><code>ecommerce-member/.../consumer/OrphanPointsReservationJob.java:118-137</code></span>：过期预订只有在查询订单返回 404 时才调用取消；若订单已存在但未进入正常支付/取消事件链路，处理依赖后续事件。</li>
+        <li><span class="path"><code>ecommerce-order/.../client/InventoryClient.java</code> 与 <code>InventoryClientFallback.java</code></span>：仍保留同步扣减/释放 Feign 客户端，兜底实现直接返回 <code>Result.ok()</code>；当前业务代码没有注入使用，属于遗留的死代码与危险兜底。</li>
+        <li><span class="path"><code>OrderServiceImpl.java:813-834</code></span>：订单列表组装时同步调用物流 <code>getFulfillmentSummary</code>，异常被吞掉并返回空 Map，视图会静默缺少履约信息。</li>
+      </ul>
+      <div class="note"><strong>确定性与推断：</strong>事务内存在同步远程写、补偿依赖进程内回调是代码事实。是否已经产生优惠券或积分的孤儿记录，以及在线上发生的频率，取决于服务崩溃和大超时窗口，需要查询会员预订表与优惠券状态做核对，不能仅凭代码下结论。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：一个数据库事务包住多个远程写</span><span class="now">补偿不在持久记录中</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 270" role="img" aria-label="当前收银台：OrderServiceImpl 的 createOrder 事务内部写订单、明细和 Outbox，同时通过 Feign 同步调用 Product、Coupon 和 Member，补偿依赖 catch 和事务回调">
+            <rect class="dg-danger" x="15" y="15" width="630" height="165" rx="10"></rect>
+            <text class="t d" x="330" y="38" text-anchor="middle" style="fill:var(--danger)">OrderServiceImpl.createOrder @Transactional（本地数据库事务）</text>
+
+            <rect class="dg-box" x="34" y="58" width="150" height="80" rx="8"></rect>
+            <text class="t" x="109" y="82" text-anchor="middle">本地写</text>
+            <text class="s" x="48" y="102">order + order_item</text>
+            <text class="s" x="48" y="120">outbox(order-created)</text>
+
+            <rect class="dg-box" x="220" y="58" width="115" height="62" rx="8"></rect>
+            <text class="t" x="277" y="82" text-anchor="middle">Product</text>
+            <text class="s" x="277" y="100" text-anchor="middle">SKU 快照</text>
+
+            <rect class="dg-box" x="360" y="58" width="115" height="62" rx="8"></rect>
+            <text class="t" x="417" y="82" text-anchor="middle">Coupon</text>
+            <text class="s" x="417" y="100" text-anchor="middle">verify / use</text>
+
+            <rect class="dg-box" x="500" y="58" width="130" height="62" rx="8"></rect>
+            <text class="t" x="565" y="82" text-anchor="middle">Member</text>
+            <text class="s" x="565" y="100" text-anchor="middle">reserve / release</text>
+
+            <path class="dg-danger-line" d="M184 98 L218 98" marker-end="url(#m-danger)"></path>
+            <path class="dg-danger-line" d="M184 98 L358 98" marker-end="url(#m-danger)"></path>
+            <path class="dg-danger-line" d="M184 98 L498 98" marker-end="url(#m-danger)"></path>
+            <text class="m d" x="228" y="144">同步 Feign，占用数据库连接与行锁</text>
+
+            <rect class="dg-soft" x="34" y="150" width="596" height="22" rx="4"></rect>
+            <text class="s" x="332" y="165" text-anchor="middle">优惠券释放：afterCompletion 回调开新事务写 Outbox；积分释放：catch 中同步调用并吞异常</text>
+
+            <rect class="dg-soft" x="15" y="200" width="630" height="56" rx="8"></rect>
+            <text class="s" x="30" y="222">库存锁定却走 Outbox 异步：同一个收银台流程混用两种一致性语义</text>
+            <text class="s d" x="30" y="242" style="fill:var(--danger)">崩溃窗口：远端占用成功，本地事务尚未提交/回滚 → 进程内回调丢失 → 孤儿占用只能靠兜底任务</text>
+          </svg>
+        </div>
+        <figcaption>本地事务跨越网络调用，补偿动作存放在当前进程的回调栈里而不是持久记录里。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：本地事务先落盘，预订与补偿走持久事件</span><span class="target">深模块 Checkout</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 280" role="img" aria-label="目标收银台：OrderCheckout 深模块在一个本地事务里写订单、明细和 Outbox，提交后通过 Outbox 事件通知优惠券与会员预订，预订结果事件驱动订单状态机，补偿走 Outbox 与对账任务">
+            <rect class="dg-accent" x="18" y="24" width="190" height="170" rx="10"></rect>
+            <text class="t a" x="113" y="48" text-anchor="middle" style="fill:var(--accent)">OrderCheckout（深模块）</text>
+            <text class="m" x="34" y="72">place(userId, request)</text>
+            <text class="m" x="34" y="90">findByRequest(userId, id)</text>
+            <text class="s" x="34" y="116">内部隐藏：幂等指纹、价格快照</text>
+            <text class="s" x="34" y="134">优惠/积分预订协调、补偿、对账</text>
+            <text class="s" x="34" y="160">对外只暴露下单结果与状态查询</text>
+            <text class="s" x="34" y="180">测试可用端口假实现，不依赖 Mapper</text>
+
+            <rect class="dg-box" x="260" y="28" width="170" height="76" rx="8"></rect>
+            <text class="t" x="345" y="52" text-anchor="middle">本地事务</text>
+            <text class="s" x="345" y="72" text-anchor="middle">order + order_item</text>
+            <text class="s" x="345" y="90" text-anchor="middle">+ outbox(order-created)</text>
+
+            <rect class="dg-box" x="480" y="22" width="160" height="58" rx="8"></rect>
+            <text class="t" x="560" y="44" text-anchor="middle">Coupon 消费者</text>
+            <text class="s" x="560" y="62" text-anchor="middle">按 eventId 幂等占用/释放</text>
+
+            <rect class="dg-box" x="480" y="94" width="160" height="58" rx="8"></rect>
+            <text class="t" x="560" y="116" text-anchor="middle">Member 消费者</text>
+            <text class="s" x="560" y="134" text-anchor="middle">按 eventId 预订/释放积分</text>
+
+            <rect class="dg-ok" x="260" y="140" width="170" height="62" rx="8"></rect>
+            <text class="t ok" x="345" y="162" text-anchor="middle" style="fill:var(--ok)">预订结果事件</text>
+            <text class="s" x="275" y="180">成功 → 继续履约</text>
+            <text class="s" x="275" y="196">失败/超时 → outbox 补偿并取消</text>
+
+            <rect class="dg-soft" x="480" y="176" width="160" height="64" rx="8"></rect>
+            <text class="s" x="492" y="198">定时对账：未决预订与</text>
+            <text class="s" x="492" y="214">订单终态比对，发起释放</text>
+            <text class="s" x="492" y="230">持久记录可重放</text>
+
+            <path class="dg-accent-line" d="M208 88 L258 78" marker-end="url(#m-accent)"></path>
+            <path class="dg-line" d="M430 54 L478 46" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M430 84 L478 116" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M560 152 L432 168" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M560 176 L560 150" marker-end="url(#m-gray)"></path>
+            <text class="m" x="438" y="66">Outbox</text>
+          </svg>
+        </div>
+        <figcaption>先把订单和 Outbox 落到本地事务，再由可重试的事件驱动优惠券与积分预订；失败路径也由持久事件和定时对账兜底，不再依赖进程回调。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>数据库事务在等待远程 HTTP 时持有连接与可能存在的行锁，下游抖动会放大成数据库资源问题。</li>
+          <li>补偿动作没有持久记录：只有当前进程能正常跑完 catch 或事务回调时才会释放，崩溃或断电就会丢失。</li>
+          <li>优惠券释放走 Outbox，积分释放走同步 Feign，库存走 Outbox 异步，同一业务动作三套一致性语义。</li>
+          <li>积分抵扣规则与比例配置在订单域，积分资产在会员域，规则调整要跨两个服务发版。</li>
+          <li>测试 <code>createOrder</code> 必须同时 mock 9 个构造协作者与事务同步器，难以覆盖真实失败时序。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>本地事务只包含本地表和 Outbox，提交后由事件驱动下游；这是与现有库存扣减一致的模式。</li>
+          <li>预订与补偿都有持久记录，可重试、可对账、可在进程重启后恢复。</li>
+          <li><code>OrderCheckout</code> 把价格快照、幂等、预订、补偿隐藏在一个小接口后，调用方和测试只关心结果。</li>
+          <li>积分规则要么归会员域提供报价/预订结果，要么作为显式规则快照由双方契约定义，避免两边各自理解。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>消除“远程成功、本地未提交且无补偿”的崩溃窗口，孤儿优惠券/积分可通过事件重放与对账修复。</li>
+        <li>缩短数据库事务，减少网络抖动导致的连接池与锁争用。</li>
+        <li>收银台流程统一到事件驱动，订单服务与会员/优惠券服务的协作模式可复用。</li>
+        <li>核心下单逻辑可在不 mock Mapper 的情况下，通过端口假实现验证成功、失败、超时、重放路径。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>大：新增预订/结果事件与消费者，调整订单状态与前端等待语义；优惠券与会员服务要支持幂等占用/释放与结果回报。</div>
+        <div class="cost-item"><span>风险</span>高：下单失败反馈从同步即时变为异步，需要明确用户可见状态（例如“处理中/失败可退”）；必须在影子流量下验证。</div>
+        <div class="cost-item"><span>迁移</span>分阶段：先抽出 OrderCheckout 接口与端口；再把远程写移出事务并用 Outbox 补偿；最后下线旧同步路径与未使用 InventoryClient。</div>
+        <div class="cost-item"><span>数据</span>需为历史未决积分预订与优惠券占用做一次对账，确认迁移前没有累积脏数据。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>幂等：相同 <code>clientRequestId</code> 重复提交返回同一订单；相同请求不同内容返回冲突。</li>
+        <li>失败时序：优惠券不可用、积分不足、会员超时、下游成功但本地事件写入失败、消费重放、进程在提交后崩溃再恢复。</li>
+        <li>事务边界：断言本地事务开启期间不发起远程写；Outbox 与订单同事务写入或同时回滚。</li>
+        <li>补偿：预订成功但订单最终取消/超时，事件重放只释放一次；对账任务能修复未决记录。</li>
+        <li>商品价格与名称快照在后续商品变更后保持不变。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C4 ============================== -->
+  <section class="candidate" id="c4">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">04</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：高</span>
+        <span class="badge">成本：中高</span>
+        <span class="badge">风险：高</span>
+      </div>
+      <h3>把手工退款状态机从 Outbox 移出，建立显式退款申请</h3>
+      <p class="sub">一次手工退款的请求状态、拒绝原因、幂等键和结果查询依赖 <code>message_outbox</code> 行的存在与 payload JSON，订单与支付两边互相读取对方的 Outbox。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>用户发起手工退款时，支付服务先同步调用订单服务；订单服务校验资格后把请求写入自己的 Outbox。被拒绝的请求也被写成一条状态为 SENT 的 Outbox 消息（topic 为 <code>manual-refund-rejected</code>），用“存在一条消息”表示业务状态。支付消费退款请求、写入退款流水和结果事件；订单再消费结果事件更新状态与库存释放。查询退款结果时，支付先查自己的 Outbox payload，查不到再通过 Feign 读取订单侧的 Outbox 状态。也就是说，消息投递日志承担了业务状态表的职责，两个服务还跨域读取对方的投递日志。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-order/.../service/AfterSaleService.java:138-187</code></span>：拒绝手工退款时调用 <code>outbox.recordCompleted("manual-refund", key, REJECTED_MANUAL_REFUND, ...)</code>（第 168 行）；<code>hasManualRefundRecord</code> 通过 <code>outbox.queryMessages(new OutboxQuery("manual-refund", topic, null, key), 1, 1)</code> 判断状态（第 185-187 行）；<code>manualRefundState</code> 根据消息是否存在返回 REJECTED / PENDING / UNKNOWN（第 178-183 行）。</li>
+        <li><span class="path"><code>ecommerce-payment/.../service/impl/PaymentServiceImpl.java:334-350</code></span>：<code>manualRefundResult</code> 先按 aggregateId 查支付自己的 Outbox 并解析 <code>payloadJson</code>，否则调用 <code>orderClient.manualRefundState(orderNo, requestId)</code> 读取订单 Outbox 状态。</li>
+        <li><span class="path"><code>PaymentServiceImpl.java:165-208, 223-250</code></span>：<code>refundAfterSale</code> 与 <code>refundCompensation</code> 均用 <code>outboxService.queryMessages(...)</code> 判断是否已处理；手工退款和售后共用 <code>after-sale-refund-requested</code> / <code>order-refunded</code> 主题，通过 aggregate 与 key 区分。</li>
+        <li><span class="path"><code>ecommerce-order/.../service/AfterSaleService.java:146-176</code></span>：订单以 <code>manual_refund_key</code> 字段作为互斥锁，同时把请求写入 Outbox；支付端的 <code>refund</code>、<code>refundAfterShipment</code>、<code>refundByMerchant</code> 都汇入这条链路。</li>
+        <li><span class="path"><code>ecommerce-payment/.../service/impl/PaymentServiceImpl.java:145-162</code></span>：支付在发起请求前只做金额校验，退款资格、发货占用判断、是否允许售后退款等规则在订单侧，结果又通过 Outbox 返回。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>Outbox 被当作业务状态表、两边互相查询对方 Outbox 是代码事实。是否发生过 Outbox 清理/归档导致历史退款状态丢失，取决于部署与运维策略，需查表确认。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：四跳异步 + 跨服务读 Outbox</span><span class="now">投递日志即状态库</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 280" role="img" aria-label="当前手工退款流程：客户端调用支付接口，支付同步调用订单校验并写订单 Outbox，订单 Outbox 经 MQ 到支付消费者，支付写 Outbox 经 MQ 回订单；结果查询读取两边 Outbox">
+            <rect class="dg-box" x="14" y="24" width="92" height="44" rx="8"></rect>
+            <text class="t" x="60" y="50" text-anchor="middle">Client</text>
+            <rect class="dg-box" x="132" y="24" width="120" height="44" rx="8"></rect>
+            <text class="t" x="192" y="44" text-anchor="middle">Payment API</text>
+            <text class="s" x="192" y="59" text-anchor="middle">refund()</text>
+            <rect class="dg-box" x="282" y="24" width="145" height="52" rx="8"></rect>
+            <text class="t" x="354" y="45" text-anchor="middle">Order AfterSale</text>
+            <text class="s" x="354" y="62" text-anchor="middle">校验 + manual_refund_key</text>
+            <rect class="dg-danger" x="455" y="24" width="190" height="52" rx="8"></rect>
+            <text class="t d" x="550" y="45" text-anchor="middle" style="fill:var(--danger)">Order Outbox</text>
+            <text class="s" x="550" y="62" text-anchor="middle">recordCompleted / enqueue = 状态</text>
+
+            <path class="dg-line" d="M106 46 L130 46" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M252 46 L280 46" marker-end="url(#m-gray)"></path>
+            <text class="m" x="254" y="38">Feign</text>
+            <path class="dg-line" d="M427 50 L453 50" marker-end="url(#m-gray)"></path>
+
+            <rect class="dg-box" x="282" y="108" width="145" height="52" rx="8"></rect>
+            <text class="t" x="354" y="129" text-anchor="middle">Payment 消费者</text>
+            <text class="s" x="354" y="146" text-anchor="middle">refundAfterSale</text>
+            <rect class="dg-danger" x="455" y="108" width="190" height="52" rx="8"></rect>
+            <text class="t d" x="550" y="129" text-anchor="middle" style="fill:var(--danger)">Payment Outbox</text>
+            <text class="s" x="550" y="146" text-anchor="middle">去重查询 + 结果 payload</text>
+            <rect class="dg-box" x="282" y="188" width="145" height="48" rx="8"></rect>
+            <text class="t" x="354" y="208" text-anchor="middle">Order finish</text>
+            <text class="s" x="354" y="224" text-anchor="middle">更新售后 / 释放库存</text>
+
+            <path class="dg-line" d="M550 76 L480 106" marker-end="url(#m-gray)"></path>
+            <text class="m" x="502" y="96">MQ request</text>
+            <path class="dg-line" d="M427 134 L453 134" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M550 160 L480 190" marker-end="url(#m-gray)"></path>
+            <text class="m" x="492" y="188">MQ refunded</text>
+
+            <rect class="dg-danger" x="14" y="190" width="245" height="74" rx="8"></rect>
+            <text class="t d" x="136" y="212" text-anchor="middle" style="fill:var(--danger)">结果查询：读取两个 Outbox</text>
+            <text class="s" x="28" y="232">payment.manualRefundResult</text>
+            <text class="s" x="28" y="248">→ 读 Payment Outbox payloadJson</text>
+            <text class="s" x="28" y="260">→ Feign order.manualRefundState 读 Order Outbox</text>
+
+            <path class="dg-danger-line" d="M259 226 L452 148" marker-end="url(#m-danger)"></path>
+          </svg>
+        </div>
+        <figcaption>每次请求与拒绝都写成消息；结果查询要读取两边投递日志，业务状态无法独立于消息表存在。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：显式退款申请状态机 + Outbox 只做投递</span><span class="target">单一所有者</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 280" role="img" aria-label="目标手工退款：支付服务拥有 RefundRequest 状态机和退款流水，订单提供资格判定并接收结果事件，Outbox 只负责投递事件，客户端只查询支付服务的退款申请状态">
+            <rect class="dg-box" x="14" y="34" width="95" height="44" rx="8"></rect>
+            <text class="t" x="61" y="60" text-anchor="middle">Client</text>
+
+            <rect class="dg-accent" x="145" y="20" width="250" height="190" rx="10"></rect>
+            <text class="t a" x="270" y="46" text-anchor="middle" style="fill:var(--accent)">Payment · RefundRequest（深模块）</text>
+            <text class="m" x="162" y="70">状态机：(orderNo, requestId) 唯一</text>
+            <text class="s" x="162" y="92">REQUESTED → 资格检查 → REJECTED</text>
+            <text class="s" x="162" y="110">REQUESTED → REFUNDING → REFUNDED</text>
+            <text class="s" x="162" y="128">REQUESTED → REFUNDING → FAILED</text>
+            <text class="s" x="162" y="150">退款流水、补偿退款、部分退款共用记录</text>
+            <text class="s" x="162" y="168">outbox 只在状态转换时写事件</text>
+            <text class="s" x="162" y="192">查询接口只读本域 refund_request 表</text>
+
+            <rect class="dg-box" x="455" y="28" width="185" height="62" rx="8"></rect>
+            <text class="t" x="547" y="50" text-anchor="middle">Order</text>
+            <text class="s" x="547" y="68" text-anchor="middle">资格判定 / 订单状态迁移</text>
+            <text class="s" x="547" y="82" text-anchor="middle">manual_refund_key 仍可作互斥</text>
+
+            <rect class="dg-box" x="455" y="118" width="185" height="62" rx="8"></rect>
+            <text class="t" x="547" y="140" text-anchor="middle">Outbox</text>
+            <text class="s" x="547" y="158" text-anchor="middle">仅可靠投递</text>
+            <text class="s" x="547" y="172" text-anchor="middle">不承载状态查询</text>
+
+            <rect class="dg-box" x="455" y="198" width="185" height="52" rx="8"></rect>
+            <text class="t" x="547" y="219" text-anchor="middle">退款流水 / 支付状态</text>
+            <text class="s" x="547" y="236" text-anchor="middle">Payment 本域数据库</text>
+
+            <path class="dg-line" d="M109 56 L143 56" marker-end="url(#m-gray)"></path>
+            <path class="dg-accent-line" d="M397 74 L453 62" marker-end="url(#m-accent)"></path>
+            <text class="m" x="402" y="52">资格/结果</text>
+            <path class="dg-line" d="M455 46 L397 104" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M395 146 L453 146" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M547 180 L547 196" marker-end="url(#m-gray)"></path>
+
+            <rect class="dg-ok" x="14" y="226" width="270" height="38" rx="6"></rect>
+            <text class="s ok" x="149" y="250" text-anchor="middle" style="fill:var(--ok)">客户端轮询只访问 Payment 的退款申请状态</text>
+          </svg>
+        </div>
+        <figcaption>把退款申请与重试定义成显式实体，订单只回答“是否允许”并接收结果事件；消息表恢复为纯粹的投递基础设施。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>Outbox 行的存在被当作业务状态，拒绝请求也伪装成“已发送”的消息；消息清理、归档、重试标记都会影响业务查询语义。</li>
+          <li>支付查询订单的 Outbox，等于跨服务读取对方内部表语义；两边调整消息聚合键或清理策略会直接破坏退款查询。</li>
+          <li>状态散落在两边的消息表、订单列和售后表中，没有一份可直接审计的退款申请记录。</li>
+          <li>一次的请求涉及同步调用 + 四段异步事件，失败与重试的时序难以推理；测试只能验证对 Outbox 的查询调用。</li>
+          <li>手工退款、售后退款、补偿退款共用同一 topic，仅靠 aggregate 和 key 区分，规则隐含在调用点。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>退款申请本身是业务实体，有明确状态、唯一键和查询接口；数据库约束与状态迁移可以集中实现和测试。</li>
+          <li>订单只负责订单资格与状态迁移，支付负责资金与退款结果，边界清晰；查询由一个所有者回答。</li>
+          <li>Outbox 回到可靠投递职责，不再需要被别的服务查询，也不需要承载“拒绝”事件作为状态。</li>
+          <li>退款模块可以围绕 <code>request/state/applyOutcome</code> 的小接口测试全部状态迁移，不需要跨服务 mock Outbox。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>退款状态可查询、可索引、可统计，拒绝与失败的审计不依赖消息表保留策略。</li>
+        <li>移除支付对订单 Outbox 的 Feign 查询与两边的 Outbox 状态判断逻辑，减少跨服务耦合。</li>
+        <li>为手续费、部分退款、补偿退款等后续需求提供统一的状态载体。</li>
+        <li>减少手工退款链路中的消息主题与分支，测试可直接断言状态机。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>中高：新增退款申请表与迁移脚本，改动订单售后与支付服务、管理端商户端查询接口。</div>
+        <div class="cost-item"><span>风险</span>高：涉及真实资金与退款结果一致性；迁移期间可能同时存在在途消息和旧记录。</div>
+        <div class="cost-item"><span>迁移</span>建议在支付域建表，先双写并影子读取；保留旧 <code>manualRefundState</code> 接口做兼容，待历史 Outbox 回放完毕后切换查询。</div>
+        <div class="cost-item"><span>兼容</span>订单仍保留资格判断接口，但返回明确决策而不是写 Outbox 当拒绝状态。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>状态机单测：重复 requestId、缺原因拒绝、审核通过/驳回、重试失败、超时、部分退款、全额退款、售后退款、发货后退款、补偿退款。</li>
+        <li>幂等与重放：同一请求重复进入、退款结果重复消费、旧 Outbox 消息与迁移后记录并存时不重复退款。</li>
+        <li>迁移核对：对历史上存在 <code>manual-refund</code> / <code>after-sale</code> 消息的订单生成退款申请记录并比对状态。</li>
+        <li>API 契约：买家、管理员、商家三侧退款查询与结果字段保持一致。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C5 ============================== -->
+  <section class="candidate" id="c5">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">05</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：高</span>
+        <span class="badge">成本：高</span>
+        <span class="badge">风险：高</span>
+      </div>
+      <h3>收敛发货占用与履约状态机，去掉三域各自的补偿引擎</h3>
+      <p class="sub">同一笔发货在订单、物流、仓储三个库各有一份状态；订单里的占用表 + 回收任务和物流里的仓配同步任务都保留了对方的业务知识。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>发货流程涉及三类事实：订单的售后/退款资格（订单域）、物流发货单的状态（物流域）、仓库出库单与物理库存（仓储域）。当前实现中：物流创建发货单时，在自身数据库事务内同步调用订单创建一条带 30 分钟租约的 <code>order_shipping_claim</code>，并在提交前复核、提交后确认、回滚后释放；仓储的 <code>outbound-shipped</code> 事件经物流转成 <code>shipping-dispatched</code> 再通知订单；物流的 <code>ManagedOutboundService</code> 定时扫描 <code>outbound_state</code> 调仓储创建/取消出库并通知订单释放占用；订单的 <code>ShippingClaimReaper</code> 又会定时调物流履约摘要和仓储取消接口来清理过期占用。订单模块因此直接依赖仓储的取消出库语义，而物流模块也持有释放订单占用的语义。一个物理发货事件拥有两套补偿/回收逻辑和三个状态字段，出问题时要同时读三个服务日志。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-logistics/.../service/impl/ShippingServiceImpl.java:137, 198-237</code></span>：<code>createShipping</code> 内调用 <code>claimShipping</code>，通过 <code>TransactionSynchronization</code> 在 <code>beforeCommit</code> 再调一次订单占用接口，<code>afterCommit</code> 确认，<code>afterCompletion</code> 回滚释放；确认失败只记录日志等租约过期重试。</li>
+        <li><span class="path"><code>ecommerce-order/.../mapper/ShippingClaimMapper.java:1-81</code></span>：用 <code>order_shipping_claim</code> 表 + <code>expires_at</code> 实现跨服务占用租约；<code>AfterSaleService.java:190-207</code> 在订单行锁内校验并写入占用，<code>AfterSaleService</code> 同时承担售后和发货占用两个职责。</li>
+        <li><span class="path"><code>ecommerce-order/.../service/ShippingClaimReaper.java:29-99</code></span>：<code>hasShipping</code> / <code>releaseExpired</code> 在占用过期时调用 <code>logistics.getFulfillmentSummary</code> 判断是否存在发货单，托管仓占用还要调用 <code>warehouse.cancelUnshipped(shippingId)</code> 才能决定是否释放。</li>
+        <li><span class="path"><code>ecommerce-logistics/.../service/ManagedOutboundService.java:38-103</code></span>：独立定时状态机 <code>REQUESTED → CREATED / CANCELLING → RELEASING_CLAIM → CANCELLED</code>，每轮扫描调用仓储创建/取消出库，并在 <code>RELEASING_CLAIM</code> 调用 <code>order.releaseCancelledShipping</code>。</li>
+        <li><span class="path"><code>ecommerce-warehouse/.../service/impl/OutboundServiceImpl.java:150-200</code></span>：仓储只维护出库单与物理库存，在 <code>confirmShipped</code> 写 Outbox <code>outbound-shipped</code>；<code>ecommerce-logistics/.../consumer/OutboundShippedConsumer.java:35-81</code> 消费后改发货单状态并再写 <code>shipping-dispatched</code>；<code>ecommerce-order/.../service/OrderFulfillmentService.java:27-57</code> 消费 <code>shipping-dispatched</code> / <code>order-delivered</code> 推进订单状态并发送库存消费事件。</li>
+        <li><span class="path"><code>ecommerce-order/.../service/AfterSaleService.java:222-296</code></span>：退款完成时校验发货占用，决定是否释放库存；<code>OrderController.java:161-205</code> 直接从 Mapper 拼装发给物流的订单快照，并包含旧数据回查商品的逻辑。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>多个状态机、双向同步调用与两套回收任务均来自代码。实际生产中出现过多少占用租约过期或仓配不一致无法从代码得知，需要查 <code>order_shipping_claim</code> 与 <code>shipping_order.outbound_state</code> 的历史记录。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：三个库各有状态，两套补偿引擎</span><span class="now">订单反向依赖仓储</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 300" role="img" aria-label="当前履约依赖：订单持有订单状态和发货占用租约及回收任务，物流持有发货单状态和托管出库状态机，仓储持有出库单和物理库存；订单调用物流和仓储，物流调用订单和仓储，仓储发事件给物流，物流转发事件给订单">
+            <rect class="dg-box" x="18" y="20" width="190" height="128" rx="8"></rect>
+            <text class="t" x="113" y="44" text-anchor="middle">Order</text>
+            <text class="s" x="32" y="66">order.status / inventory_reserved</text>
+            <text class="s" x="32" y="84">order_shipping_claim（lease）</text>
+            <text class="s" x="32" y="102">ShippingClaimReaper（回收）</text>
+            <text class="s d" x="32" y="122" style="fill:var(--danger)">AfterSaleService 兼管售后+占用</text>
+
+            <rect class="dg-box" x="420" y="20" width="220" height="128" rx="8"></rect>
+            <text class="t" x="530" y="44" text-anchor="middle">Logistics</text>
+            <text class="s" x="434" y="66">shipping_order.status</text>
+            <text class="s" x="434" y="84">outbound_state / outbound_retry_at</text>
+            <text class="s" x="434" y="102">ManagedOutboundService（回收）</text>
+            <text class="s" x="434" y="122">发货单 / 轨迹 / 承运商</text>
+
+            <rect class="dg-box" x="255" y="200" width="190" height="80" rx="8"></rect>
+            <text class="t" x="350" y="224" text-anchor="middle">Warehouse</text>
+            <text class="s" x="269" y="246">outbound_order.status</text>
+            <text class="s" x="269" y="264">physical_stock</text>
+
+            <path class="dg-line" d="M208 62 L418 62" marker-end="url(#m-gray)"></path>
+            <text class="m" x="242" y="54">Feign claim / confirm / release</text>
+            <path class="dg-line" d="M420 100 L208 100" marker-end="url(#m-gray)"></path>
+            <text class="m" x="242" y="118">Feign shipping snapshot</text>
+
+            <path class="dg-line" d="M530 148 L420 198" marker-end="url(#m-gray)"></path>
+            <text class="m" x="446" y="178">Feign create / cancel outbound</text>
+            <path class="dg-line" d="M330 200 L450 148" marker-end="url(#m-gray)"></path>
+            <text class="m" x="344" y="178">MQ outbound-shipped</text>
+
+            <path class="dg-danger-line" d="M150 148 L300 198" marker-end="url(#m-danger)"></path>
+            <text class="m d" x="108" y="178">Feign cancelUnshipped（Reaper）</text>
+
+            <path class="dg-line" d="M420 130 L300 230" marker-end="url(#m-gray)"></path>
+            <text class="m" x="392" y="164">Feign fulfillment summary</text>
+
+            <path class="dg-line" d="M530 148 L530 210 L210 210" marker-end="url(#m-gray)"></path>
+            <text class="m" x="492" y="228">MQ shipping-dispatched / order-delivered</text>
+            <text class="m" x="492" y="244">→ order</text>
+
+            <text class="s d" x="22" y="288" style="fill:var(--danger)">同一个物理发货事实被三套状态与两套回收逻辑同时维护</text>
+          </svg>
+        </div>
+        <figcaption>订单和物流都拥有发货相关状态与定时补偿；仓储发起的出库完成事件要经物流再转一次才到订单。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：物流拥有履约流程，订单保留窄接口守卫</span><span class="target">分两阶段</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 290" role="img" aria-label="目标履约架构：订单域保留订单状态和一个窄接口的发货守卫，物流域拥有发货单、占用协调与托管出库状态机，仓储只负责出库单和物理库存并通过事件回传；订单不再直接调用仓储取消出库">
+            <rect class="dg-accent" x="18" y="24" width="195" height="150" rx="10"></rect>
+            <text class="t a" x="115" y="48" text-anchor="middle" style="fill:var(--accent)">Order</text>
+            <text class="s" x="32" y="72">order.status（唯一订单业务状态）</text>
+            <rect class="dg-ok" x="32" y="86" width="166" height="72" rx="6"></rect>
+            <text class="t ok" x="115" y="106" text-anchor="middle" style="fill:var(--ok)">ShipmentGuard（深模块）</text>
+            <text class="m" x="42" y="124">claim / confirm / release</text>
+            <text class="m" x="42" y="140">isBlocked / hasOtherClaim</text>
+            <text class="m" x="42" y="154">releaseExpired</text>
+
+            <rect class="dg-accent" x="250" y="24" width="200" height="150" rx="10"></rect>
+            <text class="t a" x="350" y="48" text-anchor="middle" style="fill:var(--accent)">Logistics</text>
+            <text class="s" x="264" y="72">ShipmentProcess（履约状态机）</text>
+            <text class="s" x="264" y="92">create / dispatch / cancel / deliver</text>
+            <text class="s" x="264" y="110">托管出库同步与重试归口于此</text>
+            <text class="s" x="264" y="128">占用生命周期与补偿在此完成</text>
+            <text class="s" x="264" y="150">对外：createShipment / cancelShipment</text>
+
+            <rect class="dg-box" x="488" y="24" width="152" height="150" rx="8"></rect>
+            <text class="t" x="564" y="48" text-anchor="middle">Warehouse</text>
+            <text class="s" x="504" y="72">outbound_order</text>
+            <text class="s" x="504" y="90">physical_stock</text>
+            <text class="s" x="504" y="112">只处理出库命令</text>
+            <text class="s" x="504" y="130">回传 outbound-shipped</text>
+            <text class="s" x="504" y="152">不知道订单与售后</text>
+
+            <path class="dg-line" d="M213 84 L248 84" marker-end="url(#m-accent)"></path>
+            <text class="m" x="216" y="112">guard 接口</text>
+            <path class="dg-line" d="M248 122 L215 122" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M450 80 L486 80" marker-end="url(#m-gray)"></path>
+            <text class="m" x="452" y="68">出库命令</text>
+            <path class="dg-line" d="M488 128 L452 128" marker-end="url(#m-gray)"></path>
+            <text class="m" x="454" y="146">MQ</text>
+
+            <path class="dg-line" d="M350 174 L350 204 L215 204" marker-end="url(#m-gray)"></path>
+            <text class="m" x="240" y="222">MQ shipping-dispatched / order-delivered</text>
+            <path class="dg-line" d="M564 174 L564 244 L420 244" marker-end="url(#m-gray)"></path>
+            <text class="m" x="430" y="260">取消托管出库由 Logistics 发起</text>
+
+            <rect class="dg-ok" x="18" y="196" width="195" height="68" rx="6"></rect>
+            <text class="s ok" x="32" y="218" style="fill:var(--ok)">阶段 1：把 claim + reaper 封装进</text>
+            <text class="s ok" x="32" y="234" style="fill:var(--ok)">ShipmentGuard，订单不再直连仓储</text>
+            <text class="s" x="32" y="252">阶段 2：占用与托管出库生命周期</text>
+            <text class="s" x="32" y="264">迁入 Logistics 的 ShipmentProcess</text>
+          </svg>
+        </div>
+        <figcaption>先把订单内部杂乱的占用与证据校验封装成一个窄接口，并移除订单对仓储取消接口的直接依赖；再逐步把整个履约流程的所有权归到物流域。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>同一个物理发货事件有订单、物流、仓储三处状态和三套转换逻辑，排障需要跨三个服务拼时间线。</li>
+          <li>订单域知道仓储的“取消未出库”接口和托管仓概念，违背“仓储只对物流负责”的分工；物流域直接操作订单占用释放，也跨越边界。</li>
+          <li>两个定时回收器（<code>ShippingClaimReaper</code> 和 <code>ManagedOutboundService</code>）都可能调用仓储/订单接口，存在重复补偿与竞态需要靠租约和行锁兜底。</li>
+          <li><code>ShippingServiceImpl.createShipping</code> 在数据库事务里同步占用订单，并用事务回调确认/释放，调用失败只能等租约过期，语义复杂。</li>
+          <li><code>AfterSaleService</code> 同时实现售后审核与发货占用，测试和修改时两个职责互相牵扯。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>让“发货单生命周期”只有一个所有者（物流），订单只暴露窄的防退款/占用守卫，仓储只执行出库命令。</li>
+          <li>把证据校验、租约重试、托管出库取消等分布式细节隐藏在一个深模块内部，外部调用者不再组合多个远程接口。</li>
+          <li>跨域通信以清晰的事件和命令为主，减少同步回调链；订单不再依赖仓储，依赖方向更稳定。</li>
+          <li>测试可以在 <code>ShipmentGuard</code> 或 <code>ShipmentProcess</code> 的接口上验证竞争与重试，不必串起三个服务。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>减少跨域同步调用和分布式锁租约，降低超时/半成功状态的数量。</li>
+        <li>把发货相关的补偿、重试、证据校验集中到一个模块，问题定位和修复范围收敛。</li>
+        <li>订单域职责更清晰，售后与发货占用的测试可分开。</li>
+        <li>新增加托管仓或新发货方式时只需改物流的履约流程，不改订单。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>大：涉及订单占用表、物流发货单/托管状态机、仓储内部接口契约与事件。</div>
+        <div class="cost-item"><span>风险</span>高：并发退款与发货、租约过期、托管仓取消出库都是易出错的资金/履约交叉场景。</div>
+        <div class="cost-item"><span>迁移</span>强烈建议分阶段：先做 ShipmentGuard 封装与去掉 order→warehouse 依赖；再迁移占用所有权并保留双读校验；最后移除旧定时任务。</div>
+        <div class="cost-item"><span>数据</span>在制品占用与托管出库单需要可重入迁移方案，不能只靠一次性脚本。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>占用竞争：并发创建发货单与售后退款、重复发货单、两个人同时发货、不同 sku 子集。</li>
+        <li>租约场景：占用过期但物流发货单已存在、发货单不存在、托管仓出库已确认、取消未出库成功/失败。</li>
+        <li>事件乱序与重放：<code>outbound-shipped</code> 早于/晚于 <code>shipping-dispatched</code>、<code>order-delivered</code> 重复消费、取消与签收交错。</li>
+        <li>故障注入：在创建占用后、提交事务前、调用仓储后分别崩溃，验证恢复不重复发货、不重复释放库存。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C6 ============================== -->
+  <section class="candidate" id="c6">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">06</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge caution">线上差异待核对</span>
+        <span class="badge">优先级：高</span>
+        <span class="badge">成本：高</span>
+        <span class="badge">风险：高</span>
+      </div>
+      <h3>统一库存账本，或为物理库存与逻辑库存建立显式同步投影</h3>
+      <p class="sub">Inventory 维护可售 SKU 库存，Warehouse 维护仓位物理库存；仓储每次库存变化都会发事件，但没有任何模块消费它。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>系统里存在两套库存数据：<code>ecommerce-inventory</code> 的 <code>stock</code> 表记录 SKU 的总库存、锁定库存、可售库存，由订单生命周期事件驱动扣减、释放、消费；<code>ecommerce-warehouse</code> 的 <code>physical_stock</code> 记录仓库、库位维度的数量、锁定数量和可用数量，由入库上架、出库分配/结算、盘点调整直接更新。仓储的 <code>StockServiceImpl</code> 每次变更都会写 <code>warehouse-stock-changed</code> Outbox 消息，但全仓没有任何监听器；入库、盘点只改物理库存，不改逻辑库存；管理员还可以在两个服务各自直接设置库存。结果是可售库存与仓内真实可售数量没有同步关系，也没有对账机制。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-inventory/.../service/impl/StockServiceImpl.java:119-181</code></span>：<code>deduct</code>（available → locked）、<code>release</code>、<code>consume</code>（locked → total 减少）是逻辑库存的唯一业务变更入口；<code>InventoryMessageServiceImpl.java:46-120</code> 由订单事件驱动。</li>
+        <li><span class="path"><code>ecommerce-warehouse/.../service/impl/StockServiceImpl.java:76-177</code></span>：<code>addStock</code>、<code>reconcileCount</code>、<code>allocateOutboundStock</code>、<code>settleOutboundStock</code> 直接按仓库+SKU+库位更新 <code>physical_stock</code>。</li>
+        <li><span class="path"><code>StockServiceImpl.java:199-212</code></span>：每次物理库存变更都调用 <code>outboxService.enqueue("physical_stock", id, "warehouse-stock-changed", message)</code>。</li>
+        <li><span class="path">全仓检索 <code>warehouse-stock-changed</code> / <code>WarehouseStockChangedMessage</code></span>：只有仓储的生产者、发布器 <code>WarehouseOutboxPublisher.java:39</code> 和消息 DTO；没有任何 RocketMQ 监听器或消费者。</li>
+        <li><span class="path"><code>ecommerce-warehouse/.../service/impl/InboundServiceImpl.java:161</code></span>：入库上架调用 <code>stockService.addStock</code>；<code>CheckServiceImpl.java:158-180</code> 盘点审批调用 <code>stockService.reconcileCount</code>；这些路径都不产生库存域更新。</li>
+        <li><span class="path"><code>ecommerce-inventory/.../controller/StockController.java:69-105</code></span> 与 <code>ecommerce-warehouse/.../controller/admin/AdminWarehouseController.java</code>：管理端分别提供设置逻辑库存和仓库操作入口，没有统一的库存调整命令。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>两套账本独立更新、事件无消费者是代码事实。两套数据当前相差多少、线上是否已出现“逻辑有货仓内无货”或反向情况，需要跑一次只读对账查询验证；本报告不假设已有具体差异量。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：两套账本互不相通</span><span class="now">事件悬空</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 280" role="img" aria-label="当前库存依赖：订单生命周期通过消息更新 Inventory 逻辑库存，物流调用 Warehouse 更新物理库存；Warehouse 发出的 warehouse-stock-changed 事件没有消费者">
+            <rect class="dg-box" x="20" y="24" width="150" height="48" rx="8"></rect>
+            <text class="t" x="95" y="46" text-anchor="middle">Order</text>
+            <text class="s" x="95" y="62" text-anchor="middle">订单生命周期</text>
+
+            <rect class="dg-box" x="260" y="24" width="130" height="48" rx="8"></rect>
+            <text class="t" x="325" y="46" text-anchor="middle">Logistics</text>
+            <text class="s" x="325" y="62" text-anchor="middle">出库指令</text>
+
+            <rect class="dg-accent" x="20" y="126" width="210" height="96" rx="8"></rect>
+            <text class="t a" x="125" y="150" text-anchor="middle" style="fill:var(--accent)">Inventory（逻辑账本）</text>
+            <text class="s" x="36" y="172">stock: total / locked / available</text>
+            <text class="s" x="36" y="190">deduct / release / consume</text>
+            <text class="s" x="36" y="208">管理端直接 setStock</text>
+
+            <rect class="dg-accent" x="420" y="126" width="220" height="110" rx="8"></rect>
+            <text class="t a" x="530" y="150" text-anchor="middle" style="fill:var(--accent)">Warehouse（物理账本）</text>
+            <text class="s" x="436" y="172">physical_stock（仓库+库位）</text>
+            <text class="s" x="436" y="190">入库 / 上架 / 分配 / 结算</text>
+            <text class="s" x="436" y="208">盘点 / reconcileCount</text>
+            <text class="s" x="436" y="226">管理端仓库操作</text>
+
+            <rect class="dg-danger" x="420" y="20" width="220" height="62" rx="8"></rect>
+            <text class="t d" x="530" y="42" text-anchor="middle" style="fill:var(--danger)">warehouse-stock-changed</text>
+            <text class="s" x="436" y="60">仓储每次变动都写入 Outbox</text>
+            <text class="s d" x="436" y="74" style="fill:var(--danger)">无任何消费者 → 悬空</text>
+
+            <path class="dg-line" d="M120 72 L120 124" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M80 72 L55 124" marker-end="url(#m-gray)"></path>
+            <text class="m" x="28" y="100">MQ 订单事件</text>
+            <path class="dg-line" d="M370 72 L470 124" marker-end="url(#m-gray)"></path>
+            <text class="m" x="392" y="98">Feign 出库</text>
+            <path class="dg-danger-line" d="M530 126 L530 84" marker-end="url(#m-danger)"></path>
+
+            <text class="s d" x="20" y="262" style="fill:var(--danger)">没有同步、没有对账：两个账本各自接受管理端修改</text>
+          </svg>
+        </div>
+        <figcaption>订单通过消息驱动逻辑库存，仓储通过命令与本地事务驱动物理库存；两者之间只有一条无人消费的事件。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：明确权威维度，事件投影 + 对账</span><span class="target">先观测再强一致</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 290" role="img" aria-label="目标库存架构：Warehouse 保持物理库存权威并通过现有事件同步到 Inventory 的 StockLedger 深模块，Inventory 统一提供预订、释放、消费、仓储调整与对账接口，定时对账比较物理可用与逻辑可用">
+            <rect class="dg-accent" x="18" y="24" width="230" height="170" rx="10"></rect>
+            <text class="t a" x="133" y="48" text-anchor="middle" style="fill:var(--accent)">Inventory · StockLedger（深模块）</text>
+            <text class="m" x="34" y="74">reserve / release / consume</text>
+            <text class="m" x="34" y="92">applyWarehouseChange(event)</text>
+            <text class="m" x="34" y="110">reconcile()</text>
+            <text class="s" x="34" y="136">内部：stock 表 + 事件去重日志</text>
+            <text class="s" x="34" y="154">所有管理端调整也经此入口</text>
+            <text class="s" x="34" y="178">调用方不需要知道物理库位</text>
+
+            <rect class="dg-box" x="430" y="24" width="205" height="112" rx="8"></rect>
+            <text class="t" x="532" y="48" text-anchor="middle">Warehouse</text>
+            <text class="s" x="446" y="70">physical_stock 仍是物理权威</text>
+            <text class="s" x="446" y="88">入库/出库/盘点只改本域</text>
+            <text class="s" x="446" y="106">变更事件携带 eventId / 版本</text>
+            <text class="s" x="446" y="122">保留现有主题名称</text>
+
+            <rect class="dg-ok" x="290" y="164" width="345" height="70" rx="8"></rect>
+            <text class="t ok" x="462" y="186" text-anchor="middle" style="fill:var(--ok)">对账任务（只读 + 告警）</text>
+            <text class="s" x="304" y="206">按 sku 比较：Σ 仓位 (quantity - locked - safety) 与逻辑可售/锁定</text>
+            <text class="s" x="304" y="222">差异输出报表；确认业务规则后再升级为自动补偿</text>
+
+            <path class="dg-accent-line" d="M430 76 L250 76" marker-end="url(#m-accent)"></path>
+            <text class="m" x="300" y="64">MQ warehouse-stock-changed（幂等）</text>
+            <path class="dg-line" d="M430 118 L250 118" marker-end="url(#m-gray)"></path>
+            <text class="m" x="280" y="136">管理端调整命令统一入口</text>
+            <path class="dg-line" d="M133 194 L462 202" marker-end="url(#m-gray)"></path>
+            <text class="m" x="250" y="254">读取两边只读快照</text>
+          </svg>
+        </div>
+        <figcaption>保留仓储作为物理库存权威、库存域作为可售库存权威，把同步做成显式投影与可观测对账，所有调整走统一入口。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>可售库存和仓内实际可用库存可以长期偏离：入库不增加可售库存，盘亏不扣减可售库存，超卖与虚库存都难以发现。</li>
+          <li><code>warehouse-stock-changed</code> 的存在说明原设计可能预留了同步，但未接线的事件比没有更危险：维护者会误以为已经同步。</li>
+          <li>管理端在两个服务都有直接改库存入口，修改一个不会反映到另一个。</li>
+          <li>业务人员看到两个页面上的库存数字不一致时，没有权威答案。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>明确每个维度的权威源与同步责任，避免双重写入；事件是投影手段而不是隐含契约。</li>
+          <li><code>StockLedger</code> 作为深模块封装预订、释放、消费、仓储调整、对账，调用方只需少量方法。</li>
+          <li>先加入只读对账与幂等消费，可以在不影响在线路径的前提下量化现有差异，再决定是否强同步或自动补偿。</li>
+          <li>管理端库存调整收敛到一个命令入口，天然经过校验与事件记录。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>消除“逻辑库存与物理库存谁对”的长期歧义，建立可检查的不变量。</li>
+        <li>让仓储现有事件产生价值，新增盘点/入库同步无需再发明一套通知机制。</li>
+        <li>库存域对外提供更稳的接口，订单与物流不需要分别理解两套库存模型。</li>
+        <li>为后续多仓、库存分配、仓网路由提供可扩展基础。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>高：新增幂等消费与对账任务，统一管理端调整入口；若进一步合并账本则涉及数据迁移。</div>
+        <div class="cost-item"><span>风险</span>高：库存是交易核心，同步延迟、乱序或重复事件都可能放大差异；管理端已有直接修改路径需要收口。</div>
+        <div class="cost-item"><span>业务决策</span>需先确认：warehouse 的 <code>MANAGED</code> 与轻仓模式各自如何映射到逻辑库存，安全库存是否参与可售。</div>
+        <div class="cost-item"><span>迁移</span>先上对账与差异报表（只读），再把消费投影做成可重放，最后限制直改入口。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>账本不变量测试：入库、上架、分配、出库结算、取消出库、盘点调整、管理端设置后，逻辑与物理预期一致。</li>
+        <li>并发测试：预留与出库分配竞争同一 SKU、释放与出库并发、重复事件重放只生效一次。</li>
+        <li>事件乱序：同一 SKU 的多种库存变更事件按不同顺序到达，最终投影收敛且差异可解释。</li>
+        <li>对账任务：构造人为差异，验证报表分类（缺少投影、重复扣减、管理端直改）准确。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C7 ============================== -->
+  <section class="candidate" id="c7">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">07</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：高</span>
+        <span class="badge">成本：中</span>
+        <span class="badge">风险：中</span>
+      </div>
+      <h3>把订单模块拆成窄接口的深模块，控制器不再直接查库</h3>
+      <p class="sub"><code>OrderService</code> 是 25 个方法的杂货铺，实现类 1051 行；<code>OrderController</code> 直接操作两个 Mapper 和商品客户端，把业务查询写在 HTTP 层。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>订单域是变更最频繁的模块，但它的公开接口把所有能力平铺在一个 <code>OrderService</code> 上：下单、买家/管理员/商家查询、购物车清理、过期取消、商家归属、对账数据、支付确认、库存不足补偿、Outbox 管理。实现类同时承担价格与积分计算、商品快照、优惠券/积分远程协调、商家归属兼容逻辑、物流履约信息拼装。与此同时，<code>OrderController</code> 绕过服务直接注入 <code>OrderMapper</code>、<code>OrderItemMapper</code> 和 <code>ProductSpuClient</code>，在控制器里实现供支付、会员、物流、评价使用的内部接口，包括评价资格、对账投影、订单快照和旧数据的商家归属回查。仓储内部控制器与会员控制器也存在直接使用 Mapper 的情况。结果是业务规则散落在控制器和服务之间，测试只能靠 mock Mapper 验证，模块没有真正对外提供稳定的深接口。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-order/.../service/OrderService.java:24-50</code></span>：单接口约 25 个方法，覆盖下单、查询、过期任务、商家、对账、支付确认、补偿、Outbox 管理；<code>OrderServiceImpl.java</code> 共 1051 行。</li>
+        <li><span class="path"><code>ecommerce-order/.../controller/OrderController.java:27-39</code></span>：控制器构造器直接注入 <code>OrderMapper</code>、<code>OrderItemMapper</code>、<code>ProductSpuClient</code>。</li>
+        <li><span class="path"><code>OrderController.java:61-130</code></span>：在控制器内直接用 Mapper 实现 <code>/internal/orders/no/{orderNo}</code>（支付使用）、<code>/internal/orders/no/{orderNo}/member</code>（会员使用）、<code>/internal/orders/reconciliation</code>（支付对账使用）、<code>/internal/orders/{id}/review-eligible</code>（评价资格）。</li>
+        <li><span class="path"><code>OrderController.java:161-205</code></span>：<code>toInternalVO</code> 在控制器中查询订单明细、挑出旧数据并调用 <code>productSpuClient.batchQuerySkus</code> 补齐商家归属，失败返回空 Map。</li>
+        <li><span class="path"><code>OrderServiceImpl.java:492-556, 688-701, 771-801</code></span>：商家归属、按商家查订单、按 SPU 旧兼容判定全部在订单服务内，且依赖商品服务。</li>
+        <li><span class="path"><code>ecommerce-warehouse/.../controller/internal/InternalWarehouseController.java:255-292</code></span>：内部控制器直接注入 <code>OutboundOrderMapper</code> 查询出库单是否存在。会员的 <code>MemberController</code>、<code>MemberAdminController</code> 也直接使用 Mapper。</li>
+        <li><span class="path">测试证据</span>：<code>OrderServiceImplTest.java:73-101</code> 声明 10 个 <code>@Mock</code>（含未在构造器直接使用的 RocketMQTemplate）；<code>OrderSagaFlowContractTest.java:12-39</code> 通过测试作用域直接 import <code>com.ecommerce.inventory.service.impl.InventoryMessageServiceImpl</code> 与 <code>com.ecommerce.payment.service.impl.PaymentServiceImpl</code>，手工 new 实现类并用 mock Mapper 驱动。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>方法数量、行数、控制器注入 Mapper、测试依赖其他服务实现类，均为代码事实。把业务规则放在控制器对当前功能没有直接故障，但会导致测试覆盖和修改扩散，这是结构性问题。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：控制器同时依赖服务和持久层</span><span class="now">接口过宽</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 290" role="img" aria-label="当前订单模块依赖：支付、会员、物流等调用方访问 OrderController 的内部接口，控制器直接注入 Mapper 和 ProductSpuClient；买家接口访问一个包含 25 个方法的 OrderService，实现类 1051 行依赖 9 个协作者">
+            <rect class="dg-soft" x="16" y="18" width="165" height="72" rx="8"></rect>
+            <text class="t" x="98" y="40" text-anchor="middle">内部调用方</text>
+            <text class="s" x="30" y="60">Payment / Member</text>
+            <text class="s" x="30" y="76">Logistics / Review</text>
+
+            <rect class="dg-danger" x="215" y="18" width="215" height="116" rx="8"></rect>
+            <text class="t d" x="322" y="42" text-anchor="middle" style="fill:var(--danger)">OrderController</text>
+            <text class="s" x="229" y="62">/internal/orders/*</text>
+            <text class="s" x="229" y="80">直接注入：OrderMapper</text>
+            <text class="s" x="229" y="96">OrderItemMapper / ProductSpuClient</text>
+            <text class="s d" x="229" y="116" style="fill:var(--danger)">评价资格 / 对账投影 / 商家快照</text>
+            <text class="s" x="229" y="130">在控制器中实现业务查询</text>
+
+            <rect class="dg-box" x="16" y="124" width="165" height="48" rx="8"></rect>
+            <text class="t" x="98" y="146" text-anchor="middle">买家 / 管理端</text>
+            <text class="s" x="98" y="162" text-anchor="middle">HTTP API</text>
+
+            <rect class="dg-accent" x="260" y="170" width="225" height="86" rx="10"></rect>
+            <text class="t a" x="372" y="194" text-anchor="middle" style="fill:var(--accent)">OrderService（25 个方法）</text>
+            <text class="s" x="274" y="214">下单 / 查询 / 过期 / 商家 / 对账</text>
+            <text class="s" x="274" y="230">支付确认 / 库存补偿 / Outbox 管理</text>
+            <text class="s" x="274" y="246">实现：OrderServiceImpl 1051 行</text>
+
+            <rect class="dg-box" x="510" y="140" width="135" height="70" rx="8"></rect>
+            <text class="t" x="577" y="162" text-anchor="middle">9 个协作者</text>
+            <text class="s" x="522" y="180">6 个远程客户端</text>
+            <text class="s" x="522" y="196">2 个 Mapper + Outbox</text>
+
+            <path class="dg-line" d="M181 54 L213 62" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M181 140 L258 190" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M322 134 L355 168" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M485 210 L508 190" marker-end="url(#m-gray)"></path>
+
+            <rect class="dg-soft" x="16" y="252" width="628" height="28" rx="6"></rect>
+            <text class="s d" x="330" y="271" text-anchor="middle" style="fill:var(--danger)">测试：OrderServiceImplTest 10 个 @Mock；OrderSagaFlowContractTest 通过 test-scope 直接引用 inventory / payment 实现类</text>
+          </svg>
+        </div>
+        <figcaption>控制器成为第二套业务入口，核心逻辑被切成“服务里的”和“控制器里的”两半；测试只能通过 mock 内部 Mapper 来驱动。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：薄控制器 + 四个窄接口深模块</span><span class="target">测试穿过接口</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 290" role="img" aria-label="目标订单模块：薄控制器只做 HTTP 校验并调用四个深模块，OrderCheckout、OrderLifecycle、OrderQueries 与 OrderInternalApi，每个模块隐藏 Mapper、远程端口与事务细节，测试只需替换端口假实现">
+            <rect class="dg-box" x="16" y="96" width="110" height="80" rx="8"></rect>
+            <text class="t" x="71" y="124" text-anchor="middle">HTTP</text>
+            <text class="t" x="71" y="142" text-anchor="middle">Controller</text>
+            <text class="s" x="71" y="162" text-anchor="middle">仅校验/转换</text>
+
+            <rect class="dg-accent" x="190" y="18" width="245" height="50" rx="8"></rect>
+            <text class="t a" x="312" y="40" text-anchor="middle" style="fill:var(--accent)">OrderCheckout</text>
+            <text class="s" x="204" y="57">place / findByRequest</text>
+
+            <rect class="dg-accent" x="190" y="82" width="245" height="50" rx="8"></rect>
+            <text class="t a" x="312" y="104" text-anchor="middle" style="fill:var(--accent)">OrderLifecycle</text>
+            <text class="s" x="204" y="121">confirmPayment / cancel / expire / advance</text>
+
+            <rect class="dg-accent" x="190" y="146" width="245" height="50" rx="8"></rect>
+            <text class="t a" x="312" y="168" text-anchor="middle" style="fill:var(--accent)">OrderQueries / View</text>
+            <text class="s" x="204" y="185">buyer / admin / merchant / summary</text>
+
+            <rect class="dg-accent" x="190" y="210" width="245" height="50" rx="8"></rect>
+            <text class="t a" x="312" y="232" text-anchor="middle" style="fill:var(--accent)">OrderInternalApi</text>
+            <text class="s" x="204" y="249">member / recon / shipping / review</text>
+
+            <rect class="dg-box" x="490" y="62" width="155" height="152" rx="8"></rect>
+            <text class="t" x="567" y="86" text-anchor="middle">隐藏的实现</text>
+            <text class="s" x="504" y="108">Mapper / SQL</text>
+            <text class="s" x="504" y="126">物流/商品/会员端口</text>
+            <text class="s" x="504" y="144">事务与 Outbox</text>
+            <text class="s" x="504" y="166">状态迁移规则</text>
+            <text class="s" x="504" y="192">内部可自由拆分，</text>
+            <text class="s" x="504" y="206">不影响公开接口</text>
+
+            <path class="dg-line" d="M126 148 L188 48" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M126 140 L188 108" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M126 148 L188 170" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M126 162 L188 232" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M435 60 L488 100" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M435 176 L488 168" marker-end="url(#m-gray)"></path>
+
+            <rect class="dg-ok" x="16" y="252" width="155" height="28" rx="6"></rect>
+            <text class="s ok" x="93" y="271" text-anchor="middle" style="fill:var(--ok)">测试只替换端口假实现</text>
+          </svg>
+        </div>
+        <figcaption>每个深模块只有少量入口方法，内部隐藏 Mapper、端口与事务；控制器和测试都只依赖这些接口。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>任何订单相关改动都要读懂 1051 行实现类和分散在控制器的查询逻辑，修改范围大，回归难判断。</li>
+          <li>控制器里的业务规则不会被 <code>OrderService</code> 的单测覆盖，只能靠控制器测试间接验证；仓储、会员控制器也有类似问题。</li>
+          <li>25 个方法的接口迫使调用方和测试了解整个订单模型，而不是只了解自己需要的一个能力。</li>
+          <li>订单查询为拼装展示调用物流并吞异常，视图语义与持久层耦合。</li>
+          <li>跨模块契约测试依赖其他服务的实现类，服务内部重构会破坏其他模块的测试。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>按业务能力而不是按数据表拆分模块：下单、状态迁移、查询视图、内部接口各有一个小接口，内部实现可以很深。</li>
+          <li>控制器只做协议层校验和转换，所有规则进入对应模块，测试可在接口层运行。</li>
+          <li>把外部依赖做成端口，内部测试用假实现；跨模块只依赖公开消息契约，不再 import 实现类。</li>
+          <li>新增业务（例如订单标签、评价资格规则）有明确的归属模块，修改范围局限在一个深模块内。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>订单模块的变更影响面显著缩小，单次需求修改集中在一个子模块和对应测试。</li>
+        <li>控制器变薄后，内部接口有统一入口，不再散落 Mapper 查询；后续做限流、鉴权、审计更集中。</li>
+        <li>测试从“mock Mapper 并 verify 内部调用”转向“给定端口状态，断言接口结果”，重构内部实现不再大面积破坏测试。</li>
+        <li>AI Agent 查找订单规则时可以先读 4 个小接口，再按需进入实现，理解成本降低。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>中：主要是包内拆分与接口迁移，不改数据库结构，保留现有 HTTP 路径。</div>
+        <div class="cost-item"><span>风险</span>中：提取过程中容易破坏 Spring 事务边界、MyBatis 条件构造和现有控制器契约测试。</div>
+        <div class="cost-item"><span>步骤</span>第一步把 <code>OrderController</code> 中直接 Mapper 查询迁到 OrderInternalApi 与 OrderQueries，并补接口测试；第二步拆 OrderCheckout；第三步拆 OrderLifecycle。</div>
+        <div class="cost-item"><span>配套</span>与候选 03（收银台事务）配合时，先做本方案的接口抽取能让后续改造更安全。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>保留并扩展所有现有 HTTP 契约测试：路径、参数校验、错误码、响应字段不变。</li>
+        <li>为 OrderInternalApi 增加覆盖支付快照、会员信息、对账投影、评价资格、发货快照的接口测试。</li>
+        <li>状态迁移表驱动测试：待支付/已支付/已发货/完成/取消/已退款之间的合法与非法迁移。</li>
+        <li>视图拼装测试：物流摘要失败时降级行为、商家视角字段脱敏、旧数据商家归属回查。</li>
+        <li>若引入真实数据库测试，优先覆盖条件更新与行锁相关 SQL。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C8 ============================== -->
+  <section class="candidate" id="c8">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">08</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge">优先级：中</span>
+        <span class="badge">成本：中低</span>
+        <span class="badge">风险：低</span>
+      </div>
+      <h3>拆分公共基础设施与契约，消除跨模块 DTO 的双份维护</h3>
+      <p class="sub"><code>ecommerce-common</code> 同时装着技术基础设施和 34 个跨域 DTO；消费方还要各自复制一份 Feign DTO，并在注释里提醒“修改时两份都要改”。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p>公共模块包含两类性质不同的内容：一类是运行基础设施（统一返回体、异常处理、Outbox 服务、租户工具、JWT、配置），另一类是跨域消息和视图 DTO（订单、支付、库存、会员、物流、商家、推荐、秒杀、仓储等）。同时每个服务在 Feign 客户端包里又复制了提供方的响应 DTO，例如物流的 <code>FulfillmentSummaryVO</code> 与订单的客户端副本，注释明确写着修改时必须两份同步。订单与支付还各自定义 <code>OutboxMessageVO</code>，多个模块各自实现状态文案。结果：任何事件字段变更都会让全部 20 个模块重新编译；副本字段漂移可能造成 JSON 反序列化静默缺失；没有明确的“谁拥有这个契约”的答案。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-common/src/main/java/com/ecommerce/common/</code></span>：<code>dto</code> 目录包含 34 个文件，覆盖订单、支付、库存、物流、会员、商家、商品、推荐、秒杀、仓储等多域消息；同模块还包含 <code>outbox</code>、<code>transaction</code>、<code>tenant</code>、<code>util/JwtUtils</code>、<code>config</code>、<code>exception</code> 与 <code>result</code>。</li>
+        <li><span class="path"><code>ecommerce-common/pom.xml:15-47</code></span>：引入 <code>spring-boot-starter-web</code>、<code>spring-boot-starter-data-redis</code>、MyBatis-Plus、Hutool、JJWT 等依赖，所有服务都继承这份依赖面。</li>
+        <li><span class="path"><code>ecommerce-logistics/.../dto/response/FulfillmentSummaryVO.java:5-9</code></span> 与 <code>ecommerce-order/.../client/dto/FulfillmentSummaryVO.java:5-9</code>：两份完全同构的类，注释写明 “This class is duplicated between ecommerce-logistics (source of truth) and ecommerce-order (Feign client DTO). When adding fields, update BOTH copies.”</li>
+        <li><span class="path">同类副本</span>：<code>TrackingVO</code>、<code>ShippingOrderLookupVO</code> / <code>ShippingOrderVO</code> 在订单客户端与物流服务各有一份；<code>OutboxMessageVO</code> 在 <code>ecommerce-order/.../dto/response</code> 与 <code>ecommerce-payment/.../dto/response</code> 各有一份。</li>
+        <li><span class="path">重复状态文案</span>：<code>OrderStatus.text</code>、<code>PaymentServiceImpl.statusText</code>、<code>MerchantServiceImpl.statusText</code>、<code>ShippingStatus.text</code>、<code>OutboundStatus.text</code> 等分布在各自模块；其中部分用魔法数字判断状态。</li>
+        <li><span class="path"><code>ecommerce-order/pom.xml</code></span>：测试作用域依赖 <code>ecommerce-inventory</code> 与 <code>ecommerce-payment</code>，只为了跨模块契约测试，说明模块边界在测试层也被穿透。</li>
+      </ul>
+      <div class="note"><strong>确定性：</strong>文件数量、重复类与注释、依赖范围均为直接证据。字段是否已经漂移可以通过比较两份类的 git 历史和测试覆盖确认，本报告未发现当前字段不一致。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：所有域依赖一个大公共包</span><span class="now">契约副本手工同步</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 260" role="img" aria-label="当前公共模块依赖：各业务域都依赖 ecommerce-common，里面混装 34 个 DTO、基础设施与框架依赖；订单与物流、订单与支付之间还存在需要手工同步的 DTO 副本">
+            <rect class="dg-soft" x="16" y="20" width="155" height="44" rx="8"></rect>
+            <text class="t" x="93" y="47" text-anchor="middle">Order</text>
+            <rect class="dg-soft" x="16" y="82" width="155" height="44" rx="8"></rect>
+            <text class="t" x="93" y="109" text-anchor="middle">Payment</text>
+            <rect class="dg-soft" x="16" y="144" width="155" height="44" rx="8"></rect>
+            <text class="t" x="93" y="171" text-anchor="middle">Logistics / Member ...</text>
+
+            <rect class="dg-danger" x="265" y="20" width="200" height="168" rx="10"></rect>
+            <text class="t d" x="365" y="46" text-anchor="middle" style="fill:var(--danger)">ecommerce-common</text>
+            <text class="s" x="279" y="70">34 个跨域 DTO</text>
+            <text class="s" x="279" y="88">Outbox / transaction / tenant</text>
+            <text class="s" x="279" y="106">JwtUtils / GlobalExceptionHandler</text>
+            <text class="s" x="279" y="124">config / MyBatis / Redis</text>
+            <text class="s" x="279" y="148">spring-boot-starter-web</text>
+            <text class="s" x="279" y="166">所有模块编译期全量依赖</text>
+
+            <rect class="dg-box" x="505" y="24" width="140" height="72" rx="8"></rect>
+            <text class="t" x="575" y="46" text-anchor="middle">Order client DTO</text>
+            <text class="s" x="517" y="64">FulfillmentSummaryVO</text>
+            <text class="s" x="517" y="80">TrackingVO ...</text>
+
+            <rect class="dg-box" x="505" y="112" width="140" height="72" rx="8"></rect>
+            <text class="t" x="575" y="134" text-anchor="middle">Logistics response</text>
+            <text class="s" x="517" y="152">同名同构 DTO</text>
+            <text class="s d" x="517" y="170" style="fill:var(--danger)">注释：update BOTH</text>
+
+            <path class="dg-line" d="M171 42 L263 62" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M171 104 L263 104" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M171 166 L263 146" marker-end="url(#m-gray)"></path>
+            <path class="dg-danger-line" d="M336 64 L503 60" marker-end="url(#m-danger)"></path>
+            <path class="dg-danger-line" d="M336 120 L503 148" marker-end="url(#m-danger)"></path>
+            <text class="m d" x="430" y="104">手工复制</text>
+            <text class="s d" x="20" y="236" style="fill:var(--danger)">任何 DTO 变更 → 全部模块重新编译；副本字段漂移可能导致反序列化缺字段</text>
+          </svg>
+        </div>
+        <figcaption>公共包把基础设施和所有域的契约绑在一起；契约副本在不同服务的包内靠人工同步。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：基础设施与发布方契约分离</span><span class="target">单一来源</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 270" role="img" aria-label="目标模块依赖：ecommerce-common 只保留基础设施，各领域拥有自己的发布方 API 契约模块，消费方只依赖需要的契约模块，契约由发布方提供单一来源并带序列化测试">
+            <rect class="dg-accent" x="240" y="18" width="250" height="78" rx="10"></rect>
+            <text class="t a" x="365" y="42" text-anchor="middle" style="fill:var(--accent)">ecommerce-common（仅基础设施）</text>
+            <text class="s" x="256" y="62">Result / BusinessException / 租户工具</text>
+            <text class="s" x="256" y="78">OutboxRelay / Transport 接口（不绑 MQ）</text>
+            <text class="s" x="256" y="94">配置与监控抽象</text>
+
+            <rect class="dg-box" x="18" y="130" width="140" height="48" rx="8"></rect>
+            <text class="t" x="88" y="151" text-anchor="middle">order-api</text>
+            <text class="s" x="88" y="167" text-anchor="middle">订单发布的事件</text>
+
+            <rect class="dg-box" x="176" y="130" width="140" height="48" rx="8"></rect>
+            <text class="t" x="246" y="151" text-anchor="middle">payment-api</text>
+            <text class="s" x="246" y="167" text-anchor="middle">支付/退款事件</text>
+
+            <rect class="dg-box" x="334" y="130" width="145" height="48" rx="8"></rect>
+            <text class="t" x="406" y="151" text-anchor="middle">logistics-api</text>
+            <text class="s" x="406" y="167" text-anchor="middle">发货/履约查询 DTO</text>
+
+            <rect class="dg-box" x="497" y="130" width="145" height="48" rx="8"></rect>
+            <text class="t" x="569" y="151" text-anchor="middle">其他域 -api</text>
+            <text class="s" x="569" y="167" text-anchor="middle">按需依赖</text>
+
+            <rect class="dg-soft" x="18" y="202" width="624" height="46" rx="8"></rect>
+            <text class="t" x="330" y="221" text-anchor="middle">各业务服务（实现 + 最小依赖）</text>
+            <text class="s" x="330" y="238" text-anchor="middle">只依赖自己需要的 -api；发布方拥有契约，字段变更在拥有者的仓库模块内完成并跑序列化黄金测试</text>
+
+            <path class="dg-line" d="M88 200 L88 180" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M246 200 L246 180" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M406 200 L406 180" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M569 200 L569 180" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M365 200 L365 98" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M300 130 L330 98" marker-end="url(#m-gray)"></path>
+            <text class="m" x="338" y="116">公共能力</text>
+          </svg>
+        </div>
+        <figcaption>每个域拥有自己发布出去的契约；消费方按需依赖，基础设施不再夹带业务 DTO，副本也随之消失。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>公共模块把不同变化频率、不同所有者的内容绑在一起；修改任何一个域的消息都要触发所有模块构建。</li>
+          <li>复制 DTO 用注释约束同步，既没有编译保障也没有契约测试，字段漂移是时间问题。</li>
+          <li>公共模块传递引入 Web、Redis、MyBatis 等依赖，弱化了每个服务真实依赖边界的可见性。</li>
+          <li>“这个字段属于谁、能不能改”没有明确答案，AI Agent 容易在错误的位置修改契约。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>发布方拥有契约是消息驱动系统的自然归属：生产者最清楚字段含义与版本兼容策略。</li>
+          <li>消费方只依赖需要的 <code>-api</code>，依赖图表达真实耦合，构建范围可控。</li>
+          <li>单一来源消除手工双份维护；契约模块可以有独立序列化测试，版本演进更安全。</li>
+          <li>公共模块回归基础设施职责，保持小而稳定；Outbox 传输接口与消息中间件解耦。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>消除订单/物流、订单/支付之间的 DTO 副本与 Outbox VO 重复。</li>
+        <li>公共模块只保留稳定基础设施，减少不相关依赖和变更噪音。</li>
+        <li>每条跨域消息有明确的所有者和契约测试，字段演进可追溯。</li>
+        <li>构建依赖更精确，模块边界在测试层也不再互相穿透实现类。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>中低：主要是移动类和新增少量 Maven 模块，业务逻辑不变。</div>
+        <div class="cost-item"><span>风险</span>低：风险集中在包名/坐标变更、序列化兼容性和循环依赖；需保持 JSON 字段名不变。</div>
+        <div class="cost-item"><span>步骤</span>先拆 DTO 到按发布方命名的契约包或模块，保留旧类作为 <code>@Deprecated</code> 兼容一层；再删除副本；最后清理 common 依赖。</div>
+        <div class="cost-item"><span>注意</span>契约模块不能依赖实现模块；跨模块测试需要的测试夹具应放到独立 test-support，而不是依赖其他服务的实现。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>为每个消息 DTO 新增黄金 JSON 测试（固定输入输出），并为 Feign 响应 DTO 保留字段名断言。</li>
+        <li>全量 <code>mvn test-compile</code> 验证依赖调整后所有模块可编译，且无循环依赖。</li>
+        <li>消费者反序列化测试：旧版字段与新增可选字段均可读取；未知字段策略保持一致。</li>
+        <li>删除兼容类前再跑一次全仓引用检索，确保没有遗留在途消息格式。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ============================== C9 ============================== -->
+  <section class="candidate" id="c9">
+    <div class="candidate-head">
+      <div class="badges">
+        <span class="badge accent">09</span>
+        <span class="badge confirmed">问题已确认</span>
+        <span class="badge caution">业务影响范围待确认</span>
+        <span class="badge">优先级：中</span>
+        <span class="badge">成本：中</span>
+        <span class="badge">风险：中高</span>
+      </div>
+      <h3>把商家归属与租户上下文收敛为显式接口</h3>
+      <p class="sub">商家域只有资料、审核和 Outbox，真正的“某商家是否拥有这笔订单、这个 SKU、这个仓库”由订单、支付、库存、物流、仓储各自实现，且订单还保留回查商品服务的旧逻辑。</p>
+    </div>
+
+    <div class="field">
+      <h4>1. 问题描述</h4>
+      <p><code>ecommerce-merchant</code> 总计约 572 行，只有一个服务实现，负责商家注册、资料、审核与发送审核事件。但商家归属语义分散在多个域：订单服务同时按新字段 <code>merchant_id</code> 和旧逻辑（回查商品的 SPU 归属）判断整单归属；订单内部接口在拼装物流快照时还要调用商品服务补齐旧数据的商家；支付服务的商家订单校验委托给订单服务的内部接口；库存服务通过商品服务查询 SKU 归属；物流服务校验发货单和仓库的商家；仓储管理端控制器在 34 个接口中手工解析 <code>X-User-Type</code> / <code>X-Merchant-Id</code> 请求头。没有一份统一的归属规则，失败模式也不一致：有的抛 403，有的返回空列表，有的内部接口返回 500。</p>
+    </div>
+
+    <div class="field">
+      <h4>2. 真实代码证据</h4>
+      <ul class="evidence-list">
+        <li><span class="path"><code>ecommerce-merchant/src/main/java/com/ecommerce/merchant/</code></span>：主代码约 572 行，仅 <code>MerchantServiceImpl</code> 一个业务实现，职责为注册、查询、更新、审核、写 <code>merchant-approved</code> / <code>merchant-closed</code> 事件；没有提供归属或租户能力。</li>
+        <li><span class="path"><code>ecommerce-order/.../service/impl/OrderServiceImpl.java:545-556, 688-701, 771-801</code></span>：<code>merchantOwnsEntireOrder</code>、<code>ensureMerchantOwnsOrder</code>、<code>loadMerchantSpuIds</code>、<code>belongsTo</code>、<code>loadMerchantOrderIds</code> 实现新旧两套归属规则，旧规则要调用 <code>productSpuClient.getSpuIdsByMerchant</code>，异常时返回空列表。</li>
+        <li><span class="path"><code>ecommerce-order/.../controller/OrderController.java:161-205</code></span>：内部发货快照 <code>toInternalVO</code> 直接回查商品补 <code>merchantId</code>，失败返回空 Map，可能把有商家的旧订单标成平台单。</li>
+        <li><span class="path"><code>ecommerce-payment/.../service/impl/PaymentServiceImpl.java:314-331</code></span>：商家退款/查询先调用 <code>orderClient.merchantOwnsEntireOrder</code>，授权依赖订单域内部接口。</li>
+        <li><span class="path"><code>ecommerce-inventory/.../service/impl/StockServiceImpl.java:250-260</code></span>：设置商家库存前调用商品服务 <code>querySkuOwner</code> 判断归属；<code>ProductClientFallback</code> 在远程失败时返回空列表或 null。</li>
+        <li><span class="path"><code>ecommerce-logistics/.../service/impl/ShippingServiceImpl.java:122-135</code></span>：校验仓库商家与订单商品商家是否一致；<code>AdminWarehouseController.java</code> 438 行内约 34 个接口重复书写请求头解析与 <code>MerchantTenantSupport</code> 调用。</li>
+        <li><span class="path"><code>ecommerce-common/.../tenant/MerchantTenantSupport.java:1-55</code></span>：仅提供从请求头解析和比较工具，不包含“谁是订单/SKU/仓库所有者”的业务知识。</li>
+      </ul>
+      <div class="note"><strong>确定性与推测：</strong>归属规则的重复实现与旧数据回查是代码事实。这些差异是否导致过越权或错误拒绝，需要结合访问日志与业务确认；不可从静态代码直接推断安全事件。</div>
+    </div>
+
+    <div class="field">
+      <h4>3. 当前模块依赖图</h4>
+      <figure>
+        <div class="fig-head"><span>当前：归属规则散落各域</span><span class="now">商家域不拥有归属</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 280" role="img" aria-label="当前商家归属：merchant 域只有 CRUD 和审核，订单、支付、库存、物流、仓储各自实现商家归属校验；订单和库存通过商品服务回查旧数据，仓储控制器重复解析请求头">
+            <rect class="dg-danger" x="16" y="84" width="150" height="80" rx="8"></rect>
+            <text class="t d" x="91" y="108" text-anchor="middle" style="fill:var(--danger)">merchant</text>
+            <text class="s" x="30" y="128">仅 CRUD / 审核 / outbox</text>
+            <text class="s" x="30" y="146">不提供归属规则</text>
+
+            <rect class="dg-box" x="220" y="16" width="190" height="64" rx="8"></rect>
+            <text class="t" x="315" y="38" text-anchor="middle">Order</text>
+            <text class="s" x="234" y="56">merchant_id + 旧 SPU 回查</text>
+            <text class="s" x="234" y="72">整单归属 / 内部快照补齐</text>
+
+            <rect class="dg-box" x="440" y="16" width="195" height="64" rx="8"></rect>
+            <text class="t" x="537" y="38" text-anchor="middle">Payment</text>
+            <text class="s" x="454" y="56">requireMerchantOrder</text>
+            <text class="s" x="454" y="72">→ 调 Order 内部接口</text>
+
+            <rect class="dg-box" x="220" y="104" width="190" height="64" rx="8"></rect>
+            <text class="t" x="315" y="126" text-anchor="middle">Inventory</text>
+            <text class="s" x="234" y="144">querySkuOwner</text>
+            <text class="s" x="234" y="160">→ 商品服务回查归属</text>
+
+            <rect class="dg-box" x="440" y="104" width="195" height="64" rx="8"></rect>
+            <text class="t" x="537" y="126" text-anchor="middle">Logistics</text>
+            <text class="s" x="454" y="144">仓库商家 vs 订单商家</text>
+            <text class="s" x="454" y="160">requireOwnerAccess</text>
+
+            <rect class="dg-box" x="220" y="192" width="190" height="64" rx="8"></rect>
+            <text class="t" x="315" y="214" text-anchor="middle">Warehouse</text>
+            <text class="s" x="234" y="232">34 个接口重复解析</text>
+            <text class="s" x="234" y="248">X-User-Type / X-Merchant-Id</text>
+
+            <rect class="dg-soft" x="440" y="192" width="195" height="64" rx="8"></rect>
+            <text class="t" x="537" y="214" text-anchor="middle">Product / Auth</text>
+            <text class="s" x="454" y="232">被 Order/Inventory 回查 SPU 归属</text>
+            <text class="s" x="454" y="248">被 Merchant 调用创建账号</text>
+
+            <path class="dg-line" d="M220 48 L166 96" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M220 136 L166 124" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M410 60 L438 54" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M410 132 L512 170" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M420 72 L444 214" marker-end="url(#m-gray)"></path>
+            <path class="dg-line" d="M160 150 L180 230" marker-end="url(#m-gray)"></path>
+            <text class="m" x="164" y="198">merchant → auth</text>
+            <text class="s d" x="20" y="228" style="fill:var(--danger)">同一归属判断在四处实现，</text>
+            <text class="s d" x="20" y="246" style="fill:var(--danger)">旧的 SPU 回查仍在热路径上</text>
+          </svg>
+        </div>
+        <figcaption>商家域没有拥有归属规则，订单、支付、库存、物流、仓储各自解释“属于哪个商家”。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field">
+      <h4>4. 建议的目标架构图</h4>
+      <figure>
+        <div class="fig-head"><span>目标：目录与归属规则归口，快照落到本地</span><span class="target">避免中心化热点</span></div>
+        <div class="svg-wrap">
+          <svg class="dg" viewBox="0 0 660 290" role="img" aria-label="目标商家架构：商家域拥有商家目录与生命周期，提供小接口查询商家状态与归属规则；各业务域持久化 merchantId 快照并在本地判定归属，公共层提供请求上下文解析器，订单删除对商品服务的旧数据回查">
+            <rect class="dg-accent" x="18" y="24" width="220" height="150" rx="10"></rect>
+            <text class="t a" x="128" y="48" text-anchor="middle" style="fill:var(--accent)">Merchant · Directory / Lifecycle</text>
+            <text class="m" x="34" y="72">ownsOrder / ownsSku? 或规则定义</text>
+            <text class="m" x="34" y="90">status(merchantId)</text>
+            <text class="s" x="34" y="114">商家状态、审核、关停生命周期</text>
+            <text class="s" x="34" y="136">发布 merchant-approved / closed</text>
+            <text class="s" x="34" y="158">归属规则写在一处，供各域实现</text>
+
+            <rect class="dg-box" x="290" y="24" width="350" height="94" rx="8"></rect>
+            <text class="t" x="465" y="46" text-anchor="middle">请求入口上下文（公共 Web 支持）</text>
+            <text class="m" x="306" y="68">MerchantContext：userType + merchantId</text>
+            <text class="s" x="306" y="88">由拦截器 / 参数解析器统一填充</text>
+            <text class="s" x="306" y="104">控制器不再重复读取请求头</text>
+
+            <rect class="dg-soft" x="290" y="144" width="350" height="100" rx="8"></rect>
+            <text class="t" x="465" y="166" text-anchor="middle">各业务域（本地快照 + 本地判定）</text>
+            <text class="s" x="306" y="188">Order：订单行持久化 merchantId，整单归属本地判断</text>
+            <text class="s" x="306" y="206">Payment / Logistics / Warehouse：按自身持久化的 merchantId</text>
+            <text class="s" x="306" y="224">Inventory：SKU 商家快照或商品事件同步，不在请求时回查</text>
+            <text class="s ok" x="306" y="240" style="fill:var(--ok)">数据回填完成后删除旧 SPU 回查路径</text>
+
+            <path class="dg-accent-line" d="M238 68 L288 66" marker-end="url(#m-accent)"></path>
+            <text class="m" x="240" y="58">目录/状态</text>
+            <path class="dg-line" d="M238 130 L288 120" marker-end="url(#m-gray)"></path>
+            <text class="m" x="242" y="142">审核事件</text>
+            <path class="dg-line" d="M465 118 L465 142" marker-end="url(#m-gray)"></path>
+            <text class="m" x="472" y="134">上下文注入</text>
+
+            <rect class="dg-ok" x="18" y="206" width="220" height="64" rx="8"></rect>
+            <text class="t ok" x="128" y="228" text-anchor="middle" style="fill:var(--ok)">迁移前提</text>
+            <text class="s" x="32" y="246">回填所有旧订单行的 merchantId</text>
+            <text class="s" x="32" y="262">比较新旧归属规则结果后再切换</text>
+          </svg>
+        </div>
+        <figcaption>商家域拥有目录、状态与归属规则的定义；各域用持久化的商家快照做本地判断，避免把商家服务变成每次请求的热点。</figcaption>
+      </figure>
+    </div>
+
+    <div class="field two-col">
+      <div>
+        <h4>5. 为什么当前设计存在问题</h4>
+        <ul>
+          <li>同一个归属判断在订单、支付、库存、物流、仓储各自实现，规则变化要逐个域确认，容易出现权限不一致。</li>
+          <li>订单内部发货快照与对账在热路径回查商品服务补齐商家；商品服务故障时旧订单的商家信息会静默缺失，可能被误判为平台单。</li>
+          <li>商家的状态（如已关停）与归属效果没有统一入口，业务扩展时要去猜每个域如何校验。</li>
+          <li>仓储控制器大量重复请求头解析代码，控制器臃肿（438 行），新接口容易漏校验。</li>
+          <li>商家作为业务域在代码中几乎是空的，不符合用户关心的“商家域业务边界”预期。</li>
+        </ul>
+      </div>
+      <div>
+        <h4>6. 为什么新设计更合理</h4>
+        <ul>
+          <li>归属规则的定义归商家域，订单/明细持久化 merchantId 作为不可变快照，查询和判定在本地完成，既不漂移也不增加远程调用。</li>
+          <li>请求头到租户上下文的解析是 Web 层横切关注点，用统一解析器隐藏，控制器只接收语义清晰的参数。</li>
+          <li>商家关停等生命周期事件可以驱动其他域更新状态，而不是每个域自行解释状态数字。</li>
+          <li>删除对商品服务的旧数据回查后，发货快照和商家订单查询不再依赖商品服务可用性。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>7. 预期收益</h4>
+      <ul>
+        <li>商家归属判断只有一套定义，权限测试可以集中编写。</li>
+        <li>热路径去掉商品服务回查，减少远程依赖和静默失败。</li>
+        <li>仓储控制器显著变薄，减少漏解析/漏校验请求头的风险。</li>
+        <li>商家域从薄 CRUD 升级为拥有目录、状态和归属价值的业务域。</li>
+      </ul>
+    </div>
+
+    <div class="field">
+      <h4>8. 改造成本及风险</h4>
+      <div class="cost-grid">
+        <div class="cost-item"><span>规模</span>中：数据回填迁移、订单/库存/物流归属代码收敛、Web 上下文解析器、仓储控制器参数化。</div>
+        <div class="cost-item"><span>风险</span>中高：涉及权限与数据可见性，任何规则变化都可能导致越权或商家看不到自己的数据。</div>
+        <div class="cost-item"><span>迁移</span>先用只读对比脚本对新旧归属判断做差异审计，回填旧行 merchantId 后切换；保留旧回查路径一段时间并记录命中次数。</div>
+        <div class="cost-item"><span>边界</span>不要把所有归属查询都做成商家服务的同步 RPC，避免热点；规则定义在商家域，快照与判定在各域本地。</div>
+      </div>
+    </div>
+
+    <div class="field">
+      <h4>9. 回归测试建议</h4>
+      <ul>
+        <li>权限矩阵：平台管理员、商家账号、普通用户访问订单/售后/退款/库存/发货/仓库接口；缺少或伪造请求头必须拒绝。</li>
+        <li>边界数据：混合商家订单、旧数据（无 merchantScopeRecorded）、已关停商家、商品服务不可用时的快照和查询行为。</li>
+        <li>回填验证：回填前后全部历史订单的归属判定结果一致；差异订单单独人工确认。</li>
+        <li>控制器参数解析：批量请求、分页请求、上传/JSON 请求下租户上下文一致。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>可测试性专项观察</h2>
+      <p>目标八个模块共有 483 个 <code>@Test</code>，且没有 <code>@SpringBootTest</code>，因此单测运行不依赖数据库、RocketMQ 或 Nacos，这是明显的优点。问题不在“缺少测试”，而在测试穿过的缝不对。</p>
+    </div>
+    <div class="panel">
+      <div class="two-col">
+        <div>
+          <h4 style="font-family:var(--font-mono);font-size:12px;color:var(--accent);letter-spacing:.06em;margin:0 0 8px">已确认的测试特征</h4>
+          <ul>
+            <li><strong>白盒协作 mock：</strong><code>OrderServiceImplTest</code> 声明 10 个 <code>@Mock</code>（其中 9 个是构造协作者），通过 <code>verify</code> 断言 Mapper 调用与 Outbox 入队；内部拆分后测试容易大面积失效。</li>
+            <li><strong>跨模块直接引用实现：</strong>订单模块测试作用域依赖库存与支付，<code>OrderSagaFlowContractTest</code> 直接 new <code>InventoryMessageServiceImpl</code>、<code>PaymentServiceImpl</code>，并用 mock Mapper 跑链路；它验证的是“这些内部类的当前协作方式”，不是服务间公开契约。</li>
+            <li><strong>关键 SQL 语义未覆盖：</strong><code>FOR UPDATE</code>、<code>ON DUPLICATE KEY UPDATE</code>、条件状态更新、租约过期查询等依赖真实数据库行为，但所有测试都 mock 了 Mapper。</li>
+            <li><strong>事务边界靠 mock：</strong>测试不启动 Spring 事务，<code>@Transactional</code>、<code>TransactionSynchronization</code> 和回滚回调的真实行为无法被单测验证；候选 03 和 05 的问题正处在这里。</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="font-family:var(--font-mono);font-size:12px;color:var(--accent);letter-spacing:.06em;margin:0 0 8px">建议（需随方案落地）</h4>
+          <ul>
+            <li><strong>接口级测试：</strong>深模块接口用端口假实现测试，断言业务结果与事件输出，而不是断言 Mapper 的方法调用次数。</li>
+            <li><strong>少量真实数据库测试：</strong>对库存扣减/预占、发货占用租约、Outbox 租约抢占、退款状态机等并发关键路径，用 Testcontainers MySQL 增加集成测试，覆盖 <code>FOR UPDATE</code> 与唯一键冲突。</li>
+            <li><strong>契约模块测试：</strong>消息 DTO 序列化黄金测试放在发布方契约模块，消费方只依赖契约，不再依赖其他服务的实现类。</li>
+            <li><strong>故障注入测试：</strong>对跨服务流程用可编程的假下游验证超时、崩溃恢复和事件重放，不依赖真实中间件。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>分析方法与边界</h2>
+    </div>
+    <div class="panel">
+      <div class="two-col">
+        <div>
+          <h4 style="font-family:var(--font-mono);font-size:12px;color:var(--accent);letter-spacing:.06em;margin:0 0 8px">做了什么</h4>
+          <ul>
+            <li>检查 Maven 模块依赖与各服务 <code>application.yml</code> 数据源，确认服务各自使用独立数据库（<code>ecommerce_order</code>、<code>ecommerce_payment</code> 等）。</li>
+            <li>阅读八个域的控制器、服务实现、Mapper、Feign 客户端、RocketMQ 监听器、Outbox 发布器、公共 DTO 与测试代码。</li>
+            <li>用全仓检索核对 <code>DistributedTransactionContext</code>、<code>warehouse-stock-changed</code>、Outbox 入队点、Feign 客户端与 MQ 监听器清单，确认调用方向。</li>
+            <li>查看 Git 历史确认热点：<code>OrderServiceImpl.java</code> 26 次、<code>PaymentServiceImpl.java</code> 16 次、<code>ShippingServiceImpl.java</code> 14 次、<code>MerchantServiceImpl.java</code> 10 次等；历史包含合并且存在批量提交，因此用于辅助排序而非量化指标。</li>
+            <li>统计目标模块测试数量（<code>@Test</code> 共 483 个）与 Spring 上下文测试（0 个），阅读测试装配方式。</li>
+          </ul>
+        </div>
+        <div>
+          <h4 style="font-family:var(--font-mono);font-size:12px;color:var(--accent);letter-spacing:.06em;margin:0 0 8px">没有做什么 / 不确定之处</h4>
+          <ul>
+            <li>没有运行服务、压测、故障注入或查询生产数据库，因此“线上已存在多少数据不一致”“问题发生频率”的判断属于待验证推断。</li>
+            <li>没有审查全部 20 个模块（搜索、推荐、秒杀、购物车、优惠券等只在与目标域交互处查看），外部模块内部实现可能影响方案边界。</li>
+            <li>没有修改任何代码、配置或数据库；本报告只是候选方案集合，等待选择后再制定详细实施计划。</li>
+            <li>各候选的优先级与风险是工程判断，不是预算/排期估算；实际改造成本需要结合团队对相关域的熟悉度和发布节奏。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="footer">本轮仅架构分析 · 未修改任何代码 · 请选择一个候选方案（01–09）后继续</p>
+</div>

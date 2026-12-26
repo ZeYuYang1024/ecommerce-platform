@@ -22,9 +22,10 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.lifecycle.OrderExpiryJob;
 import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.mapper.*;
-import com.ecommerce.order.outbox.CouponReleaseOutboxService;
-import com.ecommerce.order.service.*;
+import com.ecommerce.order.service.AfterSaleService;
+import com.ecommerce.order.service.OrderFulfillmentService;
 
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.apache.ibatis.executor.Executor;
 import org.apache.ibatis.mapping.MappedStatement;
 import org.apache.ibatis.plugin.*;
@@ -88,7 +89,9 @@ public abstract class OrderMySqlFixture {
     protected static JdbcTemplate independentJdbc;
     static OutboxService actualOutbox;
     static JsonMapper actualMapper;
-    protected static OrderService orders;
+    protected static OrderCheckout checkout;
+    protected static OrderLifecycle lifecycle;
+    protected static OrderLifecycle.Expiry expiry;
     static AfterSaleService sales;
     static OrderMapper mapper;
     protected static OrderExpiryJob job;
@@ -118,7 +121,9 @@ public abstract class OrderMySqlFixture {
                 "com.ecommerce.order.fulfillment",
                 "com.ecommerce.order.query",
                 "com.ecommerce.order.internalapi",
-                "com.ecommerce.order.lifecycle"
+                "com.ecommerce.order.lifecycle",
+                "com.ecommerce.order.outbox",
+                "com.ecommerce.order.outboxoperations"
             })
     public static class Web implements WebMvcConfigurer {
         private final JsonMapper mapper;
@@ -471,13 +476,13 @@ public abstract class OrderMySqlFixture {
                         new OutboxServiceImpl(
                                 session.getMapper(OutboxMapper.class),
                                 ctx.getBean(JsonMapper.class)::writeValueAsString));
-        ctx.registerBean(
-                CouponReleaseOutboxService.class,
-                () -> new CouponReleaseOutboxService(ctx.getBean(OutboxService.class)));
+        ctx.registerBean(RocketMQTemplate.class, () -> mock(RocketMQTemplate.class));
         ctx.refresh();
         actualOutbox = ctx.getBean(OutboxService.class);
         actualMapper = ctx.getBean(JsonMapper.class);
-        orders = ctx.getBean(OrderService.class);
+        checkout = ctx.getBean(OrderCheckout.class);
+        lifecycle = ctx.getBean(OrderLifecycle.class);
+        expiry = ctx.getBean(OrderLifecycle.Expiry.class);
         sales = ctx.getBean(AfterSaleService.class);
         fulfill = ctx.getBean(OrderFulfillmentService.class);
         seckill = ctx.getBean(OrderCheckout.SeckillIntake.class);

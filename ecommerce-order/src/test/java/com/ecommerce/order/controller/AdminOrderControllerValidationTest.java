@@ -7,7 +7,8 @@ import com.ecommerce.common.outbox.OutboxServiceImpl;
 import com.ecommerce.order.internalapi.OrderInternalApi;
 import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.lifecycle.OrderLifecycle;
-import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.outboxoperations.OrderOutboxOperations;
+import com.ecommerce.order.outboxoperations.OrderOutboxOperationsFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AdminOrderControllerValidationTest {
 
     @Mock
-    private OrderService orderService;
+    private OrderOutboxOperations outboxOperations;
 
     @Mock
     private OrderLifecycle lifecycle;
@@ -49,7 +50,7 @@ class AdminOrderControllerValidationTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(orderService, lifecycle, queries, internalApi))
+        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(outboxOperations, lifecycle, queries, internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
@@ -66,7 +67,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -82,7 +83,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -98,7 +99,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -114,7 +115,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -130,7 +131,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -146,7 +147,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(40010007));
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -154,7 +155,7 @@ class AdminOrderControllerValidationTest {
         mockMvc.perform(put("/api/v1/admin/orders/1/ship"))
                 .andExpect(status().isNotFound());
 
-        verifyNoInteractions(orderService, lifecycle);
+        verifyNoInteractions(outboxOperations, lifecycle);
     }
 
     @Test
@@ -169,7 +170,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value("messageId is required"));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(outboxOperations);
     }
 
     @Test
@@ -185,7 +186,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value("limit is required"));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(outboxOperations);
     }
 
     @Test
@@ -201,16 +202,16 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value("retry batch requires a filter"));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(outboxOperations);
     }
 
     @ParameterizedTest
     @ValueSource(ints = {2, 99})
     void retryBatchShouldReturnBadRequestForRejectedStatus(int requestedStatus) throws Exception {
         OutboxMapper mapper = mock(OutboxMapper.class);
-        var outboxService = new OutboxServiceImpl(mapper, null);
-        when(orderService.retryOutboxBatch(any(), anyInt())).thenAnswer(call ->
-                outboxService.retryBatch(call.getArgument(0), call.getArgument(1)));
+        var operations = OrderOutboxOperationsFixture.create(new OutboxServiceImpl(mapper, null));
+        when(outboxOperations.retryBatch(any(), anyInt())).thenAnswer(call ->
+                operations.retryBatch(call.getArgument(0), call.getArgument(1)));
 
         mockMvc.perform(post("/api/v1/admin/orders/outbox/retry-batch")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -234,15 +235,15 @@ class AdminOrderControllerValidationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(outboxOperations);
     }
 
     @Test
     void retryBatchShouldRejectLimitAboveMaximum() throws Exception {
         OutboxMapper mapper = mock(OutboxMapper.class);
-        var outboxService = new OutboxServiceImpl(mapper, null);
-        when(orderService.retryOutboxBatch(any(), anyInt())).thenAnswer(call ->
-                outboxService.retryBatch(call.getArgument(0), call.getArgument(1)));
+        var operations = OrderOutboxOperationsFixture.create(new OutboxServiceImpl(mapper, null));
+        when(outboxOperations.retryBatch(any(), anyInt())).thenAnswer(call ->
+                operations.retryBatch(call.getArgument(0), call.getArgument(1)));
 
         mockMvc.perform(post("/api/v1/admin/orders/outbox/retry-batch")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -259,7 +260,7 @@ class AdminOrderControllerValidationTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 3})
     void retryBatchShouldReturnTheAffectedCount(int affected) throws Exception {
-        when(orderService.retryOutboxBatch(any(), anyInt())).thenReturn(affected);
+        when(outboxOperations.retryBatch(any(), anyInt())).thenReturn(affected);
 
         mockMvc.perform(post("/api/v1/admin/orders/outbox/retry-batch")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -273,7 +274,7 @@ class AdminOrderControllerValidationTest {
 
     @Test
     void retryBatchShouldHidePersistenceDetails() throws Exception {
-        when(orderService.retryOutboxBatch(any(), anyInt()))
+        when(outboxOperations.retryBatch(any(), anyInt()))
                 .thenThrow(new OutboxPersistenceException("retryBatch", new IllegalStateException("SQL detail")));
 
         mockMvc.perform(post("/api/v1/admin/orders/outbox/retry-batch")
@@ -289,7 +290,7 @@ class AdminOrderControllerValidationTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1})
     void retryMessageShouldKeepTheExistingCountContract(int affected) throws Exception {
-        when(orderService.retryOutboxMessage(42L)).thenReturn(affected);
+        when(outboxOperations.retryOne(42L)).thenReturn(affected);
 
         mockMvc.perform(post("/api/v1/admin/orders/outbox/retry")
                         .contentType(MediaType.APPLICATION_JSON)

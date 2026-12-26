@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 class OrderPaymentEvents implements OrderLifecycle.Events {
     private final OrderMapper orderMapper;
-    private final OrderLifecycle.PaymentWrites paymentWrites;
+    private final OrderPaymentWrites paymentWrites;
 
     @Override
     public void onPaymentStatus(OrderPaidMessage message) {

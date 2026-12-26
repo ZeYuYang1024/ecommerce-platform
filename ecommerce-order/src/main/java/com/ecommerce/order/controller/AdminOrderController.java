@@ -1,7 +1,6 @@
 package com.ecommerce.order.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.outbox.OutboxSummary;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.common.tenant.MerchantTenantSupport;
@@ -13,8 +12,8 @@ import com.ecommerce.order.dto.response.OutboxMessageVO;
 import com.ecommerce.order.dto.response.OrderVO;
 import com.ecommerce.order.internalapi.OrderInternalApi;
 import com.ecommerce.order.lifecycle.OrderLifecycle;
+import com.ecommerce.order.outboxoperations.OrderOutboxOperations;
 import com.ecommerce.order.query.OrderQueries;
-import com.ecommerce.order.service.OrderService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
@@ -25,15 +24,15 @@ import java.util.List;
 @RequestMapping("/api/v1/admin")
 public class AdminOrderController {
 
-    private final OrderService orderService;
+    private final OrderOutboxOperations outboxOperations;
     private final OrderLifecycle lifecycle;
 
     private final OrderQueries.Management queries;
     private final OrderInternalApi internalApi;
 
-    public AdminOrderController(OrderService orderService, OrderLifecycle lifecycle, OrderQueries.Management queries,
-                                OrderInternalApi internalApi) {
-        this.orderService = orderService;
+    public AdminOrderController(OrderOutboxOperations outboxOperations, OrderLifecycle lifecycle,
+                                OrderQueries.Management queries, OrderInternalApi internalApi) {
+        this.outboxOperations = outboxOperations;
         this.lifecycle = lifecycle;
         this.queries = queries;
         this.internalApi = internalApi;
@@ -52,14 +51,15 @@ public class AdminOrderController {
                                                     @RequestParam(required = false) String aggregateId,
                                                     @RequestParam(defaultValue = "1") int page,
                                                     @RequestParam(defaultValue = "10") int size) {
-        return Result.ok(orderService.listOutbox(new OutboxQuery("order", topic, status, aggregateId), page, size));
+        return Result.ok(outboxOperations.messages(
+                new OrderOutboxOperations.Filter(topic, status, aggregateId), page, size));
     }
 
     @GetMapping("/orders/outbox/summary")
     public Result<OutboxSummary> getOutboxSummary(@RequestParam(required = false) Integer status,
                                                   @RequestParam(required = false) String topic,
                                                   @RequestParam(required = false) String aggregateId) {
-        return Result.ok(orderService.getOutboxSummary(new OutboxQuery("order", topic, status, aggregateId)));
+        return Result.ok(outboxOperations.summary(new OrderOutboxOperations.Filter(topic, status, aggregateId)));
     }
 
     @PostMapping("/orders/outbox/retry")
@@ -67,7 +67,7 @@ public class AdminOrderController {
         if (request.getMessageId() == null) {
             throw new IllegalArgumentException("messageId is required");
         }
-        return Result.ok(orderService.retryOutboxMessage(request.getMessageId()));
+        return Result.ok(outboxOperations.retryOne(request.getMessageId()));
     }
 
     @PostMapping("/orders/outbox/retry-batch")
@@ -78,8 +78,8 @@ public class AdminOrderController {
         if (request.getStatus() == null && isBlank(request.getTopic()) && isBlank(request.getAggregateId())) {
             throw new IllegalArgumentException("retry batch requires a filter");
         }
-        return Result.ok(orderService.retryOutboxBatch(
-                new OutboxQuery("order", request.getTopic(), request.getStatus(), request.getAggregateId()),
+        return Result.ok(outboxOperations.retryBatch(
+                new OrderOutboxOperations.Filter(request.getTopic(), request.getStatus(), request.getAggregateId()),
                 request.getLimit()));
     }
 

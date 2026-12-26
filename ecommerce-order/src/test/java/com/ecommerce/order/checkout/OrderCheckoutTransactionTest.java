@@ -96,7 +96,7 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
     }
 
     @Test
-    void checkoutOwnsTheWriteTransactionAndLegacyEntryDelegatesToIt() throws Exception {
+    void checkoutOwnsTheWriteTransactionAndRecoveryDoesNotStartOne() throws Exception {
         assertThat(context.getBeansOfType(OrderCheckout.class)).hasSize(1);
         assertThat(context.getBeansOfType(OrderCheckout.SeckillIntake.class)).hasSize(1);
         var checkout = context.getBean(OrderCheckout.class);
@@ -124,16 +124,8 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
                                         "cleanPurchasedCart", Long.class, String.class, List.class),
                                 implementation))
                 .isNull();
-        var legacy = AopUtils.getTargetClass(orders);
-        assertThat(
-                        attributes.getTransactionAttribute(
-                                legacy.getMethod(
-                                        "createOrder", Long.class, CreateOrderRequest.class),
-                                legacy))
-                .isNull();
-
-        var placed = orders.createOrder(BUYER, request("legacy-delegation", false));
-        assertThat(recover(BUYER, "legacy-delegation").getId()).isEqualTo(placed.getId());
+        var placed = checkout.place(BUYER, request("transaction-owner", false));
+        assertThat(recover(BUYER, "transaction-owner").getId()).isEqualTo(placed.getId());
         assertCreated(1);
         assertThat(links)
                 .anyMatch(

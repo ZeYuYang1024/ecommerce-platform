@@ -75,7 +75,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
                 race(
                         () -> paidConsumer.onMessage(payment("PAY-CANCEL")),
                         s -> s.contains("OrderMapper.update "),
-                        () -> orders.cancelOrder(BUYER, LONG_ID),
+                        () -> lifecycle.cancelByBuyer(BUYER, LONG_ID),
                         s -> s.contains("OrderMapper.update "));
         eq(r.winner(), null, "payment");
         eq(business(r.loser()), 40010002, "cancel loser");
@@ -103,7 +103,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
         seed(LONG_ID, "PAY-EXPIRE", PENDING, CREATED);
         var r =
                 race(
-                        () -> orders.expirePendingOrder(LONG_ID),
+                        () -> expiry.expire(LONG_ID),
                         s -> s.contains("OrderMapper.update "),
                         () -> paidConsumer.onMessage(payment("PAY-EXPIRE")),
                         s -> s.contains("FOR UPDATE"));
@@ -154,7 +154,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
 
     @Test
     void checkoutCommitsAndRollsBackAllThreeWrites() throws Exception {
-        var success = orders.createOrder(BUYER, request("ok-01", false));
+        var success = checkout.place(BUYER, request("ok-01", false));
         eq(count("`order`"), 1, "orders");
         eq(count("order_item"), 1, "items");
         eq(countTopic("order-created"), 1, "event");
@@ -165,7 +165,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
                         throw new IllegalStateException("probe abort after all three INSERTs");
                 });
         try {
-            Throwable abort = failure(() -> orders.createOrder(BUYER, request("fail-01", false)));
+            Throwable abort = failure(() -> checkout.place(BUYER, request("fail-01", false)));
             require(abort != null, "injected failure");
             Throwable cause = abort;
             while (cause.getCause() != null) cause = cause.getCause();
@@ -206,7 +206,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
     @Test
     void couponReleaseCommitsInRequiresNew() throws Exception {
         couponMode.set(1);
-        checkFailure(() -> orders.createOrder(BUYER, request("coupon-fail", true)), 40010007);
+        checkFailure(() -> checkout.place(BUYER, request("coupon-fail", true)), 40010007);
         eq(count("`order`"), 0, "rollback orders");
         eq(count("order_item"), 0, "rollback items");
         eq(countTopic("order-created"), 0, "rollback outbox");
@@ -328,7 +328,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
         seed(LONG_ID, "CANCEL-WINS", PENDING, CREATED);
         var r =
                 race(
-                        () -> orders.cancelOrder(BUYER, LONG_ID),
+                        () -> lifecycle.cancelByBuyer(BUYER, LONG_ID),
                         s -> s.contains("OrderMapper.update "),
                         () -> paidConsumer.onMessage(payment("CANCEL-WINS")),
                         s -> s.contains("FOR UPDATE"));
@@ -347,7 +347,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
                 race(
                         () -> paidConsumer.onMessage(payment("PAY-WINS")),
                         s -> s.contains("OrderMapper.update "),
-                        () -> orders.expirePendingOrder(LONG_ID),
+                        () -> expiry.expire(LONG_ID),
                         s -> s.contains("OrderMapper.update "));
         eq(r.winner(), null, "paid");
         eq(r.loser(), null, "expiry no-op");
@@ -444,7 +444,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
         long id =
                 jdbc.queryForObject(
                         "SELECT id FROM `order` WHERE order_no='SECKILL-GOLD'", Long.class);
-        orders.cancelOrder(BUYER, id);
+        lifecycle.cancelByBuyer(BUYER, id);
         eq(countTopic("seckill-stock-release"), 1, "one seckill release");
         assertStored("seckill-stock-release");
     }

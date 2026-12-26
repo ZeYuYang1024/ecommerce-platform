@@ -7,10 +7,13 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -42,24 +45,29 @@ class OrderModuleBoundariesTest {
     }
 
     @Test
-    void queryModulesDoNotReferenceLegacyOrderServiceOrCheckout() throws IOException {
+    void queryModulesDoNotDependOnWriteModules() throws IOException {
         for (String module : Set.of("query", "internalapi")) {
             for (Resource type : productionClasses(module + "/**/*.class")) {
                 assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
-                        name.equals(ORDER_PACKAGE + "service/OrderService")
-                                || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl")
-                                || name.startsWith(ORDER_PACKAGE + "checkout/"));
+                        name.startsWith(ORDER_PACKAGE + "checkout/")
+                                || name.startsWith(ORDER_PACKAGE + "aftersale/")
+                                || name.startsWith(ORDER_PACKAGE + "fulfillment/")
+                                || name.startsWith(ORDER_PACKAGE + "outboxoperations/")
+                                || name.startsWith(ORDER_PACKAGE + "service/"));
             }
         }
     }
 
     @Test
-    void checkoutDoesNotReferenceControllersOrLegacyOrderService() throws IOException {
+    void checkoutUsesPurePaymentPolicyAndBuyerViewsAcrossModules() throws IOException {
         for (Resource type : productionClasses("checkout/**/*.class")) {
             assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
                     name.startsWith(ORDER_PACKAGE + "controller/")
-                            || name.equals(ORDER_PACKAGE + "service/OrderService")
-                            || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+                            || name.startsWith(ORDER_PACKAGE + "service/")
+                            || name.startsWith(ORDER_PACKAGE + "aftersale/")
+                            || name.startsWith(ORDER_PACKAGE + "fulfillment/")
+                            || name.startsWith(ORDER_PACKAGE + "internalapi/")
+                            || name.startsWith(ORDER_PACKAGE + "outboxoperations/"));
         }
     }
 
@@ -68,8 +76,10 @@ class OrderModuleBoundariesTest {
         for (Resource type : productionClasses("lifecycle/**/*.class")) {
             assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
                     name.startsWith(ORDER_PACKAGE + "controller/")
-                            || name.equals(ORDER_PACKAGE + "service/OrderService")
-                            || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+                            || name.startsWith(ORDER_PACKAGE + "service/")
+                            || name.startsWith(ORDER_PACKAGE + "checkout/")
+                            || name.startsWith(ORDER_PACKAGE + "aftersale/")
+                            || name.startsWith(ORDER_PACKAGE + "fulfillment/"));
         }
         for (String module : Set.of("query", "internalapi", "checkout")) {
             for (Resource type : productionClasses(module + "/**/*.class")) {
@@ -91,9 +101,7 @@ class OrderModuleBoundariesTest {
         for (String module : Set.of("aftersale", "fulfillment")) {
             for (Resource type : productionClasses(module + "/**/*.class")) {
                 assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
-                        name.startsWith(ORDER_PACKAGE + "controller/")
-                                || name.equals(ORDER_PACKAGE + "service/OrderService")
-                                || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+                        name.startsWith(ORDER_PACKAGE + "controller/"));
             }
         }
         assertCapability("controller/AfterSaleController.class",
@@ -102,6 +110,15 @@ class OrderModuleBoundariesTest {
         assertCapability("consumer/ShippingDispatchedConsumer.class", "fulfillment/OrderFulfillment$Events");
         assertCapability("consumer/OrderDeliveredConsumer.class", "fulfillment/OrderFulfillment$Events");
         assertCapability("fulfillment/ShippingClaimCleanupJob.class", "fulfillment/OrderFulfillment$ClaimCleanup");
+        assertCapability("consumer/OrderPaidConsumer.class", "lifecycle/OrderLifecycle$Events");
+        assertCapability("consumer/StockReservedConsumer.class", "lifecycle/OrderLifecycle$Events");
+        assertCapability("consumer/SeckillOrderConsumer.class", "checkout/OrderCheckout$SeckillIntake");
+        assertCapability("lifecycle/OrderExpiryJob.class", "lifecycle/OrderLifecycle$Expiry");
+        assertCapability("controller/AdminOrderController.class", "outboxoperations/OrderOutboxOperations");
+        for (Resource consumer : productionClasses("consumer/*Consumer.class")) {
+            assertThat(references(consumer)).as(consumer.getFilename())
+                    .noneMatch(name -> name.startsWith(ORDER_PACKAGE + "mapper/"));
+        }
     }
 
     @Test
@@ -129,6 +146,55 @@ class OrderModuleBoundariesTest {
         }
     }
 
+    @Test
+    void retiredFacadeAndReaperHaveNoProductionClassOrBytecodeReference() throws IOException {
+        Set<String> retired = Set.of("service/OrderService", "service/impl/OrderServiceImpl",
+                "service/ShippingClaimReaper");
+        for (Resource type : productionClasses("**/*.class")) {
+            assertThat(references(type)).as(type.getFilename())
+                    .noneMatch(name -> retired.contains(name.substring(ORDER_PACKAGE.length())));
+            assertThat(type.getFilename()).isNotIn("OrderService.class", "OrderServiceImpl.class",
+                    "ShippingClaimReaper.class");
+        }
+    }
+
+    @Test
+    void outboxOperationsAndShippingEvidenceStayIndependentOfBusinessEntrypoints() throws IOException {
+        for (Resource type : productionClasses("outboxoperations/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).allMatch(name ->
+                    name.startsWith(ORDER_PACKAGE + "outboxoperations/")
+                            || name.equals(ORDER_PACKAGE + "dto/response/OutboxMessageVO"));
+        }
+        for (Resource type : productionClasses("outbox/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename())
+                    .noneMatch(name -> name.startsWith(ORDER_PACKAGE + "outboxoperations/"));
+        }
+        for (Resource type : productionClasses("fulfillment/evidence/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).allMatch(name ->
+                    name.startsWith(ORDER_PACKAGE + "fulfillment/evidence/")
+                            || name.startsWith(ORDER_PACKAGE + "client/")
+                            || name.startsWith(ORDER_PACKAGE + "mapper/ShippingClaimMapper")
+                            || name.equals(ORDER_PACKAGE + "common/OrderErrorCode")
+                            || name.equals(ORDER_PACKAGE + "fulfillment/OrderFulfillment")
+                            || name.equals(ORDER_PACKAGE + "fulfillment/OrderFulfillment$ClaimCleanup"));
+        }
+    }
+
+    @Test
+    void scheduledEntryPointsAreDeclaredOnlyOnceInProductionBytecode() throws IOException {
+        var readers = new SimpleMetadataReaderFactory(resources);
+        List<String> schedules = new ArrayList<>();
+        for (Resource type : productionClasses("**/*.class")) {
+            readers.getMetadataReader(type).getAnnotationMetadata()
+                    .getAnnotatedMethods(Scheduled.class.getName())
+                    .forEach(method -> schedules.add(method.getDeclaringClassName() + "#" + method.getMethodName()));
+        }
+        assertThat(schedules).containsExactlyInAnyOrder(
+                "com.ecommerce.order.lifecycle.OrderExpiryJob#closeExpiredOrders",
+                "com.ecommerce.order.fulfillment.ShippingClaimCleanupJob#cleanup",
+                "com.ecommerce.order.outbox.OrderOutboxPublisher#publishPending");
+    }
+
     private void assertCapability(String classFile, String... capabilities) throws IOException {
         for (Resource type : productionClasses(classFile)) {
             Set<String> names = references(type);
@@ -137,8 +203,7 @@ class OrderModuleBoundariesTest {
             }
             assertThat(names).as(classFile).doesNotContain(
                     ORDER_PACKAGE + "service/AfterSaleService",
-                    ORDER_PACKAGE + "service/OrderFulfillmentService",
-                    ORDER_PACKAGE + "service/ShippingClaimReaper");
+                    ORDER_PACKAGE + "service/OrderFulfillmentService");
         }
     }
 

@@ -33,7 +33,7 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 class OrderLifecycleImpl
-        implements OrderLifecycle, OrderLifecycle.Expiry, OrderLifecycle.PaymentWrites {
+        implements OrderLifecycle, OrderLifecycle.Expiry, OrderPaymentWrites {
 
     private final OrderMapper orderMapper;
     private final OrderItemMapper itemMapper;

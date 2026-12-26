@@ -1,6 +1,6 @@
 # 候选方案 07 · 订单模块深层化详细设计
 
-状态 **Phase 3B 已独立提交，Phase 3C 已实施并等待人工 Code Review**。七个目标模块获批，保留单个订单服务、数据库和现有跨服务契约。阶段证据见 [Phase 0 报告](phase-0-order-deep-modules-report.md) · [Phase 1 报告](phase-1-order-deep-modules-report.md) · [Phase 2 报告](phase-2-order-deep-modules-report.md) · [Phase 3A 报告](phase-3a-order-deep-modules-report.md) · [Phase 3B 报告](phase-3b-order-deep-modules-report.md) · [Phase 3C 报告](phase-3c-order-deep-modules-report.md)。
+状态 **Phase 3C 已独立提交，Phase 4 实施及验收完成，等待最终人工 Code Review**。七个目标模块获批，保留单个订单服务、数据库和现有跨服务契约。阶段证据见 [Phase 0 报告](phase-0-order-deep-modules-report.md) · [Phase 1 报告](phase-1-order-deep-modules-report.md) · [Phase 2 报告](phase-2-order-deep-modules-report.md) · [Phase 3A 报告](phase-3a-order-deep-modules-report.md) · [Phase 3B 报告](phase-3b-order-deep-modules-report.md) · [Phase 3C 报告](phase-3c-order-deep-modules-report.md) · [Phase 4 报告](phase-4-order-deep-modules-report.md) · [候选 07 总结](order-deep-modules-final-report.md)。
 
 ## 1. 执行摘要
 
@@ -18,7 +18,7 @@
 
 ### 设计时基线与方案 01
 
-- **源码确认** 本地 `master` HEAD 为 `c4cdfbb13645f609f5c013d90f75dfa6ec1ba57f`，本地 `origin/master` 跟踪引用一致。工作开始无已跟踪改动；已有未跟踪 `.openidea/` 和架构审查 HTML。本地 HTML 的 Git blob 为 `f8526428b38ec75637330cb7f30ca573498c171a`。原报告对应 `33f5c6b`。两版本之间，订单模块仅由方案 01 修改 Publisher 及其测试、管理端参数测试；`OrderService` 仍是 **25 个声明、24 个方法名**，三参和四参 `listByUser` 分别计数；实现仍为 **1051 行**。纵向切分的依据是接口职责和变更局部性。 [候选 07 原文](architecture-review-2026-12-26.html) · [当前接口](../ecommerce-order/src/main/java/com/ecommerce/order/service/OrderService.java#L18)
+- **源码确认** 本地 `master` HEAD 为 `c4cdfbb13645f609f5c013d90f75dfa6ec1ba57f`，本地 `origin/master` 跟踪引用一致。工作开始无已跟踪改动；已有未跟踪 `.openidea/` 和架构审查 HTML。本地 HTML 的 Git blob 为 `f8526428b38ec75637330cb7f30ca573498c171a`。原报告对应 `33f5c6b`。两版本之间，订单模块仅由方案 01 修改 Publisher 及其测试、管理端参数测试；`OrderService` 仍是 **25 个声明、24 个方法名**，三参和四参 `listByUser` 分别计数；实现仍为 **1051 行**。纵向切分的依据是接口职责和变更局部性。 [候选 07 原文](architecture-review-2026-12-26.html) · [最终退役矩阵](phase-4-order-deep-modules-report.md#25-个旧声明的实施前退役清点)
 - **源码确认** 方案 01 已完成 Phase 1。 `OutboxService` 领取返回 `Optional<OutboxLease>`，完成 CAS 返回 boolean；旧 `OrderOutboxPublisher` 仍轮询，仅 `SEND_OK` 置 SENT。公共服务已修复批量重试状态白名单与清空计数和错误。尚无统一 Relay、TopicRegistry 或适配器模块。订单仍用本地 `message_outbox`。候选 07 只移动生产调用及管理投影的代码归属，`OrderOutboxPublisher` 和公共 Outbox 实现保留原位。 [设计 01](design-01-outbox-relay.md) · [Phase 0 报告](phase-0-outbox-relay-report.md) · [Phase 1 报告](phase-1-outbox-relay-report.md) · [订单 Publisher](../ecommerce-order/src/main/java/com/ecommerce/order/outbox/OrderOutboxPublisher.java#L42)
 - **历史测试** 原 Phase 0 全仓 953、订单 126；方案 01 Phase 1 同一 HEAD 运行全仓 1054、订单 143，含 common 隔离 MySQL 20 个，见报告和本地 Maven 日志。该 MySQL 组验证 Outbox 服务，不能当作订单锁、事务和业务数据的验收。单次 `clean verify` 的 Saga 测试类路径问题已有记录，后续沿用分开的 clean test 与打包。方案 07 的 Phase 0 隔离探针及 Phase 1 JUnit 已验证真实订单 MySQL、Spring 代理、并发、MVC 及本地 MQ 转换。网关验收覆盖本地路由/权限合同，部署网络另行验证。 [Phase 0 基线](phase-0-outbox-relay-report.md#4-测试和构建基线) · [Phase 1 基线](phase-1-outbox-relay-report.md#7-测试全仓构建与基线对照)
 
@@ -87,7 +87,7 @@ flowchart LR
 | `O/transaction/OrderTransactionCoordinator.java`、`O/outbox/{CouponReleaseOutboxService,OrderOutboxPublisher}.java` | Saga 上下文和结果辅助规则；结算回滚优惠券补偿是跨 Bean REQUIRES_NEW；既有 Producer 调度入口负责领取和 SEND_OK。 |
 | 持久化脚本 | `docs/sql/migrations/2026-11-28-checkout-operations.sql:1–16,55–58` 建立结算唯一和历史归属快照；`2026-11-28-buyer-after-sale.sql:3–19,30–54` 售后唯一键与发货占用；`2026-11-28-fulfillment-refund-integrity.sql` 补偿和履约字段演进；`2026-05-28-transactional-outbox.sql` 现有 Outbox DDL。 |
 
-## 3. OrderService 完整方法迁移矩阵
+## 3. 原 OrderService 完整方法迁移矩阵
 
 源码索引 [接口 S](../ecommerce-order/src/main/java/com/ecommerce/order/service/OrderService.java#L18) · [实现 I](../ecommerce-order/src/main/java/com/ecommerce/order/service/impl/OrderServiceImpl.java) · [HTTP O](../ecommerce-order/src/main/java/com/ecommerce/order/controller/OrderController.java) · [HTTP A](../ecommerce-order/src/main/java/com/ecommerce/order/controller/AdminOrderController.java) · [物流 B](../ecommerce-order/src/main/java/com/ecommerce/order/controller/BuyerLogisticsController.java) · [售后 AS](../ecommerce-order/src/main/java/com/ecommerce/order/controller/AfterSaleController.java) · [支付 P](../ecommerce-order/src/main/java/com/ecommerce/order/consumer/OrderPaidConsumer.java) · [过期 E](../ecommerce-order/src/main/java/com/ecommerce/order/service/OrderExpiryJob.java)。
 
@@ -239,7 +239,7 @@ sequenceDiagram
   O->>DB: 条件迁移；推荐、取消或退款 Outbox 同事务
 ```
 
-1. **普通下单**：O41→I127–243：校验请求、按买家和结算号读重放，比较券与指纹；首次使用商品实际价格及商家小计，校验券和积分规则，写订单与每行快照、生产 `order-created`，之后同步预留积分、存入预留号，再注册 rollback synchronization 后调用 coupon use。唯一键冲突在同事务按 requestId `FOR UPDATE` 重查并核对指纹；没有 requestId 则传播原异常。首次空明细、重复用持久化明细及券，查询恢复用完整查询语义。捕获 RuntimeException 时尽力同步释放已取得预留号；这里只覆盖方法体抛错，提交失败/请求超时后远端成功等窗需运行验证。回调在 `STATUS_ROLLED_BACK` 调另外 Bean 的 REQUIRES_NEW 写 `coupon-release`，回调失败记日志。 [Checkout 写和回调](../ecommerce-order/src/main/java/com/ecommerce/order/service/impl/OrderServiceImpl.java#L126) · [独立事务](../ecommerce-order/src/main/java/com/ecommerce/order/outbox/CouponReleaseOutboxService.java#L18)
+1. **普通下单**：O41→I127–243：校验请求、按买家和结算号读重放，比较券与指纹；首次使用商品实际价格及商家小计，校验券和积分规则，写订单与每行快照、生产 `order-created`，之后同步预留积分、存入预留号，再注册 rollback synchronization 后调用 coupon use。唯一键冲突在同事务按 requestId `FOR UPDATE` 重查并核对指纹；没有 requestId 则传播原异常。首次空明细、重复用持久化明细及券，查询恢复用完整查询语义。捕获 RuntimeException 时尽力同步释放已取得预留号；这里只覆盖方法体抛错，提交失败/请求超时后远端成功等窗需运行验证。回调在 `STATUS_ROLLED_BACK` 调另外 Bean 的 REQUIRES_NEW 写 `coupon-release`，回调失败记日志。 [Checkout 写和回调](../ecommerce-order/src/main/java/com/ecommerce/order/checkout/OrderCheckoutImpl.java#L100) · [独立事务](../ecommerce-order/src/main/java/com/ecommerce/order/outbox/CouponReleaseOutboxService.java#L18)
 2. **秒杀下单**：秒杀服务的 `seckill-order` → `SeckillOrderConsumer` → `SeckillOrderCreationService.create:29–78`。验证消息、按 orderNo 查重并核对 userId/fingerprint；用消息中的活动 ID/成交价及行快照，固定一件，写订单、明细、同型 `order-created`。应用现有 Saga 上下文。没有普通商品计价、券或积分调用；本地并发 INSERT 唯一冲突未像普通下单那样捕获重查，运行中由现有 MQ 重试策略承担。页面通过订单号或结算号恢复。`seckill-stock-release` 仍来自订单取消链。 [秒杀入口](../ecommerce-order/src/main/java/com/ecommerce/order/consumer/SeckillOrderConsumer.java) · [创建事务](../ecommerce-order/src/main/java/com/ecommerce/order/service/SeckillOrderCreationService.java#L29)
 3. **支付与库存确认**：payment `PaymentController:20–29` → `PaymentServiceImpl:66–118` 读取订单本人快照、核对状态/时限/金额，并在 payment 本地事务写成功记录与事件，库唯一键防一单多付。订单 P31–46 事务外预读并判消息状态，I586–614 按消息号加锁、支付时间缺省取当前时间。同一截止点及之后视为超时。成功 CAS 后以已有订单快照产生可选推荐，缺 SPU 不产生。Inventory 正常锁库时 `order-stock-reserved` 使待支付或已支付记录写 inventory_reserved=true，Mapper 不校验影响行数。支付 MQ 的 legacy REFUNDED 等状态被忽略。 [支付实现](../ecommerce-payment/src/main/java/com/ecommerce/payment/service/impl/PaymentServiceImpl.java#L66) · [订单支付消费者](../ecommerce-order/src/main/java/com/ecommerce/order/consumer/OrderPaidConsumer.java#L31) · [库存确认 SQL](../ecommerce-order/src/main/java/com/ecommerce/order/mapper/OrderMapper.java#L15)
 4. **买家取消**：O155→I417–432，先存在和本人判断，再以旧 PENDING 状态 CAS；输掉竞态或已经非待支付返回原业务码。**超时关闭**：E14–22 每轮最多 200，30s 默认；I440 根据 createdAt、id 最旧优先选一批，I445 每条独立 REQUIRED 重读、到期判断、CAS，失败继续下一项。两者同事务进入 I460–473，生产 `order-cancelled`，有秒杀/券才投递各释放。积分取消的释放在下游消费/巡检，不将它提前搬到订单写事务。 [过期任务](../ecommerce-order/src/main/java/com/ecommerce/order/service/OrderExpiryJob.java#L14) · [取消和过期](../ecommerce-order/src/main/java/com/ecommerce/order/service/impl/OrderServiceImpl.java#L416)
@@ -399,7 +399,7 @@ public interface OrderCheckout {
 - **内部依赖**：订单、明细 Mapper，ProductSpu/Member/Coupon/Cart Client，common Outbox 与既有跨 Bean CouponReleaseOutboxService；用窄 `BuyerOrderDetails` 读取当前详情，用内部 `OrderViews` 渲染首次/重放。保存事务不被查询模块反向调用。
 - **职责边界、选择与测试**：支付与状态变更、商家列表、远程账务重设计仍归各自模块。复用秒杀 Bean，避免构造通用 SKU 入口而抹去两条证据链。删除此接口会让编排散回 HTTP/MQ，具有封装价值。用假 Feign 返回验证顺序、退化与返回；消费与结算接口分别用 Spring/MySQL 确认可观察的原子性与回滚。
 
-**Phase 2 实际实现**。Controller 的下单、恢复和清车直接调用 Checkout。旧 OrderService 三个方法无事务委托。普通 `place` 与秒杀 `SeckillIntake.accept` 分别保留原 REQUIRED 代理入口，恢复与清车通过 BuyerOrderDetails 复用原查询。隔离 MySQL 证实并发首次请求的输方在订单加锁重读后仍可能看到旧的明细快照。本次保留既有行为，后续新事务重放能返回完整明细。 [Phase 2 事务与并发证据](phase-2-order-deep-modules-report.md)
+**Phase 2 实际实现**。Controller 的下单、恢复和清车直接调用 Checkout。Phase 2 的三个无事务兼容方法已在 Phase 4 退役。普通 `place` 与秒杀 `SeckillIntake.accept` 分别保留原 REQUIRED 代理入口，恢复与清车通过 BuyerOrderDetails 复用原查询。隔离 MySQL 证实并发首次请求的输方在订单加锁重读后仍可能看到旧的明细快照。本次保留既有行为，后续新事务重放能返回完整明细。 [Phase 2 事务与并发证据](phase-2-order-deep-modules-report.md)
 
 ### 7.2 Lifecycle · 订单支付、取消与过期
 
@@ -417,15 +417,11 @@ public interface OrderLifecycle {
         List<Long> findDue(int limit);
         void expire(Long orderId);
     }
-    interface PaymentWrites {
-        boolean confirmPayment(Order preRead, OrderPaidMessage message);
-        void applyInventoryCompensation(OrderPaidMessage message);
-    }
 }
 ```
 
-- **职责和语义**：隐藏支付状态路由、预读与行锁、截止判定、条件状态更新、补偿标志与事件。现有 `confirmPayment(Order,...)` 返回值仅被支付消费者用于成功日志，改由模块内部使用，事件入口不泄露 Order。管理维持同状态 no-op、待支付→取消和商家整单保护。Expired 列表用 ID，调度可逐条续跑。
-- **异常与事务**：E01/E02/E07/E19 原样，非法 MQ 路由延续现行丢弃/传播行为，仍交 MQ 容器重试。OrderPaymentEvents 的前置读取先于事务，经 `PaymentWrites` 代理进入独立的 OrderLifecycleImpl Bean。`OrderLifecycleImpl` 也持有取消、超时关闭及人工重试原 REQUIRED 事务，旧 OrderService 通过相同接口委托。消息按订单号锁定，预读快照继续决定推荐字段，stockReserved 沿用无自建事务的单条 SQL。
+- **职责和语义**：隐藏支付状态路由、预读与行锁、截止判定、条件状态更新、补偿标志与事件。包内 `OrderPaymentWrites.confirmPayment(Order,...)` 的返回值用于支付事件成功日志。公开事件入口只接收消息。管理维持同状态 no-op、待支付→取消和商家整单保护。Expired 列表用 ID，调度可逐条续跑。
+- **异常与事务**：E01/E02/E07/E19 原样，非法 MQ 路由延续现行丢弃/传播行为，仍交 MQ 容器重试。OrderPaymentEvents 的前置读取先于事务，经包内 `OrderPaymentWrites` 进入 OrderLifecycleImpl 事务代理。`OrderLifecycleImpl` 也持有取消、超时关闭及人工重试原 REQUIRED 事务。旧兼容入口已退役。消息按订单号锁定，预读快照继续决定推荐字段，stockReserved 沿用无自建事务的单条 SQL。
 - **依赖、职责界限、方案比较**：OrderMapper/OrderItemMapper、内部商家范围与付款窗口、Outbox 生产；履约与售后不调用该模块来套单一状态机。若将支付消费者查库留在外部，调用方仍需理解实体状态，删除测试显示该复杂度应收进生命周期。候选期先沿用现有 CAS；不新增通用命令总线。
 - **测试边界**：以用户取消/管理/事件/过期接口断言状态及消息，测试重复和过期的可观测行为；时点可测 helper，行锁、CAS、回滚用 Spring+MySQL。校验无论 Spring 使用哪种代理，时序仍符合表 5。
 
@@ -471,7 +467,7 @@ public interface OrderInternalApi {
 - **数据与事务**：直接使用 OrderMapper/OrderItemMapper、商品批 SKU 和商家范围，复用付款窗口纯规则；无新增事务，不经过买家页面视图。支付/会员读取少字段且不加载物流，历史发货回查失败保持现状。
 - **选择、替代及测试**：每种投影与调用者的授权/数据约束不同，共用一个“大详情”会暴露未请求的字段并诱导下游复刻规则。保留用例名，查询与兼容逻辑进一个模块。用实际 REST/Feign JSON 夹具断言投影、业务状态与历史归属，使用假商品响应覆盖回查，同步验证真实 SQL 的 IN 与时间边界。
 
-### 7.5 AfterSales 与 Fulfillment · Phase 3C 实际能力
+### 7.5 AfterSales 与 Fulfillment · 实际能力
 
 ```java
 public interface OrderAfterSales {
@@ -514,7 +510,7 @@ public interface OrderFulfillment {
 - **履约**。Events 的两个命名入口通过无事务适配器进入原 OrderFulfillmentService.advance 代理。Claims 由履约包内的 OrderFulfillmentClaims 实现，原 REQUIRED 由 claim 承担，确认及直接释放沿用无自建事务的单条 SQL。过期释放委托 ShippingEvidence。独立调度只依赖 ClaimCleanup，原 cleanup 循环、配置键、100 条批次和逾期核实保留。
 - **证据与互斥**。AfterSaleService 通过 ShippingEvidence 核实发货证据。Claims 和人工退款在原位置使用 RefundShippingInterlock，保留先锁订单、原校验与短路逻辑，以及必要的 case 锁。售后事务实现仍在原包；原 ShippingClaimReaper 逻辑由包内 ShippingEvidenceService 承担。[调用及事务矩阵](phase-3c-order-deep-modules-report.md)
 
-### 7.6 OutboxOperations · 现有机制的运维投影
+### 7.6 OutboxOperations · Phase 4 实际能力
 
 ```java
 public interface OrderOutboxOperations {
@@ -527,7 +523,7 @@ public interface OrderOutboxOperations {
 }
 ```
 
-限定当前管理端用例，固定 order 的过滤条件、已有投影、0/1 与批次数语义，保留单条重试没有 aggregateType 条件。公共 OutboxService 负责参数白名单、明细和 SQL，异常由原 advice 处理；新增运维方法不另开业务事务。 `OrderOutboxPublisher` 与 `CouponReleaseOutboxService` 不依赖该界面。这里有分页包装与范围兼容价值，但不是新的可靠投递引擎；简化替代是管理适配层直接使用 common，代价是将 scope/filter/运维投影再次留在 Controller。以现有 A 路由测试和 common 状态测试验收。
+实现位于 outboxoperations，Controller 直接注入该能力。查询、汇总及批量重试固定 order 范围，单条重试仍按 ID。现有分页投影、0/1 与批次数值保留。公共 OutboxService 负责参数白名单、明细和 SQL，异常由原 advice 处理；新增运维方法不另开业务事务。 `OrderOutboxPublisher` 与 `CouponReleaseOutboxService` 不依赖该界面。这里有分页包装与范围兼容价值，但不是新的可靠投递引擎；简化替代是管理适配层直接使用 common，代价是将 scope/filter/运维投影再次留在 Controller。以现有 A 路由测试和 common 状态测试验收。
 
 ## 8. 目标包和依赖方向
 
@@ -542,7 +538,7 @@ com.ecommerce.order
     SeckillOrderCreationService [package]
   lifecycle/
     OrderLifecycle [public]
-    OrderLifecycleImpl, OrderPaymentEvents [package]
+    OrderLifecycleImpl, OrderPaymentEvents, OrderPaymentWrites [package]
     OrderExpiryJob
   query/
     OrderQueries, BuyerOrderDetails [public 接口]
@@ -559,21 +555,20 @@ com.ecommerce.order
     evidence/ShippingEvidence [内部协作，跨包公开]
     evidence/ShippingEvidenceService [package]
   service/AfterSaleService, service/OrderFulfillmentService [原事务实现，原位]
-  outbox/
+  outboxoperations/
     OrderOutboxOperations [public]
     OrderOutboxOperationsImpl [package]
-    OrderOutboxPublisher, CouponReleaseOutboxService [原位]
+  outbox/OrderOutboxPublisher, outbox/CouponReleaseOutboxService [原位]
   lifecycle/policy/OrderPaymentWindow
   query/view/OrderViews
   query/scope/OrderMerchantScope
   mapper/, entity/, client/, dto/, common/, consumer/, transaction/ [原位]
-  service/OrderService.java, service/impl/OrderServiceImpl.java [最终删除]
 ```
 
 - **保留与移动**：Mapper、Entity、Feign 契约、原 DTO、`OrderApplication`、`OrderTransactionCoordinator`、Consumer 包和 Publisher 路由保留。迁移 Controller 方法到独立 `OrderInternalController` 时，类前缀仍 `/api/v1`，同一 HTTP 映射总是只注册一次。现有 DTO 和枚举公开语义不改变，客服类从相应模块迁移实现。跨包技术类型继续受约束，实体只出现在模块实现与兼容且明确的内部 helper 中。
 - **拆分与新增**：旧实现中的显示和读路径先转到 query/internalapi，checkout 再取出同步下单与对账恢复，Lifecycle 最后取出事务写入。 `OrderViews` 提供同样的输出映射但由调用方指定原来允许加载的内容（首次创建、重放、列表和详情），避免因复用自动发生远程摘要。 `OrderPaymentWindow` 用单一配置复用有效期/截止语义。 `OrderMerchantScope` 收拢列表/整单权限跨模块共用的 SPU 回查和判定，shipping/售后保留各自 SKU 回查策略。 `RefundShippingInterlock` 只在已有锁内判断冲突，不直接负责审核、发货或事务开启。
 - **Java 可见性和代理**：HTTP、MQ 及任务构造器只注入它们用到的公开接口；实现优先包可见，事务方法保持 public 和可代理（不设 final），逐步确认 Spring bean 注册、代理模式及计划任务入口。 五个共享类型放在业务所有者的子包，必须跨包访问时才公开，适配层不直接依赖。 `ShippingEvidence.reconcileClaimsAndCheckShipping` 为履约拥有的有副作用的内部证据接口，契约见 §8.1。若实际代理方式限制某 Bean 包可见，优先保留 Java 可见性并以依赖规则约束，而不是调整代理配置。
-- **替换策略**：现有 `OrderServiceImpl` 在迁移中按已完成能力临时委托，最多保留一个兼容实现。事务注解跟着真实事务入口搬迁并移除旧重叠标注。最后确认 Java 引用与测试夹具迁移后删除旧接口及临时逻辑。人工退款状态、Saga、库存旧 Client、跨服务 DTO 的清理均不随本方案删除。
+- **兼容层退役**。原 OrderService 和 OrderServiceImpl 已删除，最后四条运维入口已直接接到 OrderOutboxOperations。有效业务测试按能力迁移，Saga 保留。支付的事务写接口限定在生命周期包内，售后和履约的原事务实现留在原包。[迁移和回滚](phase-4-order-deep-modules-report.md)
 
 ```mermaid
 flowchart TD
@@ -633,7 +628,7 @@ Phase 0 已从当前控制器和生产 Jackson 配置取得申请、查询、审
 
 ## 10. 分阶段实施与回滚
 
-以下为已批准的迁移计划。Phase 0、Phase 1、Phase 2 已完成对应评审，Phase 3A 获单独授权并已实施。Phase 3B 已独立提交，Phase 3C 已获单独授权并实施。Phase 4 须另行授权。编号按能验证的替换切片安排，每阶段提交应独立可回退。路径使用第 2 节的 O/ 和 T/。涉及保留旧实现的期间，各入口只指向一条实际业务路径，避免并行写入。
+以下为已批准的迁移计划。Phase 0、Phase 1、Phase 2 已完成对应评审，Phase 3A 获单独授权并已实施。Phase 3B 与 Phase 3C 已独立提交，Phase 4 获单独授权并完成正式验收。编号按能验证的替换切片安排，每阶段提交应独立可回退。路径使用第 2 节的 O/ 和 T/。涉及保留旧实现的期间，各入口只指向一条实际业务路径，避免并行写入。
 
 | 阶段与目标 | 预计文件、实施顺序 | 前置及兼容 | 测试、验收与回滚 |
 |---|---|---|---|
@@ -643,7 +638,7 @@ Phase 0 已从当前控制器和生产 Jackson 配置取得申请、查询、审
 | **3A 生命周期（已实施）** | 新增 O/lifecycle/{OrderLifecycle,OrderLifecycleImpl,OrderPaymentEvents}.java，移动 OrderExpiryJob，切换支付、库存确认、管理、买家及售后控制器的补偿重试接线。旧接口继续委托。 | Phase 2 独立提交验证通过；事务外预读与事务内锁定保持分离，保留原 CAS、批次、调度键与 topic/group。 | 新增 Lifecycle 专项测试在旧实现通过后再迁移，真实 MySQL 共观察 14 次锁等待。回滚见 Phase 3A 报告。 |
 | **3B 售后与履约窄接口（已实施）** | 新增 OrderAfterSales、OrderFulfillment。售后原实现直接挂接口，履约事件与占用用无事务适配器，定时任务经 ClaimCleanup 委托。Controller 与退款、交运和签收 Consumer 改用窄接口。 | 独立 3A 基线及旧实现专项验证通过。保留原实体、锁顺序、Feign、占用及退款互斥行为。 | 保留冻结 HTTP/MQ 与 14 条锁等待路径，新增五条竞争。回滚独立恢复接线和调度注册，无需 3C。 |
 | **3C 占用与退款互斥提取（已实施）** | 新增 O/fulfillment/evidence/{ShippingEvidence,ShippingEvidenceService}.java 和 aftersale/interop/RefundShippingInterlock.java。占用迁入现有 OrderFulfillmentClaims，原 ShippingClaimReaper 移除。测试覆盖实库证据失败、订单→证据→case 顺序及原事务代理。 | 独立 Phase 3B 基线通过；证据、互斥、占用三个切片分开回归。 | 验证真实数据库锁序、占用与退款竞争、证据异常及拒绝凭证提交。回滚按 Phase 3C 变更整组还原至 Phase 3B Bean 接线。 |
-| **4 运维剥离与结构收尾** | 新增 outbox/{OrderOutboxOperations,OrderOutboxOperationsImpl}.java，改 AdminOrderController.java、T/controller/{AdminOrderControllerTest,AdminOrderControllerValidationTest}.java，将剩余旧运维映射搬出；删除 O/service/{OrderService.java,impl/OrderServiceImpl.java} 与无生产三参重载，按覆盖迁移后退役 T/service/impl/OrderServiceImplTest.java 的重复白盒用例。扩展 Phase 1 已建立的 T/architecture/OrderModuleBoundariesTest.java。核对 O/mapper 的两条既有查询 helper 与 O/client、ecommerce-order/pom.xml、OrderOutboxPublisher.java。 | 所有入口替换，方案 01 Phase 1 的 admin HTTP 已确认；全仓已确认 Java 生产调用为零；仍保留 test scope Saga 跨服务现有夹具，是否替换另评审。 | 直接 HTTP 和 monitor 转发区分，白名单/单条/批量/汇总回归，全仓 clean test 和既有 CI 打包，共享包与适配方向通过架构检查。回滚一个收尾提交可恢复兼容接口，不影响表结构、Outbox 现有记录或消息路由。 |
+| **4 运维剥离与结构收尾（已实施）** | 运维抽取至 outboxoperations，验证旧实现与新入口的相同契约。按能力迁移有效测试，移除旧 OrderService 及实现，支付写接口收窄到生命周期包内。新增最终 Spring 装配、字节码和实库运维测试。 | Phase 3C 独立提交，完整基线通过。冻结契约、事务证据、common Outbox、Saga 均保留。 | 订单 305、全仓 1221、19 条真实锁等待，正式测试零失败、错误和跳过，分步 package 成功。回滚至 Phase 3C 原接线。[Phase 4 报告](phase-4-order-deep-modules-report.md) |
 
 **上线与并行工作建议**：各阶段优先在同一部署的同一版本激活，Controller 路由和 Consumer group 不做运行期开关。结构重构保持消息兼容，但切换前后要观察消费入站次数、取消/退款状态分布、Outbox 重复与错误码，回滚采用应用版本回退。涉及 01 Publisher 或 common 租约的独立变动从源头对齐，07 不随手覆盖它们。
 
@@ -651,7 +646,7 @@ Phase 0 已从当前控制器和生产 Jackson 配置取得申请、查询、审
 
 ### 已有测试与夹具
 
-历史 143 个订单测试实例分布如下。现有订单测试多用 Mockito、standalone MockMvc 或直接构造实例，未发现订单模块使用 `@SpringBootTest` 证明这些事务入口真实生效。本次仅阅读，无新执行。
+历史 143 个订单测试实例分布如下。现有订单测试多用 Mockito、standalone MockMvc 或直接构造实例，未发现订单模块使用 `@SpringBootTest` 证明这些事务入口真实生效。本节记录设计时夹具，现行执行、用例迁移和结论见 Phase 4 报告。
 
 | T/ 文件（历史实例数） | 已覆盖与缺口 |
 |---|---|
@@ -701,7 +696,7 @@ Phase 0 使用临时 Java 探针。Phase 1 将其固化为 `OrderBaselineMySqlTe
 | 完整 DDD / 六边形重构 | 有机会强约束跨域模型，但当前实体、编排和旧协议会同时迁移 | 需要重建大量端口、映射和上下文契约 | 高，调整 DDL 映射、聚合或事务更容易改变行为 | 只有域契约独立演进的收益能偿还长期映射成本 |
 | 进一步拆分微服务 | 服务独立发布，但当前 checkout、状态、退款占用共用事务与锁 | 新增跨服务契约、重试、对账、观测和演练成本 | 最高，将订单本地原子写和竞争变为跨服务一致性 | 引入独立发布和运行负担，当前无足够依据拆进程 |
 
-### ADR（架构方向已批准，Phase 3C 已实施）
+### ADR（架构方向已批准，Phase 4 已实施）
 
 | 编号 | 决策与理由 | 代价及复议条件 |
 |---|---|---|
@@ -724,13 +719,13 @@ Phase 0 使用临时 Java 探针。Phase 1 将其固化为 `OrderBaselineMySqlTe
 | Outbox 运维单条只看 id，summary 不用 status | **源码确认** 01 当前契约；**待人工** 是否收紧/调整，可能影响现有 monitor 和管理台。本轮保留。 |
 | 权限行为依赖网关和服务直连入口 | **源码确认** 公开路由及身份重写；**已验证** 本地网关路由和权限回归。**待运行** 目标环境内部访问治理及 Feign 直连。本轮不新增鉴权。 |
 | 大型 IN/物流慢调用、历史全量对账 | **源码确认** 商家先收集订单 ID，内部接口 100 上限、日期支持空范围；**已验证** 受控非成功及异常降级。**待运行** 目标量级 SQL、P95 与网络超时。变更分页或缺省走协议评审。 |
-| Spring 代理与 SQL 生成细节 | **已验证** 隔离环境中的真实事务代理、锁、逻辑删除、单笔回滚与独立提交。目标部署环境的 Bean 装配和数据仍另行核对。兼容接口沿用原事务入口。 |
+| Spring 代理与 SQL 生成细节 | **已验证** 隔离环境中的真实事务代理、锁、逻辑删除、单笔回滚与独立提交。目标部署环境的 Bean 装配和数据仍另行核对。Phase 4 退役兼容接口，真实事务入口继续由各能力持有。 |
 
 人工确认项：
 
-1. 批准四个主要接口、独立售后/履约/Outbox 与先读后写的迁移顺序。七个目标能力与 Phase 0 至 Phase 3C 已获各阶段对应授权。Phase 4 需要人工评审及单独授权。
+1. 批准四个主要接口、独立售后/履约/Outbox 与先读后写的迁移顺序。七个目标能力与 Phase 0 至 Phase 4 已获各阶段对应授权。最终实现等待人工 Code Review。
 2. 确认可用于锁、回调、MyBatis 和 MQ 的隔离环境，以及目标环境基线需核验的权限、索引、历史数据与订单/物流时钟。
 3. 对需要业务决策的问题分别选定后续路径：管理状态允许值与合法转换的偏差、历史归属/脱敏字段、Outbox 单条 scope、过期占用核证、结算和退款窗口。若必须先解决才可迁移，替代方案仅为收窄当期改造（保留相关旧实现）、或单独批准对应候选及迁移方案。
-4. HTTP 与 MQ 黄金样本已经纳入 Phase 1 隔离回归。若 Phase 2 的变化触及手工退款、历史归属或生产消息结构，按阶段边界另行评审。
+4. HTTP 与 MQ 黄金样本自 Phase 1 纳入隔离回归，Phase 4 再次通过。手工退款、历史归属或生产消息结构的后续语义调整须另行评审。
 
-**交付边界**。最新占用、退款互斥验收及 BUG-07-001 至 BUG-07-005 见 [Phase 3C 报告](phase-3c-order-deep-modules-report.md)。当前等待 Phase 3C 的人工 Code Review。
+**交付边界**。最终验收、回滚和退役矩阵见 [Phase 4 报告](phase-4-order-deep-modules-report.md)，统一风险及候选方案交付见 [最终总结](order-deep-modules-final-report.md)。

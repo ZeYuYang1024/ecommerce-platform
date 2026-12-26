@@ -46,17 +46,16 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
     private static final String RECOMMEND_TOPIC = RecommendationSignal.TOPIC;
 
     @Test
-    void lifecycleOwnsWriteTransactionsWhileEventsAndLegacyAdapterStayOutside() throws Exception {
+    void lifecycleOwnsWriteTransactionsWhileEventPreReadStaysOutside() throws Exception {
         var lifecycle = context.getBean(OrderLifecycle.class);
         var expiry = context.getBean(OrderLifecycle.Expiry.class);
-        var payment = context.getBean(OrderLifecycle.PaymentWrites.class);
+        var payment = context.getBean(OrderPaymentWrites.class);
         var events = context.getBean(OrderLifecycle.Events.class);
         assertThat(context.getBeansOfType(OrderLifecycle.class)).hasSize(1);
         assertThat(context.getBeansOfType(OrderLifecycle.Events.class)).hasSize(1);
         assertThat(lifecycle).isSameAs(expiry).isSameAs(payment);
         assertThat(AopUtils.isAopProxy(lifecycle)).isTrue();
         assertThat(AopUtils.isAopProxy(events)).isFalse();
-        assertThat(AopUtils.isAopProxy(orders)).isFalse();
 
         var attributes = context.getBean(TransactionAttributeSource.class);
         var target = AopUtils.getTargetClass(lifecycle);
@@ -75,7 +74,7 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         assertThat(
                         attributes
                                 .getTransactionAttribute(
-                                        OrderLifecycle.PaymentWrites.class.getMethod(
+                                        OrderPaymentWrites.class.getMethod(
                                                 "confirmPayment",
                                                 Order.class,
                                                 OrderPaidMessage.class),
@@ -85,7 +84,7 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         assertThat(
                         attributes
                                 .getTransactionAttribute(
-                                        OrderLifecycle.PaymentWrites.class.getMethod(
+                                        OrderPaymentWrites.class.getMethod(
                                                 "applyInventoryCompensation",
                                                 OrderPaidMessage.class),
                                         target)
@@ -160,28 +159,37 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
     }
 
     @Test
-    void compatibilityPaymentUsesMessageNumberForLockAndSuppliedSnapshotForRecommendation() {
+    void paidConsumerUsesThePreReadBuyerForRecommendationAndLocksByMessageNumber() {
         seedOrder(PENDING);
-        seed(LONG_ID + 1, "PRE-READ-SNAPSHOT", SHIPPED, CREATED_AT);
-        jdbc.update("UPDATE order_item SET spu_id=999 WHERE order_id=?", LONG_ID + 1);
-        var snapshot = new Order();
-        snapshot.setId(LONG_ID + 1);
-        snapshot.setOrderNo("PRE-READ-SNAPSHOT");
-        snapshot.setUserId(123L);
+        seed(LONG_ID + 1, "OTHER-ORDER", SHIPPED, CREATED_AT);
+        item(LONG_ID, ORDER_NO, 102, 201, MERCHANT, true, LONG_ID + 800);
+        hook.set((sql, after) -> {
+            if (after && sql.startsWith("OrderMapper.selectList ") && !sql.endsWith("FOR UPDATE")) {
+                assertThat(independentJdbc.update(
+                        "UPDATE `order` SET user_id=? WHERE id=?", 123L, LONG_ID)).isEqualTo(1);
+            }
+        });
+        try {
+            paidConsumer.onMessage(payment());
+        } finally {
+            hook.remove();
+        }
 
-        assertThat(orders.confirmPayment(snapshot, payment())).isTrue();
+        var reads = links.stream().filter(sql -> sql.contains("OrderMapper.selectList")).toList();
+        assertThat(reads).hasSize(2);
+        assertThat(reads.getFirst()).contains("|false|", "order_no = ?").doesNotEndWith("FOR UPDATE");
+        assertThat(reads.getLast()).contains("|true|", "order_no = ?").endsWith("FOR UPDATE");
         assertThat(status(LONG_ID)).isEqualTo(PAID);
         assertThat(status(LONG_ID + 1)).isEqualTo(SHIPPED);
+        assertThat(independentJdbc.queryForObject(
+                "SELECT user_id FROM `order` WHERE id=?", Long.class, LONG_ID)).isEqualTo(123L);
         var event = onlyEvent(RECOMMEND_TOPIC);
-        assertThat(event.get("eventId").asText()).isEqualTo("PRE-READ-SNAPSHOT");
-        assertThat(
-                        jdbc.queryForObject(
-                                "SELECT aggregate_id FROM message_outbox WHERE topic=?",
-                                String.class,
-                                RECOMMEND_TOPIC))
-                .isEqualTo("PRE-READ-SNAPSHOT");
-        assertThat(event.get("userId").asText()).isEqualTo("123");
-        assertThat(event.get("spuIds").toString()).isEqualTo("[\"999\"]");
+        assertThat(event.get("eventId").asText()).isEqualTo(ORDER_NO);
+        assertThat(event.get("userId").asText()).isEqualTo(Long.toString(BUYER));
+        assertThat(event.get("spuIds").toString()).isEqualTo("[\"201\"]");
+        assertThat(independentJdbc.queryForObject(
+                "SELECT aggregate_id FROM message_outbox WHERE topic=?", String.class, RECOMMEND_TOPIC))
+                .isEqualTo(ORDER_NO);
     }
 
     @ParameterizedTest
@@ -212,7 +220,7 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
     void nullCreationTimeIsNotExpiredAndNoItemsSuppressRecommendation() {
         seed(LONG_ID, ORDER_NO, PENDING, null);
         jdbc.update("DELETE FROM order_item WHERE order_id=?", LONG_ID);
-        orders.expirePendingOrder(LONG_ID);
+        expiry.expire(LONG_ID);
         assertThat(status(LONG_ID)).isEqualTo(PENDING);
         paidConsumer.onMessage(new OrderPaidMessage(ORDER_NO, PAID, null));
 
@@ -296,14 +304,14 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
 
     @Test
     void buyerCancellationChecksExistenceOwnershipAndStateAndEmitsOriginalReleaseEvents() {
-        checkFailure(() -> orders.cancelOrder(BUYER, LONG_ID), 40010001);
+        checkFailure(() -> lifecycle.cancelByBuyer(BUYER, LONG_ID), 40010001);
         seedOrder(PENDING);
         jdbc.update(
                 "UPDATE `order` SET user_coupon_id=901, seckill_item_id=71, points_reservation_no='P-LIFE' WHERE id=?",
                 LONG_ID);
-        checkFailure(() -> orders.cancelOrder(BUYER + 1, LONG_ID), 40010007);
-        orders.cancelOrder(BUYER, LONG_ID);
-        checkFailure(() -> orders.cancelOrder(BUYER, LONG_ID), 40010002);
+        checkFailure(() -> lifecycle.cancelByBuyer(BUYER + 1, LONG_ID), 40010007);
+        lifecycle.cancelByBuyer(BUYER, LONG_ID);
+        checkFailure(() -> lifecycle.cancelByBuyer(BUYER, LONG_ID), 40010002);
         assertThat(status(LONG_ID)).isEqualTo(CANCELLED);
         assertCancellation();
         assertThat(onlyEvent(CouponReleaseMessage.TOPIC).get("userCouponId").asText())
@@ -318,21 +326,21 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
     @ValueSource(ints = {PAID, SHIPPED, COMPLETED, REFUNDED})
     void buyerCannotCancelANonPendingOrder(int state) {
         seedOrder(state);
-        checkFailure(() -> orders.cancelOrder(BUYER, LONG_ID), 40010002);
+        checkFailure(() -> lifecycle.cancelByBuyer(BUYER, LONG_ID), 40010002);
         assertThat(status(LONG_ID)).isEqualTo(state);
         assertThat(count("message_outbox")).isZero();
     }
 
     @Test
     void platformSameStateIsNoOpAndOnlyPendingToCancelledIsAllowed() {
-        checkFailure(() -> orders.updateStatus(LONG_ID, CANCELLED, "super_admin", null), 40010001);
+        checkFailure(() -> lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "super_admin", null), 40010001);
         seedOrder(PENDING);
-        orders.updateStatus(LONG_ID, PENDING, "super_admin", null);
-        checkFailure(() -> orders.updateStatus(LONG_ID, PAID, "super_admin", null), 40010007);
-        checkFailure(() -> orders.updateStatus(LONG_ID, null, "super_admin", null), 40010007);
+        lifecycle.updateFromAdmin(LONG_ID, PENDING, "super_admin", null);
+        checkFailure(() -> lifecycle.updateFromAdmin(LONG_ID, PAID, "super_admin", null), 40010007);
+        checkFailure(() -> lifecycle.updateFromAdmin(LONG_ID, null, "super_admin", null), 40010007);
         assertThat(count("message_outbox")).isZero();
-        orders.updateStatus(LONG_ID, CANCELLED, "super_admin", null);
-        orders.updateStatus(LONG_ID, CANCELLED, "super_admin", null);
+        lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "super_admin", null);
+        lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "super_admin", null);
         assertCancellation();
         assertThat(updateCounts(CAS)).containsExactly(1);
     }
@@ -341,12 +349,12 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
     void merchantMustOwnWholeOrderEvenForSameStatus() {
         seedOrder(PENDING);
         item(LONG_ID, ORDER_NO, 102, 201, 88L, true, LONG_ID + 102);
-        checkFailure(() -> orders.updateStatus(LONG_ID, PENDING, "merchant", MERCHANT), 40010007);
-        checkFailure(() -> orders.updateStatus(LONG_ID, CANCELLED, "merchant", MERCHANT), 40010007);
+        checkFailure(() -> lifecycle.updateFromAdmin(LONG_ID, PENDING, "merchant", MERCHANT), 40010007);
+        checkFailure(() -> lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "merchant", MERCHANT), 40010007);
         assertThat(count("message_outbox")).isZero();
 
         jdbc.update("DELETE FROM order_item WHERE id=?", LONG_ID + 102);
-        orders.updateStatus(LONG_ID, CANCELLED, "merchant", MERCHANT);
+        lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "merchant", MERCHANT);
         assertThat(status(LONG_ID)).isEqualTo(CANCELLED);
         assertCancellation();
     }
@@ -363,8 +371,8 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         seed(16, "DELETED-OLD", PENDING, CREATED_AT);
         jdbc.update("UPDATE `order` SET deleted=1 WHERE id=16");
 
-        assertThat(orders.expiredPendingOrders(2)).containsExactly(11L, 12L);
-        assertThat(orders.expiredPendingOrders(200)).containsExactly(11L, 12L, 10L);
+        assertThat(expiry.findDue(2)).containsExactly(11L, 12L);
+        assertThat(expiry.findDue(200)).containsExactly(11L, 12L, 10L);
         assertThat(links)
                 .allMatch(
                         s ->
@@ -447,18 +455,18 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
 
     @Test
     void manualRefundRetryRequiresCancelledAndFlagAndKeepsReplayOnEveryInvocation() {
-        checkFailure(() -> orders.retryCompensationRefund(LONG_ID), 40010001);
+        checkFailure(() -> lifecycle.retryCompensationRefund(LONG_ID), 40010001);
         seedOrder(PAID);
         jdbc.update("UPDATE `order` SET payment_refund_required=TRUE WHERE id=?", LONG_ID);
-        checkFailure(() -> orders.retryCompensationRefund(LONG_ID), 40010019);
+        checkFailure(() -> lifecycle.retryCompensationRefund(LONG_ID), 40010019);
         jdbc.update(
                 "UPDATE `order` SET status=4, payment_refund_required=FALSE WHERE id=?", LONG_ID);
-        checkFailure(() -> orders.retryCompensationRefund(LONG_ID), 40010019);
+        checkFailure(() -> lifecycle.retryCompensationRefund(LONG_ID), 40010019);
         jdbc.update("UPDATE `order` SET payment_refund_required=TRUE WHERE id=?", LONG_ID);
-        assertInjectedRollback(() -> orders.retryCompensationRefund(LONG_ID), 1);
+        assertInjectedRollback(() -> lifecycle.retryCompensationRefund(LONG_ID), 1);
         assertThat(countTopic(REFUND_TOPIC)).isZero();
-        orders.retryCompensationRefund(LONG_ID);
-        orders.retryCompensationRefund(LONG_ID);
+        lifecycle.retryCompensationRefund(LONG_ID);
+        lifecycle.retryCompensationRefund(LONG_ID);
 
         assertThat(status(LONG_ID)).isEqualTo(CANCELLED);
         assertThat(refundRequired()).isTrue();
@@ -511,7 +519,7 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         seedOrder(PENDING);
         var race =
                 race(
-                        () -> orders.updateStatus(LONG_ID, CANCELLED, "super_admin", null),
+                        () -> lifecycle.updateFromAdmin(LONG_ID, CANCELLED, "super_admin", null),
                         OrderLifecycleTransactionTest::isCas,
                         () -> paidConsumer.onMessage(payment()),
                         OrderLifecycleTransactionTest::isLock);
@@ -529,9 +537,9 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         seedOrder(PENDING);
         var race =
                 race(
-                        () -> orders.cancelOrder(BUYER, LONG_ID),
+                        () -> lifecycle.cancelByBuyer(BUYER, LONG_ID),
                         OrderLifecycleTransactionTest::isCas,
-                        () -> orders.expirePendingOrder(LONG_ID),
+                        () -> expiry.expire(LONG_ID),
                         OrderLifecycleTransactionTest::isCas);
         assertRace(race);
         assertThat(status(LONG_ID)).isEqualTo(CANCELLED);

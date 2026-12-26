@@ -250,6 +250,43 @@ class AuthFilterAuthorizationTest {
         assertThat(chain.headers.getFirst("X-Merchant-Id")).isNull();
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "GET,/api/v1/admin/orders/outbox",
+        "GET,/api/v1/admin/orders/outbox/summary",
+        "POST,/api/v1/admin/orders/outbox/retry",
+        "POST,/api/v1/admin/orders/outbox/retry-batch"
+    })
+    void orderOutboxRoutesRequirePlatformOrderPermission(String method, String path) {
+        for (String role : java.util.List.of("super_admin", "platform_admin")) {
+            var authorized = exchange(method, path, adminToken(1L, role, null, "orders"));
+            var chain = new RecordingChain();
+            filter.filter(authorized, chain).block();
+            assertThat(chain.invoked).isTrue();
+            assertThat(authorized.getResponse().getStatusCode()).isNull();
+        }
+
+        assertOutboxForbidden(method, path, adminToken(2L, "platform_admin", null));
+        assertOutboxForbidden(method, path, adminToken(3L, "merchant", 100L, "orders"));
+        assertOutboxForbidden(method, path, adminToken(4L, "ops", null, "orders"));
+        assertOutboxForbidden(method, path,
+                JwtUtils.generateWithPermissions(5L, "buyer", "user", "user", null, java.util.List.of("orders")));
+
+        var guest = MockServerWebExchange.from(MockServerHttpRequest.method(HttpMethod.valueOf(method), path));
+        var guestChain = new RecordingChain();
+        filter.filter(guest, guestChain).block();
+        assertThat(guest.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(guestChain.invoked).isFalse();
+    }
+
+    private void assertOutboxForbidden(String method, String path, String token) {
+        var exchange = exchange(method, path, token);
+        var chain = new RecordingChain();
+        filter.filter(exchange, chain).block();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(chain.invoked).isFalse();
+    }
+
     private MockServerWebExchange exchange(String method, String path, String token) {
         MockServerHttpRequest request = MockServerHttpRequest.method(HttpMethod.valueOf(method), path)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)

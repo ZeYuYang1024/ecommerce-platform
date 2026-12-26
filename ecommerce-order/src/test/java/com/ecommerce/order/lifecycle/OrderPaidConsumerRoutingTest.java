@@ -1,11 +1,16 @@
-package com.ecommerce.order.consumer;
+package com.ecommerce.order.lifecycle;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.OrderPaidMessage;
+import com.ecommerce.order.consumer.OrderPaidConsumer;
 import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.lifecycle.OrderLifecycle;
-import com.ecommerce.order.lifecycle.OrderLifecycleFixture;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,25 +19,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.LocalDateTime;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
 @ExtendWith(MockitoExtension.class)
-class OrderPaidConsumerTest {
+class OrderPaidConsumerRoutingTest {
 
-    @Mock
-    private OrderMapper orderMapper;
+    @Mock private OrderMapper orderMapper;
 
-    @Mock
-    private OrderLifecycle.PaymentWrites paymentWrites;
+    @Mock private OrderPaymentWrites paymentWrites;
 
     private OrderPaidConsumer consumer;
 
     @BeforeEach
     void setUp() {
-        consumer = new OrderPaidConsumer(OrderLifecycleFixture.events(orderMapper, paymentWrites));
+        consumer = new OrderPaidConsumer(new OrderPaymentEvents(orderMapper, paymentWrites));
     }
 
     @Test

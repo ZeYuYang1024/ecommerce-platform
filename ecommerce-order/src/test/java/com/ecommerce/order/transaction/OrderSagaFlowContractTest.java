@@ -32,8 +32,8 @@ import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.lifecycle.OrderLifecycleFixture;
 import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
 import java.time.Duration;
-import com.ecommerce.order.service.impl.OrderServiceFixture;
-import com.ecommerce.order.service.impl.OrderServiceImpl;
+import com.ecommerce.order.checkout.OrderCheckoutFixture;
+import com.ecommerce.order.query.view.OrderViews;
 import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.entity.Payment;
@@ -118,8 +118,6 @@ class OrderSagaFlowContractTest {
         OrderMapper consumerOrderMapper = mock(OrderMapper.class);
         OrderItemMapper consumerItems = mock(OrderItemMapper.class);
         OutboxService recommendationOutbox = mock(OutboxService.class);
-        var paymentWrites = OrderLifecycleFixture.writes(consumerOrderMapper, consumerItems,
-                new OrderPaymentWindow(Duration.ofMinutes(30)), null, recommendationOutbox).payment();
         Order pendingOrder = new Order();
         pendingOrder.setId(1L);
         pendingOrder.setUserId(1L);
@@ -131,7 +129,7 @@ class OrderSagaFlowContractTest {
         item.setSpuId(21L);
         when(consumerItems.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(item));
 
-        OrderPaidConsumer consumer = new OrderPaidConsumer(OrderLifecycleFixture.events(consumerOrderMapper, paymentWrites));
+        OrderPaidConsumer consumer = new OrderPaidConsumer(OrderLifecycleFixture.paymentEvents(consumerOrderMapper, consumerItems, recommendationOutbox));
         consumer.onMessage(paidMessage);
         consumer.onMessage(paidMessage);
 
@@ -178,18 +176,10 @@ class OrderSagaFlowContractTest {
         when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
         when(orderMapper.transitionStatus(1L, 0, 4)).thenReturn(true, false);
 
-        OrderServiceImpl orderService = OrderServiceFixture.create(
-                orderMapper,
-                mock(OrderItemMapper.class),
-                mock(ProductSpuClient.class),
-                mock(CartClient.class),
-                mock(CouponClient.class),
-                mock(MemberClient.class),
-                mock(LogisticsClient.class),
-                mock(OutboxService.class), mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
-
-        orderService.applyInventoryCompensation(compensationMessage);
-        orderService.applyInventoryCompensation(compensationMessage);
+        var consumer = new OrderPaidConsumer(OrderLifecycleFixture.paymentEvents(
+                orderMapper, mock(OrderItemMapper.class), mock(OutboxService.class)));
+        consumer.onMessage(compensationMessage);
+        consumer.onMessage(compensationMessage);
 
         verify(orderMapper, times(2)).transitionStatus(1L, 0, 4);
     }
@@ -205,11 +195,12 @@ class OrderSagaFlowContractTest {
         when(productSpuClient.batchQuerySkus(any()))
                 .thenReturn(Result.ok(List.of(sku(11L, 101L, "Phone", "phone.png", "10.00"))));
 
-        OrderServiceImpl orderService = OrderServiceFixture.create(
-                orderMapper, itemMapper, productSpuClient, cartClient, mock(CouponClient.class), mock(MemberClient.class),
-                mock(LogisticsClient.class), orderOutboxService,
-                mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
-        orderService.createOrder(1L, orderRequest());
+        var checkout = OrderCheckoutFixture.create(
+                orderMapper, itemMapper, productSpuClient, cartClient, mock(CouponClient.class),
+                mock(MemberClient.class), orderOutboxService,
+                mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class), null,
+                new OrderViews(new OrderPaymentWindow(Duration.ofMinutes(30))));
+        checkout.place(1L, orderRequest());
 
         ArgumentCaptor<OrderInventoryMessage> inventoryCaptor = ArgumentCaptor.forClass(OrderInventoryMessage.class);
         verify(orderOutboxService).enqueue(eq("order"), anyString(), eq("order-created"), inventoryCaptor.capture());
