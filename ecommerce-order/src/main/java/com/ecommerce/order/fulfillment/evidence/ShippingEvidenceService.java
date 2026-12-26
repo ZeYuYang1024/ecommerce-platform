@@ -6,7 +6,6 @@ import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.WarehouseShipmentClient;
 import com.ecommerce.order.client.dto.FulfillmentSummaryVO;
 import com.ecommerce.order.common.OrderErrorCode;
-import com.ecommerce.order.fulfillment.OrderFulfillment;
 import com.ecommerce.order.mapper.ShippingClaimMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -19,7 +18,7 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-class ShippingEvidenceService implements ShippingEvidence, OrderFulfillment.ClaimCleanup {
+class ShippingEvidenceService implements ShippingEvidence, ClaimCleanup {
     private enum Evidence {
         NONE,
         SHIPMENT,

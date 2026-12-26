@@ -18,8 +18,4 @@ public interface OrderFulfillment {
 
         int releaseExpired(Long orderId);
     }
-
-    interface ClaimCleanup {
-        void cleanup();
-    }
 }

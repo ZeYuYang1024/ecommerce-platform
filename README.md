@@ -287,7 +287,13 @@ $env:DEEPSEEK_API_KEY = Read-Host 'DeepSeek API key' -MaskInput
 
 ### 5. 构建和启动 Java 服务
 
-回到仓库根目录打包。根 POM 会构建所有模块，随后从每个模块的 `target/` 取可运行 JAR。需要验证代码时先运行 `mvn test`，然后单独执行下面的打包命令。
+回到仓库根目录打包。根 POM 会构建所有模块，随后从每个模块的 `target/` 取可运行 JAR。普通 `mvn test` 会执行常规测试，未配置隔离环境时会跳过订单及 common Outbox 的 MySQL 套件。需要验证真实事务、行锁、SQL 和本地 HTTP 契约时，在 Bash 中运行下面的隔离测试入口。脚本需要 Docker，启动随机回环端口的一次性 MySQL，装载项目 DDL 和迁移脚本，结束后清理容器。
+
+```bash
+scripts/test-order-phase1-mysql.sh -- mvn -B -ntp -pl ecommerce-order -am test
+```
+
+全仓验收可将脚本后的命令换为 `mvn -B -ntp -fae clean test`，然后单独打包。完整验收、测试跳过条件及真实网络和 Broker 的验证边界见 [订单验收报告](docs/phase-4.1-order-deep-modules-closure-report.md)。
 
 ```bash
 mvn '-Dmaven.test.skip=true' clean package

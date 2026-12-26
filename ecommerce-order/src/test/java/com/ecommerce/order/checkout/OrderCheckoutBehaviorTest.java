@@ -43,7 +43,6 @@ import com.ecommerce.order.query.view.OrderViews;
 import feign.FeignException;
 import feign.RetryableException;
 
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -73,7 +72,6 @@ class OrderCheckoutBehaviorTest {
     @Mock private CouponReleaseOutboxService couponReleaseOutboxService;
     @Mock private MemberClient memberClient;
     @Mock private LogisticsClient logisticsClient;
-    @Mock private RocketMQTemplate rocketMQTemplate;
 
     private OrderCheckout checkout;
     private Order order;
@@ -512,7 +510,7 @@ class OrderCheckoutBehaviorTest {
     }
 
     @Test
-    void shouldNotSendMqDirectlyFromCreateOrder() {
+    void shouldEnqueueOrderCreatedWithThePersistedOrderNumber() {
         when(orderMapper.insert(any(Order.class))).thenReturn(1);
         when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
         when(productSpuClient.batchQuerySkus(anyList()))
@@ -520,16 +518,14 @@ class OrderCheckoutBehaviorTest {
 
         CreateOrderRequest req = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
 
-        checkout.place(1L, req);
+        var result = checkout.place(1L, req);
 
         verify(outboxService)
                 .enqueue(
                         eq("order"),
-                        anyString(),
+                        eq(result.getOrderNo()),
                         eq("order-created"),
-                        any(OrderInventoryMessage.class));
-        verify(rocketMQTemplate, never())
-                .syncSend(eq("order-created"), any(OrderInventoryMessage.class));
+                        argThat((OrderInventoryMessage message) -> result.getOrderNo().equals(message.getOrderNo())));
     }
 
     @ParameterizedTest

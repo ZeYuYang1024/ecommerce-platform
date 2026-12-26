@@ -33,6 +33,7 @@ import org.apache.ibatis.session.*;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestInfo;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.context.annotation.*;
 import org.springframework.http.MediaType;
@@ -55,10 +56,13 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.*;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.*;
 
 public abstract class OrderMySqlFixture {
@@ -70,6 +74,16 @@ public abstract class OrderMySqlFixture {
     protected static final List<String> links = new CopyOnWriteArrayList<>();
     protected static final List<String> evidenceCalls = new CopyOnWriteArrayList<>();
     private static final List<Write> writes = new CopyOnWriteArrayList<>();
+    private static final ThreadLocal<TraceGate> raceGate = new ThreadLocal<>();
+    private static String currentTest;
+
+    @FunctionalInterface
+    private interface TraceGate {
+        void observe(Connection connection, String statement, boolean after);
+    }
+
+    private record LockEndpoint(long connectionId, String statement) {}
+
 
     private record Write(String statement, int rows) {}
 
@@ -169,6 +183,8 @@ public abstract class OrderMySqlFixture {
             links.add(Thread.currentThread().getName() + "|" + tx + "|" + conn + "|" + label);
             var callback = hook.get();
             if (callback != null) callback.accept(label, false);
+            var gate = raceGate.get();
+            if (gate != null) gate.observe(connection, label, false);
             var beforeInsert = beforeOrderInsert.get();
             if (beforeInsert != null
                     && shortName.equals("OrderMapper.insert")
@@ -185,6 +201,7 @@ public abstract class OrderMySqlFixture {
                         Thread.currentThread().getName(), conn, shortName, n);
             }
             if (callback != null) callback.accept(label, true);
+            if (gate != null) gate.observe(connection, label, true);
             return result;
         }
     }
@@ -243,7 +260,8 @@ public abstract class OrderMySqlFixture {
     }
 
     @BeforeEach
-    protected void reset() {
+    protected void reset(TestInfo test) {
+        currentTest = test.getTestClass().orElseThrow().getSimpleName() + "." + test.getDisplayName();
         clearFixtures();
         links.clear();
         writes.clear();
@@ -529,6 +547,35 @@ public abstract class OrderMySqlFixture {
         }
     }
 
+    static long connectionId(Connection connection) {
+        try (var statement = connection.createStatement();
+                var rows = statement.executeQuery("SELECT CONNECTION_ID()")) {
+            require(rows.next(), "MySQL did not report a connection ID");
+            return rows.getLong(1);
+        } catch (SQLException e) {
+            throw new AssertionError("Cannot identify the JDBC connection executing the lock statement", e);
+        }
+    }
+
+    static boolean matchingLockWait(long requester, long blocker) {
+        return Boolean.TRUE.equals(independentJdbc.queryForObject(
+                "CALL order_phase1_sandbox.match_innodb_wait(?, ?)",
+                Boolean.class,
+                requester,
+                blocker));
+    }
+
+    static boolean awaitLockWait(long requester, long blocker, Future<?> waiter) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+        while (!waiter.isDone() && !Thread.currentThread().isInterrupted()
+                && System.nanoTime() < deadline) {
+            if (matchingLockWait(requester, blocker)) return true;
+            // Allow InnoDB transaction metadata to refresh before sampling it again.
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(150));
+        }
+        return false;
+    }
+
     protected static record Race(Throwable winner, Throwable loser) {}
 
     protected static Race race(
@@ -537,62 +584,42 @@ public abstract class OrderMySqlFixture {
             Runnable loser,
             Predicate<String> signalBefore)
             throws Exception {
-        CountDownLatch entered = new CountDownLatch(1),
-                release = new CountDownLatch(1),
-                attempted = new CountDownLatch(1);
-        AtomicBoolean once = new AtomicBoolean(), seen = new AtomicBoolean();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var attempted = new CountDownLatch(1);
+        var blocking = new AtomicReference<LockEndpoint>();
+        var requesting = new AtomicReference<LockEndpoint>();
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            var a =
-                    pool.submit(
-                            () -> {
-                                Thread.currentThread().setName("race-winner");
-                                hook.set(
-                                        (s, after) -> {
-                                            if (after
-                                                    && holdAfter.test(s)
-                                                    && once.compareAndSet(false, true)) {
-                                                entered.countDown();
-                                                await(release);
-                                            }
-                                        });
-                                try {
-                                    return failure(winner);
-                                } finally {
-                                    hook.remove();
-                                }
-                            });
+            var a = raceWorker(pool, "race-winner", winner, (connection, sql, after) -> {
+                if (after && blocking.get() == null && holdAfter.test(sql)) {
+                    blocking.set(new LockEndpoint(connectionId(connection), sql));
+                    entered.countDown();
+                    await(release);
+                }
+            });
             await(entered);
-            var b =
-                    pool.submit(
-                            () -> {
-                                Thread.currentThread().setName("race-loser");
-                                hook.set(
-                                        (s, after) -> {
-                                            if (!after
-                                                    && signalBefore.test(s)
-                                                    && seen.compareAndSet(false, true))
-                                                attempted.countDown();
-                                        });
-                                try {
-                                    return failure(loser);
-                                } finally {
-                                    hook.remove();
-                                }
-                            });
+            var b = raceWorker(pool, "race-loser", loser, (connection, sql, after) -> {
+                if (!after && requesting.get() == null && signalBefore.test(sql)) {
+                    requesting.set(new LockEndpoint(connectionId(connection), sql));
+                    attempted.countDown();
+                }
+            });
             try {
                 await(attempted);
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
-                boolean waiting = false;
-                while (System.nanoTime() < deadline) {
-                    if (scalar("SELECT COUNT(*) FROM performance_schema.data_lock_waits") > 0) {
-                        waiting = true;
-                        break;
-                    }
-                    if (b.isDone()) break;
+                var waiter = requesting.get();
+                var blocker = blocking.get();
+                if (!awaitLockWait(waiter.connectionId(), blocker.connectionId(), b)) {
+                    throw new AssertionError(
+                            "No matching InnoDB wait for " + currentTest + " requester=" + waiter
+                                    + " blocker=" + blocker + " waiterFinished=" + b.isDone()
+                                    + " waits=" + independentJdbc.queryForList(
+                                            "SELECT * FROM performance_schema.data_lock_waits"));
                 }
-                require(waiting, "MySQL did not show a row-lock wait");
-                System.out.println("LOCK_WAIT observed=1");
+                System.out.printf(
+                        "LOCK_WAIT observed=1 test=%s requester=%d blocker=%d waitingSql=%s holdingSql=%s%n",
+                        currentTest, waiter.connectionId(), blocker.connectionId(),
+                        waiter.statement(), blocker.statement());
             } finally {
                 release.countDown();
             }
@@ -602,6 +629,19 @@ public abstract class OrderMySqlFixture {
             pool.shutdownNow();
             require(pool.awaitTermination(10, TimeUnit.SECONDS), "race workers did not stop");
         }
+    }
+
+    private static Future<Throwable> raceWorker(
+            ExecutorService pool, String name, Runnable action, TraceGate gate) {
+        return pool.submit(() -> {
+            Thread.currentThread().setName(name);
+            raceGate.set(gate);
+            try {
+                return failure(action);
+            } finally {
+                raceGate.remove();
+            }
+        });
     }
 
     static String http(String name, MockHttpServletRequestBuilder req, int status, int code)

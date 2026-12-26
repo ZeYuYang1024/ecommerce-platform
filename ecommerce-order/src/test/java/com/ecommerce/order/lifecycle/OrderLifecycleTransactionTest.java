@@ -15,6 +15,7 @@ import com.ecommerce.order.baseline.OrderMySqlFixture;
 import com.ecommerce.order.consumer.StockReservedConsumer;
 import com.ecommerce.order.entity.Order;
 
+import com.ecommerce.order.mapper.OrderMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.parallel.Execution;
@@ -251,6 +252,24 @@ class OrderLifecycleTransactionTest extends OrderMySqlFixture {
         assertThat(countTopic(CANCEL_TOPIC)).isZero();
         assertThat(updateCounts("OrderMapper.markCompensationRefundRequired")).containsExactly(1);
         assertThat(updateCounts(CAS)).isEmpty();
+    }
+
+    @Test
+    void paymentWriteReturnsFalseForLatePaymentAndCommitsCompensationOnly() {
+        seedOrder(CANCELLED);
+        var preRead = context.getBean(OrderMapper.class).selectById(LONG_ID);
+        var writer = context.getBean(OrderPaymentWrites.class);
+
+        assertThat(writer.confirmPayment(preRead, payment())).isFalse();
+
+        assertThat(status(LONG_ID)).isEqualTo(CANCELLED);
+        assertThat(refundRequired()).isTrue();
+        assertThat(onlyEvent(REFUND_TOPIC).get("orderNo").asText()).isEqualTo(ORDER_NO);
+        assertThat(onlyEvent(REFUND_TOPIC).get("replay").asBoolean()).isFalse();
+        assertThat(countTopic(CANCEL_TOPIC)).isZero();
+        assertThat(updateCounts("OrderMapper.markCompensationRefundRequired")).containsExactly(1);
+        assertThat(updateCounts(CAS)).isEmpty();
+        assertThat(links).anyMatch(sql -> sql.contains("|true|") && isLock(sql));
     }
 
     @ParameterizedTest

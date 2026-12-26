@@ -7,6 +7,7 @@ import com.ecommerce.order.aftersale.OrderAfterSales;
 import com.ecommerce.order.baseline.OrderMySqlFixture;
 import com.ecommerce.order.checkout.OrderCheckout;
 import com.ecommerce.order.fulfillment.OrderFulfillment;
+import com.ecommerce.order.fulfillment.evidence.ClaimCleanup;
 import com.ecommerce.order.fulfillment.evidence.ShippingEvidence;
 import com.ecommerce.order.internalapi.OrderInternalApi;
 import com.ecommerce.order.lifecycle.OrderLifecycle;
@@ -56,7 +57,7 @@ class OrderFinalAssemblyMySqlTest extends OrderMySqlFixture {
         assertThat(AopUtils.isAopProxy(single(OrderFulfillment.Events.class))).isFalse();
         assertThat(AopUtils.isAopProxy(single(OrderFulfillment.Claims.class))).isTrue();
         var evidence = single(ShippingEvidence.class);
-        assertThat(evidence).isSameAs(single(OrderFulfillment.ClaimCleanup.class));
+        assertThat(evidence).isSameAs(single(ClaimCleanup.class));
         assertThat(AopUtils.isAopProxy(evidence)).isFalse();
 
         var operations = single(OrderOutboxOperations.class);

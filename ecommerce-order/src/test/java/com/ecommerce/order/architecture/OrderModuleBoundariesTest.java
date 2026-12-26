@@ -3,45 +3,48 @@ package com.ecommerce.order.architecture;
 import com.ecommerce.order.client.CartClient;
 import com.ecommerce.order.consumer.OrderPaidConsumer;
 import org.junit.jupiter.api.Test;
-import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.asm.ClassReader;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.type.classreading.SimpleMetadataReaderFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class OrderModuleBoundariesTest {
     private static final String ORDER_PACKAGE = "com/ecommerce/order/";
-    private static final Pattern ORDER_REFERENCE = Pattern.compile(ORDER_PACKAGE + "[\\w/$]+");
     private final PathMatchingResourcePatternResolver resources =
             new PathMatchingResourcePatternResolver(CartClient.class.getClassLoader());
 
     @Test
-    void controllerBytecodeDoesNotReferenceMappersOrFeignInterfaces() throws IOException {
-        Set<String> feignInterfaces = new HashSet<>();
-        var metadata = new SimpleMetadataReaderFactory(resources);
-        for (Resource client : productionClasses("client/**/*.class")) {
-            var annotations = metadata.getMetadataReader(client).getAnnotationMetadata();
-            if (annotations.hasAnnotation(FeignClient.class.getName())) {
-                feignInterfaces.add(annotations.getClassName().replace('.', '/'));
+    void allProductionPackagesAreAcyclic() throws IOException {
+        var graph = new OrderPackageGraph(productionDependencies());
+        if (Boolean.getBoolean("order.architecture.graph")) {
+            graph.dependencyEdges().forEach(edge -> System.out.println("PACKAGE_EDGE " + edge));
+        }
+        assertThat(graph.cyclicEdges()).as("cross-package edges in cycles").isEmpty();
+    }
+
+    @Test
+    void productionDependenciesRespectBusinessAndAdapterBoundaries() throws IOException {
+        var rules = new OrderDependencyRules(new SimpleMetadataReaderFactory(resources));
+        List<String> violations = new ArrayList<>();
+        for (var entry : productionDependencies().entrySet()) {
+            for (String reference : entry.getValue()) {
+                if (rules.forbidden(entry.getKey(), reference)) {
+                    violations.add(entry.getKey() + " -> " + reference);
+                }
             }
         }
-        assertThat(feignInterfaces).contains(CartClient.class.getName().replace('.', '/'));
-
-        for (Resource controller : productionClasses("controller/**/*.class")) {
-            assertThat(references(controller)).as(controller.getFilename())
-                    .noneMatch(name -> name.startsWith(ORDER_PACKAGE + "mapper/") || feignInterfaces.contains(name));
-        }
+        assertThat(violations).isEmpty();
     }
 
     @Test
@@ -109,7 +112,7 @@ class OrderModuleBoundariesTest {
         assertCapability("consumer/AfterSaleRefundedConsumer.class", "aftersale/OrderAfterSales$Outcomes");
         assertCapability("consumer/ShippingDispatchedConsumer.class", "fulfillment/OrderFulfillment$Events");
         assertCapability("consumer/OrderDeliveredConsumer.class", "fulfillment/OrderFulfillment$Events");
-        assertCapability("fulfillment/ShippingClaimCleanupJob.class", "fulfillment/OrderFulfillment$ClaimCleanup");
+        assertCapability("fulfillment/ShippingClaimCleanupJob.class", "fulfillment/evidence/ClaimCleanup");
         assertCapability("consumer/OrderPaidConsumer.class", "lifecycle/OrderLifecycle$Events");
         assertCapability("consumer/StockReservedConsumer.class", "lifecycle/OrderLifecycle$Events");
         assertCapability("consumer/SeckillOrderConsumer.class", "checkout/OrderCheckout$SeckillIntake");
@@ -174,9 +177,7 @@ class OrderModuleBoundariesTest {
                     name.startsWith(ORDER_PACKAGE + "fulfillment/evidence/")
                             || name.startsWith(ORDER_PACKAGE + "client/")
                             || name.startsWith(ORDER_PACKAGE + "mapper/ShippingClaimMapper")
-                            || name.equals(ORDER_PACKAGE + "common/OrderErrorCode")
-                            || name.equals(ORDER_PACKAGE + "fulfillment/OrderFulfillment")
-                            || name.equals(ORDER_PACKAGE + "fulfillment/OrderFulfillment$ClaimCleanup"));
+                            || name.equals(ORDER_PACKAGE + "common/OrderErrorCode"));
         }
     }
 
@@ -226,14 +227,18 @@ class OrderModuleBoundariesTest {
         return matches;
     }
 
-    private Set<String> references(Resource type) throws IOException {
-        // Constant-pool class names and JVM descriptors both carry slash-separated binary names.
-        String bytecode = type.getContentAsString(StandardCharsets.ISO_8859_1);
-        Matcher matcher = ORDER_REFERENCE.matcher(bytecode);
-        Set<String> names = new HashSet<>();
-        while (matcher.find()) {
-            names.add(matcher.group());
+    private Map<String, Set<String>> productionDependencies() throws IOException {
+        Map<String, Set<String>> dependencies = new TreeMap<>();
+        for (Resource type : productionClasses("**/*.class")) {
+            byte[] bytes = type.getContentAsByteArray();
+            dependencies.put(new ClassReader(bytes).getClassName(), ClassDependencies.read(bytes));
         }
-        return names;
+        return dependencies;
+    }
+
+    private Set<String> references(Resource type) throws IOException {
+        return ClassDependencies.read(type.getContentAsByteArray()).stream()
+                .filter(name -> name.startsWith(ORDER_PACKAGE))
+                .collect(Collectors.toSet());
     }
 }

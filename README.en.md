@@ -278,7 +278,13 @@ With Ollama and Milvus running, you can try ingestion. After starting the knowle
 
 ### 5. Build and start the Java services
 
-Build the Maven reactor from the repository root. Each service gets a runnable JAR in its own `target/` directory. To verify code changes, run `mvn test` first, then run the packaging command below separately.
+Build the Maven reactor from the repository root. Each service gets a runnable JAR in its own `target/` directory. Plain `mvn test` runs the regular suite. It can skip the order and common Outbox MySQL tests when the isolated database environment is absent. To verify real transactions, row locks, SQL, and local HTTP contracts, run this command in Bash with Docker available. The script starts a disposable MySQL instance on an ephemeral loopback port, loads the project DDL and migrations, and removes the container on exit.
+
+```bash
+scripts/test-order-phase1-mysql.sh -- mvn -B -ntp -pl ecommerce-order -am test
+```
+
+For full-repository verification, use `mvn -B -ntp -fae clean test` as the command passed to the script, then run packaging separately. See the [order acceptance report](docs/phase-4.1-order-deep-modules-closure-report.md) for test skips and the limits of local network and Broker coverage.
 
 ```bash
 mvn '-Dmaven.test.skip=true' clean package

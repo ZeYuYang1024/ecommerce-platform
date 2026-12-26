@@ -40,11 +40,28 @@ mysql <<SQL
 CREATE DATABASE order_phase1_sandbox;
 CREATE TABLE order_phase1_sandbox.guard (token CHAR(48) PRIMARY KEY);
 INSERT INTO order_phase1_sandbox.guard VALUES ('$token');
+-- For a materialized implicit index lock, MySQL can report the requesting thread
+-- in both thread columns. Resolve the blocking connection through its InnoDB transaction.
+-- The observer can only ask whether two supplied connections have a matching wait.
+CREATE PROCEDURE order_phase1_sandbox.match_innodb_wait(IN requester_id BIGINT, IN blocker_id BIGINT)
+SQL SECURITY DEFINER READS SQL DATA
+SELECT EXISTS (
+  SELECT 1
+  FROM performance_schema.data_lock_waits waits
+  JOIN performance_schema.threads requester
+    ON requester.THREAD_ID = waits.REQUESTING_THREAD_ID
+  JOIN information_schema.innodb_trx blocker
+    ON blocker.trx_id = waits.BLOCKING_ENGINE_TRANSACTION_ID
+  WHERE waits.ENGINE = 'INNODB'
+    AND requester.PROCESSLIST_ID = requester_id
+    AND blocker.trx_mysql_thread_id = blocker_id
+);
 CREATE USER 'phase1_test'@'%' IDENTIFIED BY '$password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_order.* TO 'phase1_test'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_phase1_test.* TO 'phase1_test'@'%';
 GRANT SELECT ON order_phase1_sandbox.guard TO 'phase1_test'@'%';
 GRANT SELECT ON performance_schema.data_lock_waits TO 'phase1_test'@'%';
+GRANT EXECUTE ON PROCEDURE order_phase1_sandbox.match_innodb_wait TO 'phase1_test'@'%';
 SQL
 ORDER_PHASE1_MYSQL_PORT=$(docker port "$container" 3306/tcp | cut -d: -f2)
 export ORDER_PHASE1_MYSQL_PORT
