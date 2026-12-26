@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.ecommerce.common.dto.ManualRefundCommand;
 import com.ecommerce.common.dto.OrderRefundedMessage;
 import com.ecommerce.common.dto.SeckillOrderMessage;
+import com.ecommerce.order.fulfillment.OrderFulfillment;
 import com.ecommerce.order.internalapi.OrderInternalApi;
 import com.ecommerce.order.query.BuyerOrderDetails;
 import com.ecommerce.order.query.OrderQueries;
@@ -120,7 +121,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
         seed(LONG_ID, "CLAIM-APPLY", PAID, CREATED);
         var r =
                 race(
-                        () -> sales.claimShipping(LONG_ID, "SHIP-A", 800L, true),
+                        () -> context.getBean(OrderFulfillment.Claims.class).claim(LONG_ID, "SHIP-A", 800L, true),
                         s -> s.contains("ShippingClaimMapper.claim "),
                         () -> sales.apply(BUYER, "CLAIM-APPLY", "fixture"),
                         s -> s.contains("FOR UPDATE"));
@@ -141,7 +142,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
                                         "CLAIM-MANUAL",
                                         new ManualRefundCommand("m-01", "fixture", null, false)),
                         s -> s.contains("OutboxMapper.insert "),
-                        () -> sales.claimShipping(LONG_ID, "SHIP-M", 800L, true),
+                        () -> context.getBean(OrderFulfillment.Claims.class).claim(LONG_ID, "SHIP-M", 800L, true),
                         s -> s.contains("FOR UPDATE"));
         eq(r.winner(), null, "manual refund");
         eq(business(r.loser()), 40010013, "claim rejected");
@@ -361,7 +362,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
                 race(
                         () -> sales.apply(BUYER, "APPLY-WINS", "fixture"),
                         s -> s.contains("AfterSaleMapper.insert "),
-                        () -> sales.claimShipping(LONG_ID, "SHIP-LATE", 800L, true),
+                        () -> context.getBean(OrderFulfillment.Claims.class).claim(LONG_ID, "SHIP-LATE", 800L, true),
                         s -> s.contains("FOR UPDATE"));
         eq(r.winner(), null, "after sale");
         eq(business(r.loser()), 40010013, "claim blocked");
@@ -374,7 +375,7 @@ class OrderBaselineMySqlTest extends OrderMySqlFixture {
         seed(LONG_ID, "MANUAL-LATE", PAID, CREATED);
         var r =
                 race(
-                        () -> sales.claimShipping(LONG_ID, "SHIP-EARLY", 800L, true),
+                        () -> context.getBean(OrderFulfillment.Claims.class).claim(LONG_ID, "SHIP-EARLY", 800L, true),
                         s -> s.contains("ShippingClaimMapper.claim "),
                         () ->
                                 sales.requestManualRefund(

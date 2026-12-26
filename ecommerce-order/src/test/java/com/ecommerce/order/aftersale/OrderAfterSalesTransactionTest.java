@@ -10,13 +10,14 @@ import com.ecommerce.common.dto.ManualRefundCommand;
 import com.ecommerce.common.dto.OrderRefundedMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.order.aftersale.interop.RefundShippingInterlock;
 import com.ecommerce.order.baseline.OrderMySqlFixture;
 import com.ecommerce.order.consumer.AfterSaleRefundedConsumer;
 import com.ecommerce.order.entity.AfterSale;
 import com.ecommerce.order.fulfillment.OrderFulfillment;
+import com.ecommerce.order.fulfillment.evidence.ShippingEvidence;
 import com.ecommerce.order.service.AfterSaleService;
 import com.ecommerce.order.service.OrderFulfillmentService;
-import com.ecommerce.order.service.ShippingClaimReaper;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -50,7 +51,7 @@ class OrderAfterSalesTransactionTest extends OrderMySqlFixture {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Test
-    void originalOwnersProvideUniqueProxiesAndThinFulfillmentAdapters() throws Exception {
+    void saleAndClaimOwnersProvideUniqueProxiesAndKeepOriginalTransactionBoundaries() throws Exception {
         var afterSales = context.getBean(AfterSaleService.class);
         assertThat(context.getBeansOfType(OrderAfterSales.class)).hasSize(1);
         assertThat(context.getBeansOfType(OrderAfterSales.Manual.class)).hasSize(1);
@@ -64,10 +65,13 @@ class OrderAfterSalesTransactionTest extends OrderMySqlFixture {
         assertThat(context.getBeansOfType(OrderFulfillment.Events.class)).hasSize(1);
         assertThat(context.getBeansOfType(OrderFulfillment.Claims.class)).hasSize(1);
         assertThat(context.getBeansOfType(OrderFulfillment.ClaimCleanup.class)).hasSize(1);
-        assertThat(context.getBean(OrderFulfillment.ClaimCleanup.class))
-                .isSameAs(context.getBean(ShippingClaimReaper.class));
+        var evidence = context.getBean(ShippingEvidence.class);
+        var claims = context.getBean(OrderFulfillment.Claims.class);
+        assertThat(context.getBean(OrderFulfillment.ClaimCleanup.class)).isSameAs(evidence);
+        assertThat(AopUtils.isAopProxy(evidence)).isFalse();
+        assertThat(AopUtils.isAopProxy(context.getBean(RefundShippingInterlock.class))).isFalse();
         assertThat(AopUtils.isAopProxy(context.getBean(OrderFulfillment.Events.class))).isFalse();
-        assertThat(AopUtils.isAopProxy(context.getBean(OrderFulfillment.Claims.class))).isFalse();
+        assertThat(AopUtils.isAopProxy(claims)).isTrue();
 
         var attributes = context.getBean(TransactionAttributeSource.class);
         assertThat(
@@ -91,15 +95,22 @@ class OrderAfterSalesTransactionTest extends OrderMySqlFixture {
         assertThat(
                         attributes
                                 .getTransactionAttribute(
-                                        AfterSaleService.class.getMethod(
-                                                "claimShipping",
+                                        OrderFulfillment.Claims.class.getMethod(
+                                                "claim",
                                                 Long.class,
                                                 String.class,
                                                 Long.class,
                                                 boolean.class),
-                                        AfterSaleService.class)
+                                        AopUtils.getTargetClass(claims))
                                 .getPropagationBehavior())
                 .isEqualTo(TransactionDefinition.PROPAGATION_REQUIRED);
+        for (var method : OrderFulfillment.Claims.class.getMethods()) {
+            if (!method.getName().equals("claim")) {
+                assertThat(attributes.getTransactionAttribute(method, AopUtils.getTargetClass(claims)))
+                        .as(method.getName())
+                        .isNull();
+            }
+        }
         assertThat(
                         attributes
                                 .getTransactionAttribute(

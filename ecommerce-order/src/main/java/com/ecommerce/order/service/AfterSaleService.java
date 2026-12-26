@@ -14,15 +14,16 @@ import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.order.aftersale.OrderAfterSales;
+import com.ecommerce.order.aftersale.interop.RefundShippingInterlock;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.entity.AfterSale;
 import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
+import com.ecommerce.order.fulfillment.evidence.ShippingEvidence;
 import com.ecommerce.order.mapper.AfterSaleMapper;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.mapper.ShippingClaimMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -42,8 +43,8 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
     private final OrderMapper orders;
     private final OrderItemMapper items;
     private final AfterSaleMapper cases;
-    private final ShippingClaimMapper shippingClaims;
-    private final ShippingClaimReaper claimReaper;
+    private final ShippingEvidence shippingEvidence;
+    private final RefundShippingInterlock refundInterlock;
     private final ProductSpuClient catalog;
     private final OutboxService outbox;
 
@@ -156,7 +157,7 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
         if (Objects.equals(key, order.getManualRefundKey()) ||
                 hasManualRefundRecord(key, AfterSaleRefundRequest.TOPIC)) return;
 
-        if (order.getManualRefundKey() != null || blocksShipping(findCase(order.getId(), true))) {
+        if (refundInterlock.blocksShipping(order.getId(), order.getManualRefundKey())) {
             throw new BusinessException(OrderErrorCode.MANUAL_REFUND_IN_PROGRESS);
         }
 
@@ -164,7 +165,8 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
         BigDecimal amount = command.amount() == null ? remaining : command.amount();
         // Payment has already checked capture. A full manual refund may precede delivery of order-paid.
         boolean captureNotYetApplied = Objects.equals(order.getStatus(), OrderStatus.PENDING)
-                && amount.compareTo(remaining) == 0 && !claimReaper.hasShipping(order.getId());
+                && amount.compareTo(remaining) == 0
+                && !shippingEvidence.reconcileClaimsAndCheckShipping(order.getId());
         boolean validStatus = command.afterShipment()
                 ? Objects.equals(order.getStatus(), OrderStatus.SHIPPED) || Objects.equals(order.getStatus(), OrderStatus.COMPLETED)
                 : eligible(order) || captureNotYetApplied;
@@ -190,38 +192,6 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
 
     private boolean hasManualRefundRecord(String key, String topic) {
         return !outbox.queryMessages(new OutboxQuery("manual-refund", topic, null, key), 1, 1).getRecords().isEmpty();
-    }
-
-    @Transactional
-    public void claimShipping(Long orderId, String shippingNo, Long shippingId, boolean managed) {
-        // The order row serializes shipment claims with buyer applications.
-        Order order = orders.selectOne(new LambdaQueryWrapper<Order>()
-                .eq(Order::getId, orderId).last("FOR UPDATE"));
-        if (order == null || !Objects.equals(order.getStatus(), OrderStatus.PAID)) {
-            throw new BusinessException(OrderErrorCode.ORDER_NOT_PAID);
-        }
-        if (!Boolean.TRUE.equals(order.getInventoryReserved())) {
-            throw new BusinessException(OrderErrorCode.ORDER_INVENTORY_UNCONFIRMED);
-        }
-        if (claimReaper.hasOtherShipping(orderId, shippingNo)) {
-            throw new BusinessException(OrderErrorCode.ORDER_ALREADY_SHIPPED);
-        }
-        if (order.getManualRefundKey() != null || blocksShipping(findCase(orderId, true))) {
-            throw new BusinessException(OrderErrorCode.AFTER_SALE_BLOCKS_SHIPPING);
-        }
-        shippingClaims.claim(orderId, shippingNo, shippingId, managed);
-    }
-
-    public void releaseShipping(Long orderId, String shippingNo) {
-        shippingClaims.release(orderId, shippingNo);
-    }
-
-    public void releaseCancelledShipping(Long orderId, String shippingNo) {
-        shippingClaims.releaseManaged(orderId, shippingNo);
-    }
-
-    public void confirmShipping(Long orderId, String shippingNo) {
-        shippingClaims.confirm(orderId, shippingNo);
     }
 
     @Override
@@ -287,7 +257,7 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
             recordRefund(application, result, "退款已成功，订单状态迁移失败，库存未自动释放");
             return;
         }
-        if (!shippedManualRefund && claimReaper.hasShipping(order.getId())) {
+        if (!shippedManualRefund && shippingEvidence.reconcileClaimsAndCheckShipping(order.getId())) {
             log.error("Refund succeeded with a shipment claim present: orderNo={}, refundNo={}",
                     result.getOrderNo(), result.getRefundNo());
             recordRefund(application, result, "退款已成功，订单存在发货记录，库存未自动释放");
@@ -380,11 +350,6 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
                 .eq(AfterSale::getOrderId, orderId).last(lock, "FOR UPDATE"));
     }
 
-    private boolean blocksShipping(AfterSale application) {
-        return application != null && (application.getStatus() == AfterSale.Status.PENDING
-                || application.getStatus() == AfterSale.Status.REFUNDING);
-    }
-
     private BigDecimal remainingAmount(Order order) {
         if (order.getTotalAmount() == null) return BigDecimal.ZERO;
         return order.getTotalAmount().subtract(Objects.requireNonNullElse(order.getRefundedAmount(), BigDecimal.ZERO))
@@ -402,7 +367,7 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
         return Objects.equals(order.getStatus(), OrderStatus.PAID) && order.getTotalAmount() != null
                 && order.getManualRefundKey() == null
                 && (remainingAmount(order).signum() > 0 || paidWithOnlyPoints(order))
-                && !claimReaper.hasShipping(order.getId());
+                && !shippingEvidence.reconcileClaimsAndCheckShipping(order.getId());
     }
 
     private boolean paidWithOnlyPoints(Order order) {

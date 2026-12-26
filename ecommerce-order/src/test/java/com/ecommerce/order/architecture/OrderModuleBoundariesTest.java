@@ -104,6 +104,31 @@ class OrderModuleBoundariesTest {
         assertCapability("fulfillment/ShippingClaimCleanupJob.class", "fulfillment/OrderFulfillment$ClaimCleanup");
     }
 
+    @Test
+    void fulfillmentOwnsClaimsAndUsesOnlyThePublishedRefundGuard() throws IOException {
+        assertCapability("fulfillment/OrderFulfillmentClaims.class", "aftersale/interop/RefundShippingInterlock",
+                "fulfillment/evidence/ShippingEvidence", "mapper/ShippingClaimMapper");
+        for (Resource type : productionClasses("fulfillment/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).doesNotContain(
+                    ORDER_PACKAGE + "service/AfterSaleService",
+                    ORDER_PACKAGE + "mapper/AfterSaleMapper");
+        }
+        for (Resource type : productionClasses("service/AfterSaleService.class")) {
+            assertThat(references(type)).contains(
+                    ORDER_PACKAGE + "fulfillment/evidence/ShippingEvidence",
+                    ORDER_PACKAGE + "aftersale/interop/RefundShippingInterlock")
+                    .noneMatch(name -> name.equals(ORDER_PACKAGE + "mapper/ShippingClaimMapper")
+                            || name.startsWith(ORDER_PACKAGE + "fulfillment/OrderFulfillment"));
+        }
+        for (Resource type : productionClasses("aftersale/interop/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
+                    name.startsWith(ORDER_PACKAGE + "fulfillment/")
+                            || name.startsWith(ORDER_PACKAGE + "client/")
+                            || name.equals(ORDER_PACKAGE + "service/AfterSaleService")
+                            || name.equals(ORDER_PACKAGE + "mapper/OrderMapper"));
+        }
+    }
+
     private void assertCapability(String classFile, String... capabilities) throws IOException {
         for (Resource type : productionClasses(classFile)) {
             Set<String> names = references(type);

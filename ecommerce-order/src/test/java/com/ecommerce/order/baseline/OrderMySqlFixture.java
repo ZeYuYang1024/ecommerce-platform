@@ -114,6 +114,7 @@ public abstract class OrderMySqlFixture {
                 "com.ecommerce.order.checkout",
                 "com.ecommerce.order.service",
                 "com.ecommerce.order.consumer",
+                "com.ecommerce.order.aftersale.interop",
                 "com.ecommerce.order.fulfillment",
                 "com.ecommerce.order.query",
                 "com.ecommerce.order.internalapi",
@@ -377,6 +378,9 @@ public abstract class OrderMySqlFixture {
                                 throw new IllegalStateException("fixture logistics unavailable");
                             if (logisticsMode.get() == 2)
                                 return Result.fail(503, "fixture evidence unavailable");
+                            if (logisticsMode.get() == 6) return null;
+                            if (logisticsMode.get() == 7) return Result.ok(null);
+                            if (logisticsMode.get() == 8) return Result.ok(List.of());
                             List<Long> ids = a.getArgument(0);
                             return Result.ok(
                                     ids.stream()
@@ -420,7 +424,13 @@ public abstract class OrderMySqlFixture {
                                             + TransactionSynchronizationManager
                                                     .isActualTransactionActive());
                             warehouseWrites.incrementAndGet();
-                            return Result.ok(stockMode.get() == 0);
+                            return switch (stockMode.get()) {
+                                case 2 -> Result.fail(503, "fixture warehouse unavailable");
+                                case 3 -> Result.ok(null);
+                                case 4 -> throw new IllegalStateException("fixture warehouse transport");
+                                case 5 -> null;
+                                default -> Result.ok(stockMode.get() == 0);
+                            };
                         });
         var coupon = mock(CouponClient.class);
         var cv = new CouponVerifyVO();

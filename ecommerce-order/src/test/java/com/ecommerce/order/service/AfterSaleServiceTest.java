@@ -11,18 +11,19 @@ import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.dto.ManualRefundCommand;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.order.aftersale.interop.RefundShippingInterlock;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.entity.AfterSale;
 import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
+import com.ecommerce.order.fulfillment.evidence.ShippingEvidence;
 import com.ecommerce.order.mapper.AfterSaleMapper;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.mapper.ShippingClaimMapper;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -47,11 +48,16 @@ class AfterSaleServiceTest {
     @Mock private OrderMapper orders;
     @Mock private OrderItemMapper items;
     @Mock private AfterSaleMapper cases;
-    @Mock private ShippingClaimMapper shippingClaims;
-    @Mock private ShippingClaimReaper claimReaper;
+    @Mock private ShippingEvidence shippingEvidence;
     @Mock private ProductSpuClient catalog;
     @Mock private OutboxService outbox;
-    @InjectMocks private AfterSaleService service;
+    private AfterSaleService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new AfterSaleService(orders, items, cases, shippingEvidence,
+                new RefundShippingInterlock(cases), catalog, outbox);
+    }
 
     @Test
     void rejectedManualRefundStaysRejectedForTheOriginalRequestId() {
@@ -78,25 +84,13 @@ class AfterSaleServiceTest {
     @Test
     void rejectsBuyerApplicationAfterShippingWasClaimed() {
         when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(paidOrder());
-        when(claimReaper.hasShipping(1L)).thenReturn(true);
+        when(shippingEvidence.reconcileClaimsAndCheckShipping(1L)).thenReturn(true);
 
         assertThatThrownBy(() -> service.apply(9L, "ORDER-1", "购买有误"))
                 .isInstanceOf(BusinessException.class)
                 .extracting(error -> ((BusinessException) error).getErrorCode())
                 .isEqualTo(OrderErrorCode.AFTER_SALE_NOT_ELIGIBLE);
         verify(cases, never()).insert(any(AfterSale.class));
-    }
-
-    @Test
-    void blocksShippingWhileTheRefundIsBeingProcessed() {
-        when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(paidOrder());
-        when(cases.selectOne(any(LambdaQueryWrapper.class))).thenReturn(application(AfterSale.Status.REFUNDING));
-
-        assertThatThrownBy(() -> service.claimShipping(1L, "SHIP-1", 10L, false))
-                .isInstanceOf(BusinessException.class)
-                .extracting(error -> ((BusinessException) error).getErrorCode())
-                .isEqualTo(OrderErrorCode.AFTER_SALE_BLOCKS_SHIPPING);
-        verify(shippingClaims, never()).claim(any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test
