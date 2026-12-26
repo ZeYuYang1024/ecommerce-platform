@@ -8,6 +8,7 @@ import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.internalapi.OrderInternalApiFixture;
+import com.ecommerce.order.lifecycle.OrderLifecycleFixture;
 import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
@@ -42,7 +43,8 @@ public final class OrderServiceFixture {
         var internalApi = OrderInternalApiFixture.create(orders, items, product, scope, window);
         var checkout = OrderCheckoutFixture.create(orders, items, product, cart, coupons, member, outbox,
                 couponReleaseOutbox, queries, views);
-        return new OrderServiceImpl(orders, items, checkout, queries, (OrderQueries.Management) queries,
-                internalApi, window, scope, outbox);
+        var lifecycle = OrderLifecycleFixture.writes(orders, items, window, scope, outbox);
+        return new OrderServiceImpl(orders, checkout, queries, (OrderQueries.Management) queries,
+                internalApi, window, outbox, lifecycle.lifecycle(), lifecycle.expiry(), lifecycle.payment());
     }
 }

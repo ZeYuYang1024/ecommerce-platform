@@ -418,7 +418,7 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
         assertThat(placed.getPointsUsed()).isEqualTo(1900);
         assertThat(calls)
                 .containsExactly("product", "coupon.verify", "member.reserve", "coupon.use");
-        assertThat(AopUtils.isAopProxy(orders)).isTrue();
+        assertThat(AopUtils.isAopProxy(context.getBean(OrderCheckout.class))).isTrue();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT points_reservation_no FROM `order` WHERE id=?",

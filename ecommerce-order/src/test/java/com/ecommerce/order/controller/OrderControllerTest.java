@@ -17,7 +17,7 @@ import com.ecommerce.order.internalapi.OrderInternalApiFixture;
 import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
 import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.query.scope.OrderMerchantScope;
-import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -46,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class OrderControllerTest {
 
     @Mock
-    private OrderService orderService;
+    private OrderLifecycle lifecycle;
 
     @Mock
     private OrderCheckout checkout;
@@ -71,7 +71,7 @@ class OrderControllerTest {
     void setUp() {
         internalApi = spy(OrderInternalApiFixture.create(orderMapper, orderItemMapper, productSpuClient,
                 new OrderMerchantScope(orderItemMapper, productSpuClient), new OrderPaymentWindow(Duration.ofMinutes(30))));
-        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(checkout, orderService, queries),
+        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(checkout, lifecycle, queries),
                         new OrderInternalController(internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

@@ -6,6 +6,7 @@ import com.ecommerce.common.outbox.OutboxPersistenceException;
 import com.ecommerce.common.outbox.OutboxServiceImpl;
 import com.ecommerce.order.internalapi.OrderInternalApi;
 import com.ecommerce.order.query.OrderQueries;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.service.OrderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,9 @@ class AdminOrderControllerValidationTest {
     private OrderService orderService;
 
     @Mock
+    private OrderLifecycle lifecycle;
+
+    @Mock
     private OrderQueries.Management queries;
 
     @Mock
@@ -45,7 +49,7 @@ class AdminOrderControllerValidationTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(orderService, queries, internalApi))
+        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(orderService, lifecycle, queries, internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
@@ -62,7 +66,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -78,7 +82,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -94,7 +98,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -110,7 +114,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -126,7 +130,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("status")));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -142,7 +146,7 @@ class AdminOrderControllerValidationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(40010007));
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test
@@ -150,7 +154,7 @@ class AdminOrderControllerValidationTest {
         mockMvc.perform(put("/api/v1/admin/orders/1/ship"))
                 .andExpect(status().isNotFound());
 
-        verifyNoInteractions(orderService);
+        verifyNoInteractions(orderService, lifecycle);
     }
 
     @Test

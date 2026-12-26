@@ -1,6 +1,6 @@
 # 候选方案 07 · 订单模块深层化详细设计
 
-状态 **Phase 1 已独立提交，Phase 2 Checkout 已实施并等待人工 Code Review**。七个目标模块获批，保留单个订单服务、数据库和现有跨服务契约。阶段证据见 [Phase 0 报告](phase-0-order-deep-modules-report.md) · [Phase 1 报告](phase-1-order-deep-modules-report.md) · [Phase 2 报告](phase-2-order-deep-modules-report.md)。
+状态 **Phase 2 已独立提交，Phase 3A OrderLifecycle 已实施并等待人工 Code Review**。七个目标模块获批，保留单个订单服务、数据库和现有跨服务契约。阶段证据见 [Phase 0 报告](phase-0-order-deep-modules-report.md) · [Phase 1 报告](phase-1-order-deep-modules-report.md) · [Phase 2 报告](phase-2-order-deep-modules-report.md) · [Phase 3A 报告](phase-3a-order-deep-modules-report.md)。
 
 ## 1. 执行摘要
 
@@ -289,7 +289,7 @@ sequenceDiagram
 | 现有入口 | 目标调用链 | 保留的提交点 |
 |---|---|---|
 | 买家下单、秒杀消息 | OrderController → Checkout.place；SeckillOrderConsumer → Checkout.SeckillIntake.accept | 两个独立 REQUIRED 入口均提交本地订单、明细和创建事件；只有普通结算执行同步券/积分与原回滚回调 |
-| 支付结果、库存确认 | OrderPaidConsumer → Lifecycle.Events → 事务外预读 → PaymentTransitions；StockReservedConsumer → Lifecycle.Events → 单条 SQL | 收款/缺货事件处理各一笔事务；库存确认无新增事务 |
+| 支付结果、库存确认 | OrderPaidConsumer → Lifecycle.Events → 事务外预读 → OrderLifecycle.PaymentWrites；StockReservedConsumer → Lifecycle.Events → 单条 SQL | 收款/缺货事件处理各一笔事务；库存确认无新增事务 |
 | 买家取消、管理变更、超时 | 各 Controller → Lifecycle 对应取消命令；OrderExpiryJob → Expiry.findDue → 逐 ID Expiry.expire | 每次状态 CAS 与取消事件同事务，扫描在写事务外 |
 | 发货与签收、占用维护 | ShippingDispatchedConsumer / OrderDeliveredConsumer → Fulfillment.Events；内部占用 HTTP → Fulfillment.Claims；过期维护仍由 ShippingClaimReaper 定时入口 | 事件和订单库存消耗同事务；占用获取仍按订单→售后加锁；维护遵循既有证据及确认/删除规则 |
 | 售后、人工退款和退款结局 | AfterSaleController → AfterSales 或 Manual；AfterSaleRefundedConsumer → Outcomes；售后内部 → ShippingEvidence | 现有逐用例 REQUIRED；人工拒绝在返回 E23 前按原 noRollbackFor 提交；退款结局与必要的库存释放同事务 |
@@ -417,11 +417,15 @@ public interface OrderLifecycle {
         List<Long> findDue(int limit);
         void expire(Long orderId);
     }
+    interface PaymentWrites {
+        boolean confirmPayment(Order preRead, OrderPaidMessage message);
+        void applyInventoryCompensation(OrderPaidMessage message);
+    }
 }
 ```
 
 - **职责和语义**：隐藏支付状态路由、预读与行锁、截止判定、条件状态更新、补偿标志与事件。现有 `confirmPayment(Order,...)` 返回值仅被支付消费者用于成功日志，改由模块内部使用，事件入口不泄露 Order。管理维持同状态 no-op、待支付→取消和商家整单保护。Expired 列表用 ID，调度可逐条续跑。
-- **异常与事务**：E01/E02/E07/E19 原样，非法 MQ 路由延续现行丢弃/传播行为，仍交 MQ 容器重试。Events 分派的前置读取先于事务，内部 `PaymentTransitions` 单独 Bean 保留支付/补偿 REQUIRED，保持原 Order 快照用于推荐；stockReserved 单条条件 SQL。expire、buyer/admin cancel 和 refund retry 各按表 5。
+- **异常与事务**：E01/E02/E07/E19 原样，非法 MQ 路由延续现行丢弃/传播行为，仍交 MQ 容器重试。OrderPaymentEvents 的前置读取先于事务，经 `PaymentWrites` 代理进入独立的 OrderLifecycleImpl Bean。`OrderLifecycleImpl` 也持有取消、超时关闭及人工重试原 REQUIRED 事务，旧 OrderService 通过相同接口委托。消息按订单号锁定，预读快照继续决定推荐字段，stockReserved 沿用无自建事务的单条 SQL。
 - **依赖、职责界限、方案比较**：OrderMapper/OrderItemMapper、内部商家范围与付款窗口、Outbox 生产；履约与售后不调用该模块来套单一状态机。若将支付消费者查库留在外部，调用方仍需理解实体状态，删除测试显示该复杂度应收进生命周期。候选期先沿用现有 CAS；不新增通用命令总线。
 - **测试边界**：以用户取消/管理/事件/过期接口断言状态及消息，测试重复和过期的可观测行为；时点可测 helper，行锁、CAS、回滚用 Spring+MySQL。校验无论 Spring 使用哪种代理，时序仍符合表 5。
 
@@ -541,7 +545,7 @@ com.ecommerce.order
     SeckillOrderCreationService [package]
   lifecycle/
     OrderLifecycle [public]
-    OrderLifecycleImpl, OrderPaymentEvents, PaymentTransitions [package]
+    OrderLifecycleImpl, OrderPaymentEvents [package]
     OrderExpiryJob
   query/
     OrderQueries, BuyerOrderDetails [public 接口]
@@ -631,14 +635,14 @@ Phase 0 已从当前控制器和生产 Jackson 配置取得申请、查询、审
 
 ## 10. 分阶段实施与回滚
 
-以下为已批准的迁移计划。Phase 0、Phase 1 实施报告已通过评审。Phase 2 获单独实施授权，Phase 3A 起各阶段须另行授权。编号按能验证的替换切片安排，每阶段提交应独立可回退。路径使用第 2 节的 O/ 和 T/。涉及保留旧实现的期间，各入口只指向一条实际业务路径，避免并行写入。
+以下为已批准的迁移计划。Phase 0、Phase 1、Phase 2 已完成对应评审，Phase 3A 获单独授权并已实施。Phase 3B 起各阶段须另行授权。编号按能验证的替换切片安排，每阶段提交应独立可回退。路径使用第 2 节的 O/ 和 T/。涉及保留旧实现的期间，各入口只指向一条实际业务路径，避免并行写入。
 
 | 阶段与目标 | 预计文件、实施顺序 | 前置及兼容 | 测试、验收与回滚 |
 |---|---|---|---|
 | **0 证实基线**，不改订单行为 | 复查基线中 O/controller 全部 4 类、service/OrderService.java、service/impl/OrderServiceImpl.java、mapper 四个 SQL 声明类、OrderApplication.java、application.yml 与网关 AuthFilter/Gateway 路由、相关各服务 Feign。记录 39 路由、25 Java 声明、六类直接调用方；确认 01 当前进度、实际数据库迁移与事务代理。先运行现有 Probes/CI，无生产实现变更。新检查若要存档，建议仅新增 07 Phase 0 报告；新测试先于迁移属于后续授权。 | Design Review；隔离数据库、测试身份和可观测日志；现有业务库由人工决定只读权限。 | 记录命令、数量、失败与跳过；真实事务与 SQL 的已知缺口单列；确认没有 01 冲突。回滚仅停环境和测试，不需回退应用或库。 |
 | **1 查询与内部投影**，Controller 不查库、不调 Feign | 新增 O/query/{OrderQueries,BuyerOrderDetails,OrderQueriesImpl}.java、internalapi/{OrderInternalApi,OrderInternalApiImpl}.java、controller/OrderInternalController.java、lifecycle/policy/OrderPaymentWindow.java、query/view/OrderViews.java、query/scope/OrderMerchantScope.java，修改 O/controller/{OrderController,AdminOrderController,BuyerLogisticsController}.java 与 O/service/impl/OrderServiceImpl.java。先建立真实 HTTP 合同和 view tests，再按支付/会员、发货/评价/财务、买家/平台/商家、轨迹逐组迁移；逐一移除旧 Controller 路由，留 Service 对 legacy 读调用的临时委托，Checkout 和 Lifecycle 旧写入口不移动。Phase 1A 先固化临时探针并在旧实现运行。Phase 1B 保留既有测试断言，通过真实模块夹具重接构造器；新增 T/architecture/OrderModuleBoundariesTest.java、网关路由回归和 Spring/MySQL 查询验证。现有 OrderMapper 与 OrderItemMapper 各共用一条原读取表达式，供兼容入口及新模块调用。完整文件清单与执行记录见 Phase 1 报告。 | Phase 0 固定实际 JSON/错误/分页，确认同一路由只注册一次；使用原 Feign，原 Mapper，保留历史 tenant 规则及 read/no-tx。 | 39 路由契约清单未减少，Controller package 的生产类无 Mapper 或 Feign Client 依赖，发货快照/金融整单/评价/轨迹及商品/物流失败的差异回归通过。可回滚每个路由切片及对应 bean；没有数据迁移。 |
 | **2 Checkout 独立（已实施）** | Phase 2A 在旧生产实现通过 Checkout 专项测试。2B 新增 O/checkout/{OrderCheckout,OrderCheckoutImpl}.java，迁移三个 Checkout 方法及专属 helper，保留旧服务无事务委托。2C 将秒杀服务移到 checkout，通过 SeckillIntake 接入原消费者。原隔离脚本及 Saga 夹具继续使用，生产与测试文件见 Phase 2 报告。 | Phase 1 独立提交及冻结基线验证通过。普通和秒杀创建各持有原 REQUIRED 事务，券与积分调用时序保持原状。 | 隔离 MySQL 验证幂等与唯一键实际竞争、原子性、回滚和补偿。HTTP 路由与 MQ 黄金样本复核。按 Phase 2 报告独立回退接线、实现及测试。 |
-| **3A 生命周期** | 新增 O/lifecycle/{OrderLifecycle,OrderLifecycleImpl,OrderPaymentEvents,PaymentTransitions}.java，移动 service/OrderExpiryJob.java；切 O/controller/{OrderController,AdminOrderController,AfterSaleController}.java 中生命周期入口及 consumer/{OrderPaidConsumer,StockReservedConsumer}.java，旧实现暂留无环委托。修改相应 Consumer/订单服务/Saga 测试，新增 T/lifecycle/{OrderLifecycleTest,OrderLifecycleTransactionTest}.java。 | Phase 2 可用；保留预读、锁、CAS、事务、topic/group 以及其他 Consumer 现行实现。 | 单独运行 `mvn -B -ntp -pl ecommerce-order -am test` 及生命周期 Spring/MySQL 验收，核对收款、过期、补偿和任务逐单事务。回滚本阶段入口和实现即可，3B/3C 不必存在。 |
+| **3A 生命周期（已实施）** | 新增 O/lifecycle/{OrderLifecycle,OrderLifecycleImpl,OrderPaymentEvents}.java，移动 OrderExpiryJob，切换支付、库存确认、管理、买家及售后控制器的补偿重试接线。旧接口继续委托。 | Phase 2 独立提交验证通过；事务外预读与事务内锁定保持分离，保留原 CAS、批次、调度键与 topic/group。 | 新增 Lifecycle 专项测试在旧实现通过后再迁移，真实 MySQL 共观察 14 次锁等待。回滚见 Phase 3A 报告。 |
 | **3B 售后与履约窄接口** | 新增 O/aftersale/OrderAfterSales.java、fulfillment/OrderFulfillment.java。修改原 service/{AfterSaleService,OrderFulfillmentService,ShippingClaimReaper}.java 的接线、AfterSaleController 和 consumer/{AfterSaleRefundedConsumer,ShippingDispatchedConsumer,OrderDeliveredConsumer}.java；优先复用并保留实现类原位。新增 T/controller/AfterSaleControllerContractTest.java，更新相应退款、履约消费者测试。 | 3A 可独立运行；保持原占用与售后锁序，CaseView 需 §8.2 黄金 JSON 证据，当前阶段默认仍返原实体。 | 单独跑订单 reactor 测试和售后、签收、人工退款结果回归，验证原事务代理及消费者 group。回滚接口接线，不依赖 3C。 |
 | **3C 占用与退款互斥提取** | 候选新增 O/fulfillment/ShippingClaimService.java、fulfillment/evidence/ShippingEvidence.java、aftersale/interop/RefundShippingInterlock.java；只在验收具备后移动/重接 service/{AfterSaleService,ShippingClaimReaper}.java 及占用入口，新增 T/fulfillment/ShippingRefundInterlockTest.java，修改 T/service/{AfterSaleServiceTest,ShippingClaimReaperTest}.java。 | 3B 稳定；必须用真实数据库并发重复验证锁序、claim 与退款竞争、证据异常及提交语义。 | 单独跑订单 reactor 与隔离 Spring/MySQL 并发套件；若差异未解释或无法通过，撤销 3C，保留 3B 的原占用实现，不以 mock 替代。用原 Bean 路径即可回滚。 |
 | **4 运维剥离与结构收尾** | 新增 outbox/{OrderOutboxOperations,OrderOutboxOperationsImpl}.java，改 AdminOrderController.java、T/controller/{AdminOrderControllerTest,AdminOrderControllerValidationTest}.java，将剩余旧运维映射搬出；删除 O/service/{OrderService.java,impl/OrderServiceImpl.java} 与无生产三参重载，按覆盖迁移后退役 T/service/impl/OrderServiceImplTest.java 的重复白盒用例。扩展 Phase 1 已建立的 T/architecture/OrderModuleBoundariesTest.java。核对 O/mapper 的两条既有查询 helper 与 O/client、ecommerce-order/pom.xml、OrderOutboxPublisher.java。 | 所有入口替换，方案 01 Phase 1 的 admin HTTP 已确认；全仓已确认 Java 生产调用为零；仍保留 test scope Saga 跨服务现有夹具，是否替换另评审。 | 直接 HTTP 和 monitor 转发区分，白名单/单条/批量/汇总回归，全仓 clean test 和既有 CI 打包，共享包与适配方向通过架构检查。回滚一个收尾提交可恢复兼容接口，不影响表结构、Outbox 现有记录或消息路由。 |
@@ -699,7 +703,7 @@ Phase 0 使用临时 Java 探针。Phase 1 将其固化为 `OrderBaselineMySqlTe
 | 完整 DDD / 六边形重构 | 有机会强约束跨域模型，但当前实体、编排和旧协议会同时迁移 | 需要重建大量端口、映射和上下文契约 | 高，调整 DDL 映射、聚合或事务更容易改变行为 | 只有域契约独立演进的收益能偿还长期映射成本 |
 | 进一步拆分微服务 | 服务独立发布，但当前 checkout、状态、退款占用共用事务与锁 | 新增跨服务契约、重试、对账、观测和演练成本 | 最高，将订单本地原子写和竞争变为跨服务一致性 | 引入独立发布和运行负担，当前无足够依据拆进程 |
 
-### ADR（架构方向已批准，Phase 2 已实施）
+### ADR（架构方向已批准，Phase 3A 已实施）
 
 | 编号 | 决策与理由 | 代价及复议条件 |
 |---|---|---|
@@ -726,9 +730,9 @@ Phase 0 使用临时 Java 探针。Phase 1 将其固化为 `OrderBaselineMySqlTe
 
 人工确认项：
 
-1. 批准四个主要接口、独立售后/履约/Outbox 与先读后写的迁移顺序。七个目标能力与 Phase 0、Phase 1、Phase 2 已获授权。Phase 2 实施已完成。Phase 3A 需等待 Code Review 与单独授权。
+1. 批准四个主要接口、独立售后/履约/Outbox 与先读后写的迁移顺序。七个目标能力与 Phase 0 至 Phase 3A 已获本阶段对应授权。Phase 3A 实施已完成，Phase 3B 需要新的评审与授权。
 2. 确认可用于锁、回调、MyBatis 和 MQ 的隔离环境，以及目标环境基线需核验的权限、索引、历史数据与订单/物流时钟。
 3. 对需要业务决策的问题分别选定后续路径：管理状态允许值与合法转换的偏差、历史归属/脱敏字段、Outbox 单条 scope、过期占用核证、结算和退款窗口。若必须先解决才可迁移，替代方案仅为收窄当期改造（保留相关旧实现）、或单独批准对应候选及迁移方案。
 4. HTTP 与 MQ 黄金样本已经纳入 Phase 1 隔离回归。若 Phase 2 的变化触及手工退款、历史归属或生产消息结构，按阶段边界另行评审。
 
-**交付边界**。查询与投影验收见 [Phase 1 报告](phase-1-order-deep-modules-report.md)，Checkout 独立验收见 [Phase 2 报告](phase-2-order-deep-modules-report.md)。Phase 3A 等待人工 Code Review 后另行授权。
+**交付边界**。查询投影、Checkout、Lifecycle 的实施及验收分别见 [Phase 1 报告](phase-1-order-deep-modules-report.md) · [Phase 2 报告](phase-2-order-deep-modules-report.md) · [Phase 3A 报告](phase-3a-order-deep-modules-report.md)。Phase 3B 等待人工 Code Review 后另行授权。

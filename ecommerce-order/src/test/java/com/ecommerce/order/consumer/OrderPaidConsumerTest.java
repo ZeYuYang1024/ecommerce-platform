@@ -4,10 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
+import com.ecommerce.order.lifecycle.OrderLifecycleFixture;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -25,10 +26,14 @@ class OrderPaidConsumerTest {
     private OrderMapper orderMapper;
 
     @Mock
-    private OrderService orderService;
+    private OrderLifecycle.PaymentWrites paymentWrites;
 
-    @InjectMocks
     private OrderPaidConsumer consumer;
+
+    @BeforeEach
+    void setUp() {
+        consumer = new OrderPaidConsumer(OrderLifecycleFixture.events(orderMapper, paymentWrites));
+    }
 
     @Test
     void shouldUpdatePendingOrderToPaid() {
@@ -41,7 +46,7 @@ class OrderPaidConsumerTest {
         OrderPaidMessage message = new OrderPaidMessage("ORD-1", 1, LocalDateTime.now());
         consumer.onMessage(message);
 
-        verify(orderService).confirmPayment(order, message);
+        verify(paymentWrites).confirmPayment(order, message);
     }
 
     @Test
@@ -54,7 +59,7 @@ class OrderPaidConsumerTest {
 
         consumer.onMessage(new OrderPaidMessage("ORD-1", 1, LocalDateTime.now()));
 
-        verify(orderService, never()).confirmPayment(any(), any());
+        verify(paymentWrites, never()).confirmPayment(any(), any());
     }
 
     @Test
@@ -67,7 +72,7 @@ class OrderPaidConsumerTest {
 
         consumer.onMessage(message);
 
-        verify(orderService).confirmPayment(order, message);
+        verify(paymentWrites).confirmPayment(order, message);
     }
 
     @Test
@@ -80,7 +85,7 @@ class OrderPaidConsumerTest {
 
         consumer.onMessage(new OrderPaidMessage("ORD-1", 5, LocalDateTime.now()));
 
-        verify(orderService, never()).confirmPayment(any(), any());
+        verify(paymentWrites, never()).confirmPayment(any(), any());
     }
 
     @Test
@@ -93,7 +98,7 @@ class OrderPaidConsumerTest {
 
         consumer.onMessage(new OrderPaidMessage("ORD-1", 4, LocalDateTime.now()));
 
-        verify(orderService).applyInventoryCompensation(any(OrderPaidMessage.class));
-        verify(orderService, never()).confirmPayment(any(), any());
+        verify(paymentWrites).applyInventoryCompensation(any(OrderPaidMessage.class));
+        verify(paymentWrites, never()).confirmPayment(any(), any());
     }
 }

@@ -29,7 +29,9 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.lifecycle.OrderLifecycleFixture;
+import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
+import java.time.Duration;
 import com.ecommerce.order.service.impl.OrderServiceFixture;
 import com.ecommerce.order.service.impl.OrderServiceImpl;
 import com.ecommerce.payment.client.OrderClient;
@@ -116,10 +118,8 @@ class OrderSagaFlowContractTest {
         OrderMapper consumerOrderMapper = mock(OrderMapper.class);
         OrderItemMapper consumerItems = mock(OrderItemMapper.class);
         OutboxService recommendationOutbox = mock(OutboxService.class);
-        OrderService consumerOrderService = OrderServiceFixture.create(consumerOrderMapper, consumerItems,
-                mock(ProductSpuClient.class), mock(CartClient.class), mock(CouponClient.class), mock(MemberClient.class),
-                mock(LogisticsClient.class), recommendationOutbox,
-                mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
+        var paymentWrites = OrderLifecycleFixture.writes(consumerOrderMapper, consumerItems,
+                new OrderPaymentWindow(Duration.ofMinutes(30)), null, recommendationOutbox).payment();
         Order pendingOrder = new Order();
         pendingOrder.setId(1L);
         pendingOrder.setUserId(1L);
@@ -131,7 +131,7 @@ class OrderSagaFlowContractTest {
         item.setSpuId(21L);
         when(consumerItems.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(item));
 
-        OrderPaidConsumer consumer = new OrderPaidConsumer(consumerOrderMapper, consumerOrderService);
+        OrderPaidConsumer consumer = new OrderPaidConsumer(OrderLifecycleFixture.events(consumerOrderMapper, paymentWrites));
         consumer.onMessage(paidMessage);
         consumer.onMessage(paidMessage);
 

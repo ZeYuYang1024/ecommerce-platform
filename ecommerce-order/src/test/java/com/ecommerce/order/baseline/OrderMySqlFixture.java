@@ -13,6 +13,8 @@ import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.outbox.*;
 import com.ecommerce.common.result.*;
 import com.ecommerce.order.checkout.OrderCheckout;
+import com.ecommerce.order.lifecycle.OrderExpiryJob;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.client.*;
 import com.ecommerce.order.client.dto.*;
 import com.ecommerce.order.consumer.*;
@@ -65,6 +67,17 @@ public abstract class OrderMySqlFixture {
     protected static final ThreadLocal<Consumer<Order>> beforeOrderInsert = new ThreadLocal<>();
     protected static final ThreadLocal<BiConsumer<String, Boolean>> hook = new ThreadLocal<>();
     protected static final List<String> links = new CopyOnWriteArrayList<>();
+    private static final List<Write> writes = new CopyOnWriteArrayList<>();
+
+    private record Write(String statement, int rows) {}
+
+    protected static List<Integer> updateCounts(String statement) {
+        return writes.stream()
+                .filter(write -> write.statement().equals(statement))
+                .map(Write::rows)
+                .toList();
+    }
+
     static final AtomicInteger warehouseWrites = new AtomicInteger();
     static final AtomicInteger logisticsMode = new AtomicInteger();
     static final AtomicInteger couponMode = new AtomicInteger();
@@ -77,8 +90,8 @@ public abstract class OrderMySqlFixture {
     protected static OrderService orders;
     static AfterSaleService sales;
     static OrderMapper mapper;
-    static OrderExpiryJob job;
-    static OrderPaidConsumer paidConsumer;
+    protected static OrderExpiryJob job;
+    protected static OrderPaidConsumer paidConsumer;
     static OrderFulfillmentService fulfill;
     protected static OrderCheckout.SeckillIntake seckill;
     static MockMvc mvc;
@@ -102,7 +115,7 @@ public abstract class OrderMySqlFixture {
                 "com.ecommerce.order.consumer",
                 "com.ecommerce.order.query",
                 "com.ecommerce.order.internalapi",
-                "com.ecommerce.order.lifecycle.policy"
+                "com.ecommerce.order.lifecycle"
             })
     public static class Web implements WebMvcConfigurer {
         private final JsonMapper mapper;
@@ -155,10 +168,14 @@ public abstract class OrderMySqlFixture {
                 beforeInsert.accept(order);
             }
             Object result = iv.proceed();
-            if (result instanceof Integer n)
+            if (result instanceof Integer n) {
+                if (ms.getSqlCommandType() != org.apache.ibatis.mapping.SqlCommandType.SELECT) {
+                    writes.add(new Write(shortName, n));
+                }
                 System.out.printf(
                         "ROWS thread=%s conn=%s %s=%s%n",
                         Thread.currentThread().getName(), conn, shortName, n);
+            }
             if (callback != null) callback.accept(label, true);
             return result;
         }
@@ -186,7 +203,7 @@ public abstract class OrderMySqlFixture {
         return scalar("SELECT COUNT(*) FROM message_outbox WHERE topic=?", topic);
     }
 
-    static int status(long id) {
+    protected static int status(long id) {
         return scalar("SELECT status FROM `order` WHERE id=?", id);
     }
 
@@ -221,6 +238,7 @@ public abstract class OrderMySqlFixture {
     protected void reset() {
         clearFixtures();
         links.clear();
+        writes.clear();
         beforeOrderInsert.remove();
         hook.remove();
         golden.reset();
@@ -230,7 +248,7 @@ public abstract class OrderMySqlFixture {
         stockMode.set(0);
     }
 
-    static void seed(long id, String no, int status, LocalDateTime created) {
+    protected static void seed(long id, String no, int status, LocalDateTime created) {
         jdbc.update(
                 "INSERT INTO `order`(id,order_no,user_id,total_amount,original_amount,status,inventory_reserved,receiver_name,receiver_phone,receiver_address,created_at,updated_at,deleted) VALUES(?,?,?,?,?,?,TRUE,'Phase Zero','10000000000','Fixture address',?,?,0)",
                 id,
@@ -244,7 +262,7 @@ public abstract class OrderMySqlFixture {
         item(id, no, 101, 201, MERCHANT, true, id + 101);
     }
 
-    static void item(
+    protected static void item(
             long orderId, String no, long sku, long spu, Long merchant, boolean recorded, long id) {
         jdbc.update(
                 "INSERT INTO order_item(id,order_id,order_no,sku_id,spu_id,merchant_id,merchant_scope_recorded,name,price,quantity,total_price,created_at,updated_at,deleted) VALUES(?,?,?,?,?,?,?,'Fixture item',10,2,20,?,?,0)",
@@ -443,7 +461,7 @@ public abstract class OrderMySqlFixture {
         fulfill = ctx.getBean(OrderFulfillmentService.class);
         seckill = ctx.getBean(OrderCheckout.SeckillIntake.class);
         require(
-                org.springframework.aop.support.AopUtils.isAopProxy(orders)
+                org.springframework.aop.support.AopUtils.isAopProxy(ctx.getBean(OrderLifecycle.class))
                         && org.springframework.aop.support.AopUtils.isAopProxy(sales),
                 "actual tx proxies");
         job = ctx.getBean(OrderExpiryJob.class);

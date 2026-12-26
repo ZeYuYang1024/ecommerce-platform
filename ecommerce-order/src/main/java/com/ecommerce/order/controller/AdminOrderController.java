@@ -12,6 +12,7 @@ import com.ecommerce.order.dto.request.OutboxRetryRequest;
 import com.ecommerce.order.dto.response.OutboxMessageVO;
 import com.ecommerce.order.dto.response.OrderVO;
 import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.service.OrderService;
 import jakarta.validation.Valid;
@@ -25,13 +26,15 @@ import java.util.List;
 public class AdminOrderController {
 
     private final OrderService orderService;
+    private final OrderLifecycle lifecycle;
 
     private final OrderQueries.Management queries;
     private final OrderInternalApi internalApi;
 
-    public AdminOrderController(OrderService orderService, OrderQueries.Management queries,
+    public AdminOrderController(OrderService orderService, OrderLifecycle lifecycle, OrderQueries.Management queries,
                                 OrderInternalApi internalApi) {
         this.orderService = orderService;
+        this.lifecycle = lifecycle;
         this.queries = queries;
         this.internalApi = internalApi;
     }
@@ -93,7 +96,7 @@ public class AdminOrderController {
                                      @Valid @RequestBody UpdateOrderStatusRequest request,
                                      @RequestHeader(value = "X-User-Type", defaultValue = "super_admin") String userType,
                                      @RequestHeader(value = "X-Merchant-Id", required = false) Long headerMerchantId) {
-        orderService.updateStatus(
+        lifecycle.updateFromAdmin(
                 id,
                 request.getStatus(),
                 userType,

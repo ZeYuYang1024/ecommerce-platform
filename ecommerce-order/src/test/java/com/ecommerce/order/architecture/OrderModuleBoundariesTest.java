@@ -64,6 +64,29 @@ class OrderModuleBoundariesTest {
     }
 
     @Test
+    void lifecycleAndItsAdaptersKeepBusinessDependenciesInTheModule() throws IOException {
+        for (Resource type : productionClasses("lifecycle/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
+                    name.startsWith(ORDER_PACKAGE + "controller/")
+                            || name.equals(ORDER_PACKAGE + "service/OrderService")
+                            || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+        }
+        for (String module : Set.of("query", "internalapi", "checkout")) {
+            for (Resource type : productionClasses(module + "/**/*.class")) {
+                assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
+                        name.startsWith(ORDER_PACKAGE + "lifecycle/")
+                                && !name.startsWith(ORDER_PACKAGE + "lifecycle/policy/"));
+            }
+        }
+        for (String consumer : Set.of("OrderPaidConsumer", "StockReservedConsumer")) {
+            for (Resource type : productionClasses("consumer/" + consumer + ".class")) {
+                assertThat(references(type)).as(type.getFilename())
+                        .noneMatch(name -> name.startsWith(ORDER_PACKAGE + "mapper/"));
+            }
+        }
+    }
+
+    @Test
     void existingPublisherAndConsumersAreStillPresent() throws IOException {
         assertThat(productionClasses("outbox/OrderOutboxPublisher.class")).hasSize(1);
         assertThat(productionClasses("consumer/*Consumer.class"))

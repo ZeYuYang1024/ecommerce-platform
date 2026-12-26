@@ -8,7 +8,7 @@ import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
 import com.ecommerce.order.dto.response.OrderVO;
 import com.ecommerce.order.query.OrderQueries;
-import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
@@ -18,12 +18,12 @@ import java.util.List;
 @RequestMapping("/api/v1")
 public class OrderController {
     private final OrderCheckout checkout;
-    private final OrderService orderService;
+    private final OrderLifecycle lifecycle;
     private final OrderQueries queries;
 
-    public OrderController(OrderCheckout checkout, OrderService orderService, OrderQueries queries) {
+    public OrderController(OrderCheckout checkout, OrderLifecycle lifecycle, OrderQueries queries) {
         this.checkout = checkout;
-        this.orderService = orderService;
+        this.lifecycle = lifecycle;
         this.queries = queries;
     }
 
@@ -71,7 +71,7 @@ public class OrderController {
 
     @PutMapping("/orders/{id}/cancel")
     public Result<Void> cancel(@RequestHeader("X-User-Id") Long userId, @PathVariable Long id) {
-        orderService.cancelOrder(userId, id);
+        lifecycle.cancelByBuyer(userId, id);
         return Result.ok();
     }
 }

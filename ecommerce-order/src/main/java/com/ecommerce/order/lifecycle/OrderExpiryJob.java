@@ -1,7 +1,8 @@
-package com.ecommerce.order.service;
+package com.ecommerce.order.lifecycle;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -9,13 +10,13 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class OrderExpiryJob {
-    private final OrderService orders;
+    private final OrderLifecycle.Expiry expiry;
 
     @Scheduled(fixedDelayString = "${order.expiry-scan-ms:30000}")
     public void closeExpiredOrders() {
-        for (Long orderId : orders.expiredPendingOrders(200)) {
+        for (Long orderId : expiry.findDue(200)) {
             try {
-                orders.expirePendingOrder(orderId);
+                expiry.expire(orderId);
             } catch (RuntimeException failure) {
                 log.warn("Could not close expired order {}", orderId, failure);
             }
