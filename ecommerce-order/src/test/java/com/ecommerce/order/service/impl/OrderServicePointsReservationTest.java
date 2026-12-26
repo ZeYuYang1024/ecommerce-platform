@@ -19,7 +19,6 @@ import com.ecommerce.order.mapper.OrderMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -57,11 +56,12 @@ class OrderServicePointsReservationTest {
     @Mock
     private MemberClient memberClient;
 
-    @InjectMocks
     private OrderServiceImpl service;
 
     @BeforeEach
     void setUp() {
+        service = OrderServiceFixture.create(orderMapper, itemMapper, productSpuClient, cartClient, null,
+                memberClient, null, outboxService, null);
         ReflectionTestUtils.setField(service, "pointsDeductionEnabled", true);
         ReflectionTestUtils.setField(service, "pointsPerYuan", 100);
     }

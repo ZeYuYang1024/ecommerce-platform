@@ -1,0 +1,13 @@
+{
+  "aggregateType": "order",
+  "aggregateId": "C4F4F9060D492B23C443EEE88C5F810C",
+  "status": 0,
+  "payload": {
+    "userCouponId": "901",
+    "orderNo": "C4F4F9060D492B23C443EEE88C5F810C"
+  },
+  "wire": {
+    "userCouponId": 901,
+    "orderNo": "C4F4F9060D492B23C443EEE88C5F810C"
+  }
+}

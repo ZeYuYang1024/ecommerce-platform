@@ -1,0 +1,13 @@
+{
+  "aggregateType": "order",
+  "aggregateId": "SECKILL-GOLD",
+  "status": 0,
+  "payload": {
+    "itemId": "88",
+    "orderNo": "SECKILL-GOLD"
+  },
+  "wire": {
+    "itemId": 88,
+    "orderNo": "SECKILL-GOLD"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "aggregateType": "manual-refund",
+  "aggregateId": "CLAIM-MANUAL:m-01",
+  "status": 0,
+  "payload": {
+    "afterSaleId": null,
+    "orderId": "9007199254740993",
+    "orderNo": "CLAIM-MANUAL",
+    "userId": "55",
+    "reason": "fixture",
+    "refundAttempt": 0,
+    "amount": 20.0,
+    "manualRefundKey": "CLAIM-MANUAL:m-01"
+  },
+  "wire": {
+    "afterSaleId": null,
+    "orderId": 9007199254740993,
+    "orderNo": "CLAIM-MANUAL",
+    "userId": 55,
+    "reason": "fixture",
+    "refundAttempt": 0,
+    "amount": 20.0,
+    "manualRefundKey": "CLAIM-MANUAL:m-01"
+  }
+}

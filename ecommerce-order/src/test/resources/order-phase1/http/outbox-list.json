@@ -1,0 +1,1 @@
+{"code":200,"data":{"current":"1","pages":"1","records":[{"aggregateId":"MANUAL-GOLD","createdAt":"2026-12-25 18:26:01","id":"2136528909171298304","lastError":null,"nextRetryAt":"2026-12-25 18:26:01","retryCount":0,"status":0,"topic":"order-stock-consumed"}],"size":"10","total":"1"},"message":"success"}

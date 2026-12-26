@@ -41,7 +41,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -100,13 +99,14 @@ class OrderServiceImplTest {
     @Mock
     private RocketMQTemplate rocketMQTemplate;
 
-    @InjectMocks
     private OrderServiceImpl service;
 
     private Order order;
 
     @BeforeEach
     void setUp() {
+        service = OrderServiceFixture.create(orderMapper, itemMapper, productSpuClient, cartClient, couponClient,
+                memberClient, logisticsClient, outboxService, couponReleaseOutboxService);
         order = new Order();
         order.setId(1L);
         order.setOrderNo("202605091200000001");

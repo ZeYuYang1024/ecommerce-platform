@@ -1,0 +1,25 @@
+{
+  "aggregateType": "order",
+  "aggregateId": "PAY-CANCEL",
+  "status": 0,
+  "payload": {
+    "eventId": "PAY-CANCEL",
+    "type": "PAID",
+    "userId": "55",
+    "spuIds": [
+      "201"
+    ],
+    "skuId": null,
+    "occurredAtMillis": "1735787105000"
+  },
+  "wire": {
+    "eventId": "PAY-CANCEL",
+    "type": "PAID",
+    "userId": 55,
+    "spuIds": [
+      201
+    ],
+    "skuId": null,
+    "occurredAtMillis": 1735787105000
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "aggregateType": "after-sale",
+  "aggregateId": "CASE-ORDER",
+  "status": 0,
+  "payload": {
+    "idempotencyKey": null,
+    "items": [
+      {
+        "skuId": "101",
+        "quantity": 2
+      }
+    ],
+    "orderNo": "CASE-ORDER",
+    "transactionId": null
+  },
+  "wire": {
+    "orderNo": "CASE-ORDER",
+    "transactionId": null,
+    "idempotencyKey": null,
+    "items": [
+      {
+        "skuId": 101,
+        "quantity": 2
+      }
+    ]
+  }
+}

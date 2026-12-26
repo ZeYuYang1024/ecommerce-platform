@@ -11,6 +11,11 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
+import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.internalapi.OrderInternalApiFixture;
+import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
+import com.ecommerce.order.query.OrderQueries;
+import com.ecommerce.order.query.scope.OrderMerchantScope;
 import com.ecommerce.order.service.OrderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,10 +27,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -40,6 +48,11 @@ class OrderControllerTest {
     private OrderService orderService;
 
     @Mock
+    private OrderQueries queries;
+
+    private OrderInternalApi internalApi;
+
+    @Mock
     private OrderMapper orderMapper;
 
     @Mock
@@ -52,14 +65,17 @@ class OrderControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(orderService, orderMapper, orderItemMapper, productSpuClient))
+        internalApi = spy(OrderInternalApiFixture.create(orderMapper, orderItemMapper, productSpuClient,
+                new OrderMerchantScope(orderItemMapper, productSpuClient), new OrderPaymentWindow(Duration.ofMinutes(30))));
+        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(orderService, queries),
+                        new OrderInternalController(internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
 
     @Test
     void shouldListMerchantOrderNosForInternalUse() throws Exception {
-        when(orderService.listOrderNosByMerchant(100L)).thenReturn(List.of("ORD001", "ORD002"));
+        doReturn(List.of("ORD001", "ORD002")).when(internalApi).merchantOrderNumbers(100L);
 
         mockMvc.perform(get("/api/v1/internal/orders/merchant/order-nos")
                         .param("merchantId", "100"))
@@ -68,7 +84,7 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.data[0]").value("ORD001"))
                 .andExpect(jsonPath("$.data[1]").value("ORD002"));
 
-        verify(orderService).listOrderNosByMerchant(100L);
+        verify(internalApi).merchantOrderNumbers(100L);
     }
 
     @Test
@@ -81,7 +97,7 @@ class OrderControllerTest {
         summary.setCreatedAt(LocalDateTime.of(2026, 5, 20, 9, 30));
         summary.setFirstItemName("Phone");
         summary.setItemCount(2);
-        when(orderService.listSummariesByUser(88L, 3)).thenReturn(List.of(summary));
+        when(queries.buyerSummaries(88L, 3)).thenReturn(List.of(summary));
 
         mockMvc.perform(get("/api/v1/orders/summaries")
                         .header("X-User-Id", "88")
@@ -94,12 +110,12 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.data[0].itemCount").value(2))
                 .andExpect(jsonPath("$.data[0].firstItemName").value("Phone"));
 
-        verify(orderService).listSummariesByUser(88L, 3);
+        verify(queries).buyerSummaries(88L, 3);
     }
 
     @Test
     void shouldFilterCurrentUserOrdersByStatus() throws Exception {
-        when(orderService.listByUser(88L, 1, 10, 0)).thenReturn(new Page<>(1, 10, 0));
+        when(queries.buyerOrders(88L, 1, 10, 0)).thenReturn(new Page<>(1, 10, 0));
 
         mockMvc.perform(get("/api/v1/orders")
                         .header("X-User-Id", "88")
@@ -109,7 +125,7 @@ class OrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        verify(orderService).listByUser(88L, 1, 10, 0);
+        verify(queries).buyerOrders(88L, 1, 10, 0);
     }
 
     @Test

@@ -13,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -36,11 +35,12 @@ class OrderServiceImplMerchantTest {
     @Mock private OrderItemMapper itemMapper;
     @Mock private ProductSpuClient productSpuClient;
     @Mock private LogisticsClient logisticsClient;
-    @InjectMocks private OrderServiceImpl service;
+    private OrderServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        // All mocks via annotations
+        service = OrderServiceFixture.create(orderMapper, itemMapper, productSpuClient, null, null, null,
+                logisticsClient, null, null);
     }
 
     @Nested

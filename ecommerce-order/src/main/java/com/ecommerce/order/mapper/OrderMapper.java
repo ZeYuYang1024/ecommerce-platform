@@ -1,6 +1,7 @@
 package com.ecommerce.order.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.ecommerce.order.entity.Order;
 import org.apache.ibatis.annotations.Param;
@@ -39,5 +40,12 @@ public interface OrderMapper extends BaseMapper<Order> {
                 .eq(Order::getId, id)
                 .eq(Order::getStatus, expectedStatus)
                 .set(Order::getStatus, targetStatus)) == 1;
+    }
+
+    default List<Order> findForReconciliation(LocalDateTime start, LocalDateTime end) {
+        return selectList(
+                new LambdaQueryWrapper<Order>()
+                        .between(start != null && end != null, Order::getCreatedAt, start, end)
+                        .orderByAsc(Order::getCreatedAt));
     }
 }

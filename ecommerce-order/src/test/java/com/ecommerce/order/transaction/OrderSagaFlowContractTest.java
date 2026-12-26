@@ -30,6 +30,7 @@ import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.service.OrderService;
+import com.ecommerce.order.service.impl.OrderServiceFixture;
 import com.ecommerce.order.service.impl.OrderServiceImpl;
 import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.dto.request.PayRequest;
@@ -115,7 +116,7 @@ class OrderSagaFlowContractTest {
         OrderMapper consumerOrderMapper = mock(OrderMapper.class);
         OrderItemMapper consumerItems = mock(OrderItemMapper.class);
         OutboxService recommendationOutbox = mock(OutboxService.class);
-        OrderService consumerOrderService = new OrderServiceImpl(consumerOrderMapper, consumerItems,
+        OrderService consumerOrderService = OrderServiceFixture.create(consumerOrderMapper, consumerItems,
                 mock(ProductSpuClient.class), mock(CartClient.class), mock(CouponClient.class), mock(MemberClient.class),
                 mock(LogisticsClient.class), recommendationOutbox,
                 mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));
@@ -177,7 +178,7 @@ class OrderSagaFlowContractTest {
         when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
         when(orderMapper.transitionStatus(1L, 0, 4)).thenReturn(true, false);
 
-        OrderServiceImpl orderService = new OrderServiceImpl(
+        OrderServiceImpl orderService = OrderServiceFixture.create(
                 orderMapper,
                 mock(OrderItemMapper.class),
                 mock(ProductSpuClient.class),
@@ -204,7 +205,7 @@ class OrderSagaFlowContractTest {
         when(productSpuClient.batchQuerySkus(any()))
                 .thenReturn(Result.ok(List.of(sku(11L, 101L, "Phone", "phone.png", "10.00"))));
 
-        OrderServiceImpl orderService = new OrderServiceImpl(
+        OrderServiceImpl orderService = OrderServiceFixture.create(
                 orderMapper, itemMapper, productSpuClient, cartClient, mock(CouponClient.class), mock(MemberClient.class),
                 mock(LogisticsClient.class), orderOutboxService,
                 mock(com.ecommerce.order.outbox.CouponReleaseOutboxService.class));

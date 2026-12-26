@@ -1,0 +1,27 @@
+{
+  "aggregateType": "order",
+  "aggregateId": "CBE722A0E23024B0765DF166D8300D22",
+  "status": 0,
+  "payload": {
+    "idempotencyKey": "order-created:CBE722A0E23024B0765DF166D8300D22",
+    "items": [
+      {
+        "skuId": "101",
+        "quantity": 2
+      }
+    ],
+    "orderNo": "CBE722A0E23024B0765DF166D8300D22",
+    "transactionId": "2136528901575413760"
+  },
+  "wire": {
+    "orderNo": "CBE722A0E23024B0765DF166D8300D22",
+    "transactionId": "2136528901575413760",
+    "idempotencyKey": "order-created:CBE722A0E23024B0765DF166D8300D22",
+    "items": [
+      {
+        "skuId": 101,
+        "quantity": 2
+      }
+    ]
+  }
+}

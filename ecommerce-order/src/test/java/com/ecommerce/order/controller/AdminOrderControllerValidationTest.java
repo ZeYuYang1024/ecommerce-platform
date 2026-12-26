@@ -4,6 +4,8 @@ import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.outbox.OutboxMapper;
 import com.ecommerce.common.outbox.OutboxPersistenceException;
 import com.ecommerce.common.outbox.OutboxServiceImpl;
+import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.service.OrderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,11 +35,17 @@ class AdminOrderControllerValidationTest {
     @Mock
     private OrderService orderService;
 
+    @Mock
+    private OrderQueries.Management queries;
+
+    @Mock
+    private OrderInternalApi internalApi;
+
     private MockMvc mockMvc;
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(orderService))
+        mockMvc = MockMvcBuilders.standaloneSetup(new AdminOrderController(orderService, queries, internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }

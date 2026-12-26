@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.outbox.OutboxSummary;
 import com.ecommerce.order.dto.request.OutboxRetryRequest;
 import com.ecommerce.order.dto.response.OutboxMessageVO;
+import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.service.OrderService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,6 +29,12 @@ class AdminOrderControllerTest {
 
     @Mock
     private OrderService orderService;
+
+    @Mock
+    private OrderQueries.Management queries;
+
+    @Mock
+    private OrderInternalApi internalApi;
 
     @InjectMocks
     private AdminOrderController controller;

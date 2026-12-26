@@ -1,0 +1,6 @@
+{
+  "aggregateType": "manual-refund",
+  "aggregateId": "MANUAL-REJECT:same",
+  "status": 2,
+  "payload": "当前订单状态或剩余可退金额不支持此次退款"
+}

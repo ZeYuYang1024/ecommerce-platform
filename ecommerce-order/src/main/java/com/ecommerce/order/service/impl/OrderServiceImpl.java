@@ -25,10 +25,8 @@ import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.order.client.CartClient;
 import com.ecommerce.order.client.CartClientFallback;
 import com.ecommerce.order.client.CouponClient;
-import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
-import com.ecommerce.order.client.dto.FulfillmentSummaryVO;
 import com.ecommerce.order.client.dto.CouponUseRequest;
 import com.ecommerce.order.client.dto.CouponVerifyRequest;
 import com.ecommerce.order.client.dto.MemberPointsReservationReleaseRequest;
@@ -44,6 +42,11 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
+import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
+import com.ecommerce.order.query.OrderQueries;
+import com.ecommerce.order.query.scope.OrderMerchantScope;
+import com.ecommerce.order.query.view.OrderViews;
 import com.ecommerce.order.service.OrderService;
 import com.ecommerce.order.transaction.OrderTransactionCoordinator;
 import feign.FeignException;
@@ -63,14 +66,12 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
-import java.time.Duration;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,7 +97,12 @@ public class OrderServiceImpl implements OrderService {
     private final CouponClient couponClient;
     private final ProductSpuClient productSpuClient;
     private final MemberClient memberClient;
-    private final LogisticsClient logisticsClient;
+    private final OrderQueries queries;
+    private final OrderQueries.Management managementQueries;
+    private final OrderInternalApi internalApi;
+    private final OrderPaymentWindow paymentWindow;
+    private final OrderViews views;
+    private final OrderMerchantScope merchantScope;
     private final OutboxService outboxService;
     private final CouponReleaseOutboxService couponReleaseOutboxService;
 
@@ -106,19 +112,23 @@ public class OrderServiceImpl implements OrderService {
     @Value("${member.points.deduction.points-per-yuan:100}")
     private int pointsPerYuan;
 
-    @Value("${order.payment-window:30m}")
-    private Duration paymentWindow = Duration.ofMinutes(30);
-
     public OrderServiceImpl(OrderMapper orderMapper, OrderItemMapper itemMapper, ProductSpuClient productSpuClient,
-                            CartClient cartClient, CouponClient couponClient, MemberClient memberClient, LogisticsClient logisticsClient,
-                            OutboxService outboxService, CouponReleaseOutboxService couponReleaseOutboxService) {
+                            CartClient cartClient, CouponClient couponClient, MemberClient memberClient,
+                            OutboxService outboxService, CouponReleaseOutboxService couponReleaseOutboxService,
+                            OrderQueries queries, OrderQueries.Management managementQueries, OrderInternalApi internalApi,
+                            OrderPaymentWindow paymentWindow, OrderViews views, OrderMerchantScope merchantScope) {
         this.orderMapper = orderMapper;
         this.itemMapper = itemMapper;
         this.cartClient = cartClient;
         this.couponClient = couponClient;
         this.productSpuClient = productSpuClient;
         this.memberClient = memberClient;
-        this.logisticsClient = logisticsClient;
+        this.queries = queries;
+        this.managementQueries = managementQueries;
+        this.internalApi = internalApi;
+        this.paymentWindow = paymentWindow;
+        this.views = views;
+        this.merchantScope = merchantScope;
         this.outboxService = outboxService;
         this.couponReleaseOutboxService = couponReleaseOutboxService;
     }
@@ -235,7 +245,7 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
 
-            return toVO(order, Collections.emptyMap(), Collections.emptyMap());
+            return views.created(order);
         } catch (RuntimeException ex) {
             releaseReservedPointsQuietly(order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
             throw ex;
@@ -327,9 +337,7 @@ public class OrderServiceImpl implements OrderService {
         if (!Objects.equals(fingerprint, order.getCheckoutFingerprint())) {
             throw new BusinessException(OrderErrorCode.CHECKOUT_CONFLICT);
         }
-        OrderVO view = toVO(order, loadItemsForOrders(List.of(order)), Collections.emptyMap());
-        view.setUserCouponId(order.getUserCouponId());
-        return view;
+        return views.replayed(order, itemMapper.findByOrderIds(List.of(order.getId())));
     }
 
     private String checkoutFingerprint(CreateOrderRequest request) {
@@ -353,27 +361,12 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public OrderVO getOrderByOrderNo(Long userId, String orderNo) {
-        Order order = orderMapper.selectOne(
-                new LambdaQueryWrapper<Order>()
-                        .eq(Order::getOrderNo, orderNo)
-                        .eq(Order::getUserId, userId));
-        if (order == null) {
-            throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
-        }
-        return getOrder(userId, order.getId());
+        return queries.buyerDetailByNumber(userId, orderNo);
     }
 
     @Override
     public OrderVO getOrder(Long userId, Long id) {
-        Order order = orderMapper.selectById(id);
-        if (order == null) {
-            throw new BusinessException(OrderErrorCode.ORDER_NOT_FOUND);
-        }
-        if (!Objects.equals(order.getUserId(), userId)) {
-            throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
-        }
-        Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(Collections.singletonList(order));
-        return toVO(order, itemsMap, loadFulfillmentSummaryMap(Collections.singletonList(order)));
+        return queries.buyerDetail(userId, id);
     }
 
     @Override
@@ -383,34 +376,12 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public Page<OrderVO> listByUser(Long userId, int page, int size, Integer status) {
-        Page<Order> pageReq = new Page<>(page, size);
-        Page<Order> result = orderMapper.selectPage(pageReq,
-                new LambdaQueryWrapper<Order>()
-                        .eq(Order::getUserId, userId)
-                        .eq(status != null, Order::getStatus, status)
-                        .orderByDesc(Order::getCreatedAt));
-        Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
-        Map<Long, FulfillmentSummaryVO> fulfillmentMap = loadFulfillmentSummaryMap(result.getRecords());
-        List<OrderVO> vos = result.getRecords().stream().map(o -> toVO(o, itemsMap, fulfillmentMap)).collect(Collectors.toList());
-        Page<OrderVO> voPage = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
-        voPage.setRecords(vos);
-        return voPage;
+        return queries.buyerOrders(userId, page, size, status);
     }
 
     @Override
     public List<OrderSummaryVO> listSummariesByUser(Long userId, int limit) {
-        int size = normalizeSummaryLimit(limit);
-        Page<Order> result = orderMapper.selectPage(new Page<>(1, size),
-                new LambdaQueryWrapper<Order>()
-                        .eq(Order::getUserId, userId)
-                        .orderByDesc(Order::getCreatedAt));
-        if (result.getRecords().isEmpty()) {
-            return Collections.emptyList();
-        }
-        Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
-        return result.getRecords().stream()
-                .map(order -> toSummaryVO(order, itemsMap.getOrDefault(order.getId(), Collections.emptyList())))
-                .collect(Collectors.toList());
+        return queries.buyerSummaries(userId, limit);
     }
 
     @Override
@@ -433,12 +404,12 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public LocalDateTime paymentExpiresAt(Order order) {
-        return order.getCreatedAt() == null ? null : order.getCreatedAt().plus(paymentWindow);
+        return paymentWindow.expiresAt(order.getCreatedAt());
     }
 
     @Override
     public List<Long> expiredPendingOrders(int limit) {
-        return orderMapper.findExpiredPending(LocalDateTime.now().minus(paymentWindow), limit);
+        return orderMapper.findExpiredPending(paymentWindow.expiryCutoff(LocalDateTime.now()), limit);
     }
 
     @Override
@@ -453,8 +424,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private boolean paymentHasExpired(Order order, LocalDateTime time) {
-        LocalDateTime expiresAt = paymentExpiresAt(order);
-        return expiresAt != null && !time.isBefore(expiresAt);
+        return paymentWindow.hasExpired(order.getCreatedAt(), time);
     }
 
     private void publishCancellation(Order order) {
@@ -475,92 +445,27 @@ public class OrderServiceImpl implements OrderService {
 
     @Override
     public Page<OrderVO> listAll(int page, int size, Integer status) {
-        LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<>();
-        if (status != null) {
-            wrapper.eq(Order::getStatus, status);
-        }
-        wrapper.orderByDesc(Order::getCreatedAt);
-        Page<Order> pageReq = new Page<>(page, size);
-        Page<Order> result = orderMapper.selectPage(pageReq, wrapper);
-        Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
-        Map<Long, FulfillmentSummaryVO> fulfillmentMap = loadFulfillmentSummaryMap(result.getRecords());
-        List<OrderVO> vos = result.getRecords().stream().map(o -> toVO(o, itemsMap, fulfillmentMap)).collect(Collectors.toList());
-        return new Page<OrderVO>(result.getCurrent(), result.getSize(), result.getTotal()).setRecords(vos);
+        return managementQueries.platformOrders(page, size, status);
     }
 
     @Override
     public Page<OrderVO> listByMerchant(Long merchantId, int page, int size, Integer status) {
-        List<Long> merchantSpuIds = loadMerchantSpuIds(merchantId);
-        List<Long> orderIds = loadMerchantOrderIds(merchantId, merchantSpuIds);
-        if (orderIds.isEmpty()) {
-            return new Page<>(page, size, 0);
-        }
-        LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()
-                .in(Order::getId, orderIds)
-                .eq(status != null, Order::getStatus, status)
-                .orderByDesc(Order::getCreatedAt);
-        Page<Order> pageReq = new Page<>(page, size);
-        Page<Order> result = orderMapper.selectPage(pageReq, wrapper);
-        Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
-        Map<Long, FulfillmentSummaryVO> fulfillmentMap = loadFulfillmentSummaryMap(result.getRecords());
-        List<OrderVO> vos = result.getRecords().stream().map(order -> {
-            List<OrderItem> all = itemsMap.getOrDefault(order.getId(), List.of());
-            List<OrderItem> visible = all.stream().filter(item -> belongsTo(item, merchantId, merchantSpuIds)).toList();
-            OrderVO view = toVO(order, Map.of(order.getId(), visible), fulfillmentMap);
-            if (visible.size() != all.size()) {
-                view.setMerchantManaged(false);
-                view.setTotalAmount(null);
-                view.setOriginalAmount(visible.stream().map(OrderItem::getTotalPrice)
-                        .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add));
-                view.setPointsUsed(null);
-                view.setPointsDeductionAmount(null);
-                view.setPointsDeductionRatio(null);
-                view.setReceiverName(null);
-                view.setReceiverPhone(null);
-                view.setReceiverAddress(null);
-            }
-            return view;
-        }).toList();
-        return new Page<OrderVO>(result.getCurrent(), result.getSize(), result.getTotal()).setRecords(vos);
+        return managementQueries.merchantOrders(merchantId, page, size, status);
     }
 
     @Override
     public List<String> listOrderNosByMerchant(Long merchantId) {
-        // Merchant finance endpoints operate on whole payment records.
-        List<Long> merchantSpuIds = loadMerchantSpuIds(merchantId);
-        List<Long> orderIds = loadMerchantOrderIds(merchantId, merchantSpuIds);
-        if (orderIds.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>().in(Order::getId, orderIds));
-        Map<Long, List<OrderItem>> items = loadItemsForOrders(orders);
-        return orders.stream()
-                .filter(order -> entirelyOwned(items.getOrDefault(order.getId(), List.of()), merchantId, merchantSpuIds))
-                .map(Order::getOrderNo)
-                .filter(Objects::nonNull)
-                .distinct()
-                .collect(Collectors.toList());
+        return internalApi.merchantOrderNumbers(merchantId);
     }
 
     @Override
     public boolean merchantOwnsEntireOrder(Long merchantId, String orderNo) {
-        Order order = orderMapper.selectOne(new LambdaQueryWrapper<Order>().eq(Order::getOrderNo, orderNo));
-        if (order == null) return false;
-        try {
-            ensureMerchantOwnsOrder(order, "merchant", merchantId);
-            return true;
-        } catch (BusinessException denied) {
-            if (denied.getErrorCode() != OrderErrorCode.ORDER_FORBIDDEN) throw denied;
-            return false;
-        }
+        return internalApi.merchantOwnsEntireOrder(merchantId, orderNo);
     }
 
     @Override
     public List<Order> listForRecon(LocalDateTime start, LocalDateTime end) {
-        return orderMapper.selectList(
-                new LambdaQueryWrapper<Order>()
-                        .between(start != null && end != null, Order::getCreatedAt, start, end)
-                        .orderByAsc(Order::getCreatedAt));
+        return orderMapper.findForReconciliation(start, end);
     }
 
     @Override
@@ -686,150 +591,8 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private void ensureMerchantOwnsOrder(Order order, String userType, Long merchantId) {
-        if (!"merchant".equals(userType)) {
-            return;
-        }
-        if (merchantId == null) {
-            throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
-        }
-        List<Long> merchantSpuIds = loadMerchantSpuIds(merchantId);
-        List<OrderItem> items = itemMapper.selectList(
-                new LambdaQueryWrapper<OrderItem>().eq(OrderItem::getOrderId, order.getId()));
-        if (!entirelyOwned(items, merchantId, merchantSpuIds)) {
-            throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
-        }
-    }
-
-    private OrderVO toVO(Order order, Map<Long, List<OrderItem>> itemsMap, Map<Long, FulfillmentSummaryVO> fulfillmentMap) {
-        OrderVO vo = new OrderVO();
-        vo.setId(order.getId());
-        vo.setOrderNo(order.getOrderNo());
-        vo.setUserId(order.getUserId());
-        vo.setUserCouponId(order.getUserCouponId());
-        vo.setTotalAmount(order.getTotalAmount());
-        vo.setOriginalAmount(order.getOriginalAmount());
-        vo.setCouponDiscountAmount(order.getCouponDiscountAmount());
-        vo.setPointsUsed(order.getPointsUsed());
-        vo.setPointsDeductionAmount(order.getPointsDeductionAmount());
-        vo.setPointsDeductionRatio(order.getPointsDeductionRatio());
-        vo.setStatus(order.getStatus());
-        vo.setStatusText(statusText(order.getStatus()));
-        vo.setInventoryReserved(Boolean.TRUE.equals(order.getInventoryReserved()));
-        vo.setCompensationRefundPending(Integer.valueOf(OrderStatus.CANCELLED).equals(order.getStatus())
-                && Boolean.TRUE.equals(order.getPaymentRefundRequired()));
-        FulfillmentSummaryVO fulfillment = fulfillmentMap.get(order.getId());
-        if (fulfillment != null) {
-            vo.setFulfillmentStatus(fulfillment.getFulfillmentStatus());
-            vo.setFulfillmentStatusText(fulfillment.getFulfillmentStatusText());
-        }
-        vo.setReceiverName(order.getReceiverName());
-        vo.setReceiverPhone(order.getReceiverPhone());
-        vo.setReceiverAddress(order.getReceiverAddress());
-        vo.setCreatedAt(order.getCreatedAt());
-        vo.setPaymentExpiresAt(paymentExpiresAt(order));
-
-        List<OrderItem> items = itemsMap.getOrDefault(order.getId(), Collections.emptyList());
-        List<OrderVO.OrderItemVO> itemVOs = new ArrayList<>();
-        for (OrderItem item : items) {
-            OrderVO.OrderItemVO iv = new OrderVO.OrderItemVO();
-            iv.setId(item.getId());
-            iv.setSkuId(item.getSkuId());
-            iv.setSpuId(item.getSpuId());
-            iv.setName(item.getName());
-            iv.setImage(item.getImage());
-            iv.setPrice(item.getPrice());
-            iv.setQuantity(item.getQuantity());
-            iv.setTotalPrice(item.getTotalPrice());
-            itemVOs.add(iv);
-        }
-        vo.setItems(itemVOs);
-        return vo;
-    }
-
-    private OrderSummaryVO toSummaryVO(Order order, List<OrderItem> items) {
-        OrderSummaryVO summary = new OrderSummaryVO();
-        summary.setOrderNo(order.getOrderNo());
-        summary.setTotalAmount(order.getTotalAmount());
-        summary.setStatus(order.getStatus());
-        summary.setStatusText(statusText(order.getStatus()));
-        summary.setCreatedAt(order.getCreatedAt());
-        if (!items.isEmpty()) {
-            OrderItem firstItem = items.getFirst();
-            int itemCount = items.stream()
-                    .map(OrderItem::getQuantity)
-                    .filter(Objects::nonNull)
-                    .mapToInt(Integer::intValue)
-                    .sum();
-            String firstItemName = firstItem.getName();
-            summary.setFirstItemName(firstItemName);
-            summary.setItemCount(itemCount);
-            summary.setItemSummary(buildItemSummary(firstItemName, itemCount));
-        }
-        return summary;
-    }
-
-    private List<Long> loadMerchantSpuIds(Long merchantId) {
-        try {
-            Result<List<Long>> response = productSpuClient.getSpuIdsByMerchant(merchantId);
-            return response.getData() != null ? response.getData() : Collections.emptyList();
-        } catch (Exception e) {
-            return Collections.emptyList();
-        }
-    }
-
-    private boolean entirelyOwned(List<OrderItem> items, Long merchantId, List<Long> legacySpuIds) {
-        return !items.isEmpty() && items.stream().allMatch(item -> belongsTo(item, merchantId, legacySpuIds));
-    }
-
-    private boolean belongsTo(OrderItem item, Long merchantId, List<Long> legacySpuIds) {
-        return Boolean.TRUE.equals(item.getMerchantScopeRecorded())
-                ? Objects.equals(merchantId, item.getMerchantId()) : legacySpuIds.contains(item.getSpuId());
-    }
-
-    private List<Long> loadMerchantOrderIds(Long merchantId, List<Long> spuIds) {
-        LambdaQueryWrapper<OrderItem> scope = new LambdaQueryWrapper<OrderItem>()
-                .eq(OrderItem::getMerchantId, merchantId);
-        if (!spuIds.isEmpty()) {
-            scope.or(legacy -> legacy.eq(OrderItem::getMerchantScopeRecorded, false).in(OrderItem::getSpuId, spuIds));
-        }
-        List<OrderItem> items = itemMapper.selectList(scope);
-        return items.stream()
-                .map(OrderItem::getOrderId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .collect(Collectors.toList());
-    }
-
-    private Map<Long, List<OrderItem>> loadItemsForOrders(List<Order> orders) {
-        if (orders.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        List<Long> orderIds = orders.stream().map(Order::getId).collect(Collectors.toList());
-        List<OrderItem> items = itemMapper.selectList(
-                new LambdaQueryWrapper<OrderItem>().in(OrderItem::getOrderId, orderIds));
-        return items.stream().collect(Collectors.groupingBy(OrderItem::getOrderId));
-    }
-
-    private Map<Long, FulfillmentSummaryVO> loadFulfillmentSummaryMap(List<Order> orders) {
-        if (orders.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        List<Long> orderIds = orders.stream().map(Order::getId).filter(Objects::nonNull).toList();
-        if (orderIds.isEmpty()) {
-            return Collections.emptyMap();
-        }
-        try {
-            Result<List<FulfillmentSummaryVO>> response = logisticsClient.getFulfillmentSummary(orderIds);
-            if (response == null || response.getCode() != 200 || response.getData() == null) {
-                return Collections.emptyMap();
-            }
-            return response.getData().stream()
-                    .filter(Objects::nonNull)
-                    .filter(summary -> summary.getOrderId() != null)
-                    .collect(Collectors.toMap(FulfillmentSummaryVO::getOrderId, summary -> summary, (left, right) -> left));
-        } catch (Exception e) {
-            log.warn("load fulfillment summary failed: orderIds={}", orderIds, e);
-            return Collections.emptyMap();
+        if ("merchant".equals(userType)) {
+            merchantScope.requireEntireOwnership(merchantId, order.getId());
         }
     }
 
@@ -935,13 +698,6 @@ public class OrderServiceImpl implements OrderService {
         throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
     }
 
-    private int normalizeSummaryLimit(int limit) {
-        if (limit <= 0) {
-            return 5;
-        }
-        return Math.min(limit, 20);
-    }
-
     private String reservePointsIfNeeded(Long userId, CreateOrderRequest request, String orderNo,
                                          PointsDeductionSnapshot deduction) {
         if (!Boolean.TRUE.equals(request.getUsePoints())) {
@@ -1012,20 +768,6 @@ public class OrderServiceImpl implements OrderService {
                 return message;
             }
         });
-    }
-
-    private String buildItemSummary(String firstItemName, int itemCount) {
-        if (firstItemName == null || firstItemName.isBlank()) {
-            return null;
-        }
-        if (itemCount <= 1) {
-            return firstItemName;
-        }
-        return firstItemName + " and " + itemCount + " items";
-    }
-
-    private String statusText(Integer status) {
-        return OrderStatus.text(status);
     }
 
     private OutboxMessageVO toOutboxVO(OutboxMessage message) {

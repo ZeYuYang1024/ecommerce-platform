@@ -1,0 +1,15 @@
+{
+  "aggregateType": "order",
+  "aggregateId": "PAY-EXPIRE",
+  "status": 0,
+  "payload": {
+    "orderNo": "PAY-EXPIRE",
+    "reason": "订单在支付确认前已取消",
+    "replay": false
+  },
+  "wire": {
+    "orderNo": "PAY-EXPIRE",
+    "reason": "订单在支付确认前已取消",
+    "replay": false
+  }
+}

@@ -11,14 +11,14 @@ import com.ecommerce.common.dto.ReconOrderVO;
 import com.ecommerce.order.dto.request.OutboxRetryRequest;
 import com.ecommerce.order.dto.response.OutboxMessageVO;
 import com.ecommerce.order.dto.response.OrderVO;
-import com.ecommerce.order.entity.Order;
+import com.ecommerce.order.internalapi.OrderInternalApi;
+import com.ecommerce.order.query.OrderQueries;
 import com.ecommerce.order.service.OrderService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/v1/admin")
@@ -26,15 +26,21 @@ public class AdminOrderController {
 
     private final OrderService orderService;
 
-    public AdminOrderController(OrderService orderService) {
+    private final OrderQueries.Management queries;
+    private final OrderInternalApi internalApi;
+
+    public AdminOrderController(OrderService orderService, OrderQueries.Management queries,
+                                OrderInternalApi internalApi) {
         this.orderService = orderService;
+        this.queries = queries;
+        this.internalApi = internalApi;
     }
 
     @GetMapping("/orders")
     public Result<Page<OrderVO>> listAll(@RequestParam(defaultValue = "1") int page,
                                           @RequestParam(defaultValue = "10") int size,
                                           @RequestParam(required = false) Integer status) {
-        return Result.ok(orderService.listAll(page, size, status));
+        return Result.ok(queries.platformOrders(page, size, status));
     }
 
     @GetMapping("/orders/outbox")
@@ -79,7 +85,7 @@ public class AdminOrderController {
                                                   @RequestParam(defaultValue = "10") int size,
                                                   @RequestParam(required = false) Integer status,
                                                   @RequestHeader("X-Merchant-Id") Long merchantId) {
-        return Result.ok(orderService.listByMerchant(merchantId, page, size, status));
+        return Result.ok(queries.merchantOrders(merchantId, page, size, status));
     }
 
     @PutMapping("/orders/{id}/status")
@@ -106,16 +112,7 @@ public class AdminOrderController {
         } catch (Exception e) {
             return Result.fail(400, "日期格式错误");
         }
-        List<Order> orders = orderService.listForRecon(startTime, endTime);
-        List<ReconOrderVO> result = orders.stream().map(o -> {
-            ReconOrderVO vo = new ReconOrderVO();
-            vo.setOrderNo(o.getOrderNo());
-            vo.setAmount(o.getTotalAmount());
-            vo.setStatus(o.getStatus());
-            vo.setUpdatedAt(o.getUpdatedAt());
-            return vo;
-        }).collect(Collectors.toList());
-        return Result.ok(result);
+        return Result.ok(internalApi.reconciliationByCreatedAt(startTime, endTime));
     }
 
     private boolean isBlank(String value) {
