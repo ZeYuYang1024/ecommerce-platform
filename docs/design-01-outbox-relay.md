@@ -1,6 +1,6 @@
 # 候选方案 01 详细设计：统一 Outbox Relay
 
-> 状态：Phase 0 核对与 Phase 1 验收已完成。见 [Phase 0 执行报告](phase-0-outbox-relay-report.md) 和 [Phase 1 执行报告](phase-1-outbox-relay-report.md)。
+> 状态：Phase 0 核对与 Phase 1 验收已完成。Phase 2 已实现默认关闭的公共 Relay，等待人工 Review。见 [Phase 0 执行报告](phase-0-outbox-relay-report.md)、[Phase 1 执行报告](phase-1-outbox-relay-report.md) 和 [Phase 2 执行报告](phase-2-outbox-relay-report.md)。
 >
 > 范围：目标六个域 `order / payment / inventory / warehouse / logistics / merchant`，并评估同构的第七份实现 `product`\
 > 基础：当前 master 工作区（commit `33f5c6b`）\
@@ -302,7 +302,7 @@ public record TopicDescriptor(String topic, Class<?> payloadType) {
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("outbox topic must not be blank");
         }
-        if (topic.length() > 128) {
+        if (topic.codePointCount(0, topic.length()) > 128) {
             throw new IllegalArgumentException("outbox topic exceeds 128 characters: " + topic);
         }
         if (payloadType == null) {
@@ -319,6 +319,7 @@ public record TopicDescriptor(String topic, Class<?> payloadType) {
 设计说明：
 
 - 只包含 topic 与 payload 类型；`aggregateType` 不放进描述符，因为它属于每条消息，且同一个 topic 在不同业务调用点可以有不同的 aggregateType（当前均按模块约定，但 Relay 无需关心）。
+- 128 个 Unicode 码点对应 `message_outbox.topic VARCHAR(128)` 的字符容量。注册和查找使用原字符串。RocketMQ Client 5.3.2 的 127 字符及字符集检查属于发送约束，公共 Registry 只校验存储范围。当前 23 个注册项最长 27 个 ASCII 字符。
 - 不做基于常量反射查找的“魔法自动注册”，避免类加载副作用和不确定的映射；业务配置中显式列出。
 
 ### 3.3 `TopicRegistry`
@@ -489,10 +490,12 @@ public class InvalidOutboxPayloadException extends RuntimeException {
 | Java null、空内容、仅空白 | 在调用 Jackson 前抛 `InvalidOutboxPayloadException` |
 | JSON 字面量 `null`（含前后空白） | Jackson 绑定结果为 null，转为 `InvalidOutboxPayloadException` |
 | JSON 字符串 `""`、其他错误的根或字段类型 | 对当前 DTO 的绑定不匹配按 `MismatchedInputException`（含 `InvalidFormatException`）处理。如果绑定得到 null，同样按永久失败处理 |
-| 损坏 JSON、尾随 token | 解析抛 `StreamReadException`，或在尾随 token 校验时抛输入不匹配；均为 `InvalidOutboxPayloadException` |
+| 损坏 JSON、尾随 token | 解析抛 `StreamReadException`，或在尾随 token 校验时抛输入不匹配，均为 `InvalidOutboxPayloadException` |
+| 数字越界、日期及枚举无法绑定 | 数字 token 溢出可抛 `InputCoercionException`（属于 `StreamReadException`），字符串、日期或枚举输入不匹配通常抛 `InvalidFormatException`（属于 `MismatchedInputException`） |
+| 超出 Jackson 读入约束 | 超长数字 token 或过深嵌套触发 `StreamConstraintsException`，该类型直接继承 `JacksonException`。读取阶段转换为 `InvalidOutboxPayloadException` |
 | 映射定义错误、构造器实现故障、其他程序异常 | 保留异常，由调度器中止本轮并记录；仅在识别为输入问题时记毒消息 |
 
-以上输入失败走 `INVALID_PAYLOAD` 永久失败，达到耗尽状态后同批继续处理，无发送调用。Jackson 3.1.8 默认启用 `FAIL_ON_TRAILING_TOKENS`；合法且按现有 mapper 可绑定的 coercion、日期和业务字段规则继续适用。第 3.9 节给出实现示例。
+以上输入失败走 `INVALID_PAYLOAD` 永久失败，达到耗尽状态后同批继续处理，无发送调用。读取边界仅转换 `StreamReadException`、`StreamConstraintsException` 和 `MismatchedInputException`。捕获共同父类 `JacksonException` 会吞掉映射定义、构造器和自定义反序列化器的程序错误。若异常因果链含 `InterruptedException`，Relay 恢复中断标记并终止批次，保留原租约且不写失败状态。Jackson 3.1.8 默认启用 `FAIL_ON_TRAILING_TOKENS`，现有 mapper 允许的日期解析和 coercion 继续适用。第 3.9 节给出示例，实际探针和回归结果见 [Phase 2 提交前核查](phase-2-outbox-relay-report.md#11-phase-2-提交前最终核查)。
 
 保持使用 `JsonMapper` 而不是新建 mapper，确保与 `OutboxPayloadSerializer`/`JacksonConfig` 的日期格式、Long-as-String 等规则一致。还要保持现有发送链路行为：先反序列化为对象，再由 RocketMQ 模板发送对象。
 
@@ -518,12 +521,13 @@ package com.ecommerce.common.outbox;
  * 一次完整 Relay 批次的执行统计，便于测试断言和日志/指标观察。
  *
  * 计数不变量（runOnce 正常返回时）：
+ *   loaded == claimed + skipped
  *   claimed == sent + retryableFailed + permanentlyFailed + leaseLost + stateUpdateErrors
  *
  * 语义：
  * - loaded：loadPendingBatch 返回的候选行数
  * - skipped：markSending CAS 失败（其他实例抢占或状态已变化），未发送
- * - claimed：markSending 返回 true，本实例成功拿到租约
+ * - claimed：markSending 返回非空 Optional，本实例成功拿到租约
  * - sent：transport.send 成功且 markSent 返回 true
  * - retryableFailed：transport 可重试失败且 markFailed 返回 true
  * - permanentlyFailed：永久失败（未知 topic / 坏 payload / 永久发送异常）且 markPermanentlyFailed 返回 true
@@ -1084,6 +1088,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Lazy;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.exc.StreamReadException;
 import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.json.JsonMapper;
@@ -1107,7 +1112,7 @@ public class OutboxRelayAutoConfiguration {
                     throw new InvalidOutboxPayloadException(type.getName(), null);
                 }
                 return payload;
-            } catch (StreamReadException | MismatchedInputException ex) {
+            } catch (StreamReadException | StreamConstraintsException | MismatchedInputException ex) {
                 throw new InvalidOutboxPayloadException(type.getName(), ex);
             }
         };
@@ -1144,7 +1149,7 @@ public class OutboxRelayAutoConfiguration {
 
 注意：
 
-- 项目父 POM 为 Spring Boot `4.2.0`；已核对本地 jar：`@AutoConfiguration`、`@AutoConfigureAfter`、`@ConditionalOnExpression`、`@ConditionalOnMissingBean`、`@EnableConfigurationProperties` 都在 `org.springframework.boot.autoconfigure*` / `org.springframework.boot.context.properties` 对应包中；`JsonMapper` 为 Jackson 3 的 `tools.jackson.databind.json.JsonMapper`，解析和输入绑定分别使用 `tools.jackson.core.exc.StreamReadException`、`tools.jackson.databind.exc.MismatchedInputException`。已删除无用的 `ConditionalOnProperty` import（本类使用 `@ConditionalOnExpression`）。
+- 项目父 POM 为 Spring Boot `4.2.0`；已核对本地 jar：`@AutoConfiguration`、`@AutoConfigureAfter`、`@ConditionalOnExpression`、`@ConditionalOnMissingBean`、`@EnableConfigurationProperties` 都在 `org.springframework.boot.autoconfigure*` / `org.springframework.boot.context.properties` 对应包中；`JsonMapper` 为 Jackson 3 的 `tools.jackson.databind.json.JsonMapper`，输入解析、读取约束及绑定失败使用 `tools.jackson.core.exc.StreamReadException`、`tools.jackson.core.exc.StreamConstraintsException` 和 `tools.jackson.databind.exc.MismatchedInputException`。已删除无用的 `ConditionalOnProperty` import（本类使用 `@ConditionalOnExpression`）。
 - 启用条件为：**`outbox.enabled=true` 且 `outbox.relay.enabled=true` 才启用 Relay**；两个属性任一缺失都默认 false，保证迁移期默认关闭。
 - `OutboxPayloadReader` 使用非泛型签名，lambda 可正常实现；`TopicRegistry` 和 `OutboxTransport` 是独立启动校验 Bean 的必需参数；缺 Bean 或空注册表时启动失败；`OutboxTransport` 由 adapter 模块自动配置提供（见下），不做 `@ConditionalOnBean` 预处理，Bean 注入在容器创建阶段解析。
 - `OutboxAutoConfiguration` 继续负责 `OutboxService`/`OutboxMapper`/`OutboxPayloadSerializer`；`OutboxRelayAutoConfiguration` 通过 `@AutoConfigureAfter(OutboxAutoConfiguration.class)` 保证在其之后处理。
@@ -1803,6 +1808,8 @@ Relay 运行在每个服务的每个副本中，同服务的多个副本共享�
 
 ### Phase 2：实现通用 Relay（`ecommerce-common`，默认关闭）
 
+实际实现保留第 3 节契约。结果按每条候选的单一结局汇总，并在构造时验证两个守恒等式。中断则恢复标记、终止本轮并抛出，未完成的已领取行由原租约回收。装配使用两个属性必须均为 true 的 `@ConditionalOnProperty`，以及 `@AutoConfiguration(after = OutboxAutoConfiguration.class)`。独立的非懒启动检查要求 Registry、Transport 和有效的正数批量及调度配置，覆盖自定义 Relay 与全局懒加载情形。默认 reader 使用项目 `JsonMapper`，只转换 Jackson 输入异常。调度日志及失败日志使用计数、上下文或异常类型及栈帧，避免异常原文本泄漏 payload。
+
 1. 新增公共类型（详见第 3 节）：
    - `TopicDescriptor`、`TopicRegistry`、`DefaultTopicRegistry`；
    - `OutboxSendException`、`OutboxPermanentSendException`、`InvalidOutboxPayloadException`、`OutboxFailureKind`；
@@ -1916,7 +1923,7 @@ Relay 运行在每个服务的每个副本中，同服务的多个副本共享�
 | 11 | `OutboxPayloadReader` 异常分类 | ① Java null、空白、JSON null、JSON 空字符串、非法 JSON、尾随 token、类型不匹配；② fake reader 抛 `NullPointerException` 或 mapper 报定义错误 | ① 抛 `InvalidOutboxPayloadException`，Relay 标记 `INVALID_PAYLOAD` 永久失败；② 非该异常向上抛中止本轮，不调用 `markPermanentlyFailed`，不计任何分类计数 |
 | 12 | `RocketMQOutboxTransport` 异常分类 | mock `syncSend` 返回四种状态、null 结果、null 状态，或抛检查型发送异常的包装、程序异常、中断的包装 | 只有 `SEND_OK` 正常返回；其他结果或检查型发送故障走 `OutboxSendException`；程序异常传播，中断恢复标记并传播 |
 | 13 | Relay 发送异常分类 | fake transport 分别抛 `OutboxPermanentSendException`、`OutboxSendException`、`RuntimeException`（程序 Bug） | 永久：使用 lease 调 `markPermanentlyFailed`；可重试：使用 lease 调 `markFailed`；程序 Bug：异常向上抛，**不**调用任何完成更新，不增加成功/失败分类计数 |
-| 14 | Relay 正常路径与计数不变量 | fake `OutboxService`/`TopicRegistry`/`OutboxPayloadReader`/`OutboxTransport` 构造混合批次（成功、临时失败、永久失败、lease 丢失、持久化异常、skipped） | 所有完成更新调用都传入 `markSending` 返回的同一个 `OutboxLease`；正常返回时 `claimed == sent + retryableFailed + permanentlyFailed + leaseLost + stateUpdateErrors`；`loaded >= claimed + skipped` |
+| 14 | Relay 正常路径与计数不变量 | fake `OutboxService`/`TopicRegistry`/`OutboxPayloadReader`/`OutboxTransport` 构造混合批次（成功、临时失败、永久失败、lease 丢失、持久化异常、skipped） | 所有完成更新调用都传入 `markSending` 返回的同一个 `OutboxLease`；正常返回时 `claimed == sent + retryableFailed + permanentlyFailed + leaseLost + stateUpdateErrors`；`loaded == claimed + skipped` |
 | 15 | 未知 topic 不阻塞后续消息 | 批次含 id 较小的未知 topic + 正常消息；fake `markSending` 返回各自 lease | 未知 topic 用其 lease 标记永久失败一次；同批下一条正常发送；下一轮不再拉取毒消息 |
 | 16 | 调度器顶层异常隔离 | fake `OutboxRelay.runOnce` 抛 `OutboxPersistenceException`；另一个场景抛 `IllegalStateException` | 两种情况都被捕获并记录日志（日志文案区分 persistence failure 与 unexpected/program bug）；调度线程不退出；下一轮仍执行 |
 | 17 | `retryMessage` 重置耗尽消息 | MySQL：插入 `status=FAILED, retry_count=20, last_error='x'` 调用 `retryMessage` | 返回 true；行变为 `status=PENDING, retry_count=0, last_error=NULL, next_retry_at<=now`；随后 `loadPendingBatch` 可拉取 |

@@ -16,6 +16,7 @@ import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
@@ -25,12 +26,18 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 @EnabledIfEnvironmentVariable(named = "OUTBOX_PHASE1_MYSQL_URL", matches = ".+")
 class OutboxServiceMySqlIntegrationTest {
@@ -225,6 +232,119 @@ class OutboxServiceMySqlIntegrationTest {
                 });
         assertThat(service.loadPendingBatch(1)).isEmpty();
     }
+
+    @Test
+    void twoRelaysReadTheSameCandidatesButSendEachRowOnce() throws Exception {
+        OutboxService writer = service(CLOCK);
+        writer.enqueue("test", "first", TOPIC, new RelayPayload(11));
+        writer.enqueue("test", "second", TOPIC, new RelayPayload(12));
+        var barrier = new CyclicBarrier(2);
+        var sendCounts = new ConcurrentHashMap<RelayPayload, AtomicInteger>();
+        OutboxTransport transport = (topic, payload) -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(topic).isEqualTo(TOPIC);
+            sendCounts.computeIfAbsent((RelayPayload) payload, ignored -> new AtomicInteger()).incrementAndGet();
+        };
+
+        var relayA = relay(synchronizedLoad(barrier), transport);
+        var relayB = relay(synchronizedLoad(barrier), transport);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var a = executor.submit(relayA::runOnce);
+            var b = executor.submit(relayB::runOnce);
+            var resultA = a.get(10, SECONDS);
+            var resultB = b.get(10, SECONDS);
+            assertThat(resultA.loaded()).isEqualTo(2);
+            assertThat(resultB.loaded()).isEqualTo(2);
+            assertThat(resultA.sent() + resultB.sent()).isEqualTo(2);
+            assertThat(resultA.skipped() + resultB.skipped()).isEqualTo(2);
+            assertThat(resultA.leaseLost() + resultB.leaseLost()).isZero();
+        }
+        assertThat(sendCounts).containsOnlyKeys(new RelayPayload(11), new RelayPayload(12));
+        assertThat(sendCounts.values()).allSatisfy(count -> assertThat(count).hasValue(1));
+        assertThat(find(writer, "first").getStatus()).isEqualTo(OutboxStatus.SENT.getCode());
+        assertThat(find(writer, "second").getStatus()).isEqualTo(OutboxStatus.SENT.getCode());
+    }
+
+    @Test
+    void sentButUnconfirmedInTheDatabaseRemainsLeasedUntilAnotherRelayCanRedeliver() {
+        OutboxService writer = service(CLOCK);
+        writer.enqueue("test", "redelivery", TOPIC, new RelayPayload(42));
+        var firstService = spy(service(CLOCK));
+        doThrow(new OutboxPersistenceException("markSent", new IllegalStateException("injected write failure")))
+                .when(firstService).markSent(any(OutboxLease.class));
+        var sends = new AtomicInteger();
+        OutboxTransport transport = (topic, payload) -> {
+            assertThat(topic).isEqualTo(TOPIC);
+            assertThat(payload).isEqualTo(new RelayPayload(42));
+            assertThat(find(writer, "redelivery").getStatus()).isEqualTo(OutboxStatus.SENDING.getCode());
+            sends.incrementAndGet();
+        };
+
+        assertThat(relay(firstService, transport).runOnce())
+                .isEqualTo(new RelayRunResult(1, 1, 0, 0, 0, 0, 0, 1));
+        OutboxMessage row = find(writer, "redelivery");
+        var oldLease = new OutboxLease(row.getId(), NOW.plusSeconds(120), 0);
+        assertThat(row.getRetryCount()).isZero();
+        assertThat(row.getLastError()).isNull();
+        assertThat(row.getNextRetryAt()).isEqualTo(oldLease.leaseUntil());
+
+        var early = service(Clock.fixed(CLOCK.instant().plusSeconds(119), ZoneOffset.UTC));
+        assertThat(relay(early, transport).runOnce().loaded()).isZero();
+        assertThat(sends).hasValue(1);
+        var later = service(Clock.fixed(CLOCK.instant().plusSeconds(120), ZoneOffset.UTC));
+        assertThat(relay(later, transport).runOnce())
+                .isEqualTo(new RelayRunResult(1, 1, 1, 0, 0, 0, 0, 0));
+        assertThat(sends).hasValue(2);
+        assertThat(writer.markSent(oldLease)).isFalse();
+        assertThat(find(later, "redelivery").getStatus()).isEqualTo(OutboxStatus.SENT.getCode());
+    }
+
+    @Test
+    void unknownTopicAndInvalidPayloadAreExhaustedAndSentReceiptNeverClaims() {
+        OutboxService writer = service(CLOCK);
+        seed(1, "unknown", OutboxStatus.PENDING, 0, 4, NOW, null);
+        jdbc.update("UPDATE message_outbox SET topic='not-registered' WHERE id=1");
+        seed(2, "bad-payload", OutboxStatus.PENDING, 0, 7, NOW, null);
+        jdbc.update("UPDATE message_outbox SET payload_json='null' WHERE id=2");
+        writer.enqueue("test", "normal", TOPIC, new RelayPayload(42));
+        writer.recordCompleted("test", "receipt", TOPIC, new RelayPayload(99));
+        var sends = new AtomicInteger();
+        var relay = relay(writer, (topic, payload) -> {
+            assertThat(topic).isEqualTo(TOPIC);
+            assertThat(payload).isEqualTo(new RelayPayload(42));
+            sends.incrementAndGet();
+        });
+
+        assertThat(relay.runOnce()).isEqualTo(new RelayRunResult(3, 3, 1, 0, 2, 0, 0, 0));
+        assertThat(relay.runOnce().loaded()).isZero();
+        assertThat(sends).hasValue(1);
+        assertThat(jdbc.queryForObject("SELECT retry_count FROM message_outbox WHERE id=1", Integer.class))
+                .isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT last_error FROM message_outbox WHERE id=1", String.class))
+                .isEqualTo("UNKNOWN_TOPIC: not-registered");
+        var invalid = find(writer, "bad-payload");
+        assertThat(invalid.getRetryCount()).isEqualTo(7);
+        assertThat(invalid.getStatus()).isEqualTo(OutboxStatus.FAILED.getCode());
+        assertThat(invalid.getLastError()).isEqualTo("INVALID_PAYLOAD: " + TOPIC);
+        assertThat(find(writer, "receipt").getStatus()).isEqualTo(OutboxStatus.SENT.getCode());
+    }
+
+    private static OutboxService synchronizedLoad(CyclicBarrier barrier) {
+        var service = spy(service(CLOCK));
+        doAnswer(call -> {
+            Object snapshot = call.callRealMethod();
+            barrier.await(5, SECONDS);
+            return snapshot;
+        }).when(service).loadPendingBatch(10);
+        return service;
+    }
+
+    private static OutboxRelay relay(OutboxService service, OutboxTransport transport) {
+        return new DefaultOutboxRelay(service, TopicRegistry.of(List.of(TopicDescriptor.of(TOPIC, RelayPayload.class))),
+                new JacksonOutboxPayloadReader(JsonMapper.builder().build()), transport, 10);
+    }
+
+    private record RelayPayload(long id) {}
 
     private static Optional<OutboxLease> claimAfterBothRead(OutboxService instance, CyclicBarrier barrier)
             throws Exception {

@@ -4,3 +4,4 @@ com.ecommerce.common.config.CorsConfig
 com.ecommerce.common.exception.GlobalExceptionHandler
 com.ecommerce.common.config.JacksonConfig
 com.ecommerce.common.outbox.OutboxAutoConfiguration
+com.ecommerce.common.outbox.OutboxRelayAutoConfiguration
