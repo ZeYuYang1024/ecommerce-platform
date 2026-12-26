@@ -100,6 +100,30 @@ class MerchantOutboxPublisherTest {
         verify(outboxService, never()).markFailed(any(), any());
     }
 
+    @Test
+    void leavesUnknownTopicUnclaimedForTheLegacyPoller() {
+        OutboxMessage message = candidate();
+        message.setTopic("legacy-unregistered");
+        runPublisher();
+
+        verify(outboxService, never()).markSending(any());
+        verify(outboxService, never()).markFailed(any(), any());
+        verifyNoInteractions(rocketMQTemplate);
+    }
+
+    @Test
+    void sendsMalformedJsonToTheLegacyRetryPathWithoutCallingMq() {
+        OutboxMessage message = candidate();
+        message.setPayloadJson("{");
+        when(outboxService.markSending(message)).thenReturn(Optional.of(LEASE));
+
+        runPublisher();
+
+        verify(outboxService).markFailed(eq(LEASE), any(String.class));
+        verify(outboxService, never()).markPermanentlyFailed(any(), any());
+        verifyNoInteractions(rocketMQTemplate);
+    }
+
     private OutboxMessage candidate() {
         OutboxMessage message = new OutboxMessage();
         message.setId(LEASE.messageId());
