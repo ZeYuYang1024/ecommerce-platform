@@ -11,6 +11,7 @@
 
     <modules>
         <module>ecommerce-common</module>
+        <module>ecommerce-outbox-rocketmq</module>
         <module>ecommerce-gateway</module>
         <module>ecommerce-auth</module>
         <module>ecommerce-file</module>
@@ -151,6 +152,11 @@
             <dependency>
                 <groupId>com.ecommerce</groupId>
                 <artifactId>ecommerce-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.ecommerce</groupId>
+                <artifactId>ecommerce-outbox-rocketmq</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
