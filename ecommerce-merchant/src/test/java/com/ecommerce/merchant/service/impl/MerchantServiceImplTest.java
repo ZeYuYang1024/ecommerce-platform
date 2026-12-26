@@ -1,5 +1,6 @@
 package com.ecommerce.merchant.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.merchant.common.MerchantErrorCode;
@@ -12,6 +13,7 @@ import com.ecommerce.merchant.entity.MerchantAudit;
 import com.ecommerce.merchant.mapper.MerchantAuditMapper;
 import com.ecommerce.merchant.mapper.MerchantMapper;
 import com.ecommerce.common.outbox.OutboxService;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -35,6 +37,11 @@ class MerchantServiceImplTest {
     @InjectMocks private MerchantServiceImpl service;
 
     private Merchant merchant;
+
+    @BeforeAll
+    static void initializeMapperMetadata() {
+        new MybatisConfiguration().addMapper(MerchantMapper.class);
+    }
 
     @BeforeEach
     void setUp() {
@@ -184,7 +191,6 @@ class MerchantServiceImplTest {
         @Test
         void shouldUpdateMerchantProfileFields() {
             when(merchantMapper.selectById(1L)).thenReturn(merchant);
-            when(merchantMapper.updateById(any(Merchant.class))).thenReturn(1);
 
             MerchantUpdateRequest req = new MerchantUpdateRequest();
             req.setName("updated-shop");
@@ -214,7 +220,7 @@ class MerchantServiceImplTest {
                     .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
                     .isEqualTo(MerchantErrorCode.MERCHANT_NAME_EXISTS.getCode());
 
-            verify(merchantMapper, never()).updateById(any(Merchant.class));
+            verify(merchantMapper, never()).update(any(), any());
         }
     }
 

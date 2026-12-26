@@ -18,6 +18,7 @@ import com.ecommerce.merchant.mapper.MerchantMapper;
 import com.ecommerce.merchant.service.MerchantService;
 import com.ecommerce.merchant.service.impl.MerchantServiceImpl;
 
+import org.apache.ibatis.plugin.Interceptor;
 import org.apache.rocketmq.client.consumer.DefaultLitePullConsumer;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.SendResult;
@@ -73,7 +74,7 @@ final class MerchantPilot implements AutoCloseable {
             new DefaultLitePullConsumer("p4-receiver-" + UUID.randomUUID());
     private final ArrayDeque<MessageExt> received = new ArrayDeque<>();
 
-    MerchantPilot() throws Exception {
+    MerchantPilot(Interceptor... interceptors) throws Exception {
         String url = required("MERCHANT_PILOT_MYSQL_URL");
         String namesrv = required("MERCHANT_PILOT_NAMESRV");
         if (!url.matches(
@@ -94,6 +95,9 @@ final class MerchantPilot implements AutoCloseable {
                                 "SELECT token FROM merchant_pilot_guard.guard", String.class))
                 .isEqualTo(required("MERCHANT_PILOT_TOKEN"));
         var configuration = new MybatisConfiguration();
+        for (var interceptor : interceptors) {
+            configuration.addInterceptor(interceptor);
+        }
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(ds);
         factory.setConfiguration(configuration);

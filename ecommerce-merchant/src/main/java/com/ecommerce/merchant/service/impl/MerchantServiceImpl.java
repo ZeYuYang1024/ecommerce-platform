@@ -1,6 +1,7 @@
 package com.ecommerce.merchant.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.SnowflakeUtils;
@@ -21,6 +22,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -90,7 +92,16 @@ public class MerchantServiceImpl implements MerchantService {
         merchant.setContactName(request.getContactName());
         merchant.setContactPhone(request.getContactPhone());
         merchant.setBusinessLicense(request.getBusinessLicense());
-        merchantMapper.updateById(merchant);
+        // Preserve the stored timestamp, including any concurrent audit update. The old fill
+        // handler supplied the current time only for a legacy row with no timestamp.
+        merchantMapper.update(null, new LambdaUpdateWrapper<Merchant>()
+                .eq(Merchant::getId, id)
+                .set(merchant.getName() != null, Merchant::getName, merchant.getName())
+                .set(merchant.getLogo() != null, Merchant::getLogo, merchant.getLogo())
+                .set(merchant.getContactName() != null, Merchant::getContactName, merchant.getContactName())
+                .set(merchant.getContactPhone() != null, Merchant::getContactPhone, merchant.getContactPhone())
+                .set(merchant.getBusinessLicense() != null, Merchant::getBusinessLicense, merchant.getBusinessLicense())
+                .setSql("updated_at = COALESCE(updated_at, {0})", LocalDateTime.now()));
         return toVO(merchant);
     }
 
