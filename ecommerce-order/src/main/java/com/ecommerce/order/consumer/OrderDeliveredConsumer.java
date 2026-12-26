@@ -1,7 +1,7 @@
 package com.ecommerce.order.consumer;
 
 import com.ecommerce.common.dto.OrderDeliveredMessage;
-import com.ecommerce.order.service.OrderFulfillmentService;
+import com.ecommerce.order.fulfillment.OrderFulfillment;
 import lombok.RequiredArgsConstructor;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
@@ -15,10 +15,10 @@ import org.springframework.stereotype.Component;
 )
 public class OrderDeliveredConsumer implements RocketMQListener<OrderDeliveredMessage> {
 
-    private final OrderFulfillmentService fulfillment;
+    private final OrderFulfillment.Events fulfillment;
 
     @Override
     public void onMessage(OrderDeliveredMessage message) {
-        fulfillment.advance(message.getOrderId(), true, message.isWholeOrder());
+        fulfillment.delivered(message.getOrderId(), message.isWholeOrder());
     }
 }

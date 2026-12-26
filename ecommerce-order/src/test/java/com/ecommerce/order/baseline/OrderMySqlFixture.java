@@ -13,14 +13,14 @@ import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.outbox.*;
 import com.ecommerce.common.result.*;
 import com.ecommerce.order.checkout.OrderCheckout;
-import com.ecommerce.order.lifecycle.OrderExpiryJob;
-import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.client.*;
 import com.ecommerce.order.client.dto.*;
 import com.ecommerce.order.consumer.*;
 import com.ecommerce.order.controller.*;
 import com.ecommerce.order.dto.request.*;
 import com.ecommerce.order.entity.Order;
+import com.ecommerce.order.lifecycle.OrderExpiryJob;
+import com.ecommerce.order.lifecycle.OrderLifecycle;
 import com.ecommerce.order.mapper.*;
 import com.ecommerce.order.outbox.CouponReleaseOutboxService;
 import com.ecommerce.order.service.*;
@@ -67,6 +67,7 @@ public abstract class OrderMySqlFixture {
     protected static final ThreadLocal<Consumer<Order>> beforeOrderInsert = new ThreadLocal<>();
     protected static final ThreadLocal<BiConsumer<String, Boolean>> hook = new ThreadLocal<>();
     protected static final List<String> links = new CopyOnWriteArrayList<>();
+    protected static final List<String> evidenceCalls = new CopyOnWriteArrayList<>();
     private static final List<Write> writes = new CopyOnWriteArrayList<>();
 
     private record Write(String statement, int rows) {}
@@ -78,10 +79,10 @@ public abstract class OrderMySqlFixture {
                 .toList();
     }
 
-    static final AtomicInteger warehouseWrites = new AtomicInteger();
-    static final AtomicInteger logisticsMode = new AtomicInteger();
+    protected static final AtomicInteger warehouseWrites = new AtomicInteger();
+    protected static final AtomicInteger logisticsMode = new AtomicInteger();
     static final AtomicInteger couponMode = new AtomicInteger();
-    static final AtomicInteger stockMode = new AtomicInteger();
+    protected static final AtomicInteger stockMode = new AtomicInteger();
     static DriverManagerDataSource ds;
     protected static JdbcTemplate jdbc;
     protected static JdbcTemplate independentJdbc;
@@ -94,7 +95,7 @@ public abstract class OrderMySqlFixture {
     protected static OrderPaidConsumer paidConsumer;
     static OrderFulfillmentService fulfill;
     protected static OrderCheckout.SeckillIntake seckill;
-    static MockMvc mvc;
+    protected static MockMvc mvc;
     protected static GenericWebApplicationContext context;
     static TimeZone originalTimeZone;
     static boolean sandboxVerified;
@@ -113,6 +114,7 @@ public abstract class OrderMySqlFixture {
                 "com.ecommerce.order.checkout",
                 "com.ecommerce.order.service",
                 "com.ecommerce.order.consumer",
+                "com.ecommerce.order.fulfillment",
                 "com.ecommerce.order.query",
                 "com.ecommerce.order.internalapi",
                 "com.ecommerce.order.lifecycle"
@@ -239,6 +241,7 @@ public abstract class OrderMySqlFixture {
         clearFixtures();
         links.clear();
         writes.clear();
+        evidenceCalls.clear();
         beforeOrderInsert.remove();
         hook.remove();
         golden.reset();
@@ -366,6 +369,10 @@ public abstract class OrderMySqlFixture {
         when(logistics.getFulfillmentSummary(anyList()))
                 .thenAnswer(
                         a -> {
+                            evidenceCalls.add(
+                                    "logistics:"
+                                            + TransactionSynchronizationManager
+                                                    .isActualTransactionActive());
                             if (logisticsMode.get() == 1)
                                 throw new IllegalStateException("fixture logistics unavailable");
                             if (logisticsMode.get() == 2)
@@ -408,6 +415,10 @@ public abstract class OrderMySqlFixture {
         when(wh.cancelUnshipped(anyLong()))
                 .thenAnswer(
                         a -> {
+                            evidenceCalls.add(
+                                    "warehouse:"
+                                            + TransactionSynchronizationManager
+                                                    .isActualTransactionActive());
                             warehouseWrites.incrementAndGet();
                             return Result.ok(stockMode.get() == 0);
                         });
@@ -461,7 +472,8 @@ public abstract class OrderMySqlFixture {
         fulfill = ctx.getBean(OrderFulfillmentService.class);
         seckill = ctx.getBean(OrderCheckout.SeckillIntake.class);
         require(
-                org.springframework.aop.support.AopUtils.isAopProxy(ctx.getBean(OrderLifecycle.class))
+                org.springframework.aop.support.AopUtils.isAopProxy(
+                                ctx.getBean(OrderLifecycle.class))
                         && org.springframework.aop.support.AopUtils.isAopProxy(sales),
                 "actual tx proxies");
         job = ctx.getBean(OrderExpiryJob.class);

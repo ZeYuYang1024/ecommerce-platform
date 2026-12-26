@@ -6,10 +6,10 @@ import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.WarehouseShipmentClient;
 import com.ecommerce.order.client.dto.FulfillmentSummaryVO;
+import com.ecommerce.order.fulfillment.OrderFulfillment;
 import com.ecommerce.order.mapper.ShippingClaimMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -17,7 +17,7 @@ import java.util.List;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class ShippingClaimReaper {
+public class ShippingClaimReaper implements OrderFulfillment.ClaimCleanup {
     private enum Evidence { NONE, SHIPMENT, SHIPPED_WITHOUT_SHIPMENT }
 
     private final ShippingClaimMapper claims;
@@ -57,7 +57,7 @@ public class ShippingClaimReaper {
         return released;
     }
 
-    @Scheduled(fixedDelayString = "${after-sale.shipping-claim-cleanup-ms:60000}")
+    @Override
     public void cleanup() {
         for (ShippingClaimMapper.Claim claim : claims.findExpired()) {
             try {

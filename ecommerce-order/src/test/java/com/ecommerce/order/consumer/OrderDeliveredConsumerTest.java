@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.BeforeEach;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.entity.OrderItem;
+import com.ecommerce.order.fulfillment.OrderFulfillmentFixture;
 import com.ecommerce.order.service.OrderFulfillmentService;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.ShippingDispatchedMessage;
@@ -41,7 +42,7 @@ class OrderDeliveredConsumerTest {
 
     @BeforeEach
     void setUp() {
-        consumer = new OrderDeliveredConsumer(new OrderFulfillmentService(orderMapper, orderItems, outbox));
+        consumer = new OrderDeliveredConsumer(OrderFulfillmentFixture.events(new OrderFulfillmentService(orderMapper, orderItems, outbox)));
     }
 
     @Test
@@ -81,7 +82,7 @@ class OrderDeliveredConsumerTest {
         message.setOrderId(1L);
         message.setWholeOrder(true);
 
-        new ShippingDispatchedConsumer(new OrderFulfillmentService(orderMapper, orderItems, outbox)).onMessage(message);
+        new ShippingDispatchedConsumer(OrderFulfillmentFixture.events(new OrderFulfillmentService(orderMapper, orderItems, outbox))).onMessage(message);
 
         verify(orderMapper, never()).transitionStatus(any(), anyInt(), anyInt());
         verify(outbox).enqueue(eq("order"), eq("ORD-1"), eq(OrderInventoryMessage.CONSUMED_TOPIC), any());

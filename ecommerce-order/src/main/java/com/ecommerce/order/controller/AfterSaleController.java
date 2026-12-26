@@ -5,10 +5,10 @@ import com.ecommerce.common.dto.ManualRefundCommand;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.common.tenant.MerchantTenantSupport;
+import com.ecommerce.order.aftersale.OrderAfterSales;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.entity.AfterSale;
-import com.ecommerce.order.service.AfterSaleService;
-import com.ecommerce.order.service.ShippingClaimReaper;
+import com.ecommerce.order.fulfillment.OrderFulfillment;
 import com.ecommerce.order.lifecycle.OrderLifecycle;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -21,15 +21,16 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1")
 @RequiredArgsConstructor
 public class AfterSaleController {
-    private final AfterSaleService service;
+    private final OrderAfterSales service;
+    private final OrderAfterSales.Manual manual;
     private final OrderLifecycle lifecycle;
-    private final ShippingClaimReaper claimReaper;
+    private final OrderFulfillment.Claims claims;
 
     record Application(@NotBlank @Size(max = 256) String reason) {}
     record Decision(@NotNull Boolean approved, @Size(max = 256) String note) {}
 
     @GetMapping("/orders/no/{orderNo}/after-sale")
-    public Result<AfterSaleService.BuyerStatus> get(@RequestHeader("X-User-Id") Long userId,
+    public Result<OrderAfterSales.BuyerStatus> get(@RequestHeader("X-User-Id") Long userId,
                                                     @RequestHeader("X-User-Type") String userType,
                                                     @PathVariable String orderNo) {
         requireBuyerRole(userType);
@@ -88,43 +89,43 @@ public class AfterSaleController {
     @PostMapping("/admin/orders/{id}/shipping-claims/release-expired")
     public Result<Integer> releaseExpiredClaims(@PathVariable Long id, @RequestHeader("X-User-Type") String userType) {
         requirePlatformRole(userType);
-        return Result.ok(claimReaper.releaseExpired(id));
+        return Result.ok(claims.releaseExpired(id));
     }
 
     @PostMapping("/internal/orders/{orderNo}/manual-refunds")
     public Result<Void> manualRefund(@PathVariable String orderNo, @RequestBody ManualRefundCommand command) {
-        service.requestManualRefund(orderNo, command);
+        manual.requestManualRefund(orderNo, command);
         return Result.ok();
     }
 
     @GetMapping("/internal/orders/{orderNo}/manual-refunds/{requestId}")
     public Result<String> manualRefundState(@PathVariable String orderNo, @PathVariable String requestId) {
-        return Result.ok(service.manualRefundState(orderNo, requestId));
+        return Result.ok(manual.manualRefundState(orderNo, requestId));
     }
 
     @PutMapping("/internal/orders/{id}/shipping-claim")
     public Result<Void> claimShipping(@PathVariable Long id, @RequestParam String shippingNo,
                                       @RequestParam(required = false) Long shippingId,
                                       @RequestParam(defaultValue = "false") boolean managed) {
-        service.claimShipping(id, shippingNo, shippingId, managed);
+        claims.claim(id, shippingNo, shippingId, managed);
         return Result.ok();
     }
 
     @PutMapping("/internal/orders/{id}/shipping-claim/confirm")
     public Result<Void> confirmShipping(@PathVariable Long id, @RequestParam String shippingNo) {
-        service.confirmShipping(id, shippingNo);
+        claims.confirm(id, shippingNo);
         return Result.ok();
     }
 
     @DeleteMapping("/internal/orders/{id}/shipping-claim/cancelled")
     public Result<Void> releaseCancelledShipping(@PathVariable Long id, @RequestParam String shippingNo) {
-        service.releaseCancelledShipping(id, shippingNo);
+        claims.releaseCancelled(id, shippingNo);
         return Result.ok();
     }
 
     @DeleteMapping("/internal/orders/{id}/shipping-claim")
     public Result<Void> releaseShipping(@PathVariable Long id, @RequestParam String shippingNo) {
-        service.releaseShipping(id, shippingNo);
+        claims.releaseUnconfirmed(id, shippingNo);
         return Result.ok();
     }
 

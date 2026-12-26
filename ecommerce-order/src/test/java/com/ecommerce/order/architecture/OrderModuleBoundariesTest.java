@@ -87,6 +87,37 @@ class OrderModuleBoundariesTest {
     }
 
     @Test
+    void afterSalesAndFulfillmentAdaptersDependOnCapabilityInterfaces() throws IOException {
+        for (String module : Set.of("aftersale", "fulfillment")) {
+            for (Resource type : productionClasses(module + "/**/*.class")) {
+                assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
+                        name.startsWith(ORDER_PACKAGE + "controller/")
+                                || name.equals(ORDER_PACKAGE + "service/OrderService")
+                                || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+            }
+        }
+        assertCapability("controller/AfterSaleController.class",
+                "aftersale/OrderAfterSales", "aftersale/OrderAfterSales$Manual", "fulfillment/OrderFulfillment$Claims");
+        assertCapability("consumer/AfterSaleRefundedConsumer.class", "aftersale/OrderAfterSales$Outcomes");
+        assertCapability("consumer/ShippingDispatchedConsumer.class", "fulfillment/OrderFulfillment$Events");
+        assertCapability("consumer/OrderDeliveredConsumer.class", "fulfillment/OrderFulfillment$Events");
+        assertCapability("fulfillment/ShippingClaimCleanupJob.class", "fulfillment/OrderFulfillment$ClaimCleanup");
+    }
+
+    private void assertCapability(String classFile, String... capabilities) throws IOException {
+        for (Resource type : productionClasses(classFile)) {
+            Set<String> names = references(type);
+            for (String capability : capabilities) {
+                assertThat(names).as(classFile).contains(ORDER_PACKAGE + capability);
+            }
+            assertThat(names).as(classFile).doesNotContain(
+                    ORDER_PACKAGE + "service/AfterSaleService",
+                    ORDER_PACKAGE + "service/OrderFulfillmentService",
+                    ORDER_PACKAGE + "service/ShippingClaimReaper");
+        }
+    }
+
+    @Test
     void existingPublisherAndConsumersAreStillPresent() throws IOException {
         assertThat(productionClasses("outbox/OrderOutboxPublisher.class")).hasSize(1);
         assertThat(productionClasses("consumer/*Consumer.class"))

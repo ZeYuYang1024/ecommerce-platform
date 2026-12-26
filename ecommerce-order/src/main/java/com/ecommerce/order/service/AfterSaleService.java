@@ -13,6 +13,7 @@ import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.util.SnowflakeUtils;
+import com.ecommerce.order.aftersale.OrderAfterSales;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.entity.AfterSale;
@@ -35,7 +36,7 @@ import java.util.Objects;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class AfterSaleService {
+public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual, OrderAfterSales.Outcomes {
     public static final String RELEASE_TOPIC = "after-sale-stock-release";
 
     private final OrderMapper orders;
@@ -46,14 +47,14 @@ public class AfterSaleService {
     private final ProductSpuClient catalog;
     private final OutboxService outbox;
 
-    public record BuyerStatus(boolean canApply, AfterSale application, BigDecimal refundableAmount) {}
-
+    @Override
     public BuyerStatus buyerStatus(Long userId, String orderNo) {
         Order order = requireBuyer(findOrder(orderNo, false), userId);
         AfterSale application = findCase(order.getId());
         return new BuyerStatus(application == null && eligible(order), application, remainingAmount(order));
     }
 
+    @Override
     @Transactional
     public AfterSale apply(Long userId, String orderNo, String reason) {
         Order order = requireBuyer(findOrder(orderNo, true), userId);
@@ -76,6 +77,7 @@ public class AfterSaleService {
         return application;
     }
 
+    @Override
     public Page<AfterSale> list(Long merchantId, AfterSale.Status status, int page, int size) {
         return cases.selectPage(new Page<>(page, size), new LambdaQueryWrapper<AfterSale>()
                 .eq(merchantId != null, AfterSale::getMerchantId, merchantId)
@@ -83,6 +85,7 @@ public class AfterSaleService {
                 .orderByDesc(AfterSale::getId));
     }
 
+    @Override
     @Transactional
     public AfterSale review(Long merchantId, Long id, boolean approved, String reviewNote) {
         AfterSale application = cases.selectOne(new LambdaQueryWrapper<AfterSale>()
@@ -107,6 +110,7 @@ public class AfterSaleService {
         return application;
     }
 
+    @Override
     @Transactional
     public AfterSale retryRefund(Long id) {
         AfterSale existing = cases.selectById(id);
@@ -143,6 +147,7 @@ public class AfterSaleService {
         }
     }
 
+    @Override
     @Transactional(noRollbackFor = RejectedManualRefund.class)
     public void requestManualRefund(String orderNo, ManualRefundCommand command) {
         Order order = findOrder(orderNo, true);
@@ -175,6 +180,7 @@ public class AfterSaleService {
                         0, amount, key));
     }
 
+    @Override
     public String manualRefundState(String orderNo, String requestId) {
         String key = orderNo + ":" + requestId;
         if (hasManualRefundRecord(key, REJECTED_MANUAL_REFUND)) return "REJECTED";
@@ -218,6 +224,7 @@ public class AfterSaleService {
         shippingClaims.confirm(orderId, shippingNo);
     }
 
+    @Override
     @Transactional
     public void finish(OrderRefundedMessage result) {
         Order order = lookupOrder(result.getOrderNo(), true);
