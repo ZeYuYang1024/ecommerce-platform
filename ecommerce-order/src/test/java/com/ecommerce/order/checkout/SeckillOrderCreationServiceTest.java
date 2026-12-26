@@ -1,4 +1,4 @@
-package com.ecommerce.order.service;
+package com.ecommerce.order.checkout;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.SeckillOrderMessage;
@@ -34,7 +34,7 @@ class SeckillOrderCreationServiceTest {
         when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
         SeckillOrderMessage message = message();
 
-        service.create(message);
+        service.accept(message);
 
         ArgumentCaptor<Order> orderCaptor = ArgumentCaptor.forClass(Order.class);
         ArgumentCaptor<OrderItem> itemCaptor = ArgumentCaptor.forClass(OrderItem.class);
@@ -58,7 +58,7 @@ class SeckillOrderCreationServiceTest {
         existing.setCheckoutFingerprint("fingerprint-1");
         when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(existing);
 
-        service.create(message());
+        service.accept(message());
 
         verify(orders, never()).insert(any(Order.class));
         verify(items, never()).insert(any(OrderItem.class));

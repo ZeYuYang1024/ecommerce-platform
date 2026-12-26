@@ -3,6 +3,7 @@ package com.ecommerce.order.controller;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
+import com.ecommerce.order.checkout.OrderCheckout;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
 import com.ecommerce.order.client.ProductSpuClient;
@@ -48,6 +49,9 @@ class OrderControllerTest {
     private OrderService orderService;
 
     @Mock
+    private OrderCheckout checkout;
+
+    @Mock
     private OrderQueries queries;
 
     private OrderInternalApi internalApi;
@@ -67,7 +71,7 @@ class OrderControllerTest {
     void setUp() {
         internalApi = spy(OrderInternalApiFixture.create(orderMapper, orderItemMapper, productSpuClient,
                 new OrderMerchantScope(orderItemMapper, productSpuClient), new OrderPaymentWindow(Duration.ofMinutes(30))));
-        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(orderService, queries),
+        mockMvc = MockMvcBuilders.standaloneSetup(new OrderController(checkout, orderService, queries),
                         new OrderInternalController(internalApi))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -132,7 +136,7 @@ class OrderControllerTest {
     void shouldRecoverOrderByCheckoutRequestForCurrentBuyer() throws Exception {
         OrderVO order = new OrderVO();
         order.setOrderNo("ORD-NEW-001");
-        when(orderService.getOrderByCheckoutRequest(88L, "submit-ord-1")).thenReturn(order);
+        when(checkout.recover(88L, "submit-ord-1")).thenReturn(order);
 
         mockMvc.perform(get("/api/v1/orders/checkout/submit-ord-1").header("X-User-Id", "88"))
                 .andExpect(status().isOk())
@@ -146,7 +150,7 @@ class OrderControllerTest {
         orderVO.setOrderNo("ORD-NEW-001");
         orderVO.setStatus(0);
         orderVO.setTotalAmount(new BigDecimal("88.50"));
-        when(orderService.createOrder(org.mockito.ArgumentMatchers.eq(88L), any(CreateOrderRequest.class)))
+        when(checkout.place(org.mockito.ArgumentMatchers.eq(88L), any(CreateOrderRequest.class)))
                 .thenReturn(orderVO);
 
         mockMvc.perform(post("/api/v1/orders")

@@ -2,6 +2,7 @@ package com.ecommerce.order.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.order.checkout.OrderCheckout;
 import com.ecommerce.order.dto.request.CartCleanupRequest;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderSummaryVO;
@@ -16,10 +17,12 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/v1")
 public class OrderController {
+    private final OrderCheckout checkout;
     private final OrderService orderService;
     private final OrderQueries queries;
 
-    public OrderController(OrderService orderService, OrderQueries queries) {
+    public OrderController(OrderCheckout checkout, OrderService orderService, OrderQueries queries) {
+        this.checkout = checkout;
         this.orderService = orderService;
         this.queries = queries;
     }
@@ -27,7 +30,7 @@ public class OrderController {
     @PostMapping("/orders")
     public Result<OrderVO> create(@RequestHeader("X-User-Id") Long userId,
                                   @Valid @RequestBody CreateOrderRequest request) {
-        return Result.ok(orderService.createOrder(userId, request));
+        return Result.ok(checkout.place(userId, request));
     }
 
     @GetMapping("/orders")
@@ -52,13 +55,13 @@ public class OrderController {
     @GetMapping("/orders/checkout/{requestId}")
     public Result<OrderVO> detailByCheckoutRequest(@RequestHeader("X-User-Id") Long userId,
                                                    @PathVariable String requestId) {
-        return Result.ok(orderService.getOrderByCheckoutRequest(userId, requestId));
+        return Result.ok(checkout.recover(userId, requestId));
     }
 
     @PostMapping("/orders/no/{orderNo}/cart-cleanup")
     public Result<Void> cleanPurchasedCartItems(@RequestHeader("X-User-Id") Long userId, @PathVariable String orderNo,
                                                @Valid @RequestBody CartCleanupRequest request) {
-        return orderService.cleanPurchasedCartItems(userId, orderNo, request.lines());
+        return checkout.cleanPurchasedCart(userId, orderNo, request.lines());
     }
 
     @GetMapping("/orders/{id}")

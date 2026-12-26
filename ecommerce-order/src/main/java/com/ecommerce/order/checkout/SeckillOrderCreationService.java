@@ -1,4 +1,4 @@
-package com.ecommerce.order.service;
+package com.ecommerce.order.checkout;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.constant.OrderStatus;
@@ -21,13 +21,14 @@ import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
-public class SeckillOrderCreationService {
+class SeckillOrderCreationService implements OrderCheckout.SeckillIntake {
     private final OrderMapper orders;
     private final OrderItemMapper items;
     private final OutboxService outbox;
 
+    @Override
     @Transactional
-    public void create(SeckillOrderMessage message) {
+    public void accept(SeckillOrderMessage message) {
         validate(message);
         Order existing = orders.selectOne(new LambdaQueryWrapper<Order>()
                 .eq(Order::getOrderNo, message.getOrderNo()));

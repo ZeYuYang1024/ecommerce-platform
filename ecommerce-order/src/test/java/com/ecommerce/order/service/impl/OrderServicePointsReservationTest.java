@@ -4,6 +4,8 @@ import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.order.checkout.OrderCheckout;
+import com.ecommerce.order.checkout.OrderCheckoutFixture;
 import com.ecommerce.order.client.CartClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
@@ -14,16 +16,18 @@ import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderVO;
 import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
+import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
+import com.ecommerce.order.query.view.OrderViews;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,14 +60,12 @@ class OrderServicePointsReservationTest {
     @Mock
     private MemberClient memberClient;
 
-    private OrderServiceImpl service;
+    private OrderCheckout checkout;
 
     @BeforeEach
     void setUp() {
-        service = OrderServiceFixture.create(orderMapper, itemMapper, productSpuClient, cartClient, null,
-                memberClient, null, outboxService, null);
-        ReflectionTestUtils.setField(service, "pointsDeductionEnabled", true);
-        ReflectionTestUtils.setField(service, "pointsPerYuan", 100);
+        checkout = OrderCheckoutFixture.create(orderMapper, itemMapper, productSpuClient, cartClient, null,
+                memberClient, outboxService, null, null, new OrderViews(new OrderPaymentWindow(Duration.ofMinutes(30))));
     }
 
     @Test
@@ -79,7 +81,7 @@ class OrderServicePointsReservationTest {
         req.setPointsToUse(200);
         req.setClientRequestId("submit-ord-1");
 
-        OrderVO vo = service.createOrder(1L, req);
+        OrderVO vo = checkout.place(1L, req);
 
         assertThat(vo.getOrderNo()).isNotBlank();
         assertThat(vo.getTotalAmount()).isEqualByComparingTo("196.00");
@@ -104,7 +106,7 @@ class OrderServicePointsReservationTest {
         req.setPointsToUse(200);
         req.setClientRequestId("submit-ord-2");
 
-        service.createOrder(1L, req);
+        checkout.place(1L, req);
 
         verify(orderMapper).insert(argThat((Order order) ->
                 order != null
@@ -124,7 +126,7 @@ class OrderServicePointsReservationTest {
         req.setUsePoints(true);
         req.setPointsToUse(120);
 
-        assertThatThrownBy(() -> service.createOrder(1L, req))
+        assertThatThrownBy(() -> checkout.place(1L, req))
                 .isInstanceOf(BusinessException.class);
 
         verify(memberClient, never()).reservePoints(any());
@@ -140,7 +142,7 @@ class OrderServicePointsReservationTest {
         req.setUsePoints(true);
         req.setPointsToUse(200);
 
-        assertThatThrownBy(() -> service.createOrder(1L, req))
+        assertThatThrownBy(() -> checkout.place(1L, req))
                 .isInstanceOf(BusinessException.class);
 
         verify(memberClient, never()).reservePoints(any());
@@ -158,7 +160,7 @@ class OrderServicePointsReservationTest {
         req.setPointsToUse(200);
         req.setClientRequestId("submit-ord-1");
 
-        assertThatThrownBy(() -> service.createOrder(1L, req))
+        assertThatThrownBy(() -> checkout.place(1L, req))
                 .isInstanceOf(BusinessException.class);
         verify(orderMapper, never()).setPointsReservation(any(), any());
     }
@@ -175,7 +177,7 @@ class OrderServicePointsReservationTest {
         req.setPointsToUse(200);
         req.setClientRequestId("submit-ord-1");
 
-        assertThatThrownBy(() -> service.createOrder(1L, req))
+        assertThatThrownBy(() -> checkout.place(1L, req))
                 .isInstanceOf(RuntimeException.class)
                 .hasMessageContaining("item insert failed");
 

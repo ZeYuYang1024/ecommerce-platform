@@ -54,6 +54,16 @@ class OrderModuleBoundariesTest {
     }
 
     @Test
+    void checkoutDoesNotReferenceControllersOrLegacyOrderService() throws IOException {
+        for (Resource type : productionClasses("checkout/**/*.class")) {
+            assertThat(references(type)).as(type.getFilename()).noneMatch(name ->
+                    name.startsWith(ORDER_PACKAGE + "controller/")
+                            || name.equals(ORDER_PACKAGE + "service/OrderService")
+                            || name.equals(ORDER_PACKAGE + "service/impl/OrderServiceImpl"));
+        }
+    }
+
+    @Test
     void existingPublisherAndConsumersAreStillPresent() throws IOException {
         assertThat(productionClasses("outbox/OrderOutboxPublisher.class")).hasSize(1);
         assertThat(productionClasses("consumer/*Consumer.class"))

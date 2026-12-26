@@ -1,6 +1,7 @@
 package com.ecommerce.order.service.impl;
 
 import com.ecommerce.common.outbox.OutboxService;
+import com.ecommerce.order.checkout.OrderCheckoutFixture;
 import com.ecommerce.order.client.CartClient;
 import com.ecommerce.order.client.CouponClient;
 import com.ecommerce.order.client.LogisticsClient;
@@ -39,7 +40,9 @@ public final class OrderServiceFixture {
         var views = new OrderViews(window);
         var queries = OrderQueriesFixture.create(orders, items, logistics, scope, views);
         var internalApi = OrderInternalApiFixture.create(orders, items, product, scope, window);
-        return new OrderServiceImpl(orders, items, product, cart, coupons, member, outbox, couponReleaseOutbox,
-                queries, (OrderQueries.Management) queries, internalApi, window, views, scope);
+        var checkout = OrderCheckoutFixture.create(orders, items, product, cart, coupons, member, outbox,
+                couponReleaseOutbox, queries, views);
+        return new OrderServiceImpl(orders, items, checkout, queries, (OrderQueries.Management) queries,
+                internalApi, window, scope, outbox);
     }
 }
