@@ -37,8 +37,17 @@ class CouponServiceImplTest {
     @Mock
     private UserCouponMapper userCouponMapper;
 
+    @Mock
+    private org.springframework.jdbc.core.JdbcTemplate db;
+
     @InjectMocks
     private CouponServiceImpl couponService;
+
+    @org.junit.jupiter.api.BeforeEach
+    void unguardedSchema() {
+        org.mockito.Mockito.lenient().when(db.queryForObject(any(String.class),
+                org.mockito.ArgumentMatchers.eq(Integer.class))).thenReturn(0);
+    }
 
     @Test
     void use_shouldMarkCouponWithConditionalAtomicUpdate() {

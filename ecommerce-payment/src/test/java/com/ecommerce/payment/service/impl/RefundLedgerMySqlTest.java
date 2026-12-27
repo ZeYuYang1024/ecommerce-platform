@@ -1,0 +1,223 @@
+package com.ecommerce.payment.service.impl;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
+import com.ecommerce.common.checkout.CheckoutV2;
+import com.ecommerce.common.checkout.CheckoutV2.*;
+import com.ecommerce.common.config.MetaObjectHandlerConfig;
+import com.ecommerce.common.config.MybatisPlusConfig;
+import com.ecommerce.common.dto.AfterSaleRefundRequest;
+import com.ecommerce.common.dto.CompensationRefundRequest;
+import com.ecommerce.common.outbox.OutboxMapper;
+import com.ecommerce.common.outbox.OutboxServiceImpl;
+import com.ecommerce.common.result.Result;
+import com.ecommerce.payment.controller.CheckoutRefundController;
+import com.ecommerce.common.dto.OrderInternalVO;
+import com.ecommerce.payment.client.OrderClient;
+import com.ecommerce.payment.dto.request.PayRequest;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import com.ecommerce.payment.mapper.PaymentMapper;
+import com.ecommerce.payment.mapper.RefundMapper;
+import com.ecommerce.payment.service.RefundLedger;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+
+import static org.assertj.core.api.Assertions.*;
+
+@EnabledIfEnvironmentVariable(named = "PAYMENT_TEST_PORT", matches = "[0-9]{4,5}")
+class RefundLedgerMySqlTest {
+    private final String token = UUID.randomUUID().toString();
+    private final OrderClient orders = mock(OrderClient.class);
+    private JdbcTemplate jdbc;
+    private PaymentServiceImpl service;
+    private RefundLedger ledger;
+
+    @BeforeEach
+    void setup() throws Exception {
+        var ds = new DriverManagerDataSource("jdbc:mysql://127.0.0.1:" +
+                System.getenv("PAYMENT_TEST_PORT") + "/payment_test", "root", "");
+        jdbc = new JdbcTemplate(ds);
+        var configuration = new MybatisConfiguration();
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(ds);
+        factory.setConfiguration(configuration);
+        factory.setPlugins(new MybatisPlusConfig().mybatisPlusInterceptor());
+        factory.setGlobalConfig(GlobalConfigUtils.defaults()
+                .setMetaObjectHandler(new MetaObjectHandlerConfig().metaObjectHandler()));
+        var sessions = new SqlSessionTemplate(factory.getObject());
+        configuration.addMapper(OutboxMapper.class);
+        configuration.addMapper(RefundMapper.class);
+        configuration.addMapper(PaymentMapper.class);
+        var json = JsonMapper.builder().build();
+        var outbox = new OutboxServiceImpl(sessions.getMapper(OutboxMapper.class), json::writeValueAsString);
+        ledger = new RefundLedger(jdbc, json::writeValueAsString, (order, credential) -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(credential).isEqualTo(token);
+            return Result.ok(new Source(order, 701, Origin.V2, Phase.ACCEPTED, null, "intent",
+                    order.equals("open") ? Decision.OPEN : Decision.COMMIT, 1L, Map.of(), null, 0));
+        }, token, true);
+        service = new PaymentServiceImpl(sessions.getMapper(PaymentMapper.class),
+                sessions.getMapper(RefundMapper.class), orders, outbox);
+        var manager = new DataSourceTransactionManager(ds);
+        var interceptor = new TransactionInterceptor();
+        interceptor.setTransactionManager(manager);
+        interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var proxy = new ProxyFactory(ledger);
+        proxy.addAdvice(interceptor);
+        ledger = (RefundLedger) proxy.getProxy();
+        service.configure(ledger, manager);
+        jdbc.execute("DROP TRIGGER IF EXISTS reject_event");
+        for (String table : new String[]{"checkout_refund_attempt","checkout_refund_evidence",
+                "refund","payment","message_outbox"}) jdbc.update("DELETE FROM " + table);
+        jdbc.update("""
+                INSERT INTO payment(id,payment_no,order_no,order_id,user_id,amount,status)
+                VALUES (1,'payA','A',1,701,17,1),(2,'payB','B',2,701,0,1)
+                """);
+    }
+
+    private AfterSaleRefundRequest manual(String key, int amount) {
+        return new AfterSaleRefundRequest(null, 1L, "A", 701L, "refund", 0, BigDecimal.valueOf(amount), key);
+    }
+
+    @Test
+    void partialThenFullAndMultipleLinks() {
+        service.refundAfterSale(manual("A:bad", 18));
+        assertThat(ledger.page(null, 0, 100).items()).isEmpty();
+        assertThat(count("checkout_refund_attempt")).isOne();
+        service.refundAfterSale(manual("A:first", 3));
+        service.refundAfterSale(manual("A:second", 4));
+        service.refundAfterSale(manual("A:third", 10));
+        var first = ledger.page("A", 0, 2);
+        assertThat(first.items()).hasSize(2);
+        assertThat(first.items().getLast().cumulativeRefundAmount()).isEqualByComparingTo("7");
+        var last = ledger.page(null, Long.parseLong(first.nextCursor()), 2);
+        assertThat(last.nextCursor()).isNull();
+        assertThat(last.items().getFirst().refundType()).isEqualTo(RefundType.FULL);
+        jdbc.update("UPDATE refund SET id=9223372036854775806 WHERE amount=3");
+        service.refundCompensation(new CompensationRefundRequest("A", "cancel"));
+        service.refundCompensation(new CompensationRefundRequest("A", "retry", true));
+        service.refundAfterSale(new AfterSaleRefundRequest(9L, 1L, "A", 701L, "sale", 2, null));
+        var full = ledger.page("A", 0, 100).items().getLast();
+        assertThat(full.associations()).extracting(Association::origin)
+                .containsExactly("MANUAL", "COMPENSATION", "AFTER_SALE");
+        assertThat(full.originalMessage()).isEqualTo(jdbc.queryForObject(
+                "SELECT payload_json FROM message_outbox WHERE aggregate_id='A:third'", String.class));
+        assertThat(count("refund")).isEqualTo(3);
+        assertThat(ledger.page("B", 0, 100).items()).isEmpty();
+    }
+
+    @Test
+    void rollbackAndZero() {
+        jdbc.execute("CREATE TRIGGER reject_event BEFORE INSERT ON message_outbox FOR EACH ROW " +
+                "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected'");
+        var request = new CompensationRefundRequest("B", "cancel");
+        assertThatThrownBy(() -> service.refundCompensation(request)).isInstanceOf(RuntimeException.class);
+        assertThat(count("refund") + count("checkout_refund_evidence") + count("checkout_refund_attempt")).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM payment WHERE id=2", Integer.class)).isOne();
+        jdbc.execute("DROP TRIGGER reject_event");
+        service.refundCompensation(request);
+        var fact = ledger.page("B", 0, 100).items().getFirst();
+        assertThat(fact.paidAmount()).isZero();
+        assertThat(fact.refundType()).isEqualTo(RefundType.FULL);
+    }
+
+    @Test
+    void concurrencyAndSource() throws Exception {
+        assertThatThrownBy(() -> service.refundCompensation(new CompensationRefundRequest("open", "")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ledger.verify("A", 702L)).isInstanceOf(IllegalStateException.class);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var one = pool.submit(() -> service.refundAfterSale(manual("A:m", 5)));
+            var two = pool.submit(() -> service.refundAfterSale(manual("A:m", 5)));
+            one.get();
+            two.get();
+        }
+        assertThat(count("refund")).isOne();
+        assertThat(count("checkout_refund_evidence")).isOne();
+        assertThat(count("message_outbox")).isOne();
+    }
+
+    @Test
+    void failedCompensationCanSucceedAndOutboxPurgeDoesNotRepeatPartial() {
+        var retry = new CompensationRefundRequest("B", "cancel");
+        jdbc.update("UPDATE payment SET status=0 WHERE id=2");
+        assertThatThrownBy(() -> service.refundCompensation(retry))
+                .isInstanceOf(com.ecommerce.common.result.BusinessException.class);
+        assertThat(count("checkout_refund_attempt")).isOne();
+        assertThat(count("message_outbox")).isZero();
+        jdbc.update("UPDATE payment SET status=1 WHERE id=2");
+        service.refundCompensation(retry);
+        assertThat(count("checkout_refund_attempt")).isEqualTo(2);
+        assertThat(ledger.page("B", 0, 10).items()).hasSize(1);
+        service.refundAfterSale(manual("A:partial", 2));
+        jdbc.update("DELETE FROM message_outbox");
+        service.refundAfterSale(manual("A:partial", 2));
+        assertThat(count("refund")).isEqualTo(2);
+        assertThat(ledger.page("A", 0, 10).items()).hasSize(1);
+    }
+
+    @Test
+    void captureAndManualFullBeforeOrderAcceptsPayment() {
+        var order = new OrderInternalVO();
+        order.setId(3L);
+        order.setStatus(0);
+        order.setTotalAmount(BigDecimal.TEN);
+        order.setOrderNo("C");
+        order.setUserId(701L);
+        when(orders.getOrderByOrderNo("C", 701L)).thenReturn(Result.ok(order));
+        var request = new PayRequest();
+        request.setOrderNo("C");
+        request.setAmount(BigDecimal.TEN);
+        var payment = service.pay(701L, request);
+        service.refundAfterSale(new AfterSaleRefundRequest(null, 3L, "C", 701L, "manual", 0,
+                BigDecimal.TEN, "C:full"));
+        var fact = ledger.page("C", 0, 100).items().getFirst();
+        assertThat(fact.paymentNo()).isEqualTo(payment.getPaymentNo());
+        assertThat(fact.associations()).containsExactly(new Association("C:full", null, "C:full", null, "MANUAL"));
+        assertThat(fact.refundType()).isEqualTo(RefundType.FULL);
+        assertThat(count("message_outbox")).isEqualTo(2);
+    }
+
+    @Test
+    void afterSaleRetriesUseSeparateAttempts() {
+        service.refundAfterSale(new AfterSaleRefundRequest(9L, 1L, "A", 701L, "sale", 1, BigDecimal.ONE));
+        service.refundAfterSale(new AfterSaleRefundRequest(9L, 1L, "A", 701L, "sale", 2, null));
+        assertThat(count("checkout_refund_attempt")).isEqualTo(2);
+        var fact = ledger.page("A", 0, 100).items().getFirst();
+        assertThat(fact.associations()).containsExactly(new Association("9:2", 9L, null, 2, "AFTER_SALE"));
+    }
+
+    @Test
+    void accessAndBounds() {
+        var controller = new CheckoutRefundController(ledger, "", token);
+        var request = new MockHttpServletRequest();
+        assertThat(controller.refunds(request, null, "0", "100").getStatusCode().value()).isEqualTo(403);
+        request.addHeader(CheckoutV2.TOKEN, token);
+        assertThat(controller.refunds(request, null, "0", "100").getStatusCode().value()).isEqualTo(200);
+        assertThat(controller.refunds(request, null, "0", "501").getStatusCode().value()).isEqualTo(400);
+        request.addHeader(CheckoutV2.TOKEN, token);
+        assertThat(controller.refunds(request, null, "0", "100").getStatusCode().value()).isEqualTo(403);
+    }
+
+    private int count(String table) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class);
+    }
+}

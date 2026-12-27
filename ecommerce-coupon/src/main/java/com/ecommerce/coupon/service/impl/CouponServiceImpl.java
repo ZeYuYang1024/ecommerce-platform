@@ -17,6 +17,7 @@ import com.ecommerce.coupon.service.CouponService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -36,6 +37,25 @@ public class CouponServiceImpl implements CouponService {
 
     private final CouponTemplateMapper templateMapper;
     private final UserCouponMapper userCouponMapper;
+
+    private final JdbcTemplate db;
+    @org.springframework.beans.factory.annotation.Value("${checkout.v2.enabled:false}")
+    private boolean guarded;
+
+    // On an unmigrated deployment retain the original path. After activation even
+    // an instance restarted with its flag off may no longer write without proof.
+    private void requireUnguarded(boolean release) {
+        if (guarded) throw new BusinessException(CouponErrorCode.COUPON_FORBIDDEN);
+        Integer tables = db.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='checkout_coupon_gate'
+                """, Integer.class);
+        if (tables != 0 && !Boolean.FALSE.equals(db.queryForObject(
+                "SELECT guarded OR (? AND NOT release_enabled) FROM checkout_coupon_gate WHERE id=1 FOR SHARE",
+                Boolean.class, release))) {
+            throw new BusinessException(CouponErrorCode.COUPON_FORBIDDEN);
+        }
+    }
 
     @Override
     public CouponTemplate createTemplate(CouponTemplate template) {
@@ -383,6 +403,7 @@ public class CouponServiceImpl implements CouponService {
     @Override
     @Transactional
     public void use(Long userCouponId, String orderNo) {
+        requireUnguarded(false);
         UserCoupon userCoupon = userCouponMapper.selectById(userCouponId);
         if (userCoupon == null) {
             throw new BusinessException(CouponErrorCode.COUPON_ALREADY_USED);
@@ -403,6 +424,7 @@ public class CouponServiceImpl implements CouponService {
     @Override
     @Transactional
     public void release(Long userCouponId, String orderNo) {
+        requireUnguarded(true);
         if (userCouponId == null || orderNo == null || orderNo.isBlank()) return;
         userCouponMapper.releaseForOrder(userCouponId, orderNo);
     }
