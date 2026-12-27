@@ -14,6 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class MemberOrderPaymentService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.ReleaseGate gate;
     private final MemberOrderFinanceMapper finance;
     private final PointsReservationMapper reservations;
     private final PointsReservationService reservationService;
@@ -43,6 +45,7 @@ public class MemberOrderPaymentService {
 
     @Transactional
     public void cancel(String orderNo) {
+        if (gate != null) gate.check();
         finance.lockOrder(orderNo);
         PointsReservation reservation = findReservation(orderNo);
         if (reservation != null && "RESERVED".equals(reservation.getStatus())) {

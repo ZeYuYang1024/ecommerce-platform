@@ -16,6 +16,9 @@ import java.time.LocalDateTime;
 @Component
 @RequiredArgsConstructor
 public class OrphanPointsReservationJob {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.CheckoutDriver checkout;
+
     private final PointsReservationMapper reservations;
     private final OrderClient orders;
     private final MemberOrderPaymentService payments;
@@ -26,11 +29,16 @@ public class OrphanPointsReservationJob {
         LocalDateTime now = LocalDateTime.now();
         while (true) {
             var page = reservations.selectList(new LambdaQueryWrapper<PointsReservation>()
+                    .apply(checkout != null, "checkout_key IS NULL")
                     .gt(PointsReservation::getId, cursor).eq(PointsReservation::getStatus, "RESERVED")
                     .le(PointsReservation::getExpiredAt, now).orderByAsc(PointsReservation::getId).last("LIMIT 100"));
             if (page.isEmpty()) return;
             for (PointsReservation reservation : page) {
                 try {
+                    if (checkout != null) {
+                        checkout.inspectLegacy(reservation);
+                        continue;
+                    }
                     var order = orders.getOrderForMember(reservation.getOrderNo());
                     if (order != null && order.getCode() == 404) payments.cancel(reservation.getOrderNo());
                 } catch (RuntimeException failure) {

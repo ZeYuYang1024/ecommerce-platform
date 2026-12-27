@@ -32,6 +32,8 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class RefundCompensationServiceImpl implements RefundCompensationService {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.ReleaseGate gate;
 
     private final PointsReservationMapper pointsReservationMapper;
     private final MemberOrderFinanceMapper finance;
@@ -45,6 +47,7 @@ public class RefundCompensationServiceImpl implements RefundCompensationService 
     @Override
     @Transactional
     public RefundCompensationResult compensate(RefundCompensationRequest request) {
+        if (gate != null) gate.check();
         RefundCompensationResult result = newResult();
         String orderNo = request.getOrderNo();
         finance.lockOrder(orderNo);
@@ -125,6 +128,13 @@ public class RefundCompensationServiceImpl implements RefundCompensationService 
         result.setRestoredPoints(0);
         result.setReversedGrowth(0);
         return result;
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void applyVerified(com.ecommerce.common.checkout.CheckoutV2.Outcome target) {
+        applyBenefits(target.orderNo(), target.userId(), target.paidAmount(), target.refundTotal(),
+                target.fullSuccess(), newResult());
     }
 
     private void applyBenefits(String orderNo, Long userId, BigDecimal paid, BigDecimal refunded, boolean full,
