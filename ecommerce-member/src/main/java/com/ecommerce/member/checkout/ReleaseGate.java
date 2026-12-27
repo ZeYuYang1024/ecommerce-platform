@@ -1,14 +1,13 @@
 package com.ecommerce.member.checkout;
 
 import lombok.RequiredArgsConstructor;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.*;
 
 @Component
 @RequiredArgsConstructor
-@ConditionalOnProperty(name="checkout.v2.enabled",havingValue="true")
+@org.springframework.context.annotation.Conditional(CheckoutGuard.Serving.class)
 public class ReleaseGate {
     private final JdbcTemplate db;
 
