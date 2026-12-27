@@ -330,7 +330,7 @@ public abstract class OrderMySqlFixture {
     }
 
     @BeforeAll
-    static void setup() throws Exception {
+    static void setup(org.junit.jupiter.api.TestInfo test) throws Exception {
         var port = System.getenv("ORDER_PHASE1_MYSQL_PORT");
         var token = System.getenv("ORDER_PHASE1_MYSQL_TOKEN");
         require(
@@ -469,6 +469,7 @@ public abstract class OrderMySqlFixture {
 
         var ctx = new GenericWebApplicationContext();
         context = ctx;
+        if (test.getTestClass().orElseThrow() == CheckoutV2MySqlTest.class) CheckoutV2MySqlTest.configure(ctx);
         ctx.getDefaultListableBeanFactory().setAllowCircularReferences(false);
         ctx.setServletContext(new MockServletContext());
         ctx.getBeanFactory()

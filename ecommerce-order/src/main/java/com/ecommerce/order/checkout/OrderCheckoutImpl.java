@@ -143,7 +143,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         Order order = new Order();
         order.setId(SnowflakeUtils.nextId());
         order.setOrderNo(
-                requestId == null
+                LegacyScope.current() != null ? LegacyScope.current().orderNo() : requestId == null
                         ? generateOrderNo()
                         : "C"
                                 + digest(userId + ":" + requestId)
@@ -216,7 +216,7 @@ class OrderCheckoutImpl implements OrderCheckout {
             }
 
             if (request.getUserCouponId() != null) {
-                releaseCouponIfCheckoutRollsBack(request.getUserCouponId(), order.getOrderNo());
+                if (LegacyScope.current() == null) releaseCouponIfCheckoutRollsBack(request.getUserCouponId(), order.getOrderNo());
                 Result<Void> used =
                         couponClient.use(
                                 new CouponUseRequest(
@@ -231,7 +231,7 @@ class OrderCheckoutImpl implements OrderCheckout {
 
             return views.created(order);
         } catch (RuntimeException ex) {
-            releaseReservedPointsQuietly(
+            if (LegacyScope.current() == null) releaseReservedPointsQuietly(
                     order.getPointsReservationNo(), order.getOrderNo(), "ORDER_CREATE_FAILED");
             throw ex;
         }
@@ -350,7 +350,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         return views.replayed(order, itemMapper.findByOrderIds(List.of(order.getId())));
     }
 
-    private String checkoutFingerprint(CreateOrderRequest request) {
+    static String checkoutFingerprint(CreateOrderRequest request) {
         Map<Long, Long> quantities = new java.util.TreeMap<>();
         request.getItems()
                 .forEach(
@@ -377,7 +377,7 @@ class OrderCheckoutImpl implements OrderCheckout {
                         + quantities);
     }
 
-    private String digest(String value) {
+    static String digest(String value) {
         try {
             return HexFormat.of()
                     .formatHex(
@@ -431,7 +431,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         return skuMap;
     }
 
-    private String snapshotItemName(SkuBatchVO sku) {
+    static String snapshotItemName(SkuBatchVO sku) {
         String skuName = Objects.toString(sku.getSkuName(), "").strip();
         String spuName = Objects.toString(sku.getSpuName(), "").strip();
         String spec = formatSkuSpec(sku.getSpec());
@@ -456,7 +456,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         return name.substring(0, end) + suffix;
     }
 
-    private String formatSkuSpec(String spec) {
+    static String formatSkuSpec(String spec) {
         if (spec == null || spec.isBlank()) {
             return "";
         }
@@ -584,7 +584,7 @@ class OrderCheckoutImpl implements OrderCheckout {
                 });
     }
 
-    private String generateOrderNo() {
+    static String generateOrderNo() {
         return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                 + String.format("%06d", Math.abs((int) (System.nanoTime() % 1_000_000)));
     }

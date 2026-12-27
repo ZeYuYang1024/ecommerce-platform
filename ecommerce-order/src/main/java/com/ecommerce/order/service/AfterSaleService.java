@@ -3,6 +3,8 @@ package com.ecommerce.order.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.constant.OrderStatus;
+import com.ecommerce.common.checkout.CheckoutV2.RefundEvidence;
+import com.ecommerce.order.settlement.CheckoutLedger;
 import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.ManualRefundCommand;
 import com.ecommerce.common.dto.OrderInventoryMessage;
@@ -39,6 +41,9 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual, OrderAfterSales.Outcomes {
     public static final String RELEASE_TOPIC = "after-sale-stock-release";
+
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private CheckoutLedger ledger;
 
     private final OrderMapper orders;
     private final OrderItemMapper items;
@@ -134,6 +139,8 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
         application.setStatus(AfterSale.Status.REFUNDING);
         application.setFailureReason(null);
         update(application);
+        if (ledger != null) ledger.request(application.getOrderNo(),
+                application.getId() + ":" + application.getRefundAttempt(), application.getAmount());
         outbox.enqueue("after-sale", application.getOrderNo(), AfterSaleRefundRequest.TOPIC,
                 new AfterSaleRefundRequest(application.getId(), application.getOrderId(), application.getOrderNo(),
                         application.getUserId(), application.getReason(), application.getRefundAttempt(),
@@ -176,6 +183,7 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
             throw new RejectedManualRefund();
         }
 
+        if (ledger != null) ledger.request(orderNo, key, amount);
         orders.setManualRefundKey(order.getId(), key);
         outbox.enqueue("manual-refund", key, AfterSaleRefundRequest.TOPIC,
                 new AfterSaleRefundRequest(null, order.getId(), orderNo, order.getUserId(), command.reason(),
@@ -202,6 +210,41 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
             finishMissingOrder(result);
             return;
         }
+        if (ledger != null && ledger.managed(order.getOrderNo())) {
+            ledger.inbox(order.getOrderNo(), result);
+            if (!"FAILED".equals(result.getRefundStatus()) || !Objects.equals(order.getUserId(), result.getUserId())) return;
+        }
+        applyResult(result, order, false);
+    }
+
+    @Transactional
+    public void verifiedRefund(RefundEvidence evidence) {
+        Order order = lookupOrder(evidence.orderNo(), true);
+        if (order == null || !ledger.managed(order.getOrderNo())) throw new IllegalStateException();
+        var prior = ledger.lock(order.getOrderNo());
+        if (prior.refundNos().contains(evidence.refundNo())) {
+            ledger.verifyReplay(evidence);
+            return;
+        }
+        var association = evidence.associations().stream()
+                .filter(a -> ledger.matches(order, evidence, a))
+                .findFirst().orElseThrow();
+        if (association.afterSaleId() != null) {
+            var application = findCase(order.getId(), true);
+            if (application == null || !application.getId().equals(association.afterSaleId())
+                    || !Objects.equals(application.getRefundAttempt(), association.refundAttempt())
+                    || evidence.refundType() != com.ecommerce.common.checkout.CheckoutV2.RefundType.FULL)
+                throw new IllegalStateException();
+        }
+        ledger.change(order, false, false, evidence, association.origin());
+        var result = new OrderRefundedMessage(evidence.refundNo(), evidence.orderNo(), evidence.userId(),
+                evidence.refundAmount(), evidence.refundType().name(), evidence.refundStatus(), null, null,
+                association.afterSaleId(), null, association.refundAttempt(), evidence.cumulativeRefundAmount(),
+                association.manualRefundKey());
+        applyResult(result, order, true);
+    }
+
+    private void applyResult(OrderRefundedMessage result, Order order, boolean verified) {
         AfterSale application = findCase(order.getId(), true);
         boolean manual = result.getManualRefundKey() != null
                 && Objects.equals(result.getManualRefundKey(), order.getManualRefundKey());
@@ -240,7 +283,8 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
             return;
         }
         if (cancelled) {
-            orders.transitionStatus(order.getId(), OrderStatus.CANCELLED, OrderStatus.REFUNDED);
+            if (!orders.transitionStatus(order.getId(), OrderStatus.CANCELLED, OrderStatus.REFUNDED) && verified)
+                throw new IllegalStateException();
             recordRefund(application, result, null);
             return;
         }
@@ -252,6 +296,7 @@ public class AfterSaleService implements OrderAfterSales, OrderAfterSales.Manual
                 : (Objects.equals(current, OrderStatus.PAID) || Objects.equals(current, OrderStatus.PENDING))
                 && orders.transitionStatus(order.getId(), current, OrderStatus.REFUNDED);
         if (!migrated) {
+            if (verified) throw new IllegalStateException();
             log.error("Refund succeeded but order state could not be migrated: orderNo={}, refundNo={}, orderStatus={}",
                     result.getOrderNo(), result.getRefundNo(), order.getStatus());
             recordRefund(application, result, "退款已成功，订单状态迁移失败，库存未自动释放");

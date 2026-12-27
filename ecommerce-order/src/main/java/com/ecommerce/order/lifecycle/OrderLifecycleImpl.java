@@ -34,6 +34,9 @@ import java.util.Objects;
 class OrderLifecycleImpl
         implements OrderLifecycle, OrderLifecycle.Expiry, OrderPaymentWrites {
 
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.order.settlement.CheckoutLedger ledger;
+
     private final OrderMapper orderMapper;
     private final OrderItemMapper itemMapper;
     private final OrderPaymentWindow paymentWindow;
@@ -135,6 +138,7 @@ class OrderLifecycleImpl
         }
         if (!orderMapper.transitionStatus(locked.getId(), OrderStatus.PENDING, OrderStatus.PAID))
             return false;
+        if (ledger != null) ledger.change(locked, true, false, null, null);
         List<Long> spuIds =
                 itemMapper
                         .selectList(
@@ -197,6 +201,7 @@ class OrderLifecycleImpl
     }
 
     private void publishCancellation(Order order) {
+        if (ledger != null) ledger.change(order, false, true, null, null);
         List<OrderItemMessage> releaseItems =
                 itemMapper
                         .selectList(
