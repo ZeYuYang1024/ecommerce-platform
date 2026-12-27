@@ -1,5 +1,6 @@
 # 收银台实现独立复核
 
+> **返工结论以文末为准。** 原两项 P0 的指定反例已通过定向复核。仍不建议开启灰度。以下首轮结论及矩阵保留作为复现基线。
 审查区间为 8a66990..fea5233，含七组开发提交及合并，差异共 80 文件。按 design §2–7、verification §4/8/11 和 impl-contract 核对。**禁止开启灰度**。P0 表示资金或资产事实可持续不一致，P1 表示恢复、兼容或准入阻塞。除 tests 列明的执行结果外，以下时序均为源码推演。只修改报告，未修业务代码。
 
 ## 可达反例与修订
@@ -104,3 +105,41 @@ System.out.println("matches="+new CheckoutLedger(null,j).matches(o,e,a));
 ```
 
 回归保留默认旧路径及基线缺陷复现断言。未执行真实跨 JVM、TLS、RocketMQ、网关、JDBC 断连或进程强杀。修订后优先串联支付原始输出与两端入账，再以双消费组和旧客户端复跑，保留原消息、关联、订单版本、资金流水和券绑定证据。
+
+## 返工复审 · b6521b3
+
+与任务分支 e2f7b41 的 tree 均为 cba237a97eb6c42e4df721afaa3510e06ce2d3db。先在 fea5233 的隔离构建副本按上方原探针复跑，输出 `matches=false`，再核对 df34925、7d08822、1293007 和本轮实测。仅对 P0-1 独立重跑旧版探针，其他旧版失败参考各服务报告。本轮独立运行修后测试。以下覆盖首轮对应判断，不将替身联测计为完整财务验收。
+
+|首轮项|修订核对与现判|
+|---|---|
+|P0-1|支付保留原 JSON 和请求键，RefundLedgerMySqlTest 验证原文、分页及重放。CheckoutLedger.matches 核原前缀、单号、追偿、FULL 与取消，会员 CheckoutDriver.association 核原前缀和取消全退。正反探针一致，订单 compensationRequiresOriginalPrefix 两种接纳顺序均通过。指定错键关闭。|
+|P0-2|会员 replay 遇 PENDING 在删除前返回。旧 RESERVED 扫描不再依赖到期时间，1–3 核数量后确认，4 取消，5 拉全退凭据。无积分旧单依赖待办中的支付消息。MemberLedgerTest.lifecycle 通过，原提前消费路径关闭。未验证真实双消费组和首次消息完全丢失。|
+|P1-1|订单取消同事务写 checkout_legacy_cancel，反查按单号、用户、代号及券号连接 CREATED。legacyCancelSurvivesRefund 验证末态仍可查，满足 LegacyCoupons.release 读取字段。新建 LEGACY 取证缺口关闭。HISTORICAL 及升级前已取消转全退的单无自动补证，仍需隔离。|
+|P1-2|签发先验券号和 Source，存量坏登记锁内排除主单、意图、任务和分支摘要后作 INVALID_COUPON 最小终止。invalidCouponCannotPoisonNonce 和 repairPoisonedRegistration 通过。|
+|P1-3|finishDrive 和 deliver 最终 SQL 复核 owner、epoch、RUNNING 和数据库租期，通知另限版本。expiredAckAfterFence、expiredRejectionCannotAbort、olderAckLeavesNewerRevisionPending 通过。会员同版先核集合、补缺号和复核财务汇总再回执。原反例关闭，跨进程失租与账实损坏演练仍缺。|
+|P1-4|订单、会员、支付增加持久启用保护。会员五路持久游标、独立退款调度及超时改善积压恢复。局部关闭，仍有下述启动与容量风险。|
+
+### 接口、部署和恢复阻塞
+
+1. **P1，启动可用不保证可恢复。** CheckoutStartupGuard 检表、桶及部分意图关系，未逐项验证出站密钥。LegacyScope.token 到首次调用才取值。若缺 order-member-abort 而 prepare 正常，双资产中积分已占、券拒绝，UNDO_POINTS 无法发出。券服务关闭配置会撤掉 BranchController，库中 guarded 仍阻止旧写。启用前逐方向做真实认证探活，尤其撤销、封口和两端反查。停写只关桶，保留服务、密钥及快照解密能力。
+2. **P1，迁移与回退。** 订单默认关闭且无 checkout 表时仍查询 client_request_id，需先装 2026-11-28-checkout-operations；仅 docs/init.sql 无该列。已装首版的库不能重跑整份订单 DDL。仅追加 activation 默认 false 遇已有 V2/LEGACY 会拒启，须先排空、核对并审计初始化。会员按升级段加列与游标，支付迁移须显式选支付库。禁止复制空标记掩盖错位备份。删掉已提交单的 route 而保留主单、意图和 active 时，订单启动检查从 route 出发无法发现该缺行。恢复前必须双向核主单、路由、意图、分支和退款集合。
+3. **P1，V20 实测死锁。** 订单日志 CheckoutRecovery.repair:142 对 OPEN 执行 INSERT SELECT NOT EXISTS 遇 MySQL 死锁，当前 decisions 中后续修复和超时处理会跳过。另见 12 条 DRIVE 死锁告警。本轮最终追平，不能由此保证持续负载下不饥饿。建议按主键分批查缺、短事务条件插入，按任务类型隔离失败并监测最老未决年龄。会员 scanOrders 四路仍串行，单笔远程调用可跨过两秒软预算。旧 REFUNDED 反查每次从第一页最多十页，超过上限须有持久续扫或人工告警。
+4. **P1，非补偿凭据仍有校验差异。** CheckoutLedger.matches 对人工请求允许 requestKey 等于 manualRefundKey 即通过键检查，未要求原 idempotencyKey 为 payment-refund:单号:退款号，会员 association 要求该格式。保留真实人工键、金额及买家但破坏原消息键，订单可能先推进，会员拒绝。正常生产者生成正确格式，此为异常凭据路径。统一 origin、原键和尝试校验，补错键测试。
+
+### 本轮 tests
+
+使用临时 git archive 副本和各自随机回环端口 MySQL，未修改业务代码。实库命令及支付初始化沿用上方 tests。
+
+|命令|退出码|结果|
+|---|---|---|
+|jshell --class-path "$cp" -，首轮原样|0|旧版 matches=false。|
+|jshell --class-path "$cp:../member/ecommerce-member/target/classes" -|0|将原探针末行改为覆写 lock 返回 CANCELLED_AFTER_PAY、fullSuccess=true、成功号 R 的目标，同时反射调用会员 association。原键两端 true，改原键为 O 并重建 evidence 后均 false。这里只替代订单锁读。|
+|bash ecommerce-order/test-checkout.sh -Dtest=CheckoutV2MySqlTest -Dsurefire.failIfNoSpecifiedTests=false|0|21 项通过，含参数化两种顺序。|
+|bash ecommerce-member/test-checkout-mysql.sh|0|会员 25 项通过，含生命周期实库测试。|
+|带 PAYMENT_TEST_PORT 的 mvn -o -pl ecommerce-payment -am test -Dtest=RefundLedgerMySqlTest -Dsurefire.failIfNoSpecifiedTests=false|0|11 项通过。|
+|bash ecommerce-coupon/test-checkout-mysql.sh -Dtest=CouponCheckoutMySqlTest -Dsurefire.failIfNoSpecifiedTests=false|0|10 项通过。|
+|bash scripts/checkout-v2/build.sh && python3 -u scripts/checkout-v2/run.py|0|订单、会员、券三个 JVM 启动及 SIGKILL 恢复。支付与商品使用中继替身，禁用 MQ。最终 70 COMMIT、5 ABORT、余额 1120，有键和无键旧单均成功。|
+|支付启动探针，java --class-path 'BOOT-INF/classes:BOOT-INF/lib/*' --source 21，内存源|0|解包本轮支付 jar，用 SpringApplication(PaymentApplication.class)，禁用发现、MQ 自动配置并移除 paymentOutboxPublisher，独立三密钥，随机回环端口。以订单令牌 GET /internal/checkout/v2/refunds 得 HTTP 200、code 200、空 items、null 游标。先前两次 JShell 受控制台和类加载影响，stdin 源不可 seek，改用内存文件成功。|
+|bash scripts/test-order-phase1-mysql.sh -- mvn -o -B -ntp test|0|23 模块 BUILD SUCCESS，176 秒，Surefire XML 1456 项，零失败、零错误。跳过订单 20、券 10、会员 1、支付 11，均由上列专库重跑。订单启用后参数化展开为 21 项。|
+
+**矩阵增量。** V03、05、06、07、14、15、16、17、21、24、25、26、28 新增真实进程或网络证据。提交前断线返回双 503、OPEN 后恢复，提交后断线双 200、COMMIT。会员超时 2.06 秒，部分过期余额 2920，重建通知有凭据。V09 争券返回 200 与 40010007。V20 同键 48 次仅一个 200，60 个不同键首轮 48 次 200、12 次 503，后续追平。V25 关闸确认 05:39:32.646610，前一裁决 05:39:32.619407。V27 纯券零元 ABORT。其余沿用首轮缺口。支付独立 HTTP 探活未串入三服务退款链，尚缺真实 MQ、网关、TLS、跨日结算、跨库恢复及持续积压证明。维持关闸。
