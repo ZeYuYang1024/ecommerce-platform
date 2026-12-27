@@ -1,8 +1,23 @@
 # 候选方案 01 · Phase 4.1A Merchant 试点可靠性专项设计
 
-**Phase 4 已独立归档，保留默认旧 Publisher。生产试点继续暂缓。** 建议用稳定的审批记录 ID 识别通知业务事件，在 Notification 本地持久化处理状态和渠道调用所有权。同一事件的重投、重发以及重复生成的 Outbox 可以归并。渠道结果不明时必须保留可核查的状态。本轮仅提交设计供评审，未实施 Phase 4.1B。
+## 当前状态
 
-> 当前进度。B-1 已在 `89976b5` 归档，R01-P41-01 已关闭。B-2 已在 `a9ebf26` 归档，默认兼容缺 ID 的历史消息。B-3 已在 `7df0150` 归档，Merchant 局部日志与两个 Topic 的幂等预置已通过隔离验收。B-4 已用四个真实 SDK 监听容器验证跨服务消费、Broker 重投、消费进度和 DLQ。`READY` 生产可信执行仍待批准。监听转换和渠道日志风险、目标 ACL、日志转发、历史处置、时钟与单活部署尚待治理或核验，生产试点未获批准。 [B-4 实施报告](phase-4.1b-4-merchant-pilot-hardening-report.md) · [对账与发布规程](merchant-pilot-b4-runbook.md)
+**Phase 4.1 原定本地开发验收通过，允许关闭。Phase 4 生产发布未完成，生产试点和 Phase 5 均未获授权。** 保留默认旧 Publisher 和历史消息兼容模式，不新增 B-5。
+
+| 已归档阶段 | 本地验收结论 |
+| --- | --- |
+| [B-1](phase-4.1b-1-merchant-pilot-hardening-report.md) `89976b5` | 资料更新仅写允许字段，已修复审批状态回退，R01-P41-01 关闭。 |
+| [B-2](phase-4.1b-2-merchant-pilot-hardening-report.md) `a9ebf26` | 已采用 `approvalEventId`、Notification 专用台账和三个短事务。READY 通过 CAS 获取发送权，UNKNOWN 不自动重发，同一 attemptId 仅可恢复结果持久化。 |
+| [B-3](phase-4.1b-3-merchant-pilot-hardening-report.md) `7df0150` | Merchant 局部日志治理与两个 Topic 的幂等预置已通过隔离验收。 |
+| [B-4](phase-4.1b-4-merchant-pilot-hardening-report.md) `c05aed3` | 四个真实 SDK 监听容器完成三轮端到端专项，验证下游业务、Broker 重投、消费进度及 DLQ 路径。全仓默认测试 1402 项通过，报告级人工评审 98/100。 |
+
+**生产阻塞。** 发布端仅验证同 JVM 上下文切换，独立应用进程切换和生产编排单活仍待演练。四个日志模拟渠道不能证明外部送达。下游转换及渠道日志、DLQ 逐条关联、目标 ACL、日志转发、时钟与租约预算仍需治理或核验。`MerchantApprovalNotifications.recoverReady` 已实现，生产可信执行入口、UNKNOWN 对账职责和历史消息处置仍待批准。
+
+当前风险分类和原 18 项门槛的逐项结论见[本地关闭与发布准备评审](phase-4.1-local-closure-review.md)，操作边界见[对账与发布规程](merchant-pilot-b4-runbook.md)。
+
+## 历史设计与原始证据
+
+> 以下第 1–12 节保留 Phase 4.1A 设计、当时的失败证据及后续评审约束。“本轮”“当前”“建议”等均指原记录时点。实际实施范围与结果以上表所链接的各阶段报告为准。
 
 ## 1. Phase 4 最终核查
 
@@ -78,7 +93,7 @@ stateDiagram-v2
 
 经正常业务入口，同一 merchantId 仅有一次 `0→1`。注册总是分配新 Snowflake ID，按名称查重，不复用既有商家记录。已通过、已驳回或已关停无重开、回待审、同 ID 重新申请或再次审核通过的已定义路由。资料更新 DTO 没有 status 字段。审批用状态 CAS，受影响为 1 后才写审批记录与 Outbox。每条 `merchant_audit.id` 是独立 Snowflake 主键，与商家状态及 Outbox 同事务提交，可作为审批动作的权威身份。现有 enqueue 参数里的 `aggregate_id` 仍为 merchantId，审批记录 ID 未写进消息；Outbox 行有自己的 Snowflake ID，既未进入 payload，也未设为 SDK 消息 key。 [注册/资料更新](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L42) · [审批事务](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L129) · [审核表](init.sql#L252) · [Outbox 写入](../ecommerce-common/src/main/java/com/ecommerce/common/outbox/OutboxServiceImpl.java#L49)
 
-**另行登记已复现的生产端竞态，独立审批治理。** 资料更新加载完整 Merchant 实体后调用 `updateById`，实际 SQL 把旧 `status` 一并写回，WHERE 无原状态校验。本轮在隔离 MySQL 使用两个连接及 latch：资料更新读取 PENDING 后停在 updateById 前，审批事务提交 APPROVED，再放行资料更新。SQL 如下，实测状态恢复 PENDING；第二次通过最终得到两个审核记录和两条 Outbox。这是非预期状态回退产生的两条独立记录，不能视为两次合法业务审批。它同时证明以 merchantId 或内容指纹永久判重会掩盖生产端事件差异。建议商家团队另行批准资料更新只更新允许字段或增加状态并发保护；通知去重不能修复已生成的两条审批。试点需独立验证该竞态已治理，或批准并验证临时运营门槛能够防止状态回退。 [资料更新](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L74) · [审批 CAS](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L142)
+**历史复现（B-1 已修复）。** 资料更新加载完整 Merchant 实体后调用 `updateById`，实际 SQL 把旧 `status` 一并写回，WHERE 无原状态校验。本轮在隔离 MySQL 使用两个连接及 latch：资料更新读取 PENDING 后停在 updateById 前，审批事务提交 APPROVED，再放行资料更新。SQL 如下，实测状态恢复 PENDING；第二次通过最终得到两个审核记录和两条 Outbox。这是非预期状态回退产生的两条独立记录，不能视为两次合法业务审批。它同时证明以 merchantId 或内容指纹永久判重会掩盖生产端事件差异。建议商家团队另行批准资料更新只更新允许字段或增加状态并发保护；通知去重不能修复已生成的两条审批。试点需独立验证该竞态已治理，或批准并验证临时运营门槛能够防止状态回退。 [资料更新](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L74) · [审批 CAS](../ecommerce-merchant/src/main/java/com/ecommerce/merchant/service/impl/MerchantServiceImpl.java#L142)
 
 ```sql
 UPDATE merchant
@@ -220,9 +235,9 @@ SENDING 的时限用于告警，不用作自动抢占。仍在运行的尝试和
 | 13 | 历史字段缺失、旧消费者、新旧交叉读 | 保留两份冻结样本逐树校验，增新字段版本样本；验证 Auth/Notification 旧 consumer 的实际 converter，验证批准后的隔离/重放，历史已成功无自动补发。 |
 | 14 | 下游四组, 日志, Topic 预置, 切换 | 按前述四个服务持久化断言；真 Broker 超时不泄漏合成标记；重复预置不覆盖队列；旧→新→旧期间只有一个发布路径。 |
 
-## 10. 规划文件、阶段和正式验收
+## 10. 原规划文件、阶段和验收命令（历史）
 
-下列是实施计划文件，本轮不创建实现、迁移和测试。未来涉及 POM、生产配置及脚本变更需独立授权。
+下表记录原计划，文件名及阶段分工可能与实际归档不同。
 
 | 阶段 | 预期文件 |
 | --- | --- |
@@ -231,7 +246,7 @@ SENDING 的时限用于告警，不用作自动抢占。仍在运行的尝试和
 | 4.1B-3 日志与 Topic | Merchant 本地日志 profile 配置；经故障验收确定是否还需要旧入口安全日志替代。扩展实际入口覆盖的 `docker/rocketmq/init-topics.sh`、`scripts/start-middleware.sh`、`scripts/start-middleware.ps1`、`scripts/start-demo.sh` 中必须改的清单/预置检查。隔离测试扩展日志和重复初始化断言。 |
 | 4.1B-4 集成与签署 | 既有脚本加真实 listener 入口，更新专项报告和目标环境演练记录。按门槛分别签署代码、本地验收、目标验证及生产发布。 |
 
-建议的正式验收命令在批准文件落地后执行。专项入口使用新克隆的源码和既有 Docker Compose 构建固定版本镜像，Maven 每次依托 reactor，绝对 `/tmp` 探针路径不进入测试代码。显式选择 IT；专用命令配置的测试没有发现则失败，并对账预期测试类与数量。
+以下为原拟验收命令，实际执行记录见 B-4 报告。专项入口使用新克隆的源码和既有 Docker Compose 构建固定版本镜像，Maven 每次依托 reactor，绝对 `/tmp` 探针路径不进入测试代码。显式选择 IT；专用命令配置的测试没有发现则失败，并对账预期测试类与数量。
 
 ```bash
 docker compose build rocketmq-broker
@@ -239,7 +254,7 @@ scripts/test-merchant-outbox-pilot.sh -- mvn -B -ntp -pl ecommerce-merchant -am 
   -Dtest=MerchantOutboxBaselineIT,MerchantOutboxRelayIT,MerchantOutboxSchedulingTest,MerchantOutboxPublisherTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 以下测试类和脚本扩展为设计计划，待实现后方可运行。
+# 历史命令草案，测试类和脚本参数以归档版本为准。
 scripts/test-merchant-outbox-pilot.sh -- mvn -B -ntp \
   -pl ecommerce-notification,ecommerce-auth,ecommerce-product,ecommerce-seckill,ecommerce-merchant -am \
   -Dtest=MerchantApprovalListenerIT,MerchantApprovalNotificationMySqlIT,MerchantApprovedReplayIT,MerchantClosedReplayIT \
@@ -256,13 +271,13 @@ scripts/test-order-phase1-mysql.sh -- bash -e -c '
 '
 ```
 
-全仓以 1402 项归档结果为基线，独立报告原 8 项和新增真实隔离 IT，各专项零失败、零错误、零跳过，不能用 `-Dsurefire.failIfNoSpecifiedTests=false` 掩盖漏执行。候选 07 锁等待、负向等待、路由、三调度、契约和包图仍通过原资产验收。本轮已核对历史正式七步与真 Broker 日志、执行独立商家竞态分析探针；未重跑整套 Maven，未执行上述未来测试。
+全仓以 1402 项归档结果为基线，独立报告原 8 项和新增真实隔离 IT，各专项零失败、零错误、零跳过，不能用 `-Dsurefire.failIfNoSpecifiedTests=false` 掩盖漏执行。候选 07 锁等待、负向等待、路由、三调度、契约和包图仍通过原资产验收。本轮已核对历史正式七步与真 Broker 日志、执行独立商家竞态分析探针；未重跑整套 Maven，当时未执行上述拟议测试。
 
-## 11. 生产发布检查表
+## 11. 生产发布检查表（原始门槛）
 
 以下均需目标环境的证据及有权人员签署。Phase 4 本地结果只支持默认关闭的代码归档。
 
-| 门槛 | 当前状态与验收内容 |
+| 门槛 | 设计时状态与验收内容 |
 | --- | --- |
 | 1. 通知重复副作用 | 阻塞。确认审批身份传递、真实竞争保护、历史消息策略及不明结果处置。资料更新状态回退另行治理或验证批准的运营约束。 |
 | 2. SDK 日志安全 | 阻塞。用合成名称、ID 验证真实超时后的本地输出、目标 Collector、归档与转发，对照安全故障计数。核查最小权限和保留。 |
@@ -290,22 +305,22 @@ scripts/test-order-phase1-mysql.sh -- bash -e -c '
 
 ### Phase 4.1B 人工 Review 约束
 
-| 决策 | 后续实施必须满足 |
+| 决策 | 原评审约束 |
 | --- | --- |
 | R01-P41-01 商家状态回退 | 资料更新仅写入口拥有的字段，保留原名称查重、null/空字符串、更新时间、逻辑删除、返回值和事务边界。不得改审批状态机、事件或 Outbox，具体红/绿证据见 [Phase 4.1B-1 报告](phase-4.1b-1-merchant-pilot-hardening-report.md)。 |
-| R01-P41-02 READY 恢复 | READY 必须可重复执行、可审计，不能把重试完全寄托于 Broker 重投。后续提供受控的恢复入口，按原事件键使用同一个 READY → SENDING CAS，记录操作者、安全原因、事件 ID、尝试 ID、时间及前后状态。扫描或重试入口看见已占用/终态时不再授权发送。无需建设通用 Worker。 |
+| R01-P41-02 READY 恢复 | READY 必须可重复执行、可审计，不能把重试完全寄托于 Broker 重投。原设计要求提供受控的恢复入口，按原事件键使用同一个 READY → SENDING CAS，记录操作者、安全原因、事件 ID、尝试 ID、时间及前后状态。扫描或重试入口看见已占用/终态时不再授权发送。无需建设通用 Worker。 |
 | R01-P41-03 UNKNOWN | 不允许凭超时把 UNKNOWN 重置 READY，不提供通用 UNKNOWN 重发入口。数据库 CAS 可约束本地状态完成，不能阻止旧执行者继续调用渠道。只有证明未进入渠道才可按原 attemptId 通过 CAS 退回 READY；明确的渠道失败按原失败语义处理；结果不明进入对账；已成功但本地写入失败只可用原 attemptId 重试持久化或对账，不再发渠道。 |
 | R01-P41-04 审批 ID 兼容 | 分别验证原 Java 构造器可用、存储 JsonMapper、真实 RocketMQ SDK converter、旧消费者及新消费者的双向组合。禁止更新旧冻结样本；新字段另建样本。兼容模式保留经批准的旧事件行为，严格模式只接受合法审批 ID 并显式处理缺 ID 及非法消息，部署前验证重投/死信和人工处置策略。历史消息不自动推断 ID。 |
 | R01-P41-05 台账保留 | 台账保留期最少覆盖经批准的最大重放窗口（Broker 保留、重试、死信、自助及人工 Outbox 重放合并取最大窗口），窗口延长时先核对旧台账覆盖范围。默认不增加台账自动删除定时任务；任何归档/删除需单独批准并验证重复风险。 |
 | R01-P41-06 并发证据 | 实库、真实服务代理和独立观察连接。需要证明锁等待时，复用候选 07 的请求连接与阻塞连接精确定位方法，从实际 JDBC 连接取得 CONNECTION_ID，核对实际等待方向，拒绝以全局等待数作为证据。先处理完已提交再放行资料 UPDATE 的测试使用 latch，因此该场景无预期数据库锁等待。 |
 
-## 12. 待确认决策与 Phase 4.1B 前置条件
+## 12. 原决策清单与 Phase 4.1B 前置条件（历史）
 
 1. 批准 `approvalEventId` 作为业务身份，并选择具备交叉版本验证的可选 DTO 字段方案；若改用 header 或生产者/Transport 契约，服务范围和版本切换需单独批准。
 2. 批准 Notification 专用表、唯一键与短事务状态转移、READY/SENDING/UNKNOWN 运维权限、记录留存并明确按模板禁用时是否记录 SKIPPED。明确成功/失败前短暂可见待发送日志、缺身份的隔离/重放政策及审批责任人。
 3. 明确目标模板和渠道真实配置，是否存在支持幂等请求键或结果查询的外部渠道。若不支持，批准不明状态的人工核查及“未证实未发前不重发”的取舍；按 SLA 确定补偿要求。
 4. 审核 Merchant 资料更新状态回退证据并决定独立治理或可验证的运营防护。台账仅解决同一事件的重复执行，不吞掉生产端产生的不同审核 ID。
 5. 批准 Merchant 局部日志策略、Topic 初始化最小修改及可访问的隔离转发/ACL 验证环境。确认新测试资产可用现有模块依赖和脚本扩展，无测试或生产依赖环。
-6. 先固化原缺陷、四个下游断言及历史 wire 样本；确认除本专项拟授权文件外工作区无冲突。Phase 4.1B 需要人工 Design Review 后单独授权。开启生产 Relay、变更生产配置或开始 Phase 5 均需分别授权。
+6. 先固化原缺陷、四个下游断言及历史 wire 样本；确认除本专项拟授权文件外工作区无冲突。Phase 4.1B 已完成本地验收。开启生产 Relay、变更生产配置或开始 Phase 5 均需分别授权。
 
-本轮唯一仓库变更为本设计文档。未修改生产代码、POM、DDL、配置、SDK、冻结样本或其他服务，未提交或推送。
+Phase 4.1A 设计轮唯一仓库变更为本设计文档。未修改生产代码、POM、DDL、配置、SDK、冻结样本或其他服务，未提交或推送。
