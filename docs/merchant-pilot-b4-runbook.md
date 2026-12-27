@@ -4,7 +4,7 @@
 
 ## 1. 只读快照
 
-使用只读账户和 UTC 记录快照时间及目标命名空间。JDBC、JVM 和 MySQL 的时区映射须先核对。排查凭证只记录事件、状态、内部关联 ID 和时间。正文、标题、收件人、原始异常和历史 `last_error` 限制访问，不导入监控平台。
+使用只读账户，各库分别在一致性只读快照中核查，以 UTC 记录采样时间及目标命名空间。跨库与 Broker 采样存在时间差，不能假定为同一时刻。JDBC、JVM 和 MySQL 的时区映射须先核对。排查凭证只记录事件、状态、内部关联 ID 和时间。正文、标题、收件人、原始异常和历史 `last_error` 限制访问，不导入监控平台。
 
 ```sql
 -- 在 Merchant 的连接执行
@@ -78,7 +78,7 @@ JOIN ecommerce_notification.notification_template t ON t.id=l.template_id
 WHERE t.template_code='MERCHANT_APPROVED' AND l.status=1 AND l.deleted=0;
 ```
 
-按字符串绑定审批 ID。READY、SKIPPED 可无日志，SENDING/UNKNOWN 对应 0，SENT 对应 1，FAILED 对应 2。应有未匹配、逻辑删除或状态偏差复核同一快照及 attemptId。年龄按创建或领取计算，非 UNKNOWN 驻留时长。最后一条统计可关联当前模板的本地成功日志，混含新旧路径，模板变更可能影响结果。历史记录没有审批事件身份，不能拿它作为某条无 ID 消息补发或抑制的依据。Broker 侧使用获准的只读 `mqadmin topicRoute -n <nameserver> -t <topic>`、`consumerProgress -n <nameserver> -g <group>` 以及 `topicStatus -n <nameserver> -t '%RETRY%<group>'` 和 `'%DLQ%<group>'` 获取进度与队列边界。按实际解析后的四个组分别存档。Topic 最大 offset 是范围证据，和策略告警结合使用，不能直接当作保留区间内精确条数。
+按字符串绑定审批 ID。READY、SKIPPED 可无日志，SENDING/UNKNOWN 对应 0，SENT 对应 1，FAILED 对应 2。如应有关联却未匹配、日志已逻辑删除或状态不符，须核对同一快照及 attemptId。年龄按创建或领取计算，非 UNKNOWN 驻留时长。最后一条统计可关联当前模板的本地成功日志，混含新旧路径，模板变更可能影响结果。历史记录没有审批事件身份，不能拿它作为某条无 ID 消息补发或抑制的依据。Broker 侧使用获准的只读 `mqadmin topicRoute -n <nameserver> -t <topic>`、`consumerProgress -n <nameserver> -g <group>` 以及 `topicStatus -n <nameserver> -t '%RETRY%<group>'` 和 `'%DLQ%<group>'` 获取进度与队列边界。按实际解析后的四个组分别存档。Topic 最大 offset 是范围证据，和策略告警结合使用，不能直接当作保留区间内精确条数。
 
 分别记录集群、组、Topic、Broker、队列、采样时间和 [minOffset,maxOffset)；核对实际可读首末时间、缺口、过期清理、重试延迟与上限、磁盘压力及保留配置。查询失败或无路由记未知。原 Topic lag 与重试、死信各自核查，禁止推进进度。台账保留至少覆盖从首次处理到最后允许重放的最长窗口（含串联重试、DLQ、Outbox 自助和人工重放），延长前先查覆盖，无上界时不清理。
 
@@ -106,7 +106,7 @@ WHERE t.template_code='MERCHANT_APPROVED' AND l.status=1 AND l.deleted=0;
 
 ## 5. 切换、告警与反向切换
 
-采用 Recreate，或 scale to 0 后部署再 scale up。记录实际旧实例 全停、在途发送和最晚活动租约。等待 120 秒租约的原到期时刻，启动一个新 Relay 副本，确认批次 20、固定延迟 5000 ms，与旧调度在目标环境互斥。验收到期记录恢复、两条 Topic 正常、台账未重置、SENT 未复活。用目标故障演练验证反向切换时先全停新 Relay 再启动兼容版本旧 Publisher，保留同一 Broker、消费组、数据库和扩展台账。保留仍携带审批 ID 和安全日志的旧发布器版本。
+先确认目标平台的全停与防自动拉起机制。若平台支持，可采用 Recreate，或 scale to 0 后部署再 scale up。记录旧实例全停、在途发送和最晚活动租约。等待 120 秒租约的原到期时刻，启动一个新 Relay 副本，确认批次 20、固定延迟 5000 ms，与旧调度在目标环境互斥。验收到期记录恢复、两条 Topic 正常、台账未重置、SENT 未复活。用目标故障演练验证反向切换时先全停新 Relay，清点在途发送并等待原租约自然到期，再启动兼容版本旧 Publisher，保留同一 Broker、消费组、数据库和扩展台账。保留仍携带审批 ID 和安全日志的旧发布器版本。
 
 监控需同时覆盖待发送、FAILED、SENDING 活动与到期、耗尽、最老年龄、批次 `retryableFailed`/`permanentlyFailed`/`leaseLost`/`stateUpdateErrors`、四组消费 lag、重试／DLQ、台账 READY/SENDING/UNKNOWN。出现重复渠道调用、敏感标记、无法解释的状态残余、非预期 DLQ 或时钟越界即停止试点并开工单。告警阈值、样本量及 SLA 由目标业务批准。建议至少 72 小时且含代表性高峰，低流量延长至满足批准样本。未获得流量、权限和监控数据时不填写目标达标值。
 
