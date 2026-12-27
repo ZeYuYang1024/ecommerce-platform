@@ -1,3 +1,4 @@
+import { resolveAttempt } from '../utils/checkoutAttempt.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -16,7 +17,7 @@ const paymentUrl = '/pages/payment/index?orderNo=ORDER-1'
 const productOptions = { spuId: '42', skuId: '41' }
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-function createCheckout({ storage = new Map(), options, request, navigate, now = Date.now, showModal, cart = { fetchCart: async () => {} } }) {
+function createCheckout({ checkoutV2Enabled = false, storage = new Map(), options, request, navigate, now = Date.now, showModal, cart = { fetchCart: async () => {} } }) {
   const auth = {
     token: 'first-session',
     logout() {
@@ -49,14 +50,14 @@ function createCheckout({ storage = new Map(), options, request, navigate, now =
     }
   }
   const page = runInNewContext(`${setup}\n({
-    confirmedOrder, openConfirmedOrder, amountNotice, confirmOrderAmount, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
+    resolveOrder, confirmedOrder, openConfirmedOrder, amountNotice, confirmOrderAmount, resolvePreviousOrder, retryCartCleanup, submitOrder, loadCoupons,
     couponLoading, couponError, couponsReady, checkoutWithoutCoupon, canSubmitCouponChoice,
     couponOptions, openCouponPicker, cancelCouponPicker, chooseCoupon, skipCoupon, couponNotice,
     discountCents, totalCents, selectedCouponId, submitting, error,
     originalSummary, chooseAddress, showAddresses, loadCheckout, pendingAddressId,
     address, addresses, selectAddress, goAddresses, items, pendingOrder, retryOriginal, editPending, submitError
   })`, {
-    ref,
+    resolveAttempt, checkoutV2Enabled, ref,
     computed: get => ({ get value() { return get() } }),
     watch(source, callback) {
       if (typeof source === 'function') tokenChanged = callback
@@ -2151,4 +2152,91 @@ test('a missing payable total on a new order only permits checking its details',
   assert.deepEqual(page.navigations, [])
   page.openConfirmedOrder()
   assert.deepEqual(page.navigations, ['/pages/order-detail/index?orderNo=ORDER-1'])
+})
+
+test('v2 persists before issue, recovers after flag rollback and polls through a close race', async () => {
+  const storage = new Map()
+  const issues = []
+  const posts = []
+  let state = 'REGISTERED'
+  function request(params) {
+    const { url, data, header } = params
+    if (url.endsWith('/summaries')) return { code: 200, data: [] }
+    if (!url.includes('/orders')) return buyNowRequest(params)
+    assert.equal(header['X-Checkout-Version'], '2')
+    if (url.endsWith('/checkout-attempts')) {
+      assert.equal(storage.get(key).issueNonce, data.issueNonce)
+      issues.push(JSON.stringify(data))
+      if (issues.length === 1) return { code: -1 }
+    }
+    if (url.endsWith('/orders')) {
+      assert.equal(storage.get(key).issuedId, data.clientRequestId)
+      posts.push(JSON.stringify(data))
+      return { code: 40010020 }
+    }
+    if (url.endsWith('/close')) state = 'OPEN'
+    if (url.endsWith('/checkout/v2_test')) return { code: 200, data: { orderNo: 'ORDER-1', status: 0, totalAmount: 10 } }
+    return { code: 200, data: { clientRequestId: 'v2_test', state, orderNo: state === 'COMMIT' ? 'ORDER-1' : null } }
+  }
+  const first = createCheckout({ checkoutV2Enabled: true, storage, options: productOptions, request })
+  first.show()
+  await flush()
+  await first.submitOrder()
+  assert.equal(issues.length, 1)
+  first.unload()
+  const page = createCheckout({ storage, options: productOptions, request })
+  page.show()
+  await flush()
+  assert.deepEqual(issues, [issues[0], issues[0]])
+  assert.equal(posts.length, 0)
+  await page.resolvePreviousOrder(true)
+  assert.deepEqual(posts.map(x => JSON.parse(x)), [{ ...JSON.parse(issues[0]).request, clientRequestId: 'v2_test' }])
+  assert.equal(page.editPending.value, false)
+  await page.resolveOrder(page.pendingOrder.value, 'close')
+  assert.equal(storage.get(key).issuedId, 'v2_test')
+  assert.equal(page.retryOriginal.value, false)
+  state = 'COMMIT'
+  ;[...page.timers].find(timer => timer.delay === 3000).fire()
+  await flush()
+  assert.deepEqual(page.navigations, [paymentUrl])
+  assert.equal(posts.length, 1)
+})
+
+test('v2 keeps the buyer request on lost close and requires a new click after ABORT', async () => {
+  const storage = new Map()
+  const issues = []
+  let state = 'REGISTERED'
+  const page = createCheckout({
+    checkoutV2Enabled: true, storage, options: productOptions,
+    request(params) {
+      const { url, data } = params
+      if (url.endsWith('/summaries')) return { code: 200, data: [] }
+      if (!url.includes('/orders')) return buyNowRequest(params)
+      if (url.endsWith('/checkout-attempts')) {
+        issues.push(data.issueNonce)
+        state = 'REGISTERED'
+      }
+      if (url.endsWith('/orders')) return { code: 503 }
+      if (url.endsWith('/close')) {
+        state = 'ABORT'
+        return { code: -1 }
+      }
+      return { code: 200, data: { state, clientRequestId: 'v2_' + issues.length, reasonCode: 'CLOSED' } }
+    }
+  })
+  page.show()
+  await flush()
+  await page.submitOrder()
+  assert.equal(page.retryOriginal.value, true)
+  await page.resolveOrder(page.pendingOrder.value, 'close')
+  assert.equal(storage.get(key).issuedId, 'v2_1')
+  await page.submitOrder()
+  assert.equal(issues.length, 1)
+  await page.resolvePreviousOrder(false)
+  assert.equal(storage.has(key), false)
+  assert.equal(issues.length, 1)
+  await page.submitOrder()
+  assert.equal(issues.length, 2)
+  assert.notEqual(issues[1], issues[0])
+  assert.equal(storage.get(key).issuedId, 'v2_2')
 })
