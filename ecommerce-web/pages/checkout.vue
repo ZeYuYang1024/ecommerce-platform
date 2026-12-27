@@ -163,13 +163,14 @@
           <p class="mt-1 whitespace-pre-line break-words">{{ pendingSummary }}</p>
           <p v-if="canRetryPending && retryNotice" class="mt-2 text-amber-800">{{ retryNotice }}重试将使用上次提交的内容。</p>
         </section>
-        <p v-if="pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
-        <p v-if="pendingOrderMissing && pendingCouponInvalid" class="mt-2 text-sm text-amber-800">上次提交的优惠券已失效或无法确认，请核对应付金额后提交修改后的订单。</p>
+        <p v-if="!pendingCheckout?.issueNonce && pendingOrderMissing && pendingAddressInvalid" class="mt-2 text-sm text-amber-800">上次提交的收货地址已变更或无法确认，请核对后提交修改后的订单。</p>
+        <p v-if="!pendingCheckout?.issueNonce && pendingOrderMissing && pendingCouponInvalid" class="mt-2 text-sm text-amber-800">上次提交的优惠券已失效或无法确认，请核对应付金额后提交修改后的订单。</p>
         <p v-if="amountReview && !submitting" role="alert" class="mt-3 text-sm text-amber-800">
           订单金额已变化，提交时应付 ¥{{ (amountReview.expected / 100).toFixed(2) }}，实际应付 ¥{{ (amountReview.actual / 100).toFixed(2) }}。请核对后再支付。
         </p>
         <div v-if="pendingCheckout" class="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm text-amber-700">
           <button type="button" :disabled="submitting" @click="checkPendingCheckout">查询上次订单</button>
+          <button v-if="pendingCheckout?.issueNonce" type="button" :disabled="submitting" @click="resolveCheckout(pendingCheckout, 'close')">关闭未受理请求</button>
           <button v-if="canRetryPending" type="button" :disabled="submitting || !savedAddressReadyForOrder" @click="retryPendingCheckout">重试上次提交</button>
           <NuxtLink v-if="confirmedOrderPath && !submitting" :to="confirmedOrderPath">查看已生成的订单</NuxtLink>
           <NuxtLink v-if="legacyCartReview" to="/cart">核对购物车</NuxtLink>
@@ -187,6 +188,7 @@
 
 <script setup lang="ts">
 import { acceptedCartSnapshot, amountCents, checkoutSignature, retainCartSnapshots, type CartSnapshot } from '~/utils/checkoutSnapshot'
+import { resolveAttempt } from '~/utils/checkoutAttempt'
 import { checkoutCouponOptions } from '~/utils/couponDisplay'
 import { orderItemName, orderItemsForDisplay } from '~/utils/orderItemDisplay'
 import { parsePlatformTime } from '~/utils/platformTime'
@@ -196,6 +198,8 @@ const cart = useCartStore()
 const route = useRoute()
 const router = useRouter()
 const api = useApi()
+const checkoutV2Enabled = String(useRuntimeConfig().public.checkoutV2Enabled) === 'true'
+let attemptTimer: ReturnType<typeof setTimeout> | undefined
 
 const submitting = ref(false)
 const orderError = ref('')
@@ -208,6 +212,8 @@ type CheckoutPayload = {
 }
 type CartLine = CheckoutPayload['items'][number] & { lineId: string; addedCount: string | number }
 type PendingCheckout = {
+  issueNonce?: string
+  issuedId?: string
   id: string
   payload?: CheckoutPayload
   itemNames?: (string | null)[]
@@ -400,7 +406,7 @@ const savedAddressReadyForOrder = computed(() => {
 const canRetryPending = computed(() => pendingOrderMissing.value && !!pendingPayload.value
   && (pendingPayload.value.userCouponId == null || (couponsReady.value && !pendingCouponInvalid.value))
   && !pendingAddressInvalid.value && !pendingCheckout.value?.reviewRequired)
-const canUpdatePending = computed(() => pendingOrderMissing.value
+const canUpdatePending = computed(() => !pendingCheckout.value?.issueNonce && pendingOrderMissing.value
   && (pendingAddressInvalid.value || pendingCouponInvalid.value || allowPendingCorrection.value || !!pendingCheckout.value?.reviewRequired))
 const hasAddress = computed(() => !!selectedAddr.value)
 const cartReady = computed(() => cart.ready && !cart.loading)
@@ -482,6 +488,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   active = false
+  clearTimeout(attemptTimer)
   clearTimeout(couponTimer)
   window.removeEventListener('pageshow', refreshCouponTime)
   window.removeEventListener('focus', refreshCouponTime)
@@ -712,7 +719,7 @@ async function setDefaultAddress(address: Address) {
 
 function readPendingCheckout(key: string): PendingCheckout | null {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) || 'null') as PendingCheckout | null
+    const saved = JSON.parse(localStorage.getItem('v2:' + key) || sessionStorage.getItem(key) || 'null') as PendingCheckout | null
     return saved && typeof saved.id === 'string' ? saved : null
   } catch {
     return null
@@ -751,7 +758,10 @@ function savedPayload(pending: PendingCheckout): CheckoutPayload | undefined {
 }
 
 function clearPendingCheckout(key: string | null, id: string) {
-  if (key && readPendingCheckout(key)?.id === id) sessionStorage.removeItem(key)
+  if (key && readPendingCheckout(key)?.id === id) {
+    if (pendingCheckout.value?.issueNonce) localStorage.removeItem('v2:' + key)
+    else sessionStorage.removeItem(key)
+  }
   pendingCheckout.value = null
   pendingOrderMissing.value = false
   allowPendingCorrection.value = false
@@ -822,6 +832,11 @@ function currentPayload(addr: Address): CheckoutPayload {
   }
 }
 
+function savePending(key: string, pending: PendingCheckout) {
+  if (pending.issueNonce) localStorage.setItem('v2:' + key, JSON.stringify(pending))
+  else sessionStorage.setItem(key, JSON.stringify(pending))
+}
+
 async function submitOrder() {
   refreshCouponTime()
   const addr = selectedAddr.value
@@ -841,7 +856,16 @@ async function submitOrder() {
   }
   const key = checkoutStorageKey.value
   try {
-    if (key) sessionStorage.setItem(key, JSON.stringify(pending))
+    if (!previous && checkoutV2Enabled) {
+      if (!key) throw new Error('Missing buyer')
+      pending.issueNonce = pending.id
+    }
+    if (key && localStorage.getItem('v2:' + key)) {
+      pendingCheckout.value = readPendingCheckout(key)
+      if (!pendingCheckout.value?.issueNonce) throw new Error('Invalid checkout')
+      return checkPendingCheckout()
+    }
+    if (key) savePending(key, pending)
   } catch {
     orderError.value = '无法保存本次结算请求，请刷新页面后重试'
     return
@@ -870,11 +894,12 @@ async function purchasedItemsAbsent(lines: CartLine[]) {
   return cart.items.every(item => /^[1-9]\d*$/.test(String(item?.skuId)) && !purchased.has(String(item.skuId)))
 }
 
-async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update') {
+async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'lookup' | 'retry' | 'update' | 'close') {
   if (submitting.value) return
   const session = checkoutSession
   const key = checkoutStorageKey.value
   const isSameSession = () => session === checkoutSession && key === checkoutStorageKey.value
+  clearTimeout(attemptTimer)
   const isSameCheckout = () => isSameSession() && pendingCheckout.value === pending
   const isCurrent = () => active && isSameCheckout()
   submitting.value = true
@@ -890,7 +915,45 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
       signal: AbortSignal.timeout(checkoutRequestTimeout)
     })
     const isSubmission = action === 'submit' || action === 'update'
-    let result = isSubmission ? null : await lookup()
+    let result: CheckoutResult | null = null
+    if (pending.issueNonce) {
+      if (!key) return
+      const current = () => {
+        if (!isCurrent()) return false
+        const saved = readPendingCheckout(key)
+        return saved?.issueNonce === pending.issueNonce && saved?.issuedId === pending.issuedId
+      }
+      const decision = await resolveAttempt(pending, action,
+        (method: string, path: string, body: unknown, headers: HeadersInit) => {
+          const options: RequestInit = { headers, cache: 'no-store', signal: AbortSignal.timeout(checkoutRequestTimeout) }
+          return method === 'GET' ? api.get(path, undefined, options) : api.post(path, body, options)
+        },
+        (issuedId: string) => {
+          const saved = { ...pending, id: issuedId, issuedId }
+          savePending(key, saved)
+          pending = saved
+          pendingCheckout.value = saved
+        }, current)
+      if (!current()) return
+      if (decision.state === 'ABORT' && !pending.confirmedOrderNo) {
+        clearPendingCheckout(key, pending.id)
+        orderError.value = '本次请求已终止（' + decision.reasonCode + '），请重新确认后提交新订单'
+        return
+      }
+      if (decision.state === 'REGISTERED' && !pending.confirmedOrderNo) {
+        pendingOrderMissing.value = true
+        orderError.value = '尚未受理，可重试原请求或关闭'
+        return
+      }
+      if (decision.state === 'OPEN') {
+        orderError.value = '订单处理中，正在查询'
+        attemptTimer = setTimeout(() => {
+          if (current()) void checkPendingCheckout()
+        }, 3000)
+        return
+      }
+      result = { code: 200, data: decision.receipt }
+    } else if (!isSubmission) result = await lookup()
     let matchedSubmission = false
     if (!isCurrent()) return
     let replay = action === 'retry' && result?.code === orderNotFound
@@ -903,7 +966,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         refreshCouponTime()
       }
     }
-    if (isSubmission || (replay && savedAddressReadyForOrder.value && !pendingCouponInvalid.value)) {
+    if (!pending.issueNonce && (isSubmission || (replay && savedAddressReadyForOrder.value && !pendingCouponInvalid.value))) {
       if (!payload) throw new Error('无法读取上次提交内容，请到我的订单核对')
       result = await api.post<CheckoutResult>('/orders', { ...payload, clientRequestId: pending.id }, {
         signal: AbortSignal.timeout(checkoutRequestTimeout)
@@ -978,7 +1041,7 @@ async function resolveCheckout(pending: PendingCheckout, action: 'submit' | 'loo
         // Persist before cart cleanup so a reload and a lookup miss cannot reopen submission.
         pending = { ...pending, confirmedOrderNo: result.data.orderNo }
         pendingCheckout.value = pending
-        if (key) sessionStorage.setItem(key, JSON.stringify(pending))
+        if (key) savePending(key, pending)
       }
       if (invalidAmount) {
         orderError.value = '订单金额异常，请重新查询或查看订单。'

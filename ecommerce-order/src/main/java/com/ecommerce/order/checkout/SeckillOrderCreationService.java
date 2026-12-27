@@ -22,6 +22,8 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 class SeckillOrderCreationService implements OrderCheckout.SeckillIntake {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private LegacyScope routes;
     private final OrderMapper orders;
     private final OrderItemMapper items;
     private final OutboxService outbox;
@@ -57,6 +59,7 @@ class SeckillOrderCreationService implements OrderCheckout.SeckillIntake {
         order.setReceiverName(message.getReceiverName());
         order.setReceiverPhone(message.getReceiverPhone());
         order.setReceiverAddress(message.getReceiverAddress());
+        if (routes != null) routes.seckill(order);
         orders.insert(order);
 
         OrderItem item = new OrderItem();
