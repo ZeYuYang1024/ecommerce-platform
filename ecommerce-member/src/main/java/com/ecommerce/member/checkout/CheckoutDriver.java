@@ -10,7 +10,6 @@ import com.ecommerce.member.service.*;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,7 +24,7 @@ import static com.ecommerce.member.checkout.MemberLedger.require;
 @RestController
 @org.springframework.transaction.annotation.Transactional(propagation=org.springframework.transaction.annotation.Propagation.NEVER)
 @RequiredArgsConstructor
-@ConditionalOnProperty(name="checkout.v2.enabled",havingValue="true")
+@org.springframework.context.annotation.Conditional(CheckoutGuard.Serving.class)
 public class CheckoutDriver {
     private final Environment env;
     private final HttpServletRequest request;
@@ -152,26 +151,36 @@ public class CheckoutDriver {
         return data(payments.refunds(order,cursor,100,token("member-payment-refund")));
     }
 
+    static boolean association(Outcome t,OrderRefundedMessage m,Association a) {
+        if(!Objects.equals(a.afterSaleId(),m.getAfterSaleId()) || !Objects.equals(a.manualRefundKey(),m.getManualRefundKey())
+                || !Objects.equals(a.refundAttempt(),Integer.valueOf(0).equals(m.getRefundAttempt())?null:m.getRefundAttempt())) return false;
+        if("COMPENSATION".equals(a.origin())) {
+            return t.cancelledOnce() && t.fullSuccess() && "FULL".equals(m.getRefundType())
+                    && a.requestKey().equals(t.orderNo()) && a.afterSaleId()==null && a.manualRefundKey()==null
+                    && m.getRefundAttempt()==null && ("compensation-refund:"+t.orderNo()).equals(m.getIdempotencyKey());
+        }
+        if(!("payment-refund:"+t.orderNo()+":"+m.getRefundNo()).equals(m.getIdempotencyKey())) return false;
+        if(a.manualRefundKey()!=null) return "MANUAL".equalsIgnoreCase(a.origin()) && a.requestKey().equals(a.manualRefundKey());
+        return "AFTER_SALE".equals(a.origin()) && a.afterSaleId()!=null && a.requestKey().equals(a.afterSaleId()
+                + (a.refundAttempt()==null ? "" : ":"+a.refundAttempt()));
+    }
+
     private Ack apply(Outcome t,Source s) {
         require(s.decision()==Decision.COMMIT && t.intentId().equals(s.intentId()) && s.userId()==t.userId()
             && s.points()==t.points() && Objects.equals(s.userCouponId(),t.userCouponId()));
         Map<String,RefundEvidence> all=new HashMap<>();
         String cursor=null;
         Set<String> cursors=new HashSet<>();
+        long deadline=System.nanoTime()+10_000_000_000L;
         do {
-            require(cursors.add(cursor));
+            require(cursors.add(cursor) && System.nanoTime()<deadline);
             var page=page(t.orderNo(),cursor);
             for(var e:page.items()) {
                 var m=json.readValue(e.originalMessage(),OrderRefundedMessage.class);
                 require(e.refundNo().equals(m.getRefundNo()) && e.orderNo().equals(m.getOrderNo()) && e.userId()==m.getUserId()
                     && "SUCCESS".equals(m.getRefundStatus()) && e.refundType().name().equals(m.getRefundType())
                     && e.cumulativeRefundAmount().compareTo(m.cumulativeAmount())==0
-                    && e.associations().stream().anyMatch(a -> (a.requestKey().equals(m.getIdempotencyKey())
-                        || a.requestKey().equals(m.getManualRefundKey())
-                        || (m.getAfterSaleId()!=null && a.requestKey().equals(m.getAfterSaleId()
-                            + (m.getRefundAttempt()==null || m.getRefundAttempt()==0 ? "" : ":"+m.getRefundAttempt()))))
-                        && Objects.equals(a.afterSaleId(),m.getAfterSaleId()) && Objects.equals(a.manualRefundKey(),m.getManualRefundKey())
-                        && Objects.equals(a.refundAttempt(),Integer.valueOf(0).equals(m.getRefundAttempt())?null:m.getRefundAttempt())
+                    && e.associations().stream().anyMatch(a -> association(t,m,a)
                         && e.matches(t.orderNo(),t.userId(),t.paidAmount(),m.getRefundAmount(),a)));
                 var old=all.put(e.refundNo(),e);
                 require(old==null || old.equals(e));
@@ -210,6 +219,42 @@ public class CheckoutDriver {
             require(s.phase()==Phase.CREATED);
             var o=data(legacy.getOrderForMember(order));
             require(order.equals(o.getOrderNo()) && o.getUserId()==s.userId());
+            require(o.getStatus()!=null && o.getStatus()>=0 && o.getStatus()<=5);
+            if(o.getStatus()==0) return; // Payment group may be ahead of the order group.
+            if(s.points()>0) {
+                require(Objects.equals(o.getPointsUsed(),s.points()));
+                require(db.queryForObject("""
+                    SELECT COUNT(*) FROM points_reservation WHERE order_no=? AND user_id=? AND checkout_key IS NULL
+                    AND reserved_points=? AND scene_type='ORDER_DEDUCTION'
+                    """,Integer.class,order,s.userId(),s.points())==1);
+                if(o.getStatus()<=3) benefits.confirmPayment(o);
+            }
+            if(o.getStatus()==4) benefits.cancel(order);
+
+            // A paid wakeup alone cannot settle a refunded order. Pull missing proof even
+            // if the matching refund message sits beyond the first inbox page.
+            if(o.getStatus()==5 && !Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM member_order_finance WHERE order_no=? AND fully_refunded=1)",Boolean.class,order))) {
+                String next=null;
+                Set<String> seen=new HashSet<>();
+                boolean found=false;
+                do {
+                    require(seen.size()<10 && seen.add(next));
+                    var batch=page(order,next);
+                    for(var e:batch.items()) {
+                        if(e.refundType()!=RefundType.FULL) continue;
+                        require(e.orderNo().equals(order) && e.userId()==s.userId() && e.paidAmount().compareTo(o.getTotalAmount())==0);
+                        var m=json.readValue(e.originalMessage(),OrderRefundedMessage.class);
+                        require(e.refundNo().equals(m.getRefundNo()) && "SUCCESS".equals(m.getRefundStatus()));
+                        if(("compensation-refund:"+order).equals(m.getIdempotencyKey())) benefits.cancel(order);
+                        compensation.compensate(new RefundCompensationRequest(e.refundNo(),order,s.userId(),
+                                e.refundAmount(),"FULL",m.getIdempotencyKey(),e.cumulativeRefundAmount()));
+                        found=true;
+                    }
+                    next=batch.nextCursor();
+                } while(!found && next!=null);
+                if(!found) return;
+            }
             for(var event:events) {
                 switch(event.get("event_type").toString()) {
                     case "OrderInventoryMessage" -> {
@@ -218,7 +263,7 @@ public class CheckoutDriver {
                     }
                     case "OrderPaidMessage" -> {
                         var m=json.readValue(event.get("payload").toString(),OrderPaidMessage.class);
-                        if(Integer.valueOf(1).equals(m.getStatus()) && o.getStatus()>=1 && o.getStatus()<=3)
+                        if(s.points()==0 && Integer.valueOf(1).equals(m.getStatus()) && o.getStatus()>=1 && o.getStatus()<=3)
                             benefits.confirmPayment(o);
                     }
                     case "OrderRefundedMessage" -> {
@@ -236,37 +281,66 @@ public class CheckoutDriver {
         for(var event:events) db.update("DELETE FROM checkout_wakeup WHERE id=?",event.get("id"));
     }
 
-    @Scheduled(fixedDelayString="${checkout.v2.reconcile-ms:60000}")
-    public void reconcile() {
-        String cursor=null;
-        Set<String> seen=new HashSet<>();
-        try {
-            do {
-                require(seen.add(cursor));
-                var batch=page(null,cursor);
-                for(var e:batch.items()) {
-                    try {
-                        if(db.queryForList("SELECT refund_no FROM checkout_refund WHERE refund_no=?",e.refundNo()).isEmpty()
-                                && source(e.orderNo()).origin()==Origin.V2)
-                            db.update("""
-                                INSERT INTO checkout_wakeup(order_no,event_type,payload)
-                                SELECT ?,'OrderRefundedMessage',? WHERE NOT EXISTS
-                                (SELECT 1 FROM checkout_wakeup WHERE order_no=?)
-                                """,e.orderNo(),e.originalMessage(),e.orderNo());
-                    } catch(RuntimeException ex) {
-                        log.warn("Refund lookup pending order={} type={}",e.orderNo(),ex.getClass().getSimpleName());
-                    }
-                }
-                cursor=batch.nextCursor();
-            } while(cursor!=null);
-        } catch(RuntimeException ex) { log.warn("Refund scan incomplete: {}",ex.getClass().getSimpleName()); }
-        for(String order:db.queryForList("""
-            SELECT order_no FROM checkout_wakeup UNION SELECT order_no FROM checkout_branch WHERE state IN ('HELD','SPENT')
-            UNION SELECT order_no FROM member_order_finance WHERE applied_revision>0 AND fully_refunded=0
-            """,String.class)) {
+    // Separate bounded lanes. Cursor CAS also prevents slow instances from overwriting a newer page.
+    private String cursor(String lane) {
+        return db.queryForObject("SELECT position_key FROM checkout_scan WHERE lane=?",String.class,lane);
+    }
+
+    private void advance(String lane,String before,String after,int count) {
+        db.update("""
+            UPDATE checkout_scan SET position_key=?,scanned=scanned+?
+            WHERE lane=? AND position_key <=> ?
+            """,after,count,lane,before);
+    }
+
+    @Scheduled(fixedDelayString="${checkout.v2.reconcile-ms:10000}",scheduler="memberRefundScheduler")
+    public void scanRefunds() {
+        String before=cursor("refund");
+        var batch=page(null,before);
+        for(var e:batch.items()) {
+            if(db.queryForList("SELECT refund_no FROM checkout_refund WHERE refund_no=? AND applied=1",e.refundNo()).isEmpty()
+                    && db.queryForList("SELECT order_no FROM member_order_finance WHERE order_no=? AND fully_refunded=1 AND applied_revision=0",e.orderNo()).isEmpty())
+                db.update("""
+                    INSERT INTO checkout_wakeup(order_no,event_type,payload)
+                    SELECT ?,'OrderRefundedMessage',? WHERE NOT EXISTS
+                    (SELECT 1 FROM checkout_wakeup WHERE order_no=? AND event_type='OrderRefundedMessage'
+                        AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.refundNo'))=?)
+                    """,e.orderNo(),e.originalMessage(),e.orderNo(),e.refundNo());
+        }
+        advance("refund",before,batch.nextCursor(),batch.items().size());
+    }
+
+    @Scheduled(fixedDelayString="${checkout.v2.reconcile-ms:10000}")
+    public void scanOrders() {
+        scan("event","SELECT DISTINCT order_no FROM checkout_wakeup WHERE order_no>?");
+        scan("legacy","SELECT DISTINCT order_no FROM points_reservation WHERE status='RESERVED' AND checkout_key IS NULL AND order_no>?");
+        scan("branch","SELECT order_no FROM checkout_branch WHERE state IN ('HELD','SPENT') AND order_no>?");
+        scan("finance","SELECT order_no FROM member_order_finance WHERE applied_revision>0 AND fully_refunded=0 AND order_no>?");
+    }
+
+    private void scan(String lane,String sql) {
+        String before=cursor(lane);
+        var orders=db.queryForList(sql+" ORDER BY order_no LIMIT 100",String.class,Objects.toString(before,""));
+        long deadline=System.nanoTime()+2_000_000_000L;
+        int count=0;
+        for(String order:orders) {
             try {
                 replay(order);
-            } catch(RuntimeException ex) { log.warn("Member reconciliation pending order={} type={}",order,ex.getClass().getSimpleName()); }
+            } catch(RuntimeException ex) {
+                log.warn("Member reconciliation pending order={} type={}",order,ex.getClass().getSimpleName());
+            }
+            count++;
+            if(System.nanoTime()>=deadline) break;
         }
+        advance(lane,before,count==orders.size() && count<100 ? null : orders.get(count-1),count);
+        if("event".equals(lane)) log.info("Member inbox {} attempted={}",db.queryForMap("""
+                SELECT COUNT(*) backlog,COALESCE(TIMESTAMPDIFF(SECOND,MIN(created_at),NOW()),0) oldest_seconds
+                FROM checkout_wakeup
+                """),count);
+    }
+
+    public void reconcile() {
+        scanRefunds();
+        scanOrders();
     }
 }

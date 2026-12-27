@@ -66,9 +66,9 @@ public class RoutedCheckout implements OrderCheckout {
 
     static final String READ =
             """
-                        select r.*,i.decision,i.version,i.reason_code,i.order_id from checkout_route r
-                        left join checkout_intent i on i.intent_id=r.intent_id and i.order_no=r.order_no
-                        """;
+            select r.*,i.decision,i.version,i.reason_code,i.order_id from checkout_route r
+            left join checkout_intent i on i.intent_id=r.intent_id and i.order_no=r.order_no
+            """;
 
     static BusinessException conflict() {
         return new BusinessException(OrderErrorCode.CHECKOUT_CONFLICT);
@@ -99,8 +99,8 @@ public class RoutedCheckout implements OrderCheckout {
             check(
                     db.queryForObject(
                                     """
-                                    select count(*) from `order` where id=? and order_no=? and user_id=? and deleted=0
-                                    """,
+select count(*) from `order` where id=? and order_no=? and user_id=? and deleted=0
+""",
                                     Integer.class,
                                     row.get("order_id"),
                                     s.orderNo(),
@@ -116,6 +116,8 @@ public class RoutedCheckout implements OrderCheckout {
     public Attempt issue(long user, String nonce, CreateOrderRequest r) {
         String fp = checkoutFingerprint(r);
         check(user > 0);
+        if (r.getUserCouponId() != null && r.getUserCouponId() <= 0)
+            throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
         var previous = db.queryForList(READ + " where r.user_id=? and issue_nonce=?", user, nonce);
         if (previous.isEmpty()) {
             String key = "v2_" + uuid().replace("-", "");
@@ -126,7 +128,7 @@ public class RoutedCheckout implements OrderCheckout {
                             long gen =
                                     db.queryForObject(
                                             "select generation from checkout_gate where bucket_id=?"
-                                                + " and enabled=1 for share",
+                                                    + " and enabled=1 for share",
                                             Long.class,
                                             bucket);
                             check(
@@ -138,18 +140,31 @@ public class RoutedCheckout implements OrderCheckout {
                                                     user,
                                                     key)
                                             == 0);
+                            String intentId = uuid();
+                            new Source(
+                                    number(user, key),
+                                    user,
+                                    Origin.V2,
+                                    Phase.REGISTERED,
+                                    String.valueOf(gen),
+                                    intentId,
+                                    null,
+                                    null,
+                                    Map.of(),
+                                    r.getUserCouponId(),
+                                    points(r));
                             db.update(
                                     """
-                                    insert into checkout_route(order_no,user_id,client_request_id,issue_nonce,fingerprint,origin,phase,
-                                        intent_id,bucket_id,generation,points,user_coupon_id,expires)
-                                    values(?,?,?,?,?,'V2','REGISTERED',?,?,?,?,?,now(6)+interval 15 minute)
-                                    """,
+insert into checkout_route(order_no,user_id,client_request_id,issue_nonce,fingerprint,origin,phase,
+    intent_id,bucket_id,generation,points,user_coupon_id,expires)
+values(?,?,?,?,?,'V2','REGISTERED',?,?,?,?,?,now(6)+interval 15 minute)
+""",
                                     number(user, key),
                                     user,
                                     key,
                                     nonce,
                                     fp,
-                                    uuid(),
+                                    intentId,
                                     bucket,
                                     String.valueOf(gen),
                                     points(r),
@@ -168,10 +183,68 @@ public class RoutedCheckout implements OrderCheckout {
     public Attempt attempt(long user, String key, boolean close) {
         var row = find(user, key);
         if (close && row != null && "REGISTERED".equals(row.get("phase"))) {
-            accept(row, null, "CLOSED");
+            if (row.get("user_coupon_id") instanceof Long coupon && coupon <= 0)
+                repairInvalidRegistration(row);
+            else accept(row, null, "CLOSED");
             row = find(user, key);
         }
         return view(row);
+    }
+
+    // No participant can be called before T1 commits the intent, hashes and DRIVE together.
+    private void repairInvalidRegistration(Map<String, Object> row) {
+        tx.executeWithoutResult(
+                t -> {
+                    Object id = row.get("intent_id"), no = row.get("order_no");
+                    var locked =
+                            db.queryForMap(
+                                    "select * from checkout_route where intent_id=? for update",
+                                    id);
+                    if (!"REGISTERED".equals(locked.get("phase"))) return;
+                    check(
+                            "V2".equals(locked.get("origin"))
+                                    && no.equals(locked.get("order_no"))
+                                    && Objects.equals(row.get("user_id"), locked.get("user_id"))
+                                    && locked.get("user_coupon_id") instanceof Long coupon
+                                    && coupon <= 0
+                                    && locked.get("points_hash") == null
+                                    && locked.get("coupon_hash") == null);
+                    check(
+                            db.queryForList(
+                                            "select id from `order` where order_no=? or (user_id=?"
+                                                + " and client_request_id=?) for update",
+                                            no,
+                                            row.get("user_id"),
+                                            row.get("client_request_id"))
+                                    .isEmpty());
+                    check(
+                            db.queryForList(
+                                            "select intent_id from checkout_intent where"
+                                                + " intent_id=? or order_no=? for update",
+                                            id,
+                                            no)
+                                    .isEmpty());
+                    check(
+                            db.queryForList(
+                                            "select kind from checkout_work where intent_id=? for"
+                                                + " update",
+                                            id)
+                                    .isEmpty());
+                    check(
+                            db.update(
+                                            "update checkout_route set"
+                                                + " phase='CLOSED',user_coupon_id=null where"
+                                                + " intent_id=? and phase='REGISTERED'",
+                                            id)
+                                    == 1);
+                    db.update(
+                            """
+insert into checkout_intent(intent_id,order_no,decision,reason_code,decided_at)
+values(?,?,'ABORT','INVALID_COUPON',now(6))
+""",
+                            id,
+                            no);
+                });
     }
 
     private void accept(Map<String, Object> row, CheckoutSnapshot snap, String reason) {
@@ -204,9 +277,9 @@ public class RoutedCheckout implements OrderCheckout {
                                 s.intentId());
                         db.update(
                                 """
-                                insert into checkout_intent(intent_id,order_no,decision,reason_code,decided_at)
-                                values(?,?,'ABORT',?,now(6))
-                                """,
+insert into checkout_intent(intent_id,order_no,decision,reason_code,decided_at)
+values(?,?,'ABORT',?,now(6))
+""",
                                 s.intentId(),
                                 s.orderNo(),
                                 !allowed
@@ -216,15 +289,15 @@ public class RoutedCheckout implements OrderCheckout {
                     }
                     db.update(
                             "update checkout_route set phase='ACCEPTED',points_hash=?,coupon_hash=?"
-                                + " where intent_id=?",
+                                    + " where intent_id=?",
                             snap.points() == null ? null : snap.points().identity().payloadHash(),
                             snap.coupon() == null ? null : snap.coupon().identity().payloadHash(),
                             s.intentId());
                     db.update(
                             """
-                            insert into checkout_intent(intent_id,order_no,order_id,decision,snapshot,snapshot_hash,required_mask,deadline)
-                            values(?,?,?,'OPEN',?,?,?,?)
-                            """,
+insert into checkout_intent(intent_id,order_no,order_id,decision,snapshot,snapshot_hash,required_mask,deadline)
+values(?,?,?,'OPEN',?,?,?,?)
+""",
                             s.intentId(),
                             s.orderNo(),
                             snap.order().getId(),
@@ -247,7 +320,7 @@ public class RoutedCheckout implements OrderCheckout {
             if (key != null
                     && db.queryForObject(
                                     "select count(*) from `order` where user_id=? and"
-                                        + " client_request_id=? and deleted=0",
+                                            + " client_request_id=? and deleted=0",
                                     Integer.class,
                                     user,
                                     key)

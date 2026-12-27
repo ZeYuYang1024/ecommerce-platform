@@ -24,6 +24,7 @@
         <text>重试将使用以上内容，下方选择仅用于当前结算。</text>
       </view>
       <button class="secondary" :disabled="submitting" @click="resolvePreviousOrder(false)">查询上次订单</button>
+      <button v-if="pendingOrder.issueNonce" class="secondary" :disabled="submitting" @click="resolveOrder(pendingOrder, 'close')">关闭未受理请求</button>
       <button v-if="retryOriginal" class="secondary" :disabled="submitting || loading || couponLoading || !!pendingAddressId" @click="resolvePreviousOrder(true)">重试上次提交</button>
     </view>
     <template v-if="auth.isLogin && !confirmedCheckout">
@@ -110,6 +111,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
+import { resolveAttempt } from '@/utils/checkoutAttempt'
+import { checkoutV2Enabled } from '@/utils/checkoutConfig'
 import { request } from '@/utils/api'
 import { checkoutAddressSelectionKey } from '@/utils/session'
 import { acceptedCartLines, checkoutSignature, retainCartSnapshots } from '@/utils/checkoutSnapshot'
@@ -262,7 +265,9 @@ onShow(() => {
   syncCouponExpiry()
   void loadCheckout()
 })
+let attemptTimer
 function leaveCheckout() {
+  clearTimeout(attemptTimer)
   visible = false
   cancelCouponPicker()
   clearTimeout(couponTimer)
@@ -525,6 +530,7 @@ function confirmedOrderNo(record) {
 function ownsCheckoutRecord(key, order) {
   const saved = uni.getStorageSync(key)
   return saved?.id && saved.id === order?.id && saved.revision === order.revision
+    && saved.issuedId === order.issuedId && saved.issueNonce === order.issueNonce
     && confirmedOrderNo(saved) === confirmedOrderNo(order)
     && saved.reviewRequired === order.reviewRequired
     && Boolean(saved.cartLines?.length) === Boolean(order.cartLines?.length)
@@ -583,6 +589,7 @@ function createPendingOrder(recipient, purchased, legacy) {
     couponLabel: selectedCoupon.value ? couponOptionLabel(selectedCoupon.value) : '',
     ...retainCartSnapshots(previous, previous ? getOriginalPayload(previous) : null, payload, legacyId ? undefined : lines)
   }
+  if (!previous && !legacyId && checkoutV2Enabled) order.issueNonce = revision
   if (legacyId) order.legacy = true
   return order
 }
@@ -730,6 +737,10 @@ async function submitOrder() {
   }
   const action = previous ? 'update' : 'submit'
   const order = createPendingOrder(recipient, items.value, legacy)
+  if (order.issueNonce && key === legacyCheckoutStorageKey + ":") {
+    submitError.value = "无法确认买家身份，请重新登录"
+    return
+  }
   try {
     uni.setStorageSync(key, order)
     if (order.legacy) uni.removeStorageSync(legacyCheckoutStorageKey)
@@ -828,6 +839,7 @@ async function resolveOrder(order, action) {
   const version = pageVersion
   const key = checkoutStorageKey()
   const currentSession = captureCheckoutSession(key)
+  clearTimeout(attemptTimer)
   const stillPending = () => currentSession() && checkCheckoutOwnership(key, order)
   if (!stillPending()) return
   submitting.value = true
@@ -836,26 +848,61 @@ async function resolveOrder(order, action) {
   submitError.value = ''
   try {
     const payload = getOriginalPayload(order)
-    const submittingOrder = action === 'submit' || action === 'update'
-    let res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
-    if (!stillPending()) return
-    if (res?.code === 40010001 && addressTooLong(payload?.receiverAddress)) {
-      editPending.value = true
-      submitError.value = addressLengthError
-      return
-    }
     let posted = false
-    if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload && visible && version === pageVersion)) {
-      res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
+    let res
+    if (order.issueNonce) {
+      const current = () => visible && version === pageVersion && stillPending()
+      const decision = await resolveAttempt(order, action,
+        (method, path, data, header) => request({
+          url: '/api/v1' + path, method, data, header, timeout: 10000, requireBusinessCode: true
+        }),
+        issuedId => {
+          const saved = { ...order, id: issuedId, issuedId }
+          uni.setStorageSync(key, saved)
+          order = saved
+          pendingOrder.value = saved
+        }, current)
+      if (!current()) return
+      if (decision.state === 'ABORT') {
+        uni.removeStorageSync(key)
+        pendingOrder.value = null
+        submitError.value = '本次请求已终止（' + decision.reasonCode + '），请重新确认后提交新订单'
+        return
+      }
+      if (decision.state === 'REGISTERED') {
+        retryOriginal.value = true
+        submitError.value = '尚未受理，可重试原请求或关闭'
+        return
+      }
+      if (decision.state === 'OPEN') {
+        submitError.value = '订单处理中，正在查询'
+        attemptTimer = setTimeout(() => {
+          if (current()) void resolvePreviousOrder(false)
+        }, 3000)
+        return
+      }
+      res = { code: 200, data: decision.receipt }
+    } else {
+      const submittingOrder = action === 'submit' || action === 'update'
+      res = submittingOrder ? null : await lookupCheckoutOrder(order.id)
       if (!stillPending()) return
-      if (res.code === 40010020) {
-        res = await lookupCheckoutOrder(order.id)
+      if (res?.code === 40010001 && addressTooLong(payload?.receiverAddress)) {
+        editPending.value = true
+        submitError.value = addressLengthError
+        return
+      }
+      if (submittingOrder || (action === 'retry' && res?.code === 40010001 && payload && visible && version === pageVersion)) {
+        res = await request({ url: '/api/v1/orders', method: 'POST', data: { ...payload, clientRequestId: order.id } })
         if (!stillPending()) return
-      } else {
-        posted = res.code === 200
-        if (isCheckoutRejection(res)) {
-          await handleOrderRejection(order, action, res, version)
-          return
+        if (res.code === 40010020) {
+          res = await lookupCheckoutOrder(order.id)
+          if (!stillPending()) return
+        } else {
+          posted = res.code === 200
+          if (isCheckoutRejection(res)) {
+            await handleOrderRejection(order, action, res, version)
+            return
+          }
         }
       }
     }

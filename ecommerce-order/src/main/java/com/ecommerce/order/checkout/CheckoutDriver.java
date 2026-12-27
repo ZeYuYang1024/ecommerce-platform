@@ -66,10 +66,10 @@ class CheckoutDriver {
                     String owner = uuid();
                     if (db.update(
                                     """
-                                    update checkout_work set state='RUNNING',lease_until=now(6)+interval 15 second,
-                                        owner=?,epoch=epoch+1,attempts=attempts+1 where intent_id=? and kind=?
-                                    and ((state='READY' and next_at<=now(6)) or (state='RUNNING' and lease_until<=now(6)))
-                                    """,
+update checkout_work set state='RUNNING',lease_until=now(6)+interval 15 second,
+    owner=?,epoch=epoch+1,attempts=attempts+1 where intent_id=? and kind=?
+and ((state='READY' and next_at<=now(6)) or (state='RUNNING' and lease_until<=now(6)))
+""",
                                     owner,
                                     id,
                                     kind)
@@ -90,9 +90,9 @@ class CheckoutDriver {
         check(
                 db.queryForObject(
                         """
-                                                select state='RUNNING' and owner=? and epoch=? and lease_until>now(6)
-                                                from checkout_work where intent_id=? and kind=? for update
-                                                """,
+                        select state='RUNNING' and owner=? and epoch=? and lease_until>now(6)
+                        from checkout_work where intent_id=? and kind=? for update
+                        """,
                         Boolean.class,
                         lease.owner(),
                         lease.epoch(),
@@ -113,7 +113,7 @@ class CheckoutDriver {
         var row =
                 db.queryForMap(
                         "select snapshot,snapshot_hash,order_id,order_no,required_mask from"
-                            + " checkout_intent where intent_id=?",
+                                + " checkout_intent where intent_id=?",
                         id);
         var snap = quotes.open(id, (byte[]) row.get("snapshot"), (String) row.get("snapshot_hash"));
         check(
@@ -152,10 +152,10 @@ class CheckoutDriver {
                 failure.getClass().getSimpleName());
         db.update(
                 """
-                update checkout_work set state='READY',
-                next_at=timestampadd(second,least(300,pow(2,least(attempts,9))+floor(rand()*3)),now(6))
-                where intent_id=? and kind=? and owner=? and epoch=? and state='RUNNING' and lease_until>now(6)
-                """,
+update checkout_work set state='READY',
+next_at=timestampadd(second,least(300,pow(2,least(attempts,9))+floor(rand()*3)),now(6))
+where intent_id=? and kind=? and owner=? and epoch=? and state='RUNNING' and lease_until>now(6)
+""",
                 lease.id(),
                 lease.kind(),
                 lease.owner(),
@@ -170,7 +170,7 @@ class CheckoutDriver {
             var before =
                     db.queryForMap(
                             "select version,prepared_mask,deadline>now(6) live from checkout_intent"
-                                + " where intent_id=?",
+                                    + " where intent_id=?",
                             id);
             int bit = a == Asset.POINTS ? 1 : 2;
             if (((Integer) before.get("prepared_mask") & bit) != 0) continue;
@@ -205,22 +205,23 @@ class CheckoutDriver {
                         var intent = lock(id);
                         verifyOpen(intent, lease, (Long) before.get("version"));
                         if (rejected) {
-                            abort(intent, "REJECTED_" + a);
+                            abort(intent, "REJECTED_" + a, lease);
                             return;
                         }
                         check(
                                 db.update(
                                                 """
-                                                update checkout_intent set prepared_mask=prepared_mask|?,version=version+1,
-                                                reservation_no=coalesce(?,reservation_no),coupon_receipt=coalesce(?,coupon_receipt)
-                                                where intent_id=? and decision='OPEN' and version=?
-                                                """,
+update checkout_intent set prepared_mask=prepared_mask|?,version=version+1,
+reservation_no=coalesce(?,reservation_no),coupon_receipt=coalesce(?,coupon_receipt)
+where intent_id=? and decision='OPEN' and version=?
+""",
                                                 bit,
                                                 bit == 1 ? ack.receiptNo() : null,
                                                 bit == 2 ? ack.receiptNo() : null,
                                                 id,
                                                 before.get("version"))
                                         == 1);
+                        fence(lease);
                     });
             if (rejected) return false;
         }
@@ -232,7 +233,7 @@ class CheckoutDriver {
                     verifyOpen(intent, lease, (Long) row.get("version"));
                     noOrder(intent);
                     if (!allowed || expired(id)) {
-                        abort(intent, allowed ? "EXPIRED" : "STOPPED");
+                        abort(intent, allowed ? "EXPIRED" : "STOPPED", lease);
                         return false;
                     }
                     check(intent.get("required_mask").equals(intent.get("prepared_mask")));
@@ -264,12 +265,12 @@ class CheckoutDriver {
                     check(
                             db.update(
                                             """
-                                            update checkout_intent set decision='COMMIT',version=version+1,decided_at=now(6)
-                                            where intent_id=? and decision='OPEN' and deadline>now(6)
-                                            """,
+update checkout_intent set decision='COMMIT',version=version+1,decided_at=now(6)
+where intent_id=? and decision='OPEN' and deadline>now(6)
+""",
                                             id)
                                     == 1);
-                    finishDrive(id);
+                    finishDrive(id, lease);
                     return true;
                 });
     }
@@ -287,7 +288,7 @@ class CheckoutDriver {
                     boolean allowed = gate(route(id));
                     var intent = lock(id);
                     if ("OPEN".equals(intent.get("decision")) && (!allowed || expired(id)))
-                        abort(intent, allowed ? "EXPIRED" : "STOPPED");
+                        abort(intent, allowed ? "EXPIRED" : "STOPPED", null);
                 });
     }
 
@@ -299,26 +300,39 @@ class CheckoutDriver {
                         .isEmpty());
     }
 
-    private void finishDrive(String id) {
+    private void finishDrive(String id, Lease lease) {
+        if (lease != null) {
+            check(
+                    db.update(
+                                    """
+update checkout_work set state='DONE',epoch=epoch+1 where intent_id=? and kind='DRIVE'
+and state='RUNNING' and owner=? and epoch=? and lease_until>now(6)
+""",
+                                    id,
+                                    lease.owner(),
+                                    lease.epoch())
+                            == 1);
+            return;
+        }
         db.update(
                 "update checkout_work set state='DONE',epoch=epoch+1 where intent_id=? and"
-                    + " kind='DRIVE'",
+                        + " kind='DRIVE'",
                 id);
     }
 
-    private void abort(Map<String, Object> intent, String reason) {
+    private void abort(Map<String, Object> intent, String reason, Lease lease) {
         noOrder(intent);
         String id = (String) intent.get("intent_id");
         check(
                 db.update(
                                 """
-                                update checkout_intent set decision='ABORT',version=version+1,reason_code=?,decided_at=now(6)
-                                where intent_id=? and decision='OPEN'
-                                """,
+update checkout_intent set decision='ABORT',version=version+1,reason_code=?,decided_at=now(6)
+where intent_id=? and decision='OPEN'
+""",
                                 reason,
                                 id)
                         == 1);
-        finishDrive(id);
+        finishDrive(id, lease);
         int mask = (Integer) intent.get("required_mask");
         for (Asset a : Asset.values())
             if ((mask & (a == Asset.POINTS ? 1 : 2)) != 0)
@@ -328,7 +342,15 @@ class CheckoutDriver {
     Outcome outcome(String no) {
         return json.readValue(
                 db.queryForObject(
-                        "select payload from checkout_outcome where order_no=?", String.class, no),
+                        """
+select payload from checkout_outcome where order_no=?
+union all select c.payload from checkout_legacy_cancel c join checkout_route r
+using(order_no,user_id,generation,user_coupon_id)
+where c.order_no=? and r.origin='LEGACY' and r.phase='CREATED'
+""",
+                        String.class,
+                        no,
+                        no),
                 Outcome.class);
     }
 
@@ -386,14 +408,20 @@ class CheckoutDriver {
                     check(
                             db.update(
                                             """
-                                            update checkout_work set state=if(target_revision<=?,'DONE','READY'),acked_revision=greatest(acked_revision,?),
-                                            receipt_hash=?,next_at=now(6) where intent_id=? and kind=?
-                                            """,
+update checkout_work set state=if(target_revision<=?,'DONE','READY'),acked_revision=greatest(acked_revision,?),
+receipt_hash=?,next_at=now(6) where intent_id=? and kind=?
+and state='RUNNING' and owner=? and epoch=? and lease_until>now(6)
+and target_revision>=? and acked_revision<?
+""",
                                             revision,
                                             revision,
                                             OrderCheckoutImpl.digest(receipt),
                                             id,
-                                            kind)
+                                            kind,
+                                            lease.owner(),
+                                            lease.epoch(),
+                                            revision,
+                                            revision)
                                     == 1);
                 });
     }
