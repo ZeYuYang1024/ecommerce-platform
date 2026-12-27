@@ -3,6 +3,7 @@ package com.ecommerce.member.checkout;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.ecommerce.common.checkout.CheckoutV2.*;
 import com.ecommerce.member.client.OrderClient;
+import com.ecommerce.member.service.MemberOrderPaymentService;
 import com.ecommerce.member.service.impl.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -33,7 +34,7 @@ class MemberLedgerTest {
     @Configuration
     @EnableTransactionManagement
     @MapperScan("com.ecommerce.member.mapper")
-    @Import({MemberLedger.class,PointsReservationServiceImpl.class,PointsServiceImpl.class,
+    @Import({MemberOrderPaymentService.class,MemberLedger.class,PointsReservationServiceImpl.class,PointsServiceImpl.class,
             GrowthServiceImpl.class,LevelServiceImpl.class,RefundCompensationServiceImpl.class})
     static class Config {
         @Bean DriverManagerDataSource dataSource() {
@@ -198,6 +199,101 @@ class MemberLedgerTest {
             assertEquals(2800,db.queryForObject("SELECT available_points FROM member_profile",Integer.class));
             assertEquals(State.ABORTED,ledger.abort(new Abort(race.identity(),1)).state());
             assertEquals(2900,db.queryForObject("SELECT available_points FROM member_profile",Integer.class));
+
+            db.update("DELETE FROM checkout_refund WHERE refund_no='miss'");
+            driver.reconcile();
+            var old=mock(OrderClient.class);
+            var legacyDriver=new CheckoutDriver(env,http,ledger,orders,payment,old,context.getBean(MemberOrderPaymentService.class),null,db,json);
+            var order=new com.ecommerce.common.dto.OrderMemberVO();
+            order.setUserId(701L);
+            order.setOrderNo("early");
+            order.setTotalAmount(paid);
+            order.setStatus(0);
+            when(old.getOrderForMember("early")).thenReturn(Result.ok(order));
+            when(orders.source("early",token)).thenReturn(Result.ok(new Source("early",701,Origin.LEGACY,
+                    Phase.CREATED,"g",null,null,null,Map.of(),null,0)));
+            legacyDriver.route("early",new com.ecommerce.common.dto.OrderPaidMessage("early",1,java.time.LocalDateTime.now()));
+            var compHold=prepare("O",200);
+            ledger.prepare(compHold);
+            ledger.apply(new Outcome("O","O",701,1,Target.PAID,true,false,false,null,200,paid,
+                null,BigDecimal.ZERO,false,Set.of()),List.of());
+            var comp=new OrderRefundedMessage("refund","O",701L,paid,"FULL","SUCCESS",
+                    java.time.LocalDateTime.now(),"compensation-refund:O");
+            comp.setCumulativeRefundAmount(paid);
+            var evidence=new RefundEvidence("pay","refund","O",701,paid,paid,paid,RefundType.FULL,"SUCCESS",Instant.now(),
+                    List.of(new Association("O",null,null,null,"COMPENSATION")),json.writeValueAsString(comp));
+            when(orders.source("O",token)).thenReturn(Result.ok(new Source("O",701,Origin.V2,Phase.ACCEPTED,null,"O",
+                    Decision.COMMIT,1L,Map.of(Asset.POINTS,compHold.identity().payloadHash()),null,200)));
+            when(orders.outcome("O",token)).thenReturn(Result.ok(new Outcome("O","O",701,2,Target.CANCELLED_AFTER_PAY,
+                    true,true,false,null,200,paid,"COMPENSATION",paid,true,Set.of("refund"))));
+            when(payment.refunds("O",null,100,token)).thenReturn(Result.ok(new RefundPage(List.of(evidence),null)));
+            driver.route("O",comp);
+            assertAll(
+                ()->assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM checkout_refund WHERE refund_no='refund'",Integer.class),"P0-1"),
+                ()->assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM checkout_wakeup WHERE order_no='early'",Integer.class),"P0-2"),
+                ()->assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM checkout_refund WHERE refund_no='miss'",Integer.class),"P1-3"),
+                ()->assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='checkout_guard'",Integer.class),"P1-4"));
+
+            assertThrows(MemberLedger.Conflict.class,()->ledger.apply(outcome,List.of()));
+            assertEquals(2900,db.queryForObject("SELECT available_points FROM member_profile",Integer.class));
+            driver.route("O",comp);
+            assertEquals(200,db.queryForObject("SELECT restored FROM member_order_finance WHERE order_no='O'",Integer.class));
+            assertEquals(17,db.queryForObject("SELECT reward_reversed FROM member_order_finance WHERE order_no='O'",Integer.class));
+            assertEquals(0,db.queryForObject("SELECT growth_value FROM member_profile",Integer.class));
+            comp.setIdempotencyKey("O");
+            assertFalse(CheckoutDriver.association(orders.outcome("O",token).getData(),comp,evidence.associations().getFirst()));
+
+            order.setStatus(1);
+            legacyDriver.scanOrders();
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM checkout_wakeup WHERE order_no='early'",Integer.class));
+            assertEquals(17,db.queryForObject("SELECT growth_value FROM member_profile",Integer.class));
+            legacyDriver.route("early",new com.ecommerce.common.dto.OrderPaidMessage("early",1,java.time.LocalDateTime.now()));
+            assertEquals(17,db.queryForObject("SELECT growth_value FROM member_profile",Integer.class));
+
+            for(String no:List.of("nullExpiry","late")) {
+                var captured=new com.ecommerce.common.dto.OrderMemberVO();
+                captured.setUserId(701L);
+                captured.setOrderNo(no);
+                captured.setStatus(no.equals("late")?4:1);
+                captured.setTotalAmount(paid);
+                captured.setPointsUsed(100);
+                when(old.getOrderForMember(no)).thenReturn(Result.ok(captured));
+                when(orders.source(no,token)).thenReturn(Result.ok(new Source(no,701,Origin.LEGACY,
+                        Phase.CREATED,"g",null,null,null,Map.of(),null,100)));
+                ledger.legacy(new LegacyCommand(no,701,"g",Asset.POINTS,"701","b".repeat(64)),
+                    new com.ecommerce.member.dto.request.internal.PointsReserveRequest(701L,no,"ORDER_DEDUCTION",100,"reserve:"+no));
+                db.update("UPDATE points_reservation SET expired_at=NULL WHERE order_no=?",no);
+            }
+            legacyDriver.scanOrders();
+            assertEquals("CONSUMED",db.queryForObject("SELECT status FROM points_reservation WHERE order_no='nullExpiry'",String.class));
+            assertEquals("RELEASED",db.queryForObject("SELECT status FROM points_reservation WHERE order_no='late'",String.class));
+            assertEquals(34,db.queryForObject("SELECT growth_value FROM member_profile",Integer.class));
+
+            for(String op:List.of("prepare","abort","outcome","legacy","seal"))
+                env.setProperty("checkout.v2.tokens.order-member-"+op,token);
+            env.setProperty("checkout.v2.enabled","true");
+            new CheckoutGuard(db,env);
+            env.setProperty("checkout.v2.enabled","false");
+            new CheckoutGuard(db,env);
+            assertTrue(CheckoutGuard.configured(env));
+            assertThrows(IllegalStateException.class,()->new CheckoutGuard(db,new MockEnvironment()));
+            db.update("DELETE FROM checkout_release_gate");
+            assertThrows(IllegalStateException.class,()->new CheckoutGuard(db,env));
+            db.update("INSERT INTO checkout_release_gate VALUES(1,1)");
+
+            db.update("""
+                INSERT INTO checkout_wakeup(order_no,event_type,payload,created_at)
+                WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<201)
+                SELECT CONCAT('batch',n),'OrderPaidMessage','{}',NOW()-INTERVAL 60 SECOND FROM seq
+                """);
+            when(orders.source(startsWith("batch"),eq(token))).thenAnswer(call -> {
+                String no=call.getArgument(0);
+                return Result.ok(new Source(no,701,Origin.V2,Phase.ACCEPTED,null,no,Decision.ABORT,1L,Map.of(),null,0));
+            });
+            long start=System.nanoTime();
+            for(int i=0;i<3;i++) legacyDriver.scanOrders();
+            System.out.println("201 inbox elapsedMs="+(System.nanoTime()-start)/1_000_000);
+            assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM checkout_wakeup WHERE order_no LIKE 'batch%'",Integer.class));
         }
     }
 }

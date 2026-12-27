@@ -26,6 +26,12 @@ spring:
         login-username: admin
         login-password: admin
   cloud:
+    openfeign:
+      client:
+        config:
+          memberCheckoutOrders: {connectTimeout: 1000, readTimeout: 2000}
+          memberCheckoutPayments: {connectTimeout: 1000, readTimeout: 2000}
+          ecommerce-order: {connectTimeout: 1000, readTimeout: 2000}
     nacos:
       discovery:
         server-addr: localhost:8848
