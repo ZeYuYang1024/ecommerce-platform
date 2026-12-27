@@ -505,8 +505,8 @@ class OrderCheckoutBehaviorTest {
                                         message != null
                                                 && message.getTransactionId() != null
                                                 && !message.getTransactionId().isBlank()
-                                                && message.getIdempotencyKey() != null
-                                                && !message.getIdempotencyKey().isBlank()));
+                                                && ("order-created:" + message.getOrderNo())
+                                                        .equals(message.getIdempotencyKey())));
     }
 
     @Test

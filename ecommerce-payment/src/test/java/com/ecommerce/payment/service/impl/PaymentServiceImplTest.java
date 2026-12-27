@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.ecommerce.common.dto.AfterSaleRefundRequest;
@@ -136,8 +137,7 @@ class PaymentServiceImplTest {
                                     && message.getPaidAt() != null
                                     && message.getTransactionId() != null
                                     && !message.getTransactionId().isBlank()
-                                    && message.getIdempotencyKey() != null
-                                    && message.getIdempotencyKey().startsWith("payment-paid:")));
+                                    && "payment-paid:202605091200000001".equals(message.getIdempotencyKey())));
         }
 
         @Test
@@ -332,6 +332,27 @@ class PaymentServiceImplTest {
             verify(orderClient).requestManualRefund(payment.getOrderNo(),
                     new ManualRefundCommand("partial-1", "partial refund", new BigDecimal("1000.00"), false));
             verify(refundMapper, never()).insert(any(Refund.class));
+        }
+
+        @Test
+        void duplicateCompensationForPaidOrderWritesOneRefundAndOneResult() {
+            var request = new CompensationRefundRequest(payment.getOrderNo(), "库存不足");
+            var query = new OutboxQuery("compensation-refund", "order-refunded", null, request.orderNo());
+            var results = new Page<OutboxMessage>(1, 1);
+            when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            when(outboxService.queryMessages(query, 1, 1)).thenReturn(results);
+
+            service.refundCompensation(request);
+            results.setRecords(List.of(new OutboxMessage()));
+            service.refundCompensation(request);
+
+            assertThat(payment.getStatus()).isEqualTo(3);
+            verify(paymentMapper).updateById(payment);
+            verify(refundMapper).insert(any(Refund.class));
+            verify(outboxService).enqueue(eq("compensation-refund"), eq(request.orderNo()), eq("order-refunded"),
+                    argThat((OrderRefundedMessage message) ->
+                            ("compensation-refund:" + request.orderNo()).equals(message.getIdempotencyKey())
+                                    && payment.getAmount().compareTo(message.getRefundAmount()) == 0));
         }
 
         @Test

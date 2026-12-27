@@ -2,6 +2,7 @@ package com.ecommerce.order.checkout;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.constant.OrderStatus;
+import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.SeckillOrderMessage;
 import com.ecommerce.common.outbox.OutboxService;
@@ -10,7 +11,6 @@ import com.ecommerce.order.entity.Order;
 import com.ecommerce.order.entity.OrderItem;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
-import com.ecommerce.order.transaction.OrderTransactionCoordinator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -73,9 +73,9 @@ class SeckillOrderCreationService implements OrderCheckout.SeckillIntake {
         item.setTotalPrice(message.getSeckillPrice());
         items.insert(item);
 
-        var transaction = OrderTransactionCoordinator.startOrderCreated(order.getOrderNo());
         outbox.enqueue("order", order.getOrderNo(), "order-created",
-                OrderTransactionCoordinator.buildInventoryMessage(transaction,
+                new OrderInventoryMessage(order.getOrderNo(), SnowflakeUtils.nextIdStr(),
+                        "order-created:" + order.getOrderNo(),
                         List.of(new OrderItemMessage(message.getSkuId(), 1))));
     }
 

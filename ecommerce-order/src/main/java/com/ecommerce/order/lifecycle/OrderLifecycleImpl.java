@@ -18,7 +18,6 @@ import com.ecommerce.order.lifecycle.policy.OrderPaymentWindow;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.query.scope.OrderMerchantScope;
-import com.ecommerce.order.transaction.OrderTransactionCoordinator;
 
 import lombok.RequiredArgsConstructor;
 
@@ -178,8 +177,11 @@ class OrderLifecycleImpl
         }
         Order order = lockOrderByNumber(message.getOrderNo());
         if (order == null
-                || !OrderTransactionCoordinator.shouldApplyInventoryCompensation(
-                        order.getStatus(), message.getStatus())) return;
+                || order.getStatus() == null
+                || message.getStatus() != OrderStatus.CANCELLED
+                || (order.getStatus() != OrderStatus.PENDING && order.getStatus() != OrderStatus.PAID)) {
+            return;
+        }
 
         int previous = order.getStatus();
         if (orderMapper.transitionStatus(order.getId(), previous, OrderStatus.CANCELLED)) {
