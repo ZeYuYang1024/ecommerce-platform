@@ -36,3 +36,15 @@ CREATE TABLE IF NOT EXISTS checkout_refund_attempt (
     CHECK ((refund_status = 'SUCCESS' AND refund_no IS NOT NULL)
         OR (refund_status = 'FAILED' AND refund_no IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+-- Bootstrap only on first installation. A rerun must not recreate a lost guard row.
+SET @payment_gate_exists = (SELECT COUNT(*) FROM information_schema.tables
+    WHERE table_schema=DATABASE() AND table_name='checkout_payment_gate');
+CREATE TABLE IF NOT EXISTS checkout_payment_gate (
+    id TINYINT PRIMARY KEY,
+    guarded BOOLEAN NOT NULL DEFAULT FALSE,
+    CHECK (id=1 AND guarded IN (0,1))
+) ENGINE=InnoDB;
+INSERT INTO checkout_payment_gate(id,guarded)
+SELECT 1, EXISTS(SELECT 1 FROM checkout_refund_attempt) OR EXISTS(SELECT 1 FROM checkout_refund_evidence)
+WHERE @payment_gate_exists=0;
