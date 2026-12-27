@@ -31,3 +31,16 @@ CREATE TABLE checkout_wakeup (
 ) ENGINE=InnoDB;
 CREATE TABLE checkout_release_gate (id INT PRIMARY KEY, enabled BOOLEAN NOT NULL);
 INSERT INTO checkout_release_gate VALUES(1,TRUE);
+
+-- Upgrade existing checkout installations from this line. Never reset active on rollback.
+ALTER TABLE checkout_wakeup ADD created_at TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6);
+CREATE TABLE checkout_guard (id INT PRIMARY KEY, active BOOLEAN NOT NULL);
+INSERT INTO checkout_guard SELECT 1, EXISTS(SELECT 1 FROM checkout_branch)
+ OR EXISTS(SELECT 1 FROM checkout_legacy) OR EXISTS(SELECT 1 FROM checkout_wakeup)
+ OR EXISTS(SELECT 1 FROM member_order_finance WHERE applied_revision>0);
+CREATE TABLE checkout_scan (
+ lane VARCHAR(20) PRIMARY KEY, position_key TEXT, scanned BIGINT NOT NULL DEFAULT 0,
+ updated_at TIMESTAMP(6) DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)
+);
+INSERT INTO checkout_scan(lane) VALUES('refund'),('event'),('branch'),('finance'),('legacy');
+ALTER TABLE points_reservation ADD INDEX checkout_legacy_scan(status,checkout_key,order_no);

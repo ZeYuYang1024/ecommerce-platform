@@ -71,9 +71,13 @@ class RefundLedgerMySqlTest {
         ledger = new RefundLedger(jdbc, json::writeValueAsString, (order, credential) -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             assertThat(credential).isEqualTo(token);
+            if ("H".equals(order)) {
+                return Result.ok(new Source(order, 701, Origin.HISTORICAL, Phase.CREATED, null,
+                        null, null, null, Map.of(), null, 0));
+            }
             return Result.ok(new Source(order, 701, Origin.V2, Phase.ACCEPTED, null, "intent",
                     order.equals("open") ? Decision.OPEN : Decision.COMMIT, 1L, Map.of(), null, 0));
-        }, token, true);
+        }, token, true, UUID.randomUUID().toString(), UUID.randomUUID().toString());
         service = new PaymentServiceImpl(sessions.getMapper(PaymentMapper.class),
                 sessions.getMapper(RefundMapper.class), orders, outbox);
         var manager = new DataSourceTransactionManager(ds);
@@ -215,6 +219,68 @@ class RefundLedgerMySqlTest {
         assertThat(controller.refunds(request, null, "0", "501").getStatusCode().value()).isEqualTo(400);
         request.addHeader(CheckoutV2.TOKEN, token);
         assertThat(controller.refunds(request, null, "0", "100").getStatusCode().value()).isEqualTo(403);
+    }
+
+    @Test
+    void cannotDowngradeAfterActivation() {
+        assertThatThrownBy(() -> new RefundLedger(jdbc, null, null, "", false, "", ""))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void startupRejectsLostGuardAndIncompleteCredentials() {
+        assertThatThrownBy(() -> new RefundLedger(jdbc, null, null, token, true, "", ""))
+                .isInstanceOf(IllegalStateException.class);
+        jdbc.update("DELETE FROM checkout_payment_gate");
+        try {
+            assertThatThrownBy(() -> new RefundLedger(jdbc, null, null, token, true,
+                    UUID.randomUUID().toString(), UUID.randomUUID().toString()))
+                    .isInstanceOf(IllegalStateException.class);
+        } finally {
+            jdbc.update("INSERT INTO checkout_payment_gate VALUES (1,1)");
+        }
+    }
+
+    @Test
+    void compensationWireContractSurvivesHistoricalReplay() {
+        var json = JsonMapper.builder().build();
+        service.refundCompensation(new CompensationRefundRequest("A", "inventory"));
+        String original = jdbc.queryForObject("SELECT payload_json FROM message_outbox", String.class);
+        var first = ledger.page(null, 0, 100).items().getFirst();
+        assertThat(first.originalMessage()).isEqualTo(original);
+        var message = json.readValue(original, com.ecommerce.common.dto.OrderRefundedMessage.class);
+        assertThat(message.getIdempotencyKey()).isEqualTo("compensation-refund:A");
+        assertThat(message.getAfterSaleId()).isNull();
+        assertThat(message.getManualRefundKey()).isNull();
+        assertThat(message.getRefundAttempt()).isNull();
+        assertThat(message.getRefundNo()).isEqualTo(first.refundNo());
+        assertThat(message.getUserId()).isEqualTo(701L);
+        assertThat(message.getRefundAmount()).isEqualByComparingTo("17.00");
+        assertThat(message.cumulativeAmount()).isEqualByComparingTo(first.paidAmount());
+        assertThat(first.refundType()).isEqualTo(RefundType.FULL);
+        assertThat(first.associations()).containsExactly(new Association("A", null, null, null, "COMPENSATION"));
+        jdbc.update("UPDATE message_outbox SET status=2");
+        service.refundCompensation(new CompensationRefundRequest("A", "historical replay", true));
+        var page = json.readValue(json.writeValueAsString(ledger.page("A", 0, 100)), RefundPage.class);
+        assertThat(page.items()).containsExactly(first);
+        assertThat(count("refund")).isOne();
+        assertThat(count("checkout_refund_attempt")).isOne();
+    }
+
+    @Test
+    void historicalCaptureAndResetMarker() {
+        jdbc.update("UPDATE payment SET order_no='H' WHERE id=1");
+        service.refundCompensation(new CompensationRefundRequest("H", "late payment"));
+        assertThat(ledger.page("H", 0, 10).items().getFirst().associations())
+                .containsExactly(new Association("H", null, null, null, "COMPENSATION"));
+        jdbc.update("UPDATE checkout_payment_gate SET guarded=0");
+        try {
+            assertThatThrownBy(() -> new RefundLedger(jdbc, null, null, token, true,
+                    UUID.randomUUID().toString(), UUID.randomUUID().toString()))
+                    .isInstanceOf(IllegalStateException.class);
+        } finally {
+            jdbc.update("UPDATE checkout_payment_gate SET guarded=1");
+        }
     }
 
     private int count(String table) {

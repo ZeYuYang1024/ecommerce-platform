@@ -46,7 +46,21 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
         ctx.registerBean(CheckoutPeers.Member.class, () -> mock(CheckoutPeers.Member.class));
         ctx.registerBean(CheckoutPeers.Coupon.class, () -> mock(CheckoutPeers.Coupon.class));
         ctx.registerBean(CheckoutPeers.Payment.class, () -> mock(CheckoutPeers.Payment.class));
-        ctx.registerBean(JdbcTemplate.class, () -> jdbc);
+        ctx.registerBean(
+                JdbcTemplate.class,
+                () ->
+                        new JdbcTemplate(ds) {
+                            @Override
+                            public int update(String sql, Object... args) {
+                                if (expireBeforeWrite != null && sql.contains(expireBeforeWrite)) {
+                                    expireBeforeWrite = null;
+                                    jdbc.update(
+                                            "update checkout_work set lease_until=now(6)-interval 1"
+                                                + " second where state='RUNNING'");
+                                }
+                                return super.update(sql, args);
+                            }
+                        });
         ctx.registerBean(
                 TransactionTemplate.class,
                 () -> new TransactionTemplate(ctx.getBean(PlatformTransactionManager.class)));
@@ -312,7 +326,7 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
         scanner.scan();
         String query =
                 "select concat(state,acked_revision,target_revision) from checkout_work where"
-                    + " kind='NOTIFY_MEMBER'";
+                        + " kind='NOTIFY_MEMBER'";
         assertEquals("READY12", jdbc.queryForObject(query, String.class));
         scanner.scan();
         assertEquals("DONE22", jdbc.queryForObject(query, String.class));
@@ -464,17 +478,202 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
 
     @Test
     void reversePageQuarantinesUnmappedSuccess() {
-        var payments=context.getBean(CheckoutPeers.Payment.class);
-        var amount=java.math.BigDecimal.ONE;
-        var evidence=new RefundEvidence("p","unmatched","absent",BUYER,amount,amount,amount,
-                RefundType.FULL,"SUCCESS",java.time.Instant.now(),
-                List.of(new Association("request",null,"request",null,"MANUAL")),"{}");
-        when(payments.refunds(any(),isNull(),isNull(),org.mockito.Mockito.eq(100)))
-                .thenReturn(Result.ok(new RefundPage(List.of(evidence),null)));
-        var recovery=context.getBean(com.ecommerce.order.service.RefundRecovery.class);
+        var payments = context.getBean(CheckoutPeers.Payment.class);
+        var amount = java.math.BigDecimal.ONE;
+        var evidence =
+                new RefundEvidence(
+                        "p",
+                        "unmatched",
+                        "absent",
+                        BUYER,
+                        amount,
+                        amount,
+                        amount,
+                        RefundType.FULL,
+                        "SUCCESS",
+                        java.time.Instant.now(),
+                        List.of(new Association("request", null, "request", null, "MANUAL")),
+                        "{}");
+        when(payments.refunds(any(), isNull(), isNull(), org.mockito.Mockito.eq(100)))
+                .thenReturn(Result.ok(new RefundPage(List.of(evidence), null)));
+        var recovery = context.getBean(com.ecommerce.order.service.RefundRecovery.class);
         recovery.reversePage();
         recovery.reversePage();
-        assertEquals(1,count("checkout_payment_gap"));
-        assertEquals(0,count("checkout_refund"));
+        assertEquals(1, count("checkout_payment_gap"));
+        assertEquals(0, count("checkout_refund"));
+    }
+
+    static String expireBeforeWrite;
+
+    @Test
+    void invalidCouponCannotPoisonNonce() {
+        var v = context.getBean(RoutedCheckout.class);
+        var r = request(null, false);
+        r.setUserCouponId(0L);
+        assertThrows(RuntimeException.class, () -> v.issue(BUYER, "bad", r));
+        assertEquals(0, count("checkout_route"));
+    }
+
+    @Test
+    void legacyCancelSurvivesRefund() throws Exception {
+        var o = checkout.place(BUYER, request("legacy-coupon", true));
+        lifecycle.cancelByBuyer(BUYER, o.getId());
+        sales.finish(
+                new com.ecommerce.common.dto.OrderRefundedMessage(
+                        "R",
+                        o.getOrderNo(),
+                        BUYER,
+                        o.getTotalAmount(),
+                        "FULL",
+                        "SUCCESS",
+                        null,
+                        "compensation-refund:" + o.getOrderNo()));
+        assertEquals(com.ecommerce.common.constant.OrderStatus.REFUNDED, status(o.getId()));
+        var driver = context.getBean("checkoutDriver");
+        Outcome proof =
+                org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                        driver, "outcome", o.getOrderNo());
+        assertTrue(proof.cancelledOnce() && proof.releaseCoupon());
+        assertEquals(901L, proof.userCouponId());
+    }
+
+    @Test
+    void expiredAckAfterFence() {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "once", r).clientRequestId());
+        checkout.place(BUYER, r);
+        when(context.getBean(CheckoutPeers.Member.class).notifyOutcome(any(), any(), any()))
+                .thenAnswer(
+                        call -> {
+                            Outcome sent = call.getArgument(2);
+                            return Result.ok(
+                                    new Ack(
+                                            sent.orderNo(),
+                                            sent.intentId(),
+                                            BUYER,
+                                            Asset.POINTS,
+                                            sent.revision(),
+                                            "ok"));
+                        });
+        expireBeforeWrite = "update checkout_work set state=if";
+        context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class).scan();
+        assertEquals(
+                0,
+                jdbc.queryForObject(
+                        "select acked_revision from checkout_work where kind='NOTIFY_MEMBER'",
+                        Integer.class));
+    }
+
+    @Test
+    void startupGuardRequired() {
+        assertThrows(
+                IllegalStateException.class,
+                () -> com.ecommerce.order.checkout.CheckoutStartupGuard.verify(jdbc, false));
+    }
+
+    @Test
+    void repairPoisonedRegistration() {
+        var v = context.getBean(RoutedCheckout.class);
+        var a = v.issue(BUYER, "seed", request(null, false));
+        jdbc.update("update checkout_route set user_coupon_id=0,expires=now(6)");
+        context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class).scan();
+        assertEquals("INVALID_COUPON", v.attempt(BUYER, a.clientRequestId(), false).reasonCode());
+        assertEquals(0, count("checkout_work"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void compensationRequiresOriginalPrefix(boolean accepted) {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "once", r).clientRequestId());
+        var o = checkout.place(BUYER, r);
+        String no = o.getOrderNo();
+        if (accepted) {
+            paidConsumer.onMessage(payment(no));
+            paidConsumer.onMessage(
+                    new com.ecommerce.common.dto.OrderPaidMessage(no, CANCELLED, null));
+        } else {
+            lifecycle.cancelByBuyer(BUYER, o.getId());
+            paidConsumer.onMessage(payment(no));
+        }
+        var amount = o.getTotalAmount();
+        var a = new Association(no, null, null, null, "COMPENSATION");
+        for (String key : List.of(no, "compensation-refund:" + no)) {
+            var m =
+                    new com.ecommerce.common.dto.OrderRefundedMessage(
+                            "R", no, BUYER, amount, "FULL", "SUCCESS", null, key);
+            m.setCumulativeRefundAmount(amount);
+            var e =
+                    new RefundEvidence(
+                            "P",
+                            "R",
+                            no,
+                            BUYER,
+                            amount,
+                            amount,
+                            amount,
+                            RefundType.FULL,
+                            "SUCCESS",
+                            java.time.Instant.now(),
+                            List.of(a),
+                            JSON.writeValueAsString(m));
+            if (key.equals(no)) assertThrows(RuntimeException.class, () -> sales.verifiedRefund(e));
+            else {
+                sales.verifiedRefund(e);
+                sales.verifiedRefund(e);
+            }
+        }
+        assertEquals(1, count("checkout_refund"));
+        assertEquals(com.ecommerce.common.constant.OrderStatus.REFUNDED, status(o.getId()));
+        assertEquals(
+                accepted ? "CANCELLED_AFTER_PAY" : "CANCELLED_UNPAID",
+                jdbc.queryForObject(
+                        "select payload->>'$.target' from checkout_outcome", String.class));
+    }
+
+    @Test
+    void expiredRejectionCannotAbort() {
+        var r = request(null, false);
+        r.setUsePoints(true);
+        r.setPointsToUse(200);
+        var v = context.getBean(RoutedCheckout.class);
+        r.setClientRequestId(v.issue(BUYER, "once", r).clientRequestId());
+        when(context.getBean(CheckoutPeers.Member.class).prepare(any(), any(), any()))
+                .thenAnswer(
+                        call -> {
+                            Prepare sent = call.getArgument(2);
+                            return Result.ok(
+                                    new Receipt(
+                                            sent.identity(),
+                                            State.REJECTED,
+                                            "POINTS_INSUFFICIENT",
+                                            null,
+                                            null,
+                                            null,
+                                            null,
+                                            null));
+                        });
+        expireBeforeWrite = "update checkout_work set state='DONE'";
+        assertThrows(
+                com.ecommerce.order.checkout.UnknownCheckout.class, () -> checkout.place(BUYER, r));
+        assertEquals("OPEN", v.attempt(BUYER, r.getClientRequestId(), false).state());
+        assertEquals(1, count("checkout_work"));
+    }
+
+    @Test
+    void missingBarrierDisallowsStartup() {
+        context.getBean(TransactionTemplate.class)
+                .executeWithoutResult(
+                        t -> {
+                            jdbc.update("delete from checkout_gate where bucket_id=55");
+                            assertThrows(
+                                    IllegalStateException.class,
+                                    () ->
+                                            com.ecommerce.order.checkout.CheckoutStartupGuard
+                                                    .verify(jdbc, true));
+                            t.setRollbackOnly();
+                        });
     }
 }
