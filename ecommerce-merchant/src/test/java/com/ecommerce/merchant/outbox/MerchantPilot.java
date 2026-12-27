@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.config.MetaObjectHandlerConfig;
 import com.ecommerce.common.config.MybatisPlusConfig;
+import com.ecommerce.common.outbox.OutboxAutoConfiguration;
 import com.ecommerce.common.outbox.OutboxMapper;
 import com.ecommerce.common.outbox.OutboxPayloadSerializer;
 import com.ecommerce.common.outbox.OutboxService;
@@ -28,6 +29,8 @@ import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.apache.rocketmq.spring.support.RocketMQMessageConverter;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -192,6 +195,22 @@ final class MerchantPilot implements AutoCloseable {
 
     OutboxService newOutboxService() {
         return clockedService(outboxMapper, json::writeValueAsString, clock);
+    }
+
+    OutboxService merchantRelayOutbox() {
+        var relayOutbox = new AtomicReference<OutboxService>();
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OutboxAutoConfiguration.class))
+                .withUserConfiguration(MerchantOutboxTopicsConfiguration.class)
+                .withPropertyValues("outbox.enabled=true", "outbox.relay.enabled=true")
+                .withBean("outboxMapper", OutboxMapper.class, () -> outboxMapper)
+                .withBean(JsonMapper.class, () -> json)
+                .run(wiring -> {
+                    assertThat(wiring).hasSingleBean(OutboxService.class);
+                    assertThat(wiring).hasBean("merchantRelayOutboxService");
+                    relayOutbox.set(wiring.getBean(OutboxService.class));
+                });
+        return relayOutbox.get();
     }
 
     void advance(long seconds) {

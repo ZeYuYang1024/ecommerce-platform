@@ -35,14 +35,6 @@ echo -n "  Nacos ... "
 until curl --noproxy '*' -fsS http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness 2>/dev/null | grep -q '"data":"ok"'; do sleep 3; done
 echo "OK"
 
-echo -n "  RocketMQ NameServer ... "
-until docker exec ecommerce-rmq-namesrv sh mqadmin clusterList -n 127.0.0.1:9876 >/dev/null 2>&1; do sleep 3; done
-echo "OK"
-
-echo -n "  RocketMQ Broker ... "
-until docker exec ecommerce-rmq-broker ./mqadmin clusterList -n rocketmq-namesrv:9876 2>/dev/null | grep -q "BID"; do sleep 3; done
-echo "OK"
-
 echo -n "  Elasticsearch ... "
 until curl --noproxy '*' -fsS http://127.0.0.1:9200/_cluster/health 2>/dev/null | grep -q '"status"'; do sleep 3; done
 echo "OK"
@@ -60,6 +52,8 @@ echo ""
 echo "[3/4] 初始化 RocketMQ Topics ..."
 BROKER="ecommerce-rmq-broker"
 NS="rocketmq-namesrv:9876"
+python3 "$PROJECT_DIR/docker/rocketmq/provision-merchant-topics.py" \
+    --nameserver "$NS" --cluster DefaultCluster --queues 4 --wait-for-broker 45 -- docker exec "$BROKER"
 
 TOPICS=(
     "order-created:4"
@@ -74,7 +68,6 @@ TOPICS=(
     "after-sale-refund-requested:4"
     "after-sale-stock-release:4"
     "product-created:4"
-    "merchant-approved:4"
     "recommendation-signal:4"
 )
 

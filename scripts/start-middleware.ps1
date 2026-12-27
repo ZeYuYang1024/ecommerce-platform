@@ -41,17 +41,6 @@ Write-Host -NoNewline "  Nacos ... "
 do { Start-Sleep 3 } until (Test-ServiceHttp "http://127.0.0.1:8848/nacos/v3/admin/core/state/readiness")
 Write-Host "OK" -ForegroundColor Green
 
-Write-Host -NoNewline "  RocketMQ NameServer ... "
-do {
-    Start-Sleep 3
-    docker exec ecommerce-rmq-namesrv sh mqadmin clusterList -n 127.0.0.1:9876 2>$null | Out-Null
-} until ($LASTEXITCODE -eq 0)
-Write-Host "OK" -ForegroundColor Green
-
-Write-Host -NoNewline "  RocketMQ Broker ... "
-do { Start-Sleep 3 } until ((docker exec ecommerce-rmq-broker ./mqadmin clusterList -n rocketmq-namesrv:9876 2>$null) -match "BID")
-Write-Host "OK" -ForegroundColor Green
-
 Write-Host -NoNewline "  Elasticsearch ... "
 do { Start-Sleep 3 } until (Test-ServiceHttp "http://127.0.0.1:9200/_cluster/health")
 Write-Host "OK" -ForegroundColor Green
@@ -68,6 +57,24 @@ Write-Host "OK" -ForegroundColor Green
 Write-Host ""
 Write-Host "[3/4] 初始化 RocketMQ Topics ..." -ForegroundColor Yellow
 
+$PythonArgs = @()
+if (Get-Command py -ErrorAction SilentlyContinue) {
+    $Python = "py"
+    $PythonArgs += "-3"
+} elseif (Get-Command python3 -ErrorAction SilentlyContinue) {
+    $Python = "python3"
+} elseif (Get-Command python -ErrorAction SilentlyContinue) {
+    $Python = "python"
+} else {
+    throw "Python 3 is required for Merchant topic provisioning."
+}
+$ProvisionScript = Join-Path $ProjectDir "docker/rocketmq/provision-merchant-topics.py"
+$ProvisionArgs = @($ProvisionScript, "--nameserver", "rocketmq-namesrv:9876",
+    "--cluster", "DefaultCluster", "--queues", "4", "--wait-for-broker", "45", "--", "docker", "exec",
+    "ecommerce-rmq-broker")
+& $Python @PythonArgs @ProvisionArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 $Topics = @(
     "order-created:4",
     "order-cancelled:4",
@@ -81,7 +88,6 @@ $Topics = @(
     "after-sale-refund-requested:4",
     "after-sale-stock-release:4",
     "product-created:4",
-    "merchant-approved:4",
     "recommendation-signal:4"
 )
 

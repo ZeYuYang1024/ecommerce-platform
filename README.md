@@ -38,7 +38,7 @@ bash scripts/start-demo.sh
 | JDK 21 | 安装 [Temurin JDK 21](https://adoptium.net/temurin/releases/?version=21) 或等效 JDK；让 `JAVA_HOME` 和 `PATH` 指向该版本 |
 | Maven | 使用 [Maven 3.9+](https://maven.apache.org/install.html)，本地启动流程用 Maven 3.9.12 验证过 |
 | Node.js 和 npm | 建议 [Node.js 24 LTS](https://nodejs.org/en/download)；使用 22 时至少为 22.12，见 [Vite 8 要求](https://vite.dev/blog/announcing-vite8#node-js-support) |
-| 命令行 | Linux/macOS 用 Bash，Windows 示例用 PowerShell 7.2+；Python 3 仅用于下文的可选 Python 命令 |
+| 命令行 | Linux/macOS 用 Bash，Windows 示例用 PowerShell 7.2+；中间件启动脚本需要 Python 3 预置两个 Merchant Topic |
 
 完整环境建议至少预留 **16 GB 内存和 20 GB 磁盘空间**。首次构建会下载容器镜像、Maven/npm 依赖和可选的模型。当前中间件组合在 Linux/amd64 验证过；ARM 主机遇到 `no matching manifest` 时，先检查对应镜像的架构支持。
 

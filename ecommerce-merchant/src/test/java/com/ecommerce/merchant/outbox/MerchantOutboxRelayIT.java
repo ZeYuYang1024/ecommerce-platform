@@ -319,7 +319,7 @@ class MerchantOutboxRelayIT {
         return service;
     }
 
-    private static void brokerCommand(String command) throws Exception {
+    static void brokerCommand(String command) throws Exception {
         String broker = required("MERCHANT_PILOT_BROKER");
         String token = required("MERCHANT_PILOT_TOKEN");
         if (!token.matches("[a-f0-9]{48}")

@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Component
@@ -55,18 +56,26 @@ public class MerchantOutboxPublisher {
                 continue;
             }
             OutboxLease lease = claim.get();
+            long started = System.nanoTime();
             String failure;
+            String exceptionType = "-";
+            String operation = "readPayload";
             try {
                 Object payload = jsonMapper.readValue(message.getPayloadJson(), type);
+                operation = "syncSend";
                 SendResult result = rocketMQTemplate.syncSend(message.getTopic(), payload);
                 SendStatus status = result == null ? null : result.getSendStatus();
                 failure = status == SendStatus.SEND_OK ? null : "RocketMQ send unconfirmed: " + status;
             } catch (RuntimeException ex) {
-                log.warn("publish merchant outbox failed, id={}", message.getId(), ex);
-                failure = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                exceptionType = ex.getClass().getName();
+                failure = "readPayload".equals(operation) ? "INVALID_PAYLOAD" : "ROCKETMQ_SEND_EXCEPTION";
             }
 
             if (failure != null) {
+                log.warn("Merchant outbox failed: operation={}, topic={}, id={}, retryCount={}, elapsedMs={},"
+                                + " reason={}, exceptionType={}",
+                        operation, message.getTopic(), lease.messageId(), lease.retryCount(),
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure, exceptionType);
                 if (!outboxService.markFailed(lease, failure)) {
                     log.warn("Outbox failure update lost its lease, id={}", lease.messageId());
                 }

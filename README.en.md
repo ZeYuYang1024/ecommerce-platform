@@ -33,7 +33,7 @@ Set a nonzero `DEMO_PORT_OFFSET` to run a separate demo alongside an existing on
 | JDK 21 | Install [Temurin JDK 21](https://adoptium.net/temurin/releases/?version=21) or another JDK 21 distribution. Set `JAVA_HOME` and `PATH` to use it |
 | Maven | Install [Maven 3.9 or later](https://maven.apache.org/install.html). The local workflow was verified with Maven 3.9.12 |
 | Node.js and npm | [Node.js 24 LTS](https://nodejs.org/en/download) is recommended. If you use Node.js 22, use 22.12 or later. See the [Vite 8 requirements](https://vite.dev/blog/announcing-vite8#node-js-support) |
-| Shell | Use Bash on Linux/macOS or PowerShell 7.2+ on Windows. Python 3 is used only for the optional Python commands below |
+| Shell | Use Bash on Linux/macOS or PowerShell 7.2+ on Windows. The middleware startup scripts use Python 3 to provision the two Merchant topics |
 
 Allow at least **16 GB of RAM and 20 GB of free disk space** for a full local setup. The first build downloads container images, Maven and npm dependencies, and optionally the embedding model. The middleware combination was verified on Linux/amd64. On an ARM host, check the affected image's architecture support if Docker reports `no matching manifest`.
 

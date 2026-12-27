@@ -42,8 +42,12 @@ wait_for() {
   done
 }
 
+loopback_port() {
+  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'
+}
+
 docker network create "$network" >/dev/null
-docker run --rm -d --name "$db" --network "$network" -p 127.0.0.1::3306 \
+docker run --rm -d --name "$db" --network "$network" -p "127.0.0.1:$(loopback_port):3306" \
   --tmpfs /var/lib/mysql:rw,size=1g -e MYSQL_ROOT_PASSWORD="$password" mysql:26.10.0.1 >/dev/null
 mysql() {
   docker exec -i "$db" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --default-character-set=utf8mb4 -uroot "$@"' sh "$@"
@@ -84,9 +88,9 @@ image=ecommerce-local/rocketmq:5.5.1
 docker image inspect "$image" --format 'MERCHANT_PILOT_ROCKETMQ_IMAGE {{.Id}}' ||
   { echo "Build the repository's pinned RocketMQ image with docker compose build rocketmq-broker" >&2; exit 1; }
 docker run --rm -d --name "$namesrv" --network "$network" --network-alias namesrv \
-  -p 127.0.0.1::9876 --tmpfs /home/rocketmq/logs:rw,uid=3000,gid=3000 \
+  -p "127.0.0.1:$(loopback_port):9876" --tmpfs /home/rocketmq/logs:rw,uid=3000,gid=3000 \
   -e 'JAVA_OPT_EXT=-Xms128m -Xmx256m -Xmn64m -XX:ActiveProcessorCount=2' "$image" sh mqnamesrv >/dev/null
-broker_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+broker_port=$(loopback_port)
 cat >"$tmp/broker.conf" <<CONFIG
 brokerClusterName=MerchantPilot
 brokerName=merchant-pilot
@@ -114,10 +118,10 @@ broker_ready() {
 }
 wait_for broker_ready
 broker_ready
-for topic in merchant-approved merchant-closed; do
-  mqadmin updateTopic -n namesrv:9876 -b "127.0.0.1:$broker_port" -t "$topic" -r 1 -w 1
-  mqadmin topicRoute -n namesrv:9876 -t "$topic" | grep -F merchant-pilot
-done
+if [[ ${MERCHANT_PILOT_DEFER_TOPICS:-0} != 1 ]]; then
+  python3 docker/rocketmq/provision-merchant-topics.py \
+    --nameserver namesrv:9876 --cluster MerchantPilot --queues 1 -- docker exec "$broker"
+fi
 
 export MERCHANT_PILOT_MYSQL_URL="jdbc:mysql://127.0.0.1:$(docker port "$db" 3306/tcp | cut -d: -f2)/ecommerce_merchant?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
 export NOTIFICATION_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_notification}"

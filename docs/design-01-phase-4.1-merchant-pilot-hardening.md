@@ -2,7 +2,7 @@
 
 **Phase 4 已独立归档，保留默认旧 Publisher。生产试点继续暂缓。** 建议用稳定的审批记录 ID 识别通知业务事件，在 Notification 本地持久化处理状态和渠道调用所有权。同一事件的重投、重发以及重复生成的 Outbox 可以归并。渠道结果不明时必须保留可核查的状态。本轮仅提交设计供评审，未实施 Phase 4.1B。
 
-> 当前进度：Phase 4.1B-1 已在 `89976b5` 独立归档并通过评审，R01-P41-01 关闭。Phase 4.1B-2 已实现审批事件身份和 Notification 专用台账，默认兼容缺 ID 的历史消息，详细证据及限制见 [B-2 实施报告](phase-4.1b-2-merchant-pilot-hardening-report.md)。B-3 日志与 Topic 治理、B-4 实际监听容器及下游验收仍待独立授权。生产试点尚未批准。
+> 当前进度。Phase 4.1B-1 已在 `89976b5` 独立归档，R01-P41-01 已关闭。Phase 4.1B-2 已在 `a9ebf26` 独立归档，默认兼容缺 ID 的历史消息。B-3 已接入 Merchant 局部日志与两个 Topic 的幂等预置，证据及限制见 [B-3 实施报告](phase-4.1b-3-merchant-pilot-hardening-report.md)。B-4 的实际监听容器及下游验收待独立授权。目标日志转发、ACL、时钟和单活部署待核验，生产试点尚未批准。
 
 ## 1. Phase 4 最终核查
 

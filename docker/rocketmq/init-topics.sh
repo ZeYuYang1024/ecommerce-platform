@@ -6,12 +6,10 @@
 BROKER_CONTAINER="ecommerce-rmq-broker"
 NAMESRV="rocketmq-namesrv:9876"
 
-# 等待 broker 就绪
-echo "Waiting for RocketMQ broker to be ready..."
-until docker exec $BROKER_CONTAINER ./mqadmin clusterList -n $NAMESRV 2>/dev/null | grep -q "BID"; do
-    sleep 2
-done
-echo "Broker is ready."
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+python3 "$SCRIPT_DIR/provision-merchant-topics.py" \
+    --nameserver "$NAMESRV" --cluster DefaultCluster --queues 4 --wait-for-broker 45 -- \
+    docker exec "$BROKER_CONTAINER" || exit "$?"
 
 # 定义所有 topic（topic名称 队列数）
 TOPICS=(
@@ -22,7 +20,6 @@ TOPICS=(
     "order-paid:4"
     "product-created:4"
     "coupon-release:4"
-    "merchant-approved:4"
     "recommendation-signal:4"
 )
 

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <turboFilter class="com.ecommerce.merchant.outbox.MerchantOutboxLogFilter"/>
+
+    <!-- The SDK error event attaches the original Spring Message and Throwable. -->
+    <logger name="org.apache.rocketmq.spring.core.RocketMQTemplate" level="OFF"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+    <condition class="ch.qos.logback.core.boolex.IsPropertyDefinedCondition">
+        <key>LOG_FILE</key>
+    </condition>
+    <if>
+        <then>
+            <include resource="org/springframework/boot/logging/logback/file-appender.xml"/>
+            <root level="INFO">
+                <appender-ref ref="FILE"/>
+            </root>
+        </then>
+    </if>
+</configuration>
