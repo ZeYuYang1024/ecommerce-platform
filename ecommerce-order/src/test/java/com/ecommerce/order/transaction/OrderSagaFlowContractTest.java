@@ -175,13 +175,16 @@ class OrderSagaFlowContractTest {
         order.setStatus(0);
         when(orderMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
         when(orderMapper.transitionStatus(1L, 0, 4)).thenReturn(true, false);
+        OutboxService cancellationOutbox = mock(OutboxService.class);
 
         var consumer = new OrderPaidConsumer(OrderLifecycleFixture.paymentEvents(
-                orderMapper, mock(OrderItemMapper.class), mock(OutboxService.class)));
+                orderMapper, mock(OrderItemMapper.class), cancellationOutbox));
         consumer.onMessage(compensationMessage);
         consumer.onMessage(compensationMessage);
 
         verify(orderMapper, times(2)).transitionStatus(1L, 0, 4);
+        verify(cancellationOutbox).enqueue(eq("order"), eq(order.getOrderNo()),
+                eq("order-cancelled"), any(OrderInventoryMessage.class));
     }
 
     private OrderInventoryMessage createOrderAndCaptureInventoryMessage() {
