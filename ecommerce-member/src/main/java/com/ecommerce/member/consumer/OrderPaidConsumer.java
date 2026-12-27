@@ -18,12 +18,16 @@ import org.springframework.stereotype.Component;
     consumerGroup = "${spring.application.name}-consumer"
 )
 public class OrderPaidConsumer implements RocketMQListener<OrderPaidMessage> {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.CheckoutDriver checkout;
+
 
     private final OrderClient orderClient;
     private final MemberOrderPaymentService payments;
 
     @Override
     public void onMessage(OrderPaidMessage message) {
+        if (checkout != null && checkout.route(message.getOrderNo(), message)) return;
         if (!Integer.valueOf(OrderStatus.PAID).equals(message.getStatus())) return;
         Result<OrderMemberVO> result = orderClient.getOrderForMember(message.getOrderNo());
         if (result == null || result.getCode() != 200 || result.getData() == null) {

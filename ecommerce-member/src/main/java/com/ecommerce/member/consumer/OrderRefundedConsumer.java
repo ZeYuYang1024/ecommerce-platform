@@ -17,11 +17,15 @@ import org.springframework.stereotype.Component;
         consumerGroup = "${spring.application.name}-refund-consumer"
 )
 public class OrderRefundedConsumer implements RocketMQListener<OrderRefundedMessage> {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.CheckoutDriver checkout;
+
 
     private final RefundCompensationService refundCompensationService;
 
     @Override
     public void onMessage(OrderRefundedMessage message) {
+        if (checkout != null && checkout.route(message.getOrderNo(), message)) return;
         if (!"SUCCESS".equals(message.getRefundStatus())) return;
         log.info("Member MQ received: order-refunded, orderNo={}, refundNo={}",
                 message.getOrderNo(), message.getRefundNo());

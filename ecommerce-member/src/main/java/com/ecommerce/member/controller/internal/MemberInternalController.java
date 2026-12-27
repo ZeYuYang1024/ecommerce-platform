@@ -20,18 +20,22 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 @RequestMapping("/api/v1/internal/member")
 public class MemberInternalController {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.CheckoutDriver checkout;
+
 
     private final PointsReservationService pointsReservationService;
     private final RefundCompensationService refundCompensationService;
 
     @PostMapping("/points/reservations")
     public Result<PointsReserveResponse> reserve(@RequestBody PointsReserveRequest request) {
-        return Result.ok(pointsReservationService.reserve(request));
+        return Result.ok(checkout == null ? pointsReservationService.reserve(request) : checkout.reserve(request));
     }
 
     @PostMapping("/points/reservations/{reservationNo}/confirm")
     public Result<Void> confirm(@PathVariable String reservationNo,
                                 @RequestBody PointsReservationConfirmRequest request) {
+        if (checkout != null) throw new com.ecommerce.member.checkout.CheckoutDriver.Denied();
         request.setReservationNo(reservationNo);
         pointsReservationService.confirm(request);
         return Result.ok();
@@ -40,6 +44,7 @@ public class MemberInternalController {
     @PostMapping("/points/reservations/{reservationNo}/release")
     public Result<Void> release(@PathVariable String reservationNo,
                                 @RequestBody PointsReservationReleaseRequest request) {
+        if (checkout != null) throw new com.ecommerce.member.checkout.CheckoutDriver.Denied();
         request.setReservationNo(reservationNo);
         pointsReservationService.release(request);
         return Result.ok();
@@ -47,6 +52,7 @@ public class MemberInternalController {
 
     @PostMapping("/refund-compensations")
     public Result<RefundCompensationResult> compensate(@RequestBody RefundCompensationRequest request) {
+        if (checkout != null) throw new com.ecommerce.member.checkout.CheckoutDriver.Denied();
         return Result.ok(refundCompensationService.compensate(request));
     }
 }
