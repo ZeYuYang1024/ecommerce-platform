@@ -57,6 +57,9 @@ SELECT EXISTS (
     AND blocker.trx_mysql_thread_id = blocker_id
 );
 CREATE USER 'phase1_test'@'%' IDENTIFIED BY '$password';
+CREATE USER 'phase0_asset'@'%' IDENTIFIED BY '$password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_member.points_reservation TO 'phase0_asset'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_coupon.user_coupon TO 'phase0_asset'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_order.* TO 'phase1_test'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_phase1_test.* TO 'phase1_test'@'%';
 GRANT SELECT ON order_phase1_sandbox.guard TO 'phase1_test'@'%';
