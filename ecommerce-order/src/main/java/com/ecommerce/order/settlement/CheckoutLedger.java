@@ -83,33 +83,32 @@ public class CheckoutLedger {
                 || !e.refundType().name().equals(m.getRefundType())
                 || e.refundAmount().compareTo(m.getRefundAmount()) != 0
                 || e.cumulativeRefundAmount().compareTo(m.cumulativeAmount()) != 0
-                || e.associations().stream()
-                        .noneMatch(
-                                link ->
-                                        Objects.equals(link.afterSaleId(), m.getAfterSaleId())
-                                                && Objects.equals(
-                                                        link.manualRefundKey(),
-                                                        m.getManualRefundKey())
-                                                && Objects.equals(link.refundAttempt(), attempt)
-                                                && (link.requestKey().equals(m.getIdempotencyKey())
-                                                        || link.requestKey()
-                                                                .equals(m.getManualRefundKey())
-                                                        || m.getAfterSaleId() != null
-                                                                && link.requestKey()
-                                                                        .equals(
-                                                                                m.getAfterSaleId()
-                                                                                        + (attempt
-                                                                                                        == null
-                                                                                                ? ""
-                                                                                                : ":"
-                                                                                                        + attempt)))))
+                || !order.getOrderNo().equals(e.orderNo())
+                || !order.getUserId().equals(e.userId())
+                || order.getTotalAmount().compareTo(e.paidAmount()) != 0
+                || !e.associations().contains(a)
+                || !Objects.equals(a.afterSaleId(), m.getAfterSaleId())
+                || !Objects.equals(a.manualRefundKey(), m.getManualRefundKey())
+                || !Objects.equals(a.refundAttempt(), attempt)) return false;
+        if ("COMPENSATION".equals(a.origin())) {
+            return a.manualRefundKey() == null
+                    && a.afterSaleId() == null
+                    && m.getRefundAttempt() == null
+                    && a.requestKey().equals(e.orderNo())
+                    && ("compensation-refund:" + e.orderNo()).equals(m.getIdempotencyKey())
+                    && Boolean.TRUE.equals(order.getPaymentRefundRequired())
+                    && e.refundType() == RefundType.FULL
+                    && lock(order.getOrderNo()).cancelledOnce();
+        }
+        if (a.manualRefundKey() == null && a.afterSaleId() == null) return false;
+        if (!a.requestKey().equals(m.getIdempotencyKey())
+                && !a.requestKey().equals(m.getManualRefundKey())
+                && !(m.getAfterSaleId() != null
+                        && a.requestKey()
+                                .equals(
+                                        m.getAfterSaleId()
+                                                + (attempt == null ? "" : ":" + attempt))))
             return false;
-        if (!order.getUserId().equals(e.userId())
-                || order.getTotalAmount().compareTo(e.paidAmount()) != 0) return false;
-        if (a.manualRefundKey() == null && a.afterSaleId() == null)
-            return Boolean.TRUE.equals(order.getPaymentRefundRequired())
-                    && lock(order.getOrderNo()).cancelledOnce()
-                    && e.refundType() == RefundType.FULL;
         if (a.manualRefundKey() != null && a.afterSaleId() != null) return false;
         String key =
                 a.manualRefundKey() == null
@@ -118,7 +117,7 @@ public class CheckoutLedger {
         var amounts =
                 db.queryForList(
                         "select amount from checkout_refund_request where order_no=? and"
-                            + " correlation=?",
+                                + " correlation=?",
                         BigDecimal.class,
                         order.getOrderNo(),
                         key);
@@ -156,6 +155,46 @@ public class CheckoutLedger {
                 json.writeValueAsString(message));
     }
 
+    private void recordLegacyCancellation(Order order) {
+        var rows =
+                db.queryForList(
+                        """
+select generation from checkout_route where origin='LEGACY' and phase='CREATED'
+and order_no=? and user_id=? and user_coupon_id=? for update
+""",
+                        String.class,
+                        order.getOrderNo(),
+                        order.getUserId(),
+                        order.getUserCouponId());
+        if (rows.isEmpty()) return;
+        boolean paid =
+                Objects.equals(order.getStatus(), com.ecommerce.common.constant.OrderStatus.PAID);
+        Outcome proof =
+                new Outcome(
+                        order.getOrderNo(),
+                        rows.getFirst(),
+                        order.getUserId(),
+                        1,
+                        paid ? Target.CANCELLED_AFTER_PAY : Target.CANCELLED_UNPAID,
+                        paid,
+                        true,
+                        true,
+                        order.getUserCouponId(),
+                        order.getPointsUsed(),
+                        order.getTotalAmount(),
+                        null,
+                        BigDecimal.ZERO,
+                        false,
+                        Set.of());
+        db.update(
+                "insert into checkout_legacy_cancel values(?,?,?,?,?)",
+                order.getOrderNo(),
+                order.getUserId(),
+                rows.getFirst(),
+                order.getUserCouponId(),
+                json.writeValueAsString(proof));
+    }
+
     public void change(
             Order order,
             boolean payment,
@@ -163,7 +202,10 @@ public class CheckoutLedger {
             RefundEvidence refund,
             String origin) {
         String no = order.getOrderNo();
-        if (!managed(no)) return;
+        if (!managed(no)) {
+            if (cancellation && order.getUserCouponId() != null) recordLegacyCancellation(order);
+            return;
+        }
         Outcome old = lock(no);
         boolean paid = old.acceptedPaid() || payment,
                 cancelled = old.cancelledOnce() || cancellation;
@@ -207,7 +249,7 @@ public class CheckoutLedger {
                         nums);
         if (db.update(
                         "update checkout_outcome set revision=?,payload=? where order_no=? and"
-                            + " revision=?",
+                                + " revision=?",
                         next.revision(),
                         json.writeValueAsString(next),
                         no,
@@ -224,10 +266,10 @@ public class CheckoutLedger {
     private void signal(Outcome out, String kind) {
         db.update(
                 """
-                                insert into checkout_work(intent_id,kind,target_revision) values(?,?,?)
-                                on duplicate key update target_revision=greatest(target_revision,?),
-                                state=if(state='RUNNING','RUNNING','READY'),next_at=now(6)
-                                """,
+                insert into checkout_work(intent_id,kind,target_revision) values(?,?,?)
+                on duplicate key update target_revision=greatest(target_revision,?),
+                state=if(state='RUNNING','RUNNING','READY'),next_at=now(6)
+                """,
                 out.intentId(),
                 kind,
                 out.revision(),

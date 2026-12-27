@@ -67,3 +67,12 @@ CREATE TABLE checkout_payment_gap (
  refund_no VARCHAR(128) PRIMARY KEY, order_no VARCHAR(64) NOT NULL, reason VARCHAR(32) NOT NULL,
  detected_at DATETIME(6) DEFAULT CURRENT_TIMESTAMP(6), KEY(order_no)
 ) ENGINE=InnoDB CHARSET=ascii COLLATE=ascii_bin;
+
+CREATE TABLE checkout_activation (
+ id INT PRIMARY KEY, activated BOOLEAN NOT NULL DEFAULT FALSE
+) ENGINE=InnoDB;
+INSERT INTO checkout_activation VALUES(1,FALSE);
+CREATE TABLE checkout_legacy_cancel (
+ order_no VARCHAR(64) PRIMARY KEY, user_id BIGINT NOT NULL, generation VARCHAR(36) NOT NULL,
+ user_coupon_id BIGINT NOT NULL, payload JSON NOT NULL
+) ENGINE=InnoDB CHARSET=ascii COLLATE=ascii_bin;
