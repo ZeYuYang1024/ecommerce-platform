@@ -1,4 +1,32 @@
-# Phase 5 三服务隔离联调
+# Phase 5 四服务联调与历史三服务结果
+
+## 返工基线与复现
+
+当前开发分支 27d6753 已合入任务分支 e2f7b41。只修改联调工具和本报告，业务修订来自任务分支。以下结果优先于后面的三服务历史记录。
+
+先从 fea5233 导出旧源码并离线构建，将订单可执行包解压后的 BOOT-INF/classes 和 BOOT-INF/lib 下的 jar 作为类路径。按 impl-review.md 第 91–103 行用 jshell 执行探针，退出 0，打印 matches=false。再用旧四服务与新四服务分别实跑。命令在仓库根目录执行，REPRO_OLD 从 Git 提取固定审查提交到脚本下的 .build/old，单独使用该版迁移和 JVM。旧模式的成功表示命中缺陷。
+
+### tests
+
+|命令|退出码|结果|
+|---|---|---|
+|REPRO_OLD=1 bash scripts/checkout-v2/build.sh && REPRO_OLD=1 python3 -u scripts/checkout-v2/run.py|0|旧版三项反例命中|
+|bash scripts/checkout-v2/build.sh|0|构建当前四个 JVM 和 Harness|
+|FOCUS=1 python3 -u scripts/checkout-v2/run.py|0|专项初跑，旧支付先到保留待办，取消后放券，v2 全退入账|
+|python3 -u scripts/checkout-v2/run.py（首次合跑）|1|测试脚本误查支付库 checkout_branch，MySQL 1146。已限定分支查询为会员和券，仍强杀四个进程|
+|python3 -u scripts/checkout-v2/run.py（修正合跑）|0|原故障集 70 COMMIT、5 ABORT、余额 1120。追加旧协议与 v2 两笔支付和补偿后余额均回到 1120。|
+
+合跑四 JVM 全部强杀并恢复。不同键 60 次有 11 次先返回 503，最终全部成单。旧单退款 REF2137302897656991744，券 910 释放。v2 退款 REF2137302923410018304，重复交付后曾读到订单 4 和会员 Conflict 待办，随后实库等到订单 5、两端同一退款号、恢复 200、奖励成长各冲回 17、券 911 可用。未断言全部待办清空。
+
+### 交付顺序与核对依据
+
+四个进程各连独立 schema。支付 /api/v1/payment/pay、订单来源和明细反查、支付成功证据查询均走回环 HTTP 与真实 Feign。Harness 禁用订单及支付的 broker 发布器，脚本从 message_outbox 取原始 payload_json，经标准输入交给指定 JVM 的 Spring 消费者。库存失败由测试构造 status=4 事件。支付补偿请求、支付结果和退款成功消息直接取自服务 Outbox。未启动 RocketMQ，未接外部支付渠道，未验证 broker ACK、传输顺序或 TLS。
+
+- **P0-2** 先把 order-paid 交会员，读 PENDING 和 RESERVED 后才交订单，随后调用会员 reconcile。旧版待办为 0，接纳后仍 RESERVED，余额 2800。新版待办为 1，接纳后 CONSUMED，专项余额 2817，即 3000 减 200 加 17。
+- **P1-1** 旧协议订单库存取消，先执行支付全退，订单到 REFUNDED 后才投 coupon-release。旧版券 910 状态仍为 1，新版为 0。未仅凭退款事件直接解券。
+- **P0-1** v2 收款后先查消费，再造库存失败。支付原键为 compensation-refund 加冒号和单号，checkout_refund_attempt.request_key 只含单号。旧版退款 REF2137302684556988416 成功 17 元，订单仍为 4，会员消费及恢复为 200 和 0，奖励及成长各 17，冲回均 0。新版专项退款 REF2137302401718292480，重复交付后订单为 5，订单与会员 checkout_refund 均仅有该号，会员消费和恢复各 200，奖励及成长各 17 且各冲回 17。
+
+## 历史三服务联调
 
 基线 6a8087e 没有支付侧 v2 迁移。本轮只验证订单、会员、券，不据此放行。独立 JVM 各自启动实际 Spring Application，使用随机回环端口和真实 Feign。商品固定返回 20 元 SKU，支付查询返回空成功集。禁用 Nacos、RocketMQ 自动配置和订单 Outbox 发布器，保留实际写库和定时恢复。Harness 通过标准输入调用真实 CheckoutGate.change。HTTP 明文只限本机，直接注入测试买家头，未验证公网身份边界。一次性 Docker MySQL 8.4.13 使用 RR、上海时区、tmpfs，同实例分库，测试使用 root，不能代表生产授权隔离。
 
