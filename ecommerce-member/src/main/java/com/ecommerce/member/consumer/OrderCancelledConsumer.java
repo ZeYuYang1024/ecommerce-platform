@@ -11,10 +11,14 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 @RocketMQMessageListener(topic = "order-cancelled", consumerGroup = "${spring.application.name}-order-cancelled")
 public class OrderCancelledConsumer implements RocketMQListener<OrderInventoryMessage> {
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.ecommerce.member.checkout.CheckoutDriver checkout;
+
     private final MemberOrderPaymentService payments;
 
     @Override
     public void onMessage(OrderInventoryMessage message) {
+        if (checkout != null && checkout.route(message.getOrderNo(), message)) return;
         payments.cancel(message.getOrderNo());
     }
 }

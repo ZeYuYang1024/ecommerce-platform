@@ -21,6 +21,7 @@ export default defineNuxtConfig({
   },
   runtimeConfig: {
     public: {
+      checkoutV2Enabled: false,
       apiBase: '/api/v1'
     }
   }
