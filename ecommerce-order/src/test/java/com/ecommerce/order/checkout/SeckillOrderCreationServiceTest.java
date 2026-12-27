@@ -1,6 +1,8 @@
 package com.ecommerce.order.checkout;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.common.dto.OrderInventoryMessage;
+import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.SeckillOrderMessage;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.order.entity.Order;
@@ -46,8 +48,13 @@ class SeckillOrderCreationServiceTest {
         assertThat(orderCaptor.getValue().getSeckillItemId()).isEqualTo(71L);
         assertThat(itemCaptor.getValue().getSkuId()).isEqualTo(91L);
         assertThat(itemCaptor.getValue().getPrice()).isEqualByComparingTo("9.99");
+        var inventory = ArgumentCaptor.forClass(OrderInventoryMessage.class);
         verify(outbox).enqueue(org.mockito.ArgumentMatchers.eq("order"), org.mockito.ArgumentMatchers.eq("SK-1"),
-                org.mockito.ArgumentMatchers.eq("order-created"), any());
+                org.mockito.ArgumentMatchers.eq("order-created"), inventory.capture());
+        assertThat(inventory.getValue().getOrderNo()).isEqualTo("SK-1");
+        assertThat(inventory.getValue().getTransactionId()).isNotBlank();
+        assertThat(inventory.getValue().getIdempotencyKey()).isEqualTo("order-created:SK-1");
+        assertThat(inventory.getValue().getItems()).containsExactly(new OrderItemMessage(91L, 1));
     }
 
     @Test

@@ -113,7 +113,7 @@ class OrderSagaFlowContractTest {
         OrderPaidMessage paidMessage = paidCaptor.getValue();
         assertThat(paidMessage.getStatus()).isEqualTo(1);
         assertThat(paidMessage.getTransactionId()).isNotBlank();
-        assertThat(paidMessage.getIdempotencyKey()).startsWith("payment-paid:");
+        assertThat(paidMessage.getIdempotencyKey()).isEqualTo("payment-paid:" + inventoryMessage.getOrderNo());
 
         OrderMapper consumerOrderMapper = mock(OrderMapper.class);
         OrderItemMapper consumerItems = mock(OrderItemMapper.class);
@@ -210,7 +210,7 @@ class OrderSagaFlowContractTest {
         OrderInventoryMessage inventoryMessage = inventoryCaptor.getValue();
         assertThat(inventoryMessage.getOrderNo()).isNotBlank();
         assertThat(inventoryMessage.getTransactionId()).isNotBlank();
-        assertThat(inventoryMessage.getIdempotencyKey()).startsWith("order-created:");
+        assertThat(inventoryMessage.getIdempotencyKey()).isEqualTo("order-created:" + inventoryMessage.getOrderNo());
         assertThat(inventoryMessage.getItems()).containsExactly(new OrderItemMessage(11L, 2));
         return inventoryMessage;
     }

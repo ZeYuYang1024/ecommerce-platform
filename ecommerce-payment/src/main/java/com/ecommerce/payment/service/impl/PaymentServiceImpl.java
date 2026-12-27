@@ -13,7 +13,6 @@ import com.ecommerce.common.outbox.OutboxSummary;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.ErrorCode;
-import com.ecommerce.common.transaction.DistributedTransactionContext;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.common.PaymentErrorCode;
@@ -103,16 +102,13 @@ public class PaymentServiceImpl implements PaymentService {
             throw alreadyPaid(ex);
         }
 
-        DistributedTransactionContext transaction = startTransaction(
-                payment.getOrderNo(),
-                "payment-paid:" + payment.getOrderNo());
         outboxService.enqueue("payment", payment.getOrderNo(), "order-paid",
                 new OrderPaidMessage(
                         payment.getOrderNo(),
                         1,
                         payment.getPaidAt(),
-                        transaction.getTransactionId(),
-                        transaction.getIdempotencyKey(),
+                        SnowflakeUtils.nextIdStr(),
+                        "payment-paid:" + payment.getOrderNo(),
                         null));
 
         return toVO(payment);
@@ -425,13 +421,6 @@ public class PaymentServiceImpl implements PaymentService {
     private String generatePaymentNo() {
         return "PAY" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                 + String.format("%04d", SnowflakeUtils.nextId() % 10000);
-    }
-
-    private DistributedTransactionContext startTransaction(String businessNo, String idempotencyKey) {
-        return DistributedTransactionContext.start(
-                SnowflakeUtils.nextIdStr(),
-                businessNo,
-                idempotencyKey);
     }
 
     private BusinessException alreadyPaid(DuplicateKeyException ex) {

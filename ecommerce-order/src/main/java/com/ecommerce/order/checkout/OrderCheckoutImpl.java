@@ -4,13 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.constant.OrderStatus;
 import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.CouponVerifyVO;
+import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.SkuBatchVO;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.ErrorCode;
 import com.ecommerce.common.result.Result;
-import com.ecommerce.common.transaction.DistributedTransactionContext;
 import com.ecommerce.common.util.SnowflakeUtils;
 import com.ecommerce.order.client.CartClient;
 import com.ecommerce.order.client.CartClientFallback;
@@ -32,7 +32,6 @@ import com.ecommerce.order.mapper.OrderMapper;
 import com.ecommerce.order.outbox.CouponReleaseOutboxService;
 import com.ecommerce.order.query.BuyerOrderDetails;
 import com.ecommerce.order.query.view.OrderViews;
-import com.ecommerce.order.transaction.OrderTransactionCoordinator;
 
 import feign.FeignException;
 import feign.RetryableException;
@@ -199,13 +198,15 @@ class OrderCheckoutImpl implements OrderCheckout {
                 lockItems.add(new OrderItemMessage(i.getSkuId(), i.getQuantity()));
             }
 
-            DistributedTransactionContext transaction =
-                    OrderTransactionCoordinator.startOrderCreated(order.getOrderNo());
             outboxService.enqueue(
                     "order",
                     order.getOrderNo(),
                     "order-created",
-                    OrderTransactionCoordinator.buildInventoryMessage(transaction, lockItems));
+                    new OrderInventoryMessage(
+                            order.getOrderNo(),
+                            SnowflakeUtils.nextIdStr(),
+                            "order-created:" + order.getOrderNo(),
+                            lockItems));
 
             String reservationNo =
                     reservePointsIfNeeded(userId, request, order.getOrderNo(), deduction);
