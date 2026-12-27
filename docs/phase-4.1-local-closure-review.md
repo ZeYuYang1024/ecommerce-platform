@@ -1,10 +1,12 @@
 # 候选 01 · Phase 4.1 本地关闭审查
 
-**原定本地开发验收通过，关闭。** 人工 Review 对 B-4 报告级验收评分 98/100。Phase 4 生产发布未完成，生产试点及 Phase 5 均未授权。以下实测来自历史隔离证据，另列本轮 SQL 校验。未连接开发或生产环境。
+**原定本地开发验收通过，关闭。** 人工 Review 对 B-4 报告级验收评分 98/100。Phase 4 生产发布未完成，生产试点及 Phase 5 均未授权。本轮仅静态复核仓库与历史隔离证据，未启动服务、执行 SQL 或连接外部环境。
 
 ## 1. B-4 独立归档
 
-主仓分支 `master`，任务分支 `docs/phase-4.1-review-308bb097`，文档核查分支 `orch/t-308bb097/dev-08434332`，HEAD 与本地 master 基线为 `c05aed315a4d241c60b81b2b5d135b23b0834d99`，索引、工作区、未跟踪清单为空。提交 `test(outbox): verify merchant pilot end-to-end reliability` 唯一父为 B-3 `7df0150390153afd60d0d4669bd42062412ae59c`，其父 B-2 a9ebf26。B-3 独立 19 文件 +914/-42，B-4 16 文件 +1671/-84，两段 diff --check 通过。后者与原 phase41b4-workspace.diff 的稳定 patch-id 同为 `35223fedc10a4b2d710dd5bf683ddf2b5d876f2c`。
+写前快照：任务分支 `docs/phase-4.1-local-closure` 与本次独立工作树 `orch/t-0795d09d/dev-7d900378` 均为 `b5407c9`，主工作树 `master` 为 `970f3ea`。三处索引、工作区及未跟踪清单均为空。两版仅本文、专项设计和 Runbook 有差异。保留任务版分组 SQL 和四组证据矩阵，补入 master 的日志定位与历史标注。
+
+共同祖先为 B-4 `c05aed315a4d241c60b81b2b5d135b23b0834d99`。提交 `test(outbox): verify merchant pilot end-to-end reliability` 唯一父为 B-3 `7df0150390153afd60d0d4669bd42062412ae59c`，其父 B-2 a9ebf26。B-3 独立 19 文件 +914/-42，B-4 16 文件 +1671/-84，两段 diff --check 通过。后者与原 phase41b4-workspace.diff 的稳定 patch-id 同为 `35223fedc10a4b2d710dd5bf683ddf2b5d876f2c`。
 
 归档补丁与提交按文件分段比对，16 份内容逐字节一致，文件排列顺序有差异。全差异按目录核对（Java 仅 src/test）如下。
 
@@ -20,7 +22,7 @@
 
 |原始证据|有效口径（测试均零失败、错误、跳过）|
 |---|---|
-|baseline/final-exit-status、对应九份日志、formal-test-summary.log|前后 common 140、Adapter 186、Merchant 245、Notification 140、Auth 232、Order 641、Gateway 176、全仓 1402、package 退出 0，reactor 不累加|
+|baseline/final-exit-status、对应九份日志、formal-test-summary.log|前后 common 140、Adapter 186、Merchant 245、Notification 140、Auth 232、Order 641、Gateway 176（模块 36）、全仓 1402、package 退出 0，reactor 不累加|
 |order-xml、final-order-lock-pairs.log、lock-summary.log|Order 模块 338，定向及全仓各 19 精确等待对、1 无关等待负向。候选 07 原 39 路由、36 黄金样本、9 MQ、SENT 拒绝、三调度、七能力、无环与 OrderService 退役保护保持|
 |listeners-third.log、listener-round-{2,3}.log、listener-round-{1,2,3}-xml|三轮各五类各一项，新增独立 IT 5 项，不并入 1402|
 |legacy-joint-xml、offset-round-{1,2,3}.xml|联合 7 类 62 项（46+16），旧监听 12→14；保留历史同 Broker 三新组 0→2、2→4、4→6，按 msgId 核新两条|
@@ -37,7 +39,7 @@ Merchant 真实审批与关停经旧→Relay→旧，发送后落库失败，119
 
 ## 3. 架构冻结
 
-沿用[主设计](design-01-outbox-relay.md)的公共 Relay、RocketMQ Adapter、TopicRegistry、PayloadReader、OutboxLease、原租约/CAS/退避。冻结七个原 Publisher、Merchant 审批状态机与 approvalEventId、候选 07 全部保护资产。默认旧 Publisher，strict=false。Notification 专表唯一键 (source,approval_event_id,purpose)，prepare 建 READY 或 SKIPPED、claim 经 READY CAS 绑定 attemptId 和待发日志、事务外调用、finish 同次完成，三短事务不变。UNKNOWN 不自动重发。
+沿用[主设计](design-01-outbox-relay.md)的公共 Relay、RocketMQ Adapter、TopicRegistry、PayloadReader、OutboxLease、原租约/CAS/退避。冻结 Inventory、Logistics、Merchant、Order、Payment、Product、Warehouse 七个原 Publisher、Merchant 审批状态机与 approvalEventId、候选 07 全部保护资产。Merchant Registry 仅映射 merchant-approved 和 merchant-closed，默认旧 Publisher，strict=false。Notification 专表唯一键 (source,approval_event_id,purpose)，prepare 建 READY 或 SKIPPED、claim 经 READY CAS 绑定 attemptId 和待发日志、事务外调用、finish 同次完成，三短事务不变。UNKNOWN 不自动重发。
 
 ## 4. 历史 Review Findings
 
@@ -58,7 +60,7 @@ Merchant 真实审批与关停经旧→Relay→旧，发送后落库失败，119
 
 ## 5. 下游日志最小治理设计（待批）
 
-证据取首轮各服务 XML 的 system-out。表中类名对应各模块同名 .java 和类 logger，N 为 com.ecommerce.notification，A 为 com.ecommerce.auth。L 为 org.apache.rocketmq.spring.support.DefaultRocketMQListenerContainer（隔离 sdk 源码 2.3.6）。F 表示仅在对应服务的 src/main/resources/logback-spring.xml 和拟增本地 ListenerLogFilter.java 注册精确事件过滤。每行同步扩展对应 ListenerIT 或 Notification 的 MerchantApprovalNotificationIT。
+证据取首轮各服务 XML 的 system-out。对照 listeners-third.log 行号，Auth 见 400–401，Product 见 567–568，Notification 消费入口见 821，推送见 940、960，转换及异常见 997–1010、1065，身份冲突见 1039。表中类名对应各模块同名 .java 和类 logger，N 为 com.ecommerce.notification，A 为 com.ecommerce.auth。L 为 org.apache.rocketmq.spring.support.DefaultRocketMQListenerContainer（隔离 sdk 源码 2.3.6）。F 表示仅在对应服务的 src/main/resources/logback-spring.xml 和拟增本地 ListenerLogFilter.java 注册精确事件过滤。每行同步扩展对应 ListenerIT 或 Notification 的 MerchantApprovalNotificationIT。
 
 |来源与实证|数据分类及当前输出|预计文件与最小措施|保留诊断|红灯 → 绿灯|其他入口影响／回滚风险|
 |---|---|---|---|---|---|
@@ -72,9 +74,10 @@ Merchant 真实审批与关停经旧→Relay→旧，发送后落库失败，119
 |Product consumer.MerchantClosedConsumer 无正文 logger，L 实测故障 WARN|原 cause 潜含 SQL 参数|Product F 同上|关停 Topic、重投数|写搜索故障注标→零且原子回滚重投|同服务其他订阅／回退漏 SQL|
 |Seckill consumer.MerchantClosedConsumer 无正文 logger，L 静态风险|Mapper 异常可能携带参数，实测仅成功|Seckill F 同上|关停 Topic、错误类别|拟注入 Mapper 异常见标→零且恢复成功|同服务其他订阅／回退漏参数|
 |N.consumer.MerchantApprovedConsumer 实测，service.impl.MerchantApprovalNotifications.receive 缺 ID 转 NotificationServiceImpl.send，异常静态|INFO merchantId，旧 ERROR log id 加 e，WARN 模板码|N MerchantApprovedConsumer.java、NotificationServiceImpl.java 去 ID、原异常和任意模板文本|审批类型、缺模板/失败码|旧 wire 和异常注标→零，仍走旧事务|通用 send 诊断变化／回退泄异常|
+|N.service.impl.MerchantApprovalNotifications:80、100–174、224，冲突 WARN 实测，人工恢复据源码|event、actor、attempt 可关联审批与人员|MerchantApprovalNotifications.java 将关联字段限于受控审计|固定原因码、状态迁移、计数|冲突与恢复注标→普通日志零标记，独立审计仍能对账|自动与人工入口均需验证／回退重新暴露身份|
 |NotificationServiceImpl、MerchantApprovalNotifications、MerchantApprovalTransactions 落库，非独立 logger；UNKNOWN 实测固定码|notification_log.error_msg 旧 e.getMessage()，新旧无渠道拼 type；台账 error_code 已固定|前两类统一无渠道及旧异常固定码，保留第三类映射，不改表|NO_MATCHING_CHANNEL、CHANNEL_NOT_SENT、CHANNEL_OUTCOME_UNKNOWN，受限审计 event/attempt|异常与恶意 type 查两列→仅批准码，状态不变|旧查询展示须评审／回退新增脏值，旧数据仍受限|
 
-沿用 B-3 在格式化前按 logger、模板和参数结构拦截，替代 logger 不回入，未知形态在对应危险事件内只记固定码。无 Topic 的转换事件不猜组。安全输出故障仍拒原文且不改异常传播。逐行在隔离环境先留红灯，再扫 stdout/stderr、文件、客户端及异常链，验证无标记、保留正向计数、无关 WARN/ERROR 仍可见，目标另查 Collector、归档、外部配置和权限。业务表正文与受限审计不能转入普通日志。回滚前停切并限制输出，不能靠关闭全部告警兜底。
+沿用 B-3 在格式化前按 logger、模板和参数结构拦截，替代 logger 不回入，未知形态在对应危险事件内只记固定码。无 Topic 的转换事件不猜组。安全输出故障仍拒原文且不改异常传播。逐行在隔离环境先留红灯，再扫 stdout/stderr、文件、客户端及异常链，验证 Appender 故障不改变 ACK、回滚或 CAS，输出无标记、保留正向计数、无关 WARN/ERROR 仍可见，目标另查 Collector、归档、外部配置和权限。业务表正文与受限审计不能转入普通日志。回滚前停切并限制输出，不能靠关闭全部告警兜底。
 
 ## 6. DLQ 证据补强
 
@@ -87,7 +90,7 @@ Merchant 真实审批与关停经旧→Relay→旧，发送后落库失败，119
 |同审批不同商家|13 / 07830009|3、7|缺原 ID 到死信 ID 和队列位置|
 |非法 JSON|14 / 0784000A|4、8|缺原 ID 到死信 ID 和队列位置|
 
-合法对照 15 / 0784000B 首次 CONSUME_SUCCESS，提交 16，证明后续可消费，未证明在死信落地后才成功。三轮主进度均 4→5→7→8→11→16。ApprovalListenerProbe 对 %DLQ% 加组名的队列 0 仅检查 producer.maxOffset == 4，输出 count=4。可支持隔离死信路径判断，不能推出 min=0、实际保留四条或逐条归属。
+合法对照 15 / 0784000B 首次 CONSUME_SUCCESS，提交 16，证明后续可消费，未证明在死信落地后才成功。三轮主进度均 4→5→7→8→11→16。ApprovalListenerProbe:175–185 对 %DLQ% 加组名的队列 0 仅检查 producer.maxOffset == 4，输出 count=4。可支持隔离死信路径判断，不能推出 min=0、实际保留四条或逐条归属。
 
 |服务及首轮 XML|已见|仍缺|
 |---|---|---|
@@ -102,7 +105,7 @@ Merchant 真实审批与关停经旧→Relay→旧，发送后落库失败，119
 
 [规程第 1 节](merchant-pilot-b4-runbook.md) 对照 OutboxStatus、OutboxServiceImpl、MerchantApprovedMessage.setApprovalEventId/requireApprovalEventId、MerchantApprovalTransactions 和 Mapper。原查询缺非法类型、格式、溢出和实际可领取口径。现先保护 TEXT JSON 解析，再分根类型、缺键、null、非字符串、空串、ASCII 正十进制与 Long 上界。状态 0/1/3 到期且未耗尽才候选，2 排除。分开观察活动、到期、耗尽、最老未完成及候选年龄。台账按 source、purpose、字符串 ID 查，左连日志主键，保留缺行和删除信号。历史成功聚合不证明单条发送。Broker 保留与重试须独立取证。
 
-本轮断网临时 MySQL 8.4.13，空库加载 docs/init.sql 模板和日志表、2026-05-28-transactional-outbox.sql 与 2026-12-27-merchant-approval-notification.sql。合成数据准备后在 READ ONLY 事务执行全部五条 SELECT（参数用字符串 '1'）。17 条 SENDING 中活动 1、到期 16、耗尽 1、候选 15。非法 JSON、非对象、缺键、null、空串各 1，类型错 4、非规范 4、合法 2（含最大值）、溢出 2。Notification 空表验证列及语法，未模拟目标存量。临时容器已移除。
+**历史实验（仅据任务版 `b5407c9` 第 7 节转述，未复跑）。** 当时使用断网临时 MySQL 8.4.13，空库加载 docs/init.sql 模板和日志表、2026-05-28-transactional-outbox.sql 与 2026-12-27-merchant-approval-notification.sql。合成数据准备后在 READ ONLY 事务执行全部五条 SELECT（参数用字符串 '1'）。17 条 SENDING 中活动 1、到期 16、耗尽 1、候选 15。非法 JSON、非对象、缺键、null、空串各 1，类型错 4、非规范 4、合法 2（含最大值）、溢出 2。Notification 空表验证列及语法，未模拟目标存量。旧记录称临时容器已移除。该实验不计入 B-4 验收或本轮测试。
 
 ## 8. READY 可信执行比较
 
@@ -114,7 +117,7 @@ MerchantApprovalNotifications.recoverReady(event,operator,reason) 类级 NEVER�
 |B 受控应用启动|经批准增加 Notification 专用一次性启动，禁 Web、监听、调度，最小上下文调用原 Spring 代理后退出。仍需外部身份绑定、隔离验证和凭据边界，裸命令行 operator 不可信|
 |C 暂无生产入口|当前采用。保留阻塞，只读告警及工单升级，READY 可能继续积压|
 
-A/B 均须验证单工单单事件、可信操作者、理由、时间、前后状态、attemptId 与独立结果审计。拒绝伪造、越权及审计不可用，竞争/重复执行只容一方调用。中断先查库，未知不重试渠道。无新增 HTTP、Worker 或自建权限模型。
+A/B 均须无外层事务地调用原 Spring 代理，拟由两人审核，核对 claimed_by、claim_reason。均须验证单工单单事件、可信操作者、理由、时间、前后状态、attemptId 与独立结果审计。拒绝伪造、越权及审计不可用，竞争/重复执行只容一方调用。中断先查库，未知不重试渠道。无新增 HTTP、Worker 或自建权限模型。
 
 ## 9. UNKNOWN 与历史业务决策
 
@@ -131,7 +134,7 @@ A/B 均须验证单工单单事件、可信操作者、理由、时间、前后�
 
 |编号及原门槛|本地|仓库|业务|必须依赖目标环境|实际阻塞|
 |---|---|---|---|---|---|
-|1 通知重复|有 ID 竞争、资料修复|可信 READY 入口选型|历史及未知处置|真实模板渠道和恢复权限|试点|
+|1 通知重复|有 ID 竞争、资料修复|可信 READY 入口选型|历史及未知处置|扩展 DDL、真实模板渠道和恢复权限|试点|
 |2 SDK 日志|Merchant 通过，下游红灯|第 5 节|分类与留存|Collector、归档、访问验证|试点|
 |3 Topic/ACL|双路由预置收发|—|授权范围|禁自动创建、队列权限、真实 ACL|试点|
 |4 消费装配|四真实容器|—|—|镜像、组、订阅、队列分配|试点|
@@ -145,16 +148,16 @@ A/B 均须验证单工单单事件、可信操作者、理由、时间、前后�
 |12 旧实例全停|旧上下文关闭|—|—|全实例、活跃任务和在途发送清单|切换|
 |13 租约自然到期|隔离时钟|—|—|核最晚到期并等待，禁止重置|切换|
 |14 单副本 Relay|唯一调度及注入|—|副本限制|单活、双 Topic、历史恢复|切换|
-|15 监控告警|只读 SQL 校验|安全诊断|阈值与值守|积压、年龄、批次错误、lag、UNKNOWN 和告警演练|试点|
+|15 监控告警|只读 SQL 静态核对|安全诊断|阈值与值守|积压、年龄、批次错误、lag、UNKNOWN 和告警演练|试点|
 |16 反向切换|同 JVM 回旧|—|回滚授权|全停新，再启带 ID、CAS 修复旧版，保组和台账|试点|
-|17 观察及量化|无生产样本|—|SLA、数量、时长|代表峰值、双 Topic、受控恢复|扩大及结束观察|
+|17 观察及量化|无生产样本|—|SLA、数量、时长|代表峰值、双 Topic、受控恢复|试点前批标准，放量前验结果|
 |18 Phase 5|本地开发关闭|前项治理|单独迁移授权|签署前项和观察结果|Phase 5|
 
 消费者各有独立测试进程，发布器只在同 JVM 换 Spring 上下文并显式触发调度。独立应用进程的退出、接管和反向演练未证；生产编排仍须证明无重叠及自动拉起干扰。D 用单调时钟从领取前至完成 CAS 返回的单条保守上界，含转换、SDK 重试、数据库、暂停。S 取每节点对同一基准的最大误差含不确定度。必须有余量地满足 `D + 2S + 1s < 120s`，本地平均值不能证明安全。
 
 ## 11. 目标环境所需信息
 
-请决策方在发布评审前提供部署形态、启动与全停机制、版本和副本清单、可信操作身份来源与审计能力、工单和最小权限边界。还需 Broker 拓扑与实际组配置、ACL 证据、重试/清理策略、数据库与时钟映射、外部日志覆盖及转发链、模板与渠道查询能力、历史库存与最大重放期限、峰值流量和 SLA。只交脱敏证据，不预设 Kubernetes、堡垒机或企业身份平台。
+请决策方在发布评审前提供部署形态、启动与全停机制、版本和副本清单、可信操作身份来源与审计能力、工单和最小权限边界。还需 Broker 命名空间、拓扑与实际组配置、ACL 证据、重试/清理策略、数据库版本、DDL 与时钟映射、外部日志覆盖及转发链、模板与渠道查询能力、历史库存与最大重放期限、峰值流量和 SLA。只交脱敏证据，不预设 Kubernetes、堡垒机或企业身份平台。
 
 ## 12. 建议最小后续范围
 
@@ -170,4 +173,4 @@ A/B 均须验证单工单单事件、可信操作者、理由、时间、前后�
 
 ## 15. 剩余风险及责任边界
 
-建议下游服务负责人承担日志与回归，Notification 和业务共同核签 READY、未知与历史对账，消息运维提供四组死信、保留和 ACL 证据，数据与安全负责人签署留存和访问，部署负责人证明时钟预算、单活和回退，发布负责人汇总签署。重复调用、敏感标记、意外 DLQ、无法解释的状态或预算越界应立即停切、保留受限证据并升级。责任分配待确认。本轮止于人工 Review。
+建议下游服务负责人承担日志与回归，Notification 和业务共同核签 READY、未知与历史对账，消息运维提供四组死信、保留和 ACL 证据，数据与安全负责人签署留存和访问，部署负责人证明时钟预算、单活和回退，发布负责人汇总签署。重复调用、敏感标记、意外 DLQ、无法解释的状态或预算越界应立即停切、保留受限证据并升级。责任分配待确认。原始日志包含合成敏感字段，须限制访问。本轮止于人工 Review。
