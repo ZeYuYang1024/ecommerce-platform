@@ -18,7 +18,9 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 
 import com.ecommerce.common.dto.MerchantApprovedMessage;
 import com.ecommerce.common.dto.MerchantClosedMessage;
+import com.ecommerce.common.outbox.OutboxAutoConfiguration;
 import com.ecommerce.common.outbox.OutboxLease;
+import com.ecommerce.common.outbox.OutboxMapper;
 import com.ecommerce.common.outbox.OutboxPersistenceException;
 import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.outbox.OutboxRelay;
@@ -414,7 +416,7 @@ class MerchantOutboxRelayIT {
         }
     }
 
-    private static Running start(MerchantPilot pilot, OutboxService service, boolean relay) {
+    static Running start(MerchantPilot pilot, OutboxService service, boolean relay) {
         var spring = new AnnotationConfigApplicationContext();
         var scheduler = mock(TaskScheduler.class);
         var task = mock(ScheduledFuture.class);
@@ -434,7 +436,12 @@ class MerchantOutboxRelayIT {
                                         Boolean.toString(relay))));
         spring.getBeanFactory().registerSingleton("rocketMQTemplate", pilot.template);
         spring.registerBean(JsonMapper.class, () -> pilot.json);
-        spring.registerBean(OutboxService.class, () -> service);
+        if (service == null) {
+            spring.registerBean("outboxMapper", OutboxMapper.class, pilot::mapper);
+            spring.register(RealOutboxPilot.class);
+        } else {
+            spring.registerBean(OutboxService.class, () -> service);
+        }
         spring.registerBean(TaskScheduler.class, () -> scheduler);
         spring.register(
                 MerchantOutboxPublisher.class,
@@ -447,6 +454,10 @@ class MerchantOutboxRelayIT {
     }
 
     @Configuration(proxyBeanMethods = false)
+    @ImportAutoConfiguration(OutboxAutoConfiguration.class)
+    static class RealOutboxPilot {}
+
+    @Configuration(proxyBeanMethods = false)
     @EnableScheduling
     @ImportAutoConfiguration({
         OutboxRelayAutoConfiguration.class,
@@ -454,7 +465,7 @@ class MerchantOutboxRelayIT {
     })
     static class ScheduledPilot {}
 
-    private record Running(AnnotationConfigApplicationContext context, ScheduledFuture<?> scheduled)
+    record Running(AnnotationConfigApplicationContext context, ScheduledFuture<?> scheduled)
             implements AutoCloseable {
         OutboxRelay relay() {
             return context.getBean(OutboxRelay.class);

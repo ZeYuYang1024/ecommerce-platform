@@ -1,5 +1,9 @@
 package com.ecommerce.merchant.outbox;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
+
 import com.ecommerce.common.dto.MerchantApprovedMessage;
 import com.ecommerce.common.outbox.DefaultOutboxRelay;
 import com.ecommerce.common.outbox.OutboxRelayAutoConfiguration;
@@ -28,6 +32,7 @@ import org.springframework.messaging.MessagingException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.ecommerce.merchant.outbox.MerchantPilot.APPROVED;
 import static com.ecommerce.merchant.outbox.MerchantPilot.CLOSED;
@@ -112,7 +117,7 @@ class MerchantOutboxLogSafetyIT {
             legacy.publishPendingMessages();
             assertThat(pilot.row(Long.toString(SHOP_ID), CLOSED).status()).isEqualTo(2);
             assertThat(pilot.template.acks).containsOnly(SendStatus.SEND_OK).hasSize(3);
-            exerciseSafeFailures(pilot, legacy, event);
+            assertDiagnosticAppenderFailure(() -> exerciseSafeFailures(pilot, legacy, event));
         } finally {
             var shaded = (org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext)
                     org.apache.rocketmq.logging.org.slf4j.LoggerFactory.getILoggerFactory();
@@ -153,6 +158,29 @@ class MerchantOutboxLogSafetyIT {
         assertThat(legacyError).isEqualTo("ROCKETMQ_SEND_EXCEPTION");
         assertThat(relayError).isEqualTo("RETRYABLE_SEND_FAILURE: RocketMQ send failed for topic merchant-approved");
         System.out.println("MERCHANT_LOG_SAFETY checked stdout, stderr, file, shaded asynchronous file and last_error");
+    }
+
+    private static void assertDiagnosticAppenderFailure(Runnable exercise) {
+        var diagnostics = (Logger) LoggerFactory.getLogger("com.ecommerce.merchant.outbox.SafeOutboxDiagnostics");
+        var writes = new AtomicInteger();
+        var appender = new AppenderBase<ILoggingEvent>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                writes.incrementAndGet();
+                throw new IllegalStateException("controlled diagnostic appender failure");
+            }
+        };
+        appender.setContext(diagnostics.getLoggerContext());
+        appender.setName("pilot-failing-diagnostic-appender");
+        appender.start();
+        diagnostics.addAppender(appender);
+        try {
+            exercise.run();
+            assertThat(writes.get()).isGreaterThanOrEqualTo(4);
+        } finally {
+            diagnostics.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     private static void exerciseSafeFailures(

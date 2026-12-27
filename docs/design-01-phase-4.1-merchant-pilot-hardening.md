@@ -2,7 +2,7 @@
 
 **Phase 4 已独立归档，保留默认旧 Publisher。生产试点继续暂缓。** 建议用稳定的审批记录 ID 识别通知业务事件，在 Notification 本地持久化处理状态和渠道调用所有权。同一事件的重投、重发以及重复生成的 Outbox 可以归并。渠道结果不明时必须保留可核查的状态。本轮仅提交设计供评审，未实施 Phase 4.1B。
 
-> 当前进度。Phase 4.1B-1 已在 `89976b5` 独立归档，R01-P41-01 已关闭。Phase 4.1B-2 已在 `a9ebf26` 独立归档，默认兼容缺 ID 的历史消息。B-3 已接入 Merchant 局部日志与两个 Topic 的幂等预置，证据及限制见 [B-3 实施报告](phase-4.1b-3-merchant-pilot-hardening-report.md)。B-4 的实际监听容器及下游验收待独立授权。目标日志转发、ACL、时钟和单活部署待核验，生产试点尚未批准。
+> 当前进度。B-1 已在 `89976b5` 归档，R01-P41-01 已关闭。B-2 已在 `a9ebf26` 归档，默认兼容缺 ID 的历史消息。B-3 已在 `7df0150` 归档，Merchant 局部日志与两个 Topic 的幂等预置已通过隔离验收。B-4 已用四个真实 SDK 监听容器验证跨服务消费、Broker 重投、消费进度和 DLQ。`READY` 生产可信执行仍待批准。监听转换和渠道日志风险、目标 ACL、日志转发、历史处置、时钟与单活部署尚待治理或核验，生产试点未获批准。 [B-4 实施报告](phase-4.1b-4-merchant-pilot-hardening-report.md) · [对账与发布规程](merchant-pilot-b4-runbook.md)
 
 ## 1. Phase 4 最终核查
 

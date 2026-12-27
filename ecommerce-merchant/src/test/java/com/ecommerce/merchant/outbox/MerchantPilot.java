@@ -21,6 +21,8 @@ import com.ecommerce.merchant.service.impl.MerchantServiceImpl;
 
 import org.apache.ibatis.plugin.Interceptor;
 import org.apache.rocketmq.client.consumer.DefaultLitePullConsumer;
+import org.apache.rocketmq.client.consumer.store.ReadOffsetType;
+import org.apache.rocketmq.client.consumer.store.LocalFileOffsetStore;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
@@ -145,14 +147,25 @@ final class MerchantPilot implements AutoCloseable {
             template.setMessageConverter(new RocketMQMessageConverter().getMessageConverter());
             consumer.setNamesrvAddr(namesrv);
             consumer.setAutoCommit(false);
-            consumer.start();
             var queues = new ArrayList<MessageQueue>();
             for (String topic : List.of(APPROVED, CLOSED)) {
-                queues.addAll(consumer.fetchMessageQueues(topic));
+                queues.addAll(producer.fetchPublishMessageQueues(topic));
             }
             assertThat(queues).hasSize(2);
+            var client = producer.getDefaultMQProducerImpl().getmQClientFactory();
+            // The wire observer is disposable; it does not own a durable Broker offset.
+            var offsets = new LocalFileOffsetStore(client, consumer.getConsumerGroup()) {
+                @Override public void load() {}
+                @Override public void persistAll(java.util.Set<MessageQueue> queues) {}
+                @Override public void persist(MessageQueue queue) {}
+                @Override public long readOffset(MessageQueue queue, ReadOffsetType type) {
+                    return super.readOffset(queue, ReadOffsetType.READ_FROM_MEMORY);
+                }
+            };
+            for (var queue : queues) offsets.updateOffset(queue, producer.maxOffset(queue), false);
+            consumer.setOffsetStore(offsets);
+            consumer.start();
             consumer.assign(queues);
-            for (var queue : queues) consumer.seekToEnd(queue);
         } catch (Exception e) {
             close();
             throw e;
@@ -191,6 +204,10 @@ final class MerchantPilot implements AutoCloseable {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot use the existing OutboxService clock seam", e);
         }
+    }
+
+    OutboxMapper mapper() {
+        return outboxMapper;
     }
 
     OutboxService newOutboxService() {
@@ -273,12 +290,23 @@ final class MerchantPilot implements AutoCloseable {
     }
 
     MessageExt receive() {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18);
-        while (received.isEmpty() && System.nanoTime() < deadline) {
+        return receiveMatching(message -> true);
+    }
+
+    MessageExt receiveTopic(String topic) {
+        return receiveMatching(message -> topic.equals(message.getTopic()));
+    }
+
+    private MessageExt receiveMatching(java.util.function.Predicate<MessageExt> matches) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+        MessageExt message;
+        for (;;) {
+            message = received.stream().filter(matches).findFirst().orElse(null);
+            if (message != null) break;
+            assertThat(System.nanoTime()).as("actual message from isolated Broker").isLessThan(deadline);
             received.addAll(consumer.poll(1000));
         }
-        assertThat(received).as("actual messages from isolated Broker").isNotEmpty();
-        MessageExt message = received.removeFirst();
+        received.remove(message);
         System.out.printf(
                 "MERCHANT_PILOT_RECEIVE topic=%s tag=%s msgId=%s queueOffset=%d wire=%s%n",
                 message.getTopic(),

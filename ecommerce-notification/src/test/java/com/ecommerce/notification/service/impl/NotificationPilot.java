@@ -59,6 +59,16 @@ final class NotificationPilot implements AutoCloseable {
     }
 
     void start(boolean strict, Interceptor interceptor, Class<?>... additional) throws Exception {
+        start(strict, interceptor, null, additional);
+    }
+
+    void startWithListener(boolean strict, Interceptor interceptor, ApprovalListenerProbe probe,
+                           Class<?>... additional) throws Exception {
+        start(strict, interceptor, probe, additional);
+    }
+
+    private void start(boolean strict, Interceptor interceptor, ApprovalListenerProbe probe,
+                       Class<?>... additional) throws Exception {
         if (spring != null) spring.close();
         var configuration = new MybatisConfiguration();
         if (interceptor != null) configuration.addInterceptor(interceptor);
@@ -98,6 +108,7 @@ final class NotificationPilot implements AutoCloseable {
             registerMapper(session, mapper);
         }
         spring.registerBean(NotificationChannel.class, () -> channel);
+        if (probe != null) probe.configure(spring);
         spring.refresh();
         assertThat(AopUtils.isAopProxy(spring.getBean(NotificationService.class))).isTrue();
     }

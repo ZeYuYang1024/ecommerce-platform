@@ -60,6 +60,10 @@ mysql -Nse "SELECT CONCAT('MERCHANT_PILOT_MYSQL ', VERSION(), ' timezone=', @@se
 mysql < docs/init.sql
 mysql ecommerce_merchant < docs/sql/migrations/2026-05-28-transactional-outbox.sql
 mysql < docs/sql/migrations/2026-12-27-merchant-approval-notification.sql
+if [[ ${MERCHANT_PILOT_LISTENERS:-0} == 1 ]]; then
+  mysql < docs/sql/migrations/2026-05-17-merchant-marketing-tenant-columns.sql
+  mysql ecommerce_product < docs/sql/migrations/2026-05-28-transactional-outbox.sql
+fi
 mysql <<SQL
 CREATE DATABASE merchant_pilot_guard;
 CREATE TABLE merchant_pilot_guard.guard (token VARCHAR(48) PRIMARY KEY);
@@ -84,6 +88,14 @@ GRANT SELECT ON merchant_pilot_guard.guard TO 'merchant_pilot'@'%';
 GRANT EXECUTE ON PROCEDURE merchant_pilot_guard.match_innodb_wait TO 'merchant_pilot'@'%';
 SQL
 
+if [[ ${MERCHANT_PILOT_LISTENERS:-0} == 1 ]]; then
+  mysql <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_auth.* TO 'merchant_pilot'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_product.* TO 'merchant_pilot'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON ecommerce_seckill.* TO 'merchant_pilot'@'%';
+SQL
+fi
+
 image=ecommerce-local/rocketmq:5.5.1
 docker image inspect "$image" --format 'MERCHANT_PILOT_ROCKETMQ_IMAGE {{.Id}}' ||
   { echo "Build the repository's pinned RocketMQ image with docker compose build rocketmq-broker" >&2; exit 1; }
@@ -102,6 +114,10 @@ autoCreateSubscriptionGroup=true
 storePathRootDir=/home/rocketmq/store
 storePathCommitLog=/home/rocketmq/store/commitlog
 CONFIG
+if [[ ${MERCHANT_PILOT_LISTENERS:-0} == 1 ]]; then
+  # Broker retry delay levels for disposable strict-mode and transient fault tests.
+  printf '%s\n' 'messageDelayLevel=1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s 1s' >>"$tmp/broker.conf"
+fi
 chmod 644 "$tmp/broker.conf"
 docker run --rm -d --name "$broker" --label "ecommerce.merchant-pilot=$token" --network "$network" \
   -p "127.0.0.1:$broker_port:$broker_port" \
@@ -125,6 +141,11 @@ fi
 
 export MERCHANT_PILOT_MYSQL_URL="jdbc:mysql://127.0.0.1:$(docker port "$db" 3306/tcp | cut -d: -f2)/ecommerce_merchant?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
 export NOTIFICATION_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_notification}"
+if [[ ${MERCHANT_PILOT_LISTENERS:-0} == 1 ]]; then
+  export AUTH_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_auth}"
+  export PRODUCT_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_product}"
+  export SECKILL_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_seckill}"
+fi
 export MERCHANT_PILOT_MYSQL_PASSWORD="$password" MERCHANT_PILOT_TOKEN="$token" MERCHANT_PILOT_BROKER="$broker"
 export MERCHANT_PILOT_NAMESRV="127.0.0.1:$(docker port "$namesrv" 9876/tcp | cut -d: -f2)"
 "$@"
