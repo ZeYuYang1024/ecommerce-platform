@@ -21,6 +21,17 @@ class AuthFilterAuthorizationTest {
 
     private final AuthFilter filter = new AuthFilter();
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/v1/auth/login", "/api/v1/products", "/api/v1/orders"})
+    void rejectsCheckoutCredentialsBeforeAnyForwarding(String path) {
+        RecordingChain chain = new RecordingChain();
+        var exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path)
+                .header("x-checkout-token", "forged"));
+        filter.filter(exchange, chain).block();
+        assertThat(chain.invoked).isFalse();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
     @Test
     void merchantAdminShouldBeForbiddenFromKnowledgeAdminRoutes() {
         RecordingChain chain = new RecordingChain();
