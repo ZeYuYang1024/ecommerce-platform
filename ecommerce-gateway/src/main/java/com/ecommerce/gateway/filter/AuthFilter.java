@@ -43,6 +43,12 @@ public class AuthFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
+        // Reject service credentials even on anonymous routes, before forwarding any headers.
+        if (exchange.getRequest().getHeaders().containsHeader(com.ecommerce.common.checkout.CheckoutV2.TOKEN)
+                || path.contains("/internal/checkout/")) {
+            exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+            return exchange.getResponse().setComplete();
+        }
         String method = exchange.getRequest().getMethod().name();
 
         if (AUTH_WHITELIST.stream().anyMatch(path::startsWith)) {

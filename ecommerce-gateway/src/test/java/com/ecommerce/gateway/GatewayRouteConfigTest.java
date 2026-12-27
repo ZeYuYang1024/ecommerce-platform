@@ -77,7 +77,11 @@ class GatewayRouteConfigTest {
             assertThat(matcherGroups.stream().filter(group -> group.matches(path)).map(RoutePaths::uri).toList())
                     .as(path).containsExactly("lb://ecommerce-order");
         }
-        for (String path : List.of("/api/v1/internal/orders/no/ORDER-1",
+        for (String path : List.of("/internal/checkout/v2/branches/k/prepare", "/internal/checkout/v2/branches/k/abort",
+                "/internal/checkout/v2/branches/k", "/internal/checkout/v2/coupons/quote",
+                "/internal/checkout/v2/sources/C1", "/internal/checkout/v2/outcomes/C1",
+                "/internal/checkout/v2/refunds", "/api/v1/internal/checkout/v2/refunds",
+                "/api/v1/internal/orders/no/ORDER-1",
                 "/api/v1/internal/orders/no/ORDER-1/member", "/api/v1/internal/orders/42/shipping-snapshot",
                 "/api/v1/internal/orders/42/review-eligible", "/api/v1/internal/orders/merchant/order-nos",
                 "/api/v1/internal/orders/merchant/owns-entire-order", "/api/v1/internal/orders/reconciliation")) {
