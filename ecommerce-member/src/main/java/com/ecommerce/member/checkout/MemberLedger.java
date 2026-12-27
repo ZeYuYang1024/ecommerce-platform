@@ -146,6 +146,7 @@ public class MemberLedger {
         if(t.cancelledOnce() || t.fullSuccess() || !t.refundNos().isEmpty()) allowRelease();
         lock(order);
         var row=db.queryForMap("SELECT applied_outcome,ack_no FROM member_order_finance WHERE order_no=? FOR UPDATE",order);
+        boolean duplicate=false;
         if(row.get("applied_outcome")!=null) {
             Outcome old=json.readValue(row.get("applied_outcome").toString(),Outcome.class);
             require(old.intentId().equals(t.intentId()) && old.userId()==t.userId() && old.points().equals(t.points())
@@ -156,7 +157,7 @@ public class MemberLedger {
                 && t.refundNos().containsAll(old.refundNos()) && t.refundTotal().compareTo(old.refundTotal())>=0);
             if(old.revision()==t.revision()) {
                 require(old.equals(t));
-                return new Ack(order,t.intentId(),t.userId(),Asset.POINTS,t.revision(),row.get("ack_no").toString());
+                duplicate=true;
             }
         }
         require(reconciles(t,evidence));
@@ -164,8 +165,23 @@ public class MemberLedger {
             db.update("INSERT INTO checkout_refund(refund_no,order_no,evidence) VALUES(?,?,?) ON DUPLICATE KEY UPDATE refund_no=refund_no",
                 e.refundNo(),order,json.writeValueAsString(e));
             var prior=json.readValue(db.queryForObject("SELECT evidence FROM checkout_refund WHERE refund_no=? FOR UPDATE",String.class,e.refundNo()),RefundEvidence.class);
-            require(prior.orderNo().equals(order) && prior.paymentNo().equals(e.paymentNo()) && prior.refundAmount().equals(e.refundAmount())
+            require(prior.userId()==t.userId() && prior.paidAmount().equals(t.paidAmount()) && prior.refundNo().equals(e.refundNo()) && prior.orderNo().equals(order) && prior.paymentNo().equals(e.paymentNo()) && prior.refundAmount().equals(e.refundAmount())
                 && prior.cumulativeRefundAmount().equals(e.cumulativeRefundAmount()));
+        }
+        require(new HashSet<>(db.queryForList("SELECT refund_no FROM checkout_refund WHERE order_no=? FOR UPDATE",
+                String.class,order)).equals(t.refundNos()));
+        if(duplicate) {
+            require(db.queryForObject("""
+                SELECT spent=COALESCE((SELECT amount FROM points_transaction WHERE biz_key=CONCAT('ORDER:',f.order_no,':SPEND')),0)
+                AND restored=(SELECT COALESCE(SUM(amount),0) FROM points_transaction WHERE source_id=f.order_no AND source_type='REFUND' AND direction='EARN')
+                AND reward=COALESCE((SELECT amount FROM points_transaction WHERE biz_key=CONCAT('ORDER:',f.order_no,':EARN')),0)
+                AND reward_reversed=(SELECT COALESCE(SUM(amount),0) FROM points_transaction WHERE source_id=f.order_no AND source_type='REFUND' AND direction='SPEND')
+                AND growth=COALESCE((SELECT amount FROM growth_transaction WHERE biz_key=CONCAT('ORDER:',f.order_no,':GROWTH')),0)
+                AND growth_reversed=(SELECT COALESCE(-SUM(amount),0) FROM growth_transaction WHERE source_id=f.order_no AND source_type='ORDER_REFUND')
+                FROM member_order_finance f WHERE order_no=? AND applied_revision=? AND partial_refund_amount=? AND fully_refunded=?
+                """,Boolean.class,order,t.revision(),t.refundTotal(),t.fullSuccess()));
+            db.update("UPDATE checkout_refund SET applied=1 WHERE order_no=?",order);
+            return new Ack(order,t.intentId(),t.userId(),Asset.POINTS,t.revision(),row.get("ack_no").toString());
         }
         boolean spend=t.acceptedPaid() || t.target()==Target.MANUAL_FULL_BEFORE_ACCEPT;
         String prefix="ORDER:"+order+":";

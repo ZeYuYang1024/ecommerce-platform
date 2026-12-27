@@ -29,13 +29,50 @@ public class RefundLedger {
 
     public RefundLedger(JdbcTemplate jdbc, OutboxPayloadSerializer serializer, CheckoutSourceClient client,
                         @Value("${checkout.v2.tokens.payment-order-source:}") String token,
-                        @Value("${checkout.v2.enabled:false}") boolean enabled) {
+                        @Value("${checkout.v2.enabled:false}") boolean enabled,
+                        @Value("${checkout.v2.tokens.order-payment-refund:}") String orderToken,
+                        @Value("${checkout.v2.tokens.member-payment-refund:}") String memberToken) {
         this.jdbc = jdbc;
         this.serializer = serializer;
         this.client = client;
         this.token = token;
-        // Keep serving existing orders after admission is switched off.
-        this.active = enabled || !token.isEmpty();
+        this.active = enabled;
+        checkStartup(orderToken, memberToken);
+    }
+
+    private void checkStartup(String orderToken, String memberToken) {
+        int tables = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
+                AND table_name IN ('checkout_payment_gate','checkout_refund_attempt','checkout_refund_evidence')
+                """, Integer.class);
+        if (!active && token.isEmpty() && orderToken.isEmpty() && memberToken.isEmpty() && tables == 0) {
+            return; // Unmigrated legacy installation.
+        }
+        if (tables != 3) throw new IllegalStateException("Incomplete checkout payment migration");
+        var markers = jdbc.queryForList("SELECT guarded FROM checkout_payment_gate WHERE id=1", Boolean.class);
+        if (markers.size() != 1) throw new IllegalStateException("Missing checkout payment guard");
+        boolean guarded = markers.getFirst();
+        if (!guarded && jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM checkout_refund_attempt)
+                    OR EXISTS(SELECT 1 FROM checkout_refund_evidence)
+                """, Boolean.class)) {
+            throw new IllegalStateException("Refund evidence without checkout payment guard");
+        }
+        if (active) {
+            if (!CheckoutV2.authorized(token, token) || !CheckoutV2.authorized(orderToken, orderToken)
+                    || !CheckoutV2.authorized(memberToken, memberToken) || token.equals(orderToken)
+                    || token.equals(memberToken) || orderToken.equals(memberToken)) {
+                throw new IllegalStateException("Missing or reused checkout payment credentials");
+            }
+            if (!guarded) {
+                jdbc.update("UPDATE checkout_payment_gate SET guarded=1 WHERE id=1 AND guarded=0");
+                if (!jdbc.queryForObject("SELECT guarded FROM checkout_payment_gate WHERE id=1", Boolean.class)) {
+                    throw new IllegalStateException("Failed to persist checkout payment guard");
+                }
+            }
+        } else if (guarded || !token.isEmpty() || !orderToken.isEmpty() || !memberToken.isEmpty()) {
+            throw new IllegalStateException("Checkout payment guard inconsistent with configuration");
+        }
     }
 
     @Transactional(propagation = Propagation.NEVER)
