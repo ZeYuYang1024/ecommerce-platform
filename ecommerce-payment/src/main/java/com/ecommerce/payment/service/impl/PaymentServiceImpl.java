@@ -30,7 +30,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import com.ecommerce.common.checkout.CheckoutV2.Source;
+import com.ecommerce.payment.service.RefundLedger;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
@@ -53,6 +58,19 @@ public class PaymentServiceImpl implements PaymentService {
     private final OrderClient orderClient;
     private final OutboxService outboxService;
 
+    private RefundLedger ledger;
+    private TransactionOperations transactions = TransactionOperations.withoutTransaction();
+
+    @Autowired
+    void configure(RefundLedger ledger, PlatformTransactionManager manager) {
+        this.ledger = ledger;
+        this.transactions = new TransactionTemplate(manager);
+    }
+
+    private Source source(String orderNo, Long userId) {
+        return ledger == null ? null : ledger.verify(orderNo, userId);
+    }
+
     public PaymentServiceImpl(PaymentMapper paymentMapper, RefundMapper refundMapper, OrderClient orderClient,
                               OutboxService outboxService) {
         this.paymentMapper = paymentMapper;
@@ -62,8 +80,8 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    @Transactional
     public PaymentVO pay(Long userId, PayRequest request) {
+        Source source = source(request.getOrderNo(), userId);
         Payment existing = paymentMapper.selectOne(
                 new LambdaQueryWrapper<Payment>().eq(Payment::getOrderNo, request.getOrderNo()));
         if (existing != null && existing.getStatus() == 1) {
@@ -75,6 +93,10 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
         var order = orderRes.getData();
+        if (source != null && (orderRes.getCode() != 200 || !source.orderNo().equals(order.getOrderNo())
+                || !Objects.equals(order.getUserId(), userId))) {
+            throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
+        }
         if (order.getStatus() == null || order.getStatus() != 0) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_PAID);
         }
@@ -96,6 +118,10 @@ public class PaymentServiceImpl implements PaymentService {
         payment.setPayMethod(request.getPayMethod());
         payment.setStatus(1);
         payment.setPaidAt(LocalDateTime.now());
+        return transactions.execute(status -> savePayment(payment));
+    }
+
+    private PaymentVO savePayment(Payment payment) {
         try {
             paymentMapper.insert(payment);
         } catch (DuplicateKeyException ex) {
@@ -143,6 +169,7 @@ public class PaymentServiceImpl implements PaymentService {
         if (!Integer.valueOf(1).equals(payment.getStatus()) && !Integer.valueOf(3).equals(payment.getStatus())) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_PAID);
         }
+        source(orderNo, payment.getUserId());
         BigDecimal amount = request.getAmount();
         if (amount != null && (amount.signum() <= 0 || !hasCentPrecision(amount)
                 || payment.getAmount() == null || amount.compareTo(payment.getAmount()) > 0)) {
@@ -158,10 +185,23 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    @Transactional
     public void refundAfterSale(AfterSaleRefundRequest request) {
+        Source source = source(request.orderNo(), request.userId());
+        transactions.executeWithoutResult(status -> afterSale(request, source));
+    }
+
+    private void afterSale(AfterSaleRefundRequest request, Source source) {
         Payment payment = lockPayment(request.orderNo());
+        checkOwner(source, payment);
         String aggregate = request.manual() ? "manual-refund" : "after-sale";
+        if (source != null) {
+            if (request.refundAttempt() < 0 || (request.manual()
+                    ? request.afterSaleId() != null || !request.manualRefundKey().startsWith(request.orderNo() + ":")
+                    : request.afterSaleId() == null || request.afterSaleId() <= 0)) {
+                throw new IllegalArgumentException("Invalid refund association");
+            }
+            if (ledger.completed(request)) return;
+        }
         if (!outboxService.queryMessages(new OutboxQuery(aggregate, "order-refunded", null, request.outcomeKey()),
                 1, 1).getRecords().isEmpty()) return;
 
@@ -176,7 +216,7 @@ public class PaymentServiceImpl implements PaymentService {
         BigDecimal remaining = payment.getAmount().subtract(refunded);
         if (!request.manual() && Integer.valueOf(3).equals(payment.getStatus())
                 && remaining.signum() == 0 && !history.isEmpty()) {
-            publishRefundResult(payment, history.getFirst(), refunded, request, aggregate);
+            publishRefundResult(payment, fullRefund(payment, history), refunded, request, aggregate);
             return;
         }
         if (!Integer.valueOf(1).equals(payment.getStatus()) || remaining.signum() < 0) {
@@ -197,8 +237,7 @@ public class PaymentServiceImpl implements PaymentService {
         Refund refund = insertRefund(payment, amount, request.reason());
         BigDecimal cumulative = refunded.add(amount);
         if (cumulative.compareTo(payment.getAmount()) == 0) {
-            payment.setStatus(3);
-            paymentMapper.updateById(payment);
+            markRefunded(payment);
         }
         publishRefundResult(payment, refund, cumulative, request, aggregate);
     }
@@ -212,37 +251,77 @@ public class PaymentServiceImpl implements PaymentService {
                 .eq(Refund::getPaymentId, payment.getId()).eq(Refund::getStatus, 1).orderByDesc(Refund::getId));
     }
 
+    private Refund fullRefund(Payment payment, List<Refund> history) {
+        // IDs from different workers are not a reliable completion order.
+        String number = ledger == null ? null : ledger.fullRefundNo(payment);
+        if (number == null) return history.getFirst();
+        return history.stream().filter(r -> number.equals(r.getRefundNo())).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Missing full refund"));
+    }
+
     private BigDecimal refundedAmount(List<Refund> refunds) {
         return refunds.stream().map(Refund::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     @Override
-    @Transactional
     public void refundCompensation(CompensationRefundRequest request) {
+        Source source = source(request.orderNo(), null);
+        PaymentErrorCode failure = transactions.execute(status -> compensate(request, source));
+        // A business rejection is durable, but compensation still needs MQ retry.
+        if (failure != null) throw new BusinessException(failure);
+    }
+
+    private void checkOwner(Source source, Payment payment) {
+        if (source != null && payment != null && (!source.orderNo().equals(payment.getOrderNo())
+                || !Objects.equals(source.userId(), payment.getUserId()))) {
+            throw new IllegalStateException("Payment owner mismatch");
+        }
+    }
+
+    private PaymentErrorCode rejectCompensation(CompensationRefundRequest request, Source source,
+                                                PaymentErrorCode reason) {
+        if (source != null) {
+            var event = new OrderRefundedMessage(null, request.orderNo(), source.userId(), null, "FULL",
+                    "FAILED", LocalDateTime.now(), null, null, reason.getMessage(), null);
+            ledger.record(null, request.orderNo(), "COMPENSATION", event);
+        }
+        return reason;
+    }
+
+    private PaymentErrorCode compensate(CompensationRefundRequest request, Source source) {
         Payment payment = lockPayment(request.orderNo());
+        checkOwner(source, payment);
         if (payment == null || payment.getAmount() == null || payment.getAmount().signum() < 0) {
-            throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
+            return rejectCompensation(request, source, PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
         if (!request.replay() && !outboxService.queryMessages(new OutboxQuery("compensation-refund", "order-refunded", null,
-                request.orderNo()), 1, 1).getRecords().isEmpty()) return;
+                request.orderNo()), 1, 1).getRecords().isEmpty()) return null;
 
         List<Refund> previousRefunds = successfulRefunds(payment);
         BigDecimal remaining = payment.getAmount().subtract(refundedAmount(previousRefunds));
         Refund refund;
         if (Integer.valueOf(3).equals(payment.getStatus()) && remaining.signum() == 0 && !previousRefunds.isEmpty()) {
-            refund = previousRefunds.getFirst();
+            refund = fullRefund(payment, previousRefunds);
         } else {
             if (!Integer.valueOf(1).equals(payment.getStatus()) || remaining.signum() < 0) {
-                throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_PAID);
+                return rejectCompensation(request, source, PaymentErrorCode.PAYMENT_NOT_PAID);
             }
             refund = insertRefund(payment, remaining, request.reason());
-            payment.setStatus(3);
-            paymentMapper.updateById(payment);
+            markRefunded(payment);
         }
         var result = new OrderRefundedMessage(refund.getRefundNo(), payment.getOrderNo(), payment.getUserId(),
                 refund.getAmount(), "FULL", "SUCCESS", LocalDateTime.now(), "compensation-refund:" + payment.getOrderNo());
         result.setCumulativeRefundAmount(payment.getAmount());
+        if (ledger != null) ledger.record(payment, payment.getOrderNo(), "COMPENSATION", result);
         outboxService.enqueue("compensation-refund", payment.getOrderNo(), "order-refunded", result);
+        return null;
+    }
+
+    private void markRefunded(Payment payment) {
+        payment.setStatus(3);
+        if (paymentMapper.updateById(payment) != 1 && ledger != null) {
+            throw new IllegalStateException("Payment update failed");
+        }
     }
 
     private Payment lockPayment(String orderNo) {
@@ -259,7 +338,9 @@ public class PaymentServiceImpl implements PaymentService {
         refund.setAmount(refundAmount);
         refund.setReason(reason);
         refund.setStatus(1);
-        refundMapper.insert(refund);
+        if (refundMapper.insert(refund) != 1 && ledger != null) {
+            throw new IllegalStateException("Refund insert failed");
+        }
         return refund;
     }
 
@@ -270,6 +351,8 @@ public class PaymentServiceImpl implements PaymentService {
                 payment.getUserId(), refund.getAmount(), cumulative.compareTo(payment.getAmount()) == 0 ? "FULL" : "PARTIAL",
                 "SUCCESS", LocalDateTime.now(), key, request.afterSaleId(), null,
                 request.refundAttempt(), cumulative, request.manualRefundKey());
+        if (ledger != null) ledger.record(payment, request.outcomeKey(),
+                request.manual() ? "MANUAL" : "AFTER_SALE", event);
         outboxService.enqueue(aggregate, request.outcomeKey(), "order-refunded", event);
     }
 
@@ -277,6 +360,8 @@ public class PaymentServiceImpl implements PaymentService {
         var event = new OrderRefundedMessage(null, request.orderNo(), request.userId(), null, "FULL",
                 "FAILED", LocalDateTime.now(), null, request.afterSaleId(), reason, request.refundAttempt(),
                 null, request.manualRefundKey());
+        if (ledger != null) ledger.record(null, request.outcomeKey(),
+                request.manual() ? "MANUAL" : "AFTER_SALE", event);
         outboxService.enqueue(aggregate, request.outcomeKey(), "order-refunded", event);
     }
 
