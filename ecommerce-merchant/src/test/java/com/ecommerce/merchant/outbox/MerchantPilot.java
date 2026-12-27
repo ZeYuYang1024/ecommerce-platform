@@ -239,6 +239,20 @@ final class MerchantPilot implements AutoCloseable {
         }
     }
 
+    JsonNode auditContract(String topic, String representation) throws java.io.IOException {
+        if (!APPROVED.equals(topic)) return frozen(topic).get(representation);
+        Long auditId =
+                jdbc.queryForObject(
+                        "SELECT id FROM merchant_audit WHERE merchant_id=? AND action=1",
+                        Long.class,
+                        SHOP_ID);
+        assertThat(auditId).isGreaterThan(9_007_199_254_740_991L);
+        var expected =
+                (tools.jackson.databind.node.ObjectNode)
+                        frozen("merchant-approved-with-event-id").get(representation);
+        return expected.put("approvalEventId", auditId.toString());
+    }
+
     MessageExt receive() {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18);
         while (received.isEmpty() && System.nanoTime() < deadline) {

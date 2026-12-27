@@ -1,0 +1,12 @@
+{
+  "stored": {
+    "merchantId": "9007199254740993",
+    "merchantName": "phase4-synthetic-shop",
+    "approvalEventId": "9007199254740995"
+  },
+  "wire": {
+    "merchantId": 9007199254740993,
+    "merchantName": "phase4-synthetic-shop",
+    "approvalEventId": "9007199254740995"
+  }
+}

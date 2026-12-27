@@ -29,9 +29,8 @@ class MerchantOutboxBaselineIT {
                 var row = APPROVED.equals(message.getTopic()) ? approval : closure;
                 var stored = pilot.json.readTree(row.payload());
                 var wire = pilot.json.readTree(message.getBody());
-                var frozen = pilot.frozen(row.topic());
-                assertThat(stored).isEqualTo(frozen.get("stored"));
-                assertThat(wire).isEqualTo(frozen.get("wire"));
+                assertThat(stored).isEqualTo(pilot.auditContract(row.topic(), "stored"));
+                assertThat(wire).isEqualTo(pilot.auditContract(row.topic(), "wire"));
                 assertThat(stored.get("merchantId").asString()).isEqualTo(Long.toString(SHOP_ID));
                 assertThat(stored.get("merchantId").isString()).isTrue();
                 assertThat(wire.get("merchantId").isIntegralNumber()).isTrue();
@@ -41,7 +40,7 @@ class MerchantOutboxBaselineIT {
                     assertThat(stored.get("merchantName").asString()).isEqualTo(SYNTHETIC_NAME);
                     assertThat(wire.get("merchantName").asString()).isEqualTo(SYNTHETIC_NAME);
                 }
-                System.out.printf("LEGACY_FROZEN %s %s %s%n", row.topic(), stored, wire);
+                System.out.printf("MERCHANT_AUDIT_CONTRACT %s %s %s%n", row.topic(), stored, wire);
                 assertThat(pilot.row(Long.toString(SHOP_ID), row.topic()).status()).isEqualTo(2);
             }
         }

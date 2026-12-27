@@ -55,13 +55,29 @@ wait_for mysql_ready
 mysql -Nse "SELECT CONCAT('MERCHANT_PILOT_MYSQL ', VERSION(), ' timezone=', @@session.time_zone)"
 mysql < docs/init.sql
 mysql ecommerce_merchant < docs/sql/migrations/2026-05-28-transactional-outbox.sql
+mysql < docs/sql/migrations/2026-12-27-merchant-approval-notification.sql
 mysql <<SQL
 CREATE DATABASE merchant_pilot_guard;
 CREATE TABLE merchant_pilot_guard.guard (token VARCHAR(48) PRIMARY KEY);
 INSERT INTO merchant_pilot_guard.guard VALUES ('$token');
+CREATE PROCEDURE merchant_pilot_guard.match_innodb_wait(IN requester_id BIGINT, IN blocker_id BIGINT)
+SQL SECURITY DEFINER READS SQL DATA
+SELECT EXISTS (
+  SELECT 1
+  FROM performance_schema.data_lock_waits waits
+  JOIN performance_schema.threads requester
+    ON requester.THREAD_ID = waits.REQUESTING_THREAD_ID
+  JOIN information_schema.innodb_trx blocker
+    ON blocker.trx_id = waits.BLOCKING_ENGINE_TRANSACTION_ID
+  WHERE waits.ENGINE = 'INNODB'
+    AND requester.PROCESSLIST_ID = requester_id
+    AND blocker.trx_mysql_thread_id = blocker_id
+);
 CREATE USER 'merchant_pilot'@'%' IDENTIFIED BY '$password';
 GRANT SELECT, UPDATE, INSERT, DELETE ON ecommerce_merchant.* TO 'merchant_pilot'@'%';
+GRANT SELECT, UPDATE, INSERT, DELETE ON ecommerce_notification.* TO 'merchant_pilot'@'%';
 GRANT SELECT ON merchant_pilot_guard.guard TO 'merchant_pilot'@'%';
+GRANT EXECUTE ON PROCEDURE merchant_pilot_guard.match_innodb_wait TO 'merchant_pilot'@'%';
 SQL
 
 image=ecommerce-local/rocketmq:5.5.1
@@ -104,6 +120,7 @@ for topic in merchant-approved merchant-closed; do
 done
 
 export MERCHANT_PILOT_MYSQL_URL="jdbc:mysql://127.0.0.1:$(docker port "$db" 3306/tcp | cut -d: -f2)/ecommerce_merchant?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+export NOTIFICATION_PILOT_MYSQL_URL="${MERCHANT_PILOT_MYSQL_URL/ecommerce_merchant/ecommerce_notification}"
 export MERCHANT_PILOT_MYSQL_PASSWORD="$password" MERCHANT_PILOT_TOKEN="$token" MERCHANT_PILOT_BROKER="$broker"
 export MERCHANT_PILOT_NAMESRV="127.0.0.1:$(docker port "$namesrv" 9876/tcp | cut -d: -f2)"
 "$@"

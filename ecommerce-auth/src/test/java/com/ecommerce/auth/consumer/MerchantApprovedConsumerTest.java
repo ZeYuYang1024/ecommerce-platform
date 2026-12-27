@@ -26,7 +26,7 @@ class MerchantApprovedConsumerTest {
         var message = new MerchantApprovedMessage(2001L, "Test merchant");
 
         consumer.onMessage(message);
-        consumer.onMessage(message);
+        consumer.onMessage(new MerchantApprovedMessage(2001L, "Test merchant", "9007199254740995"));
 
         verify(provisioningService, times(2)).provisionFromApproval(2001L);
     }

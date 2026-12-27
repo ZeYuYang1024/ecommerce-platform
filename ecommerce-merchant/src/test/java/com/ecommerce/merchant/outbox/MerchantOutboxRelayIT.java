@@ -57,7 +57,7 @@ class MerchantOutboxRelayIT {
     private static final String SHOP = Long.toString(SHOP_ID);
 
     @Test
-    void realRelayDeliversBothAuditEventsUsingTheFrozenLegacyWire() throws Exception {
+    void realRelayDeliversBothAuditEventsUsingTheVersionedWire() throws Exception {
         try (var pilot = new MerchantPilot();
                 var running = start(pilot, pilot.outbox, true)) {
             pilot.seedShop(SHOP_ID);
@@ -67,7 +67,7 @@ class MerchantOutboxRelayIT {
                 var pending = pilot.row(SHOP, topic);
                 assertThat(pending.status()).isZero();
                 assertThat(pilot.json.readTree(pending.payload()))
-                        .isEqualTo(pilot.frozen(topic).get("stored"));
+                        .isEqualTo(pilot.auditContract(topic, "stored"));
             }
 
             assertThat(running.relay().runOnce())
@@ -78,7 +78,7 @@ class MerchantOutboxRelayIT {
             assertThat(List.of(first.getTopic(), second.getTopic()))
                     .containsExactlyInAnyOrder(APPROVED, CLOSED);
             for (var msg : List.of(first, second)) {
-                pilot.assertWire(msg, msg.getTopic(), pilot.frozen(msg.getTopic()).get("wire"));
+                pilot.assertWire(msg, msg.getTopic(), pilot.auditContract(msg.getTopic(), "wire"));
                 var sent = trace(pilot, SHOP, msg.getTopic());
                 assertThat(sent.status()).isEqualTo(2);
                 assertThat(sent.retry()).isZero();
@@ -106,7 +106,7 @@ class MerchantOutboxRelayIT {
                 assertThat(failed.error())
                         .isEqualTo(
                                 "RETRYABLE_SEND_FAILURE: RocketMQ send failed for topic"
-                                    + " merchant-approved");
+                                        + " merchant-approved");
                 assertThat(failed.error()).doesNotContain(SYNTHETIC_NAME);
                 assertThat(failed.due()).isEqualTo(START.plusSeconds(5));
                 // Verify the inherited SDK log with a synthetic marker, before receiving any
@@ -122,7 +122,7 @@ class MerchantOutboxRelayIT {
             pilot.advance(1);
             assertThat(running.relay().runOnce())
                     .isEqualTo(new RelayRunResult(1, 1, 1, 0, 0, 0, 0, 0));
-            pilot.assertWire(pilot.receive(), APPROVED, pilot.frozen(APPROVED).get("wire"));
+            pilot.assertWire(pilot.receive(), APPROVED, pilot.auditContract(APPROVED, "wire"));
             assertThat(pilot.template.acks).containsExactly(SendStatus.SEND_OK);
             var sent = trace(pilot, SHOP, APPROVED);
             assertThat(sent.status()).isEqualTo(2);
@@ -206,7 +206,7 @@ class MerchantOutboxRelayIT {
                 assertThat(first.relay().runOnce())
                         .isEqualTo(new RelayRunResult(1, 1, 0, 0, 0, 0, 0, 1));
             }
-            pilot.assertWire(pilot.receive(), APPROVED, pilot.frozen(APPROVED).get("wire"));
+            pilot.assertWire(pilot.receive(), APPROVED, pilot.auditContract(APPROVED, "wire"));
             var leased = trace(pilot, SHOP, APPROVED);
             assertThat(leased.status()).isEqualTo(1);
             assertThat(leased.retry()).isZero();
@@ -222,7 +222,7 @@ class MerchantOutboxRelayIT {
                 assertThat(recovery.relay().runOnce())
                         .isEqualTo(new RelayRunResult(1, 1, 1, 0, 0, 0, 0, 0));
             }
-            pilot.assertWire(pilot.receive(), APPROVED, pilot.frozen(APPROVED).get("wire"));
+            pilot.assertWire(pilot.receive(), APPROVED, pilot.auditContract(APPROVED, "wire"));
             assertThat(pilot.template.acks).containsExactly(SendStatus.SEND_OK, SendStatus.SEND_OK);
             assertThat(pilot.outbox.markSent(previous.get())).isFalse();
             assertThat(pilot.outbox.markFailed(previous.get(), "old lease")).isFalse();
@@ -270,7 +270,7 @@ class MerchantOutboxRelayIT {
             pilot.jdbc.update("UPDATE message_outbox SET status=1 WHERE aggregate_id='expired'");
             pilot.jdbc.update(
                     "UPDATE message_outbox SET status=1, next_retry_at=? WHERE"
-                        + " aggregate_id='active'",
+                            + " aggregate_id='active'",
                     pilot.now().plusSeconds(60));
 
             try (var upgraded = start(pilot, pilot.outbox, true)) {
@@ -348,6 +348,70 @@ class MerchantOutboxRelayIT {
                 new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         assertThat(process.exitValue()).as(output).isZero();
         return output;
+    }
+
+    @Test
+    void legacyAndRelayPreserveOneEventIdentityAcrossRedeliveryAndDuplicateRows() throws Exception {
+        try (var pilot = new MerchantPilot()) {
+            var legacy = new MerchantOutboxPublisher(pilot.outbox, pilot.template, pilot.json, 20);
+
+            pilot.outbox.enqueue(
+                    "merchant",
+                    "historical-old",
+                    APPROVED,
+                    new MerchantApprovedMessage(SHOP_ID, SYNTHETIC_NAME));
+            assertThat(pilot.json.readTree(pilot.row("historical-old", APPROVED).payload()))
+                    .isEqualTo(pilot.frozen(APPROVED).get("stored"));
+            legacy.publishPendingMessages();
+            pilot.assertWire(pilot.receive(), APPROVED, pilot.frozen(APPROVED).get("wire"));
+
+            pilot.outbox.enqueue(
+                    "merchant",
+                    "historical-relay",
+                    APPROVED,
+                    new MerchantApprovedMessage(SHOP_ID, SYNTHETIC_NAME));
+            try (var context = start(pilot, pilot.outbox, true)) {
+                assertThat(context.relay().runOnce().sent()).isOne();
+                pilot.assertWire(pilot.receive(), APPROVED, pilot.frozen(APPROVED).get("wire"));
+
+                pilot.seedShop(SHOP_ID);
+                pilot.audit(SHOP_ID, 1);
+                var stored = pilot.row(SHOP, APPROVED);
+                var originalEvent =
+                        pilot.json.readValue(stored.payload(), MerchantApprovedMessage.class);
+                var faulted = spy(pilot.newOutboxService());
+                doAnswer(
+                                call -> {
+                                    throw new OutboxPersistenceException("markSent", null);
+                                })
+                        .when(faulted)
+                        .markSent(any());
+                var old = new MerchantOutboxPublisher(faulted, pilot.template, pilot.json, 20);
+                org.assertj.core.api.Assertions.assertThatThrownBy(old::publishPendingMessages)
+                        .isInstanceOf(OutboxPersistenceException.class);
+                var first = pilot.receive();
+                assertThat(pilot.row(SHOP, APPROVED).status()).isOne();
+
+                pilot.advance(120);
+                pilot.outbox.enqueue("merchant", "duplicate-approval", APPROVED, originalEvent);
+                assertThat(context.relay().runOnce().sent()).isEqualTo(2);
+                var second = pilot.receive();
+                var third = pilot.receive();
+                for (var message : List.of(first, second, third)) {
+                    pilot.assertWire(message, APPROVED, pilot.auditContract(APPROVED, "wire"));
+                }
+                assertThat(List.of(first.getMsgId(), second.getMsgId(), third.getMsgId()))
+                        .doesNotHaveDuplicates();
+                assertThat(pilot.row(SHOP, APPROVED).id()).isEqualTo(stored.id());
+                assertThat(pilot.row("duplicate-approval", APPROVED).id())
+                        .isNotEqualTo(stored.id());
+                assertThat(pilot.row(SHOP, APPROVED).status()).isEqualTo(2);
+                assertThat(pilot.row("duplicate-approval", APPROVED).status()).isEqualTo(2);
+                assertThat(pilot.template.acks)
+                        .hasSize(5)
+                        .allMatch(ack -> ack == SendStatus.SEND_OK);
+            }
+        }
     }
 
     private static Running start(MerchantPilot pilot, OutboxService service, boolean relay) {

@@ -180,7 +180,7 @@ public class MerchantServiceImpl implements MerchantService {
         // 审核通过事件与商家状态在同一事务中写入，提交后由 Outbox 发布。
         if (request.getAction() == 1) {
             outboxService.enqueue("merchant", String.valueOf(id), "merchant-approved",
-                    new MerchantApprovedMessage(id, merchant.getName()));
+                    new MerchantApprovedMessage(id, merchant.getName(), audit.getId().toString()));
         } else if (closing) {
             outboxService.enqueue("merchant", String.valueOf(id), MerchantClosedMessage.TOPIC, new MerchantClosedMessage(id));
         }

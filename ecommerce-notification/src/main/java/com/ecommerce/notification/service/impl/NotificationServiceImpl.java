@@ -1,9 +1,7 @@
 package com.ecommerce.notification.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.notification.channel.NotificationChannel;
-import com.ecommerce.notification.common.NotificationErrorCode;
 import com.ecommerce.notification.dto.request.SendNotificationRequest;
 import com.ecommerce.notification.entity.NotificationLog;
 import com.ecommerce.notification.entity.NotificationTemplate;
@@ -17,7 +15,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 @Slf4j
 @Service
@@ -43,33 +40,18 @@ public class NotificationServiceImpl implements NotificationService {
     @Override
     @Transactional
     public NotificationLog send(String templateCode, Long userId, SendNotificationRequest request) {
-        NotificationTemplate template = templateMapper.selectOne(
-                new LambdaQueryWrapper<NotificationTemplate>()
-                        .eq(NotificationTemplate::getTemplateCode, templateCode)
-                        .eq(NotificationTemplate::getStatus, 1)
-                        .last("LIMIT 1"));
+        NotificationTemplate template = NotificationTemplates.enabled(templateMapper, templateCode);
         if (template == null) {
             log.warn("Template not found or disabled: {}", templateCode);
             return null;
-        }
-
-        Map<String, String> params = request.getParams() != null ? request.getParams() : java.util.Collections.emptyMap();
-
-        String content = template.getContent() != null ? template.getContent() : "";
-        for (Map.Entry<String, String> e : params.entrySet()) {
-            content = content.replace("{" + e.getKey() + "}", e.getValue());
-        }
-        String title = template.getTitle() != null ? template.getTitle() : "";
-        for (Map.Entry<String, String> e : params.entrySet()) {
-            title = title.replace("{" + e.getKey() + "}", e.getValue());
         }
 
         NotificationLog logEntry = new NotificationLog();
         logEntry.setUserId(userId);
         logEntry.setTemplateId(template.getId());
         logEntry.setType(template.getType());
-        logEntry.setTitle(title);
-        logEntry.setContent(content);
+        logEntry.setTitle(NotificationTemplates.render(template.getTitle(), request.getParams()));
+        logEntry.setContent(NotificationTemplates.render(template.getContent(), request.getParams()));
         logEntry.setStatus(0);
         logEntry.setRecipient(request.getRecipient());
         logMapper.insert(logEntry);
