@@ -1,6 +1,6 @@
 # 事件元数据与重放基线
 
-`MessageJsonContractTest` 固定 common.dto 下 18 个 Message（含嵌套的 OrderItemMessage）的 JSON 字段、值和往返结果。使用 Jackson 3 默认 JsonMapper，比较 JSON 树，忽略属性顺序和空白。时间格式为 `yyyy-MM-dd HH:mm:ss`。夹具覆盖字段组合，不代表业务上可同时出现的状态。旧库存、支付消息可缺少追踪字段，旧退款缺累计额时取本次金额，旧商家审批缺 approvalEventId 时回写仍省略该字段。
+`MessageJsonContractTest` 固定 common.dto 下全部 17 种 Message（含嵌套的 OrderItemMessage）的 JSON 字段、值和往返结果。使用 Jackson 3 默认 JsonMapper，比较 JSON 树，忽略属性顺序和空白。时间格式为 `yyyy-MM-dd HH:mm:ss`。夹具覆盖字段组合，不代表业务上可同时出现的状态。旧库存、支付消息可缺少追踪字段，旧退款缺累计额时取本次金额，旧商家审批缺 approvalEventId 时回写仍省略该字段。
 
 ## 字段来源
 
