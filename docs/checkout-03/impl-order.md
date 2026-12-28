@@ -57,7 +57,7 @@
 
 ### 启动及升级
 
-- 开启 v2 时校验订单实际使用的各项凭据，缺失、格式无效或重复均拒绝启动。会员和券各需 order 发出的 prepare、abort、outcome、seal、legacy，以及发往 order 的 source、outcome。另需 order-coupon-quote、order-payment-refund。payment-order-source 在三 JVM 中继环境不注入时该方向保持拒绝，真实支付部署必须另配。保持 run.py 原属性名。快照密钥须能解码为 32 字节，存在历史快照时另取一份实际解密。此检查依赖单一部署密钥。启动校验不证明远端配置匹配，放量前须在隔离网络逐方向实测认证，尤其封口与撤销，关闸时也必须保留执行器及密钥。
+- 开启 v2 时校验订单实际使用的各项凭据，缺失、格式无效或重复均拒绝启动。会员和券各需 order 发出的 prepare、abort、outcome、seal、legacy，以及发往 order 的 source、outcome。另需 order-coupon-quote、order-payment-refund。最新四服务部署强制要求 payment-order-source，缺失时订单服务拒绝启动。保持 run.py 原属性名。快照密钥须能解码为 32 字节，存在历史快照时另取一份实际解密。此检查依赖单一部署密钥。启动校验不证明远端配置匹配，放量前须在隔离网络逐方向实测认证，尤其封口与撤销，关闸时也必须保留执行器及密钥。
 - 仅 docs/init.sql 的旧库缺 client_request_id，默认关闭时先检查列存在性。正式新装按 scripts/test-order-phase1-mysql.sh 的基础迁移顺序执行，必须含 2026-11-28-checkout-operations、订单券、退款、秒杀与 Outbox 迁移，然后一次执行 docs/sql/migrations/2026-12-27-checkout-order.sql。禁止在已装首版的库重放整份 DDL。
 - 首版升级只适用于已证明原先从未安装 activation 和 legacy_cancel 的库。先备份、停入口、按桶禁用升代、保持旧执行器排空，核对主单、路由、意图、通知、资产分支及支付退款集合，确认无 REGISTERED、LEGACY_READY 或 OPEN 后停执行器。经审批在同一 MySQL 会话设置 @checkout_ticket 为实际工单号、@checkout_active 为经外部记录证实的历史启用位，再执行 SOURCE ecommerce-order/upgrade-checkout-v1.sql。需建表及存储过程权限。使用遇错即停的批处理客户端，禁止 --force。脚本拒绝无依据的标记，记录审核工单与执行账号。DDL 独立提交，失败后核查表和过程残留再处理，不自动覆盖。已有两表的上一版只需部署新版程序。错位备份不能运行升级脚本来伪造历史。
 - 启动时双向核实订单、路由、意图和 outcome，缺失或归属不符拒启。未接入远端主库比对，灾备恢复仍须线下核实所有服务的恢复点。启用后保持 checkout.v2.enabled=true，仅通过桶闸停新写。
@@ -81,3 +81,20 @@
 |bash scripts/checkout-v2/build.sh && python3 -u scripts/checkout-v2/run.py（含快照启动探针）|0|48 次同键首轮 1 个 200、47 个 503，60 个不同键首轮全部 200，订单日志无 deadlock。SIGKILL 重启、提交断线、旧有键及无键通过，最终 70 COMMIT、5 ABORT，余额 1120|
 
 三 JVM 脚本使用真实订单、会员、券服务，支付和商品为中继替身。退款重放原文一致性新增断言由最终订单实库套件覆盖。当前未证明真实支付与订单的认证连通、全部方向令牌探活、MQ、TLS、跨库错位恢复或持续高负载下的追平上限。两次小规模复跑未见死锁不等于无死锁保证。保留灰度关闭。
+
+## 四服务启动令牌返工
+
+基线 31b43b2。按最新审查先从订单 Surefire 报告提取 classpath，在 JShell 调用 CheckoutStartupGuard.credentials。注入各方向独立随机令牌和 32 字节快照密钥，每次仅移除一个令牌。修复前缺 payment-order-source 仍通过，缺 order-member-abort 则拒绝。
+
+已删除三服务中继例外。checkout.v2.enabled=true 时必须配置 checkout.v2.tokens.payment-order-source，沿用现有格式及密钥复用检查。测试夹具新增独立随机令牌。新增 missingPaymentSourceCredentialBlocksRestart 用独立 Spring 环境复制完整夹具，只省略该属性，断言启动失败且根因准确指向该凭据。默认关闭行为不变。
+
+### tests
+
+|命令|退出码|实测|
+|---|---|---|
+|jshell --class-path "$cp" -（修复前）|0|原版打印 payment-order-source allowed，成功复现缺配放行|
+|bash ecommerce-order/test-checkout.sh|0|隔离 MySQL，订单 369 项全部通过，含 27 项收银台专项。common 144、inventory 66 全通过，payment 109 项中 11 项支付专库测试跳过|
+|jshell --class-path "$cp" -（修复后）|0|分别移除 payment-order-source 和 order-member-abort，均按对应属性名拒绝|
+|bash scripts/checkout-v2/build.sh && python3 -u scripts/checkout-v2/run.py|0|使用 31b43b2 归档加本次订单源码，在 ecommerce-order/target/four-fix 运行未修改的四服务脚本。MySQL 8.4.13，四 JVM 启动及强杀恢复，60 个不同键首轮全部 200，旧单和 v2 支付补偿通过，人工先全退及分次退 3、4、10 元通过，累计恢复 35、82、200，跨日结算复核通过，最终五项 pending 均为 0|
+
+实测使用真实支付 JVM，未接外部支付渠道。缺配验证在 Spring 容器启动阶段完成，不发送支付请求。未验证线上 TLS、网关与持续负载，保持关闸。

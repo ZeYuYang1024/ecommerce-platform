@@ -57,8 +57,6 @@ public class CheckoutStartupGuard {
                         "coupon-order-outcome",
                         "payment-order-source")) {
             String value = env.getProperty("checkout.v2.tokens." + name);
-            // A standalone payment JVM is optional in the three-service harness.
-            if (value == null && name.equals("payment-order-source")) continue;
             if (!com.ecommerce.common.checkout.CheckoutV2.authorized(value, value)
                     || !used.add(value))
                 throw new IllegalStateException("Invalid or reused checkout credential: " + name);
