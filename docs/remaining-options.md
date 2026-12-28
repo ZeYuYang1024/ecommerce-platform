@@ -562,3 +562,22 @@ echo "$before" | sha256sum -c - && run_owner_tests
 首轮与恢复后全类均 33 项通过，无跳过，源码逐字节一致。三次独立变异均退出 1。去掉响应码判断后 UNKNOWN 误返 REJECTED，读错失败原因后文案变为 null，各触发 1 项断言失败。改动组合键分隔符后 9 例均触发 Mockito 严格桩参数不匹配。
 
 仅执行真实支付查询方法及 JSON 解析，两端依赖均模拟。未访问生产或数据库，未验证订单侧判重、消息清理或迁表后的历史完整性。回退只需还原测试和本文说明。
+
+## 08 退役支付侧订单状态写方法
+
+按[调用审查](payment-order-status-review.md)删除支付侧 `OrderClient.updateStatus`、对应降级实现和专用 `StatusRequest`。支付成功仍通过 outbox 发送 `order-paid`，订单端管理员 PUT 保留。
+
+在新工作树仓根执行，排除依赖 MySQL 的集成测试。
+
+```sh
+test ! -e ecommerce-payment/target &&
+mvn -o -B -ntp -pl ecommerce-payment -am '-Dtest=com.ecommerce.payment.**.*Test,!RefundLedgerMySqlTest' -Dsurefire.failIfNoSpecifiedTests=false test
+cd ecommerce-payment/target/classes
+javap -public com.ecommerce.payment.client.OrderClient 'com.ecommerce.payment.client.OrderClientFallback$1'
+test ! -e com/ecommerce/payment/dto/request/StatusRequest.class
+! javap com.ecommerce.payment.dto.request.StatusRequest
+```
+
+离线支付测试 106 项通过，含支付通知、对账、退款和结算，零跳过。接口和匿名降级类各保留审查表中七个方法，签名一致，无 `updateStatus`。DTO 字节码不存在，末条预期输出 `class not found`。
+
+未访问外部服务或生产环境。仓外已编译调用方或动态引用可能失效，回退可撤销本次提交，无需迁移数据。
