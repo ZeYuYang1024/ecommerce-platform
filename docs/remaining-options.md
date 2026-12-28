@@ -27,3 +27,9 @@ mvn -o -pl ecommerce-logistics,ecommerce-order -am -Dtest=FulfillmentSummaryProv
 ```
 
 临时将样本的 `deliveredCount` 改为 `signedCount`，上述命令加 `-fae` 后双端均失败，恢复样本后三项测试通过。范围限于映射声明和成功响应，不经过 HTTP、实际 Feign 解码链或物流业务逻辑，不连接数据库或生产环境。
+
+## 09 旧单商家权限设计审查
+
+基线 `3b5dc38` 的 `OrderMerchantScope` 忽略回查状态码。既有查询测试覆盖异常和空数据，仍需验证失败响应携带匹配 ID 时不能授权。拟仅采信 200 响应中的非空 SPU ID，旧单空 SPU 不匹配。已记录的明细按商家快照判断，列表按明细展示，整单操作要求明细非空且全部归属该商家。
+
+另需修正 `loadMerchantOrderIds` 的 SQL 条件。当前仅凭商家 ID 即可入选，未记录快照但留有商家 ID 的旧单可能在内存过滤后仍返回空明细订单并计入总数。商家 ID 分支应限定快照已记录，未记录分支仅按有效 SPU 匹配。历史回填与退役回查另议，本次仅作静态审查。
