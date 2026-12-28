@@ -1,0 +1,5 @@
+{
+  "reservationNo": "PR1901234567890123456",
+  "reason": "ORDER_CREATE_FAILED",
+  "idempotencyKey": "release:20261229123000123456:ORDER_CREATE_FAILED"
+}
