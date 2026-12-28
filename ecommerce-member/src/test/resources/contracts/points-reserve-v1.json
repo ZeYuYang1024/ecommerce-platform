@@ -1,0 +1,8 @@
+{
+  "code": 200,
+  "data": {
+    "reservationNo": "PR1",
+    "reservedPoints": 120,
+    "status": "RESERVED"
+  }
+}

@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本。六组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，会员维护积分预占成功响应 v1 样本。七组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -244,3 +244,28 @@ test "$before" = "$(git hash-object "$f")" && check_checkout_cart
 实测基线退出 0，购物车 2 项、订单 1 项通过。变异退出 1，两端各 1 项断言失败，均无执行错误。购物车 Mockito 期望 line-a、line-b，实际两行均为 lineId=null。订单 JSON 树预期 lineKey，实际请求仍为 lineId。恢复前后原样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
 
 测试替代了响应解码和服务实现，未覆盖部署时的 SpringEncoder、拦截器、真实网络或 Redis 写入，未访问生产。回退时删除两端新增测试、唯一样本并撤销本文相关变更。
+
+## 08 会员积分预占成功响应
+
+会员端模拟服务独立返回 PR1、120、RESERVED，通过 MockMvc 和平台 JacksonConfig 序列化 MemberInternalController.reserve 的响应，检查 HTTP 200 并与会员维护的唯一样本逐字段比对。订单端按 MemberClient.reservePoints 的实际泛型返回类型解码同一文件。两端要求 code（200）和 reservedPoints（120）为整数，reservationNo（PR1）和 status（RESERVED）为字符串，允许附加字段和动态元数据。OrderCheckoutImpl 校验业务码、积分数量及非空白预占号，当前不按 status 分支。
+
+在仓库根目录用 Bash 和本地 Maven 缓存复现。变异阶段用 -fae 运行两端，预期退出 1。
+
+```bash
+check_points_reserve() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=MemberInternalControllerTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-reserve-v1.json
+before=$(git hash-object "$f")
+check_points_reserve || exit $?
+(
+  trap 'sed -i s/reservedAmount/reservedPoints/ "$f"' EXIT
+  sed -i s/reservedPoints/reservedAmount/ "$f" && check_points_reserve
+) || echo "mutation=$?"
+echo "$before $(git hash-object "$f")"
+test "$before" = "$(git hash-object "$f")" && check_points_reserve
+```
+
+实测基线及恢复复测均退出 0，会员 2 项、订单 1 项全部通过。改键后退出 1，会员 shouldReservePoints 和订单 decodesReservedPoints 各在 reservedPoints 整数节点断言处失败，均为 0 执行错误。恢复前后 Git 对象哈希均为 `adbaedee3ac0b48682ab46bb246335914359b642`。
+
+仅本地验证成功响应，未覆盖真实 Feign 网络调用、预占写入、失败响应或补偿流程。回退时恢复原 MemberInternalControllerTest，删除订单新增测试与会员样本，撤销本文相关改动。
