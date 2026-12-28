@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -57,14 +58,22 @@ class PointsReserveConsumerTest {
             assertThat(mapper.readTree(bytes).at("/data/reservedPoints").isIntegralNumber())
                     .as("data.reservedPoints must be a JSON integer").isTrue();
             var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
-            Result<?> result = mapper.readValue(bytes, type);
-            assertThat(result.getCode()).isEqualTo(200);
-            assertThat(result.getMessage()).isEqualTo("success");
-            assertThat(result.getData()).isInstanceOfSatisfying(MemberPointsReserveResponse.class, data -> {
-                assertThat(data.getReservationNo()).isEqualTo("PR-42");
-                assertThat(data.getReservedPoints()).isEqualTo(350);
-                assertThat(data.getStatus()).isEqualTo("RESERVED");
-            });
+            assertSuccessfulReservation(mapper.readValue(bytes, type));
+
+            var extended = (ObjectNode) mapper.readTree(bytes);
+            extended.put("traceId", "trace-42");
+            ((ObjectNode) extended.get("data")).put("remainingPoints", 650);
+            assertSuccessfulReservation(mapper.readValue(mapper.writeValueAsBytes(extended), type));
         }
+    }
+
+    private static void assertSuccessfulReservation(Result<?> result) {
+        assertThat(result.getCode()).isEqualTo(200);
+        assertThat(result.getMessage()).isEqualTo("success");
+        assertThat(result.getData()).isInstanceOfSatisfying(MemberPointsReserveResponse.class, data -> {
+            assertThat(data.getReservationNo()).isEqualTo("PR-42");
+            assertThat(data.getReservedPoints()).isEqualTo(350);
+            assertThat(data.getStatus()).isEqualTo("RESERVED");
+        });
     }
 }
