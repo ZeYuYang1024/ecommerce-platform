@@ -253,7 +253,9 @@ class OrderCheckoutImpl implements OrderCheckout {
                 || !result.getData().isValid()
                 || result.getData().getDiscount() == null) {
             throw remoteBusinessException(
-                    result, OrderErrorCode.ORDER_FORBIDDEN.getCode(), "coupon verification failed");
+                    result != null && result.getCode() == 200 ? null : result,
+                    OrderErrorCode.ORDER_FORBIDDEN.getCode(),
+                    "coupon verification failed");
         }
         BigDecimal discount = result.getData().getDiscount();
         if (discount.signum() < 0 || discount.compareTo(originalTotal) > 0) {
