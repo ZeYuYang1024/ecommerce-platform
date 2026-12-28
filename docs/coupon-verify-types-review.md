@@ -2,6 +2,7 @@
 
 基线 `e0adaa0`。POST `/api/v1/internal/coupons/verify` 的双端签名均返回 `Result<CouponVerifyVO>`。唯一成功样本为 `ecommerce-coupon/src/test/resources/contracts/coupon-verify-success-v1.json`。
 
+当前文档提交以 `457e216` 为基线，复现测试使用远端提交 `e0adaa0` 的归档副本。
 ## 决策路径和测试边界
 
 - `InternalCouponController.verify` 将服务结果包装为 `Result.ok`。`CouponVerifyProviderTest.returnsSuccessfulVerificationWithStringTemplateId` 模拟服务返回 BigDecimal 12.34，经 MockMvc 和公共 JacksonConfig 序列化后，用启用 USE_BIG_DECIMAL_FOR_FLOATS 的 reader 比较响应与样本整树，能区分数字和字符串。JacksonConfig 第 44–45 行将 Long 和 long 序列化为字符串。
