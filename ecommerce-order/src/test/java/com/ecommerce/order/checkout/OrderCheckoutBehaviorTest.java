@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.only;
@@ -54,7 +55,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -266,17 +269,7 @@ class OrderCheckoutBehaviorTest {
 
     @Test
     void shouldAllowPointsExactlyCoveringAfterCouponAmount() {
-        CreateOrderRequest request = couponDiscountRequest("40.00");
-        request.setUsePoints(true);
-        request.setPointsToUse(1000);
-        when(orderMapper.insert(any(Order.class))).thenReturn(1);
-        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
-        when(couponClient.use(any())).thenReturn(Result.ok());
-        var reservation = new MemberPointsReserveResponse();
-        reservation.setReservationNo("PR1");
-        reservation.setReservedPoints(1000);
-        reservation.setStatus("RESERVED");
-        when(memberClient.reservePoints(any())).thenReturn(Result.ok(reservation));
+        CreateOrderRequest request = pointsCheckout(reservationResponse(1000, "PR1"));
 
         OrderVO result = checkout.place(1L, request);
 
@@ -293,6 +286,66 @@ class OrderCheckoutBehaviorTest {
         assertThat(order.getPointsDeductionRatio()).isEqualTo(100);
         assertThat(order.getTotalAmount()).isEqualByComparingTo("0.00");
 
+        verifyPointsRequest(orderNo);
+        var sequence = inOrder(orderMapper, couponClient);
+        sequence.verify(orderMapper).setPointsReservation(order.getId(), "PR1");
+        sequence.verify(couponClient).use(any());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidReservations")
+    void shouldRejectInvalidPointsReservation(
+            String scenario, Result<MemberPointsReserveResponse> response) {
+        CreateOrderRequest request = pointsCheckout(response);
+
+        assertThatThrownBy(() -> checkout.place(1L, request)).isInstanceOf(BusinessException.class);
+
+        verifyCouponAgainstServerTotal();
+        var inserted = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(inserted.capture());
+        verifyPointsRequest(inserted.getValue().getOrderNo());
+        verify(orderMapper, never()).setPointsReservation(any(), any());
+        verify(couponClient, never()).use(any());
+        verify(memberClient, never()).releasePoints(any(), any());
+    }
+
+    private static List<Arguments> invalidReservations() {
+        var failure = reservationResponse(1000, "PR1");
+        failure.setCode(500);
+        return List.of(
+                Arguments.of("null response", null),
+                Arguments.of("missing data", Result.<MemberPointsReserveResponse>ok()),
+                Arguments.of("missing points", reservationResponse(null, "PR1")),
+                Arguments.of("wrong points", reservationResponse(999, "PR1")),
+                Arguments.of("null number", reservationResponse(1000, null)),
+                Arguments.of("empty number", reservationResponse(1000, "")),
+                Arguments.of("blank number", reservationResponse(1000, " \t")),
+                Arguments.of("failure with complete data", failure));
+    }
+
+    private static Result<MemberPointsReserveResponse> reservationResponse(
+            Integer points, String number) {
+        var reservation = new MemberPointsReserveResponse();
+        reservation.setReservationNo(number);
+        reservation.setReservedPoints(points);
+        reservation.setStatus("RESERVED");
+        return Result.ok(reservation);
+    }
+
+    private CreateOrderRequest pointsCheckout(Result<MemberPointsReserveResponse> response) {
+        CreateOrderRequest request = couponDiscountRequest("40.00");
+        request.setUsePoints(true);
+        request.setPointsToUse(1000);
+        when(orderMapper.insert(any(Order.class))).thenReturn(1);
+        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+        when(memberClient.reservePoints(any())).thenReturn(response);
+        // Let an incorrectly accepted reservation reach successful checkout.
+        lenient().when(couponClient.use(any())).thenReturn(Result.ok());
+        return request;
+    }
+
+    private void verifyPointsRequest(String orderNo) {
+        assertThat(orderNo).isNotBlank();
         var reserved = ArgumentCaptor.forClass(MemberPointsReserveRequest.class);
         verify(memberClient).reservePoints(reserved.capture());
         assertThat(reserved.getValue().getOrderNo()).isEqualTo(orderNo);

@@ -461,3 +461,32 @@ run_tests
 原样与最终恢复均退出 0，4 项全过。四轮各仅改变一个字段的类型，均退出 1。每轮仅消费端 `decodesSuccessfulVerificationUsingClientReturnType` 的对应字段类型断言和提供端 `returnsSuccessfulVerificationWithStringTemplateId` 的整树断言失败，其余 2 项通过，无错误或跳过。逐轮恢复后 SHA-256 均为 `d9d7677dae3ade24d5acedc11188b1e2015e0be284b462159107668276888edc`。
 
 仅验证本地契约，未访问生产环境，未修改运行时解码、依赖或仓库样本。回退仅撤销本次消费端测试改动及本节。
+
+## 03/08 普通下单积分预占异常响应
+
+按[审查记录](points-reserve-invalid-review.md)复用券后 10 元抵扣 1000 分的普通下单场景。正常响应绑定 PR1 后用券。八例分别为响应为 null、200 无 data、积分为 null 或 999、预占号为 null、空串或纯空白、500 带完整正常数据。每例核对预占一次、订单号与插入订单一致、用户和积分正确，断言 place 抛出 BusinessException，未绑定、用券或释放积分。
+
+在仓库根目录用 Bash 离线复现，变异仅发生在临时副本中。
+
+```bash
+run_checkout_tests() {
+  mvn -o -B -ntp -pl ecommerce-order -am test -Dtest=OrderCheckoutBehaviorTest -Dsurefire.failIfNoSpecifiedTests=false
+}
+run_checkout_tests
+t=ecommerce-order/src/test/java/com/ecommerce/order/checkout/OrderCheckoutBehaviorTest.java
+(
+  set -eo pipefail
+  tmp=$(mktemp -d)
+  git archive HEAD | tar -x -C "$tmp"
+  cp "$t" "$tmp/$t"
+  cd "$tmp"
+  sed -i '/|| !Objects.equals(response.getData().getReservedPoints(), deduction.pointsUsed())/d' ecommerce-order/src/main/java/com/ecommerce/order/checkout/OrderCheckoutImpl.java
+  run_checkout_tests
+)
+echo "mutation exit $?"
+run_checkout_tests
+```
+
+原树首测与复测均退出 0，43 项全过。副本移除积分相等检查后退出 1，仅第 3、4 例因未抛异常失败，另外 41 项通过。三轮均无错误或跳过。
+
+Mockito 仅验证调用，不能证明已写入的订单、明细及库存事件会回滚，也不能证明远程补偿。当前守卫未校验 status，异常响应可能沿用 200 和 success，因此仅断言异常类型。未连接生产环境。
