@@ -1,18 +1,26 @@
 package com.ecommerce.coupon.controller;
 
+import com.ecommerce.common.config.JacksonConfig;
+import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.coupon.checkout.CheckoutAuth;
 import com.ecommerce.coupon.checkout.LegacyCoupons;
 import com.ecommerce.coupon.service.CouponService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -38,5 +46,32 @@ class CouponVerifyProviderTest {
                 Map.of(101L, new BigDecimal("100.12"), 202L, new BigDecimal("23.45")));
         verifyNoMoreInteractions(service);
         verifyNoInteractions(guarded, auth);
+    }
+
+    @Test
+    void returnsSuccessfulVerificationWithStringTemplateId() throws Exception {
+        var coupon = new CouponVerifyVO();
+        coupon.setValid(true);
+        coupon.setDiscount(new BigDecimal("12.34"));
+        coupon.setCouponName("满百优惠券");
+        coupon.setTemplateId(9007199254740997L);
+        when(service.verify(anyLong(), anyLong(), any(BigDecimal.class), anyMap())).thenReturn(coupon);
+
+        var request = new ClassPathResource("contracts/coupon-verify-v1.json");
+        var sample = new ClassPathResource("contracts/coupon-verify-success-v1.json");
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var response = MockMvcBuilders.standaloneSetup(new InternalCouponController(service, guarded, auth))
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build()
+                    .perform(post("/api/v1/internal/coupons/verify")
+                            .contentType(MediaType.APPLICATION_JSON).content(request.getContentAsByteArray()))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse();
+            var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            var actual = reader.readTree(response.getContentAsByteArray());
+            var expected = reader.readTree(sample.getContentAsByteArray());
+            assertThat(actual).isEqualTo(expected);
+        }
     }
 }
