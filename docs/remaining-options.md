@@ -7,7 +7,7 @@
 | 01 Outbox 投递 | 已有 DefaultOutboxRelay。phase-4.1-local-closure-review.md 确认本地验收通过。 | Phase 4 生产发布未完成，试点和 Phase 5 待授权。 |
 | 02 Saga 上下文 | `1530fc2` 已移除内存上下文和协调器。PaymentServiceImpl 直接构造 OrderPaidMessage。 | 已完成，保留重放测试。 |
 | 03 收银台 | [四服务验证记录](checkout-03/implementation-final.md) 已覆盖订单、会员、券与支付。 | 默认关闭灰度，放量前仍需补齐 V01–28 验收缺口。 |
-| 04 手工退款 | AfterSaleService 用 Outbox 记录拒绝、查询请求，PaymentServiceImpl.manualRefundResult 查退款事件。 | 清理消息可能影响判重和结果查询。需持久化退款状态并兼容历史请求。 |
+| 04 手工退款 | AfterSaleService 用 Outbox 记录拒绝、查询请求，支付侧已通过下文 9 例本地优先与订单回退回归。 | 清理消息可能影响判重和结果查询。需持久化退款状态并兼容历史请求。 |
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
@@ -244,3 +244,39 @@ test "$before" = "$(git hash-object "$f")" && check_checkout_cart
 实测基线退出 0，购物车 2 项、订单 1 项通过。变异退出 1，两端各 1 项断言失败，均无执行错误。购物车 Mockito 期望 line-a、line-b，实际两行均为 lineId=null。订单 JSON 树预期 lineKey，实际请求仍为 lineId。恢复前后原样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
 
 测试替代了响应解码和服务实现，未覆盖部署时的 SpringEncoder、拦截器、真实网络或 Redis 写入，未访问生产。回退时删除两端新增测试、唯一样本并撤销本文相关变更。
+
+## 04 手工退款查询迁移前基线
+
+按[独立审查](manual-refund-query-review.md)拆成 9 例。每例核对支付 Outbox 组合键、分页 (1, 1) 和返回的三个字段。本地成功或失败均不查订单。空页覆盖订单 200 的 REJECTED、PENDING、UNKNOWN、未识别值及空数据，另测空响应和 500 携带 REJECTED。逐例核对实际调用各一次，排除两端额外交互。
+
+从包含测试的提交导出临时副本，离线复现如下。
+
+```bash
+(
+  d=$(mktemp -d) || exit 1
+  git archive HEAD | tar -x -C "$d" || exit 1
+  cd "$d" || exit 1
+  f=ecommerce-payment/src/main/java/com/ecommerce/payment/service/impl/PaymentServiceImpl.java
+  cp "$f" original.java
+  check_refund() {
+    mvn -o -B -ntp -pl ecommerce-payment -am -Dtest=PaymentServiceImplTest -Dsurefire.failIfNoSpecifiedTests=false test
+  }
+  for change in base code reason key restored; do
+    cp original.java "$f"
+    case "$change" in
+      code) sed -i '415,435s/ && state.getCode() == 200//' "$f" ;;
+      reason) sed -i '415,435s/path("failureReason")/path("reason")/' "$f" ;;
+      key) sed -i '415,435s/orderNo + ":" + requestId/orderNo + "-" + requestId/' "$f" ;;
+    esac
+    check_refund >"$change.log" 2>&1
+    echo "$change=$?"
+    grep 'Tests run:' "$change.log" | tail -1
+    grep -m1 'ManualRefundResultTests\.' "$change.log"
+  done
+  cmp original.java "$f"
+)
+```
+
+首轮与恢复后全类均 33 项通过，无跳过，源码逐字节一致。三次独立变异均退出 1。去掉响应码判断后 UNKNOWN 误返 REJECTED，读错失败原因后文案变为 null，各触发 1 项断言失败。改动组合键分隔符后 9 例均触发 Mockito 严格桩参数不匹配。
+
+仅执行真实支付查询方法及 JSON 解析，两端依赖均模拟。未访问生产或数据库，未验证订单侧判重、消息清理或迁表后的历史完整性。回退只需还原测试和本文说明。
