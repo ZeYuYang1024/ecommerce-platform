@@ -1,0 +1,7 @@
+{
+  "userId": "9007199254740993",
+  "orderNo": "ORD-42",
+  "sceneType": "ORDER_DEDUCTION",
+  "points": 350,
+  "idempotencyKey": "reserve:ORD-42"
+}
