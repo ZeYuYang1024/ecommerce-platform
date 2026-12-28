@@ -1,0 +1,9 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "reservationNo": "PR1",
+    "reservedPoints": 120,
+    "status": "RESERVED"
+  }
+}
