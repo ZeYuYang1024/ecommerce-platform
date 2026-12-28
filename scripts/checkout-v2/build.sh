@@ -28,3 +28,4 @@ rm -rf BOOT-INF driver
 mkdir -p driver
 unzip -oq ecommerce-order/target/*.jar 'BOOT-INF/lib/*'
 javac -proc:none -cp 'BOOT-INF/lib/*' -d driver "$harness"
+javac --release 17 -proc:none -cp "BOOT-INF/lib/*" -d . "$(dirname "$harness")/RetryProbe.java"
