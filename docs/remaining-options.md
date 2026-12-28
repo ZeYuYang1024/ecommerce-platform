@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本。三组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要与按订单查发货单成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本。四组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -123,3 +123,28 @@ test_cancel_unshipped
 方案 B 可沿用摘要测试共享物流侧唯一 v1 样本，无需跨模块编译依赖。物流侧用 MockMvc 核对服务收到的订单 ID、HTTP 200、业务码 200 和两个不同且大于 2^53 的 ID 的十进制字符串，避免整树比较。订单侧核对 Feign 映射，用公共 `JacksonConfig` 按实际返回泛型解码含 `orderId`、`shippingNo` 的样本，独立断言业务码和精确发货单 ID，再将解码结果交给买家查询，核对查单和查轨迹各自的参数。
 
 本次仅静态审查。双端执行、样本改键失败及还原复跑均待验证。模拟服务不覆盖数据库选单、缺单异常映射或完整 Feign 调用链。
+
+## 08 按订单查发货单成功契约实施记录
+
+物流维护唯一的[查单成功样本](../ecommerce-logistics/src/test/resources/contracts/shipping-by-order-v1.json)。双端使用公共 `JacksonConfig`。`ShippingByOrderProviderTest` 用 MockMvc 请求真实控制器，验证模拟服务收到订单 ID `9007199254740993L`、HTTP 和业务码均为 200，并核对消息、两个大整数的十进制字符串和 `shippingNo`，允许响应扩展。
+
+`BuyerLogisticsControllerTest` 核对 Feign GET 路径及必填 Long 变量 `orderId`，按方法实际返回泛型读取相邻物流模块的样本。订单只需解析发货单 ID，样本中的 `orderId` 和 `shippingNo` 验证额外字段兼容性。断言业务码和 ID 后，将解码结果交给真实买家查询，按顺序核对买家订单读取、按订单 ID 查单及按发货单 ID `9007199254740995L` 查轨迹。模拟 404 时任何 ID 都不得触发轨迹查询。
+
+在仓库根目录用 Bash 离线复现，需本地已缓存 Maven 依赖。
+
+```bash
+test_shipping_by_order() {
+  mvn -o -B -ntp -fae -pl ecommerce-logistics,ecommerce-order -am -Dtest=ShippingByOrderProviderTest,BuyerLogisticsControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+test_shipping_by_order
+(
+  sample=ecommerce-logistics/src/test/resources/contracts/shipping-by-order-v1.json
+  original=$(cat "$sample") || exit 1
+  trap 'printf "%s\n" "$original" > "$sample"' EXIT
+  sed -i 's/"id":/"shippingId":/' "$sample"
+  test_shipping_by_order
+) || echo "变异退出码为 $?，请核对双端断言"
+test_shipping_by_order
+```
+
+首轮和还原后均通过 3 项（物流 1 项、订单 2 项），无错误或跳过。将 `data.id` 改为 `data.shippingId` 后 Maven 退出码为 1，物流的字符串类型断言和订单的精确 ID 断言各失败 1 项，404 用例通过。本地模拟未覆盖数据库选单、真实缺单异常映射或完整 Feign 调用链。
