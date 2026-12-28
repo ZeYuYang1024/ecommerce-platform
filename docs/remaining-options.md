@@ -196,3 +196,27 @@ test_shipping_claim
 ```
 
 首轮及恢复后均通过 9 项（物流 4 项、订单 5 项），无错误或跳过。将取消释放的预期路径改为普通释放路径后，实际请求仍带 `/cancelled`，仅 ShippingClaimConsumerTest.releaseCancelledShipping 失败，Maven 退出码为 1。未改生产映射。物流响应由测试模拟，两端未串联，不覆盖真实网络、响应解码、数据库释放效果或跨服务重试。
+
+## 08 订单库存写客户端退役审查
+
+基于 `f7686af` 的仓库静态核查，建议仅删除 `com.ecommerce.order.client` 下的 InventoryClient、InventoryClientFallback 和 StockOperateRequest。OrderApplication 的无参 `@EnableFeignClients` 会扫描该接口，接口为 ecommerce-inventory 声明 deduct/release 并指定 fallbackFactory，工厂由 `@Component` 注册。删除会减少 Spring 注册项。未发现三者之外的订单调用者、按名称取 Bean、反射加载或依赖该工厂的集合注入。OrderModuleBoundariesTest 用 CartClient 定位扫描范围，未指定这三个类。
+
+在仓库根目录复核删除前的源码、配置与测试：
+
+```bash
+git grep -inE 'InventoryClient|StockOperateRequest|inventoryFeignClient|internal/inventory/(deduct|release)' f7686af -- ':!docs'
+git grep -nE 'EnableFeignClients|Qualifier|@Resource|getBean|ApplicationContext|BeanFactory|Class.forName|FallbackFactory|ecommerce-inventory' f7686af -- ecommerce-{order,common}/src/main
+git grep -nE 'order-created|order-cancelled|after-sale-stock-release|RESERVED_TOPIC|CONSUMED_TOPIC' f7686af -- ecommerce-{order,inventory,common}/src
+```
+
+知识库 InventoryQueryTool、推荐 RecommendationService 使用各自模块的接口，商品模块另有同名接口和工厂。监控测试命中方法名。库存 StockController 使用库存包自己的请求类型，保留两条 HTTP 写接口及其测试。
+
+订单写库存走 Outbox 和 RocketMQ，载荷为公共 OrderInventoryMessage。CheckoutDriver、OrderCheckoutImpl 和 SeckillOrderCreationService 写入 `order-created`，InventoryDeductListener 转交 InventoryMessageServiceImpl。预留成功后库存发出 `order-stock-reserved`，订单 StockReservedConsumer 经 OrderPaymentEvents 更新预留标记。其余路径如下。
+
+| 订单发送方 | 主题 | 库存接收方 |
+| --- | --- | --- |
+| OrderLifecycleImpl | order-cancelled | InventoryReleaseListener |
+| AfterSaleService | after-sale-stock-release | AfterSaleStockReleaseListener |
+| OrderFulfillmentService | order-stock-consumed | InventoryConsumptionListener |
+
+InventoryDeductListenerTest 验证消息委派，OrderSagaFlowContractTest 用模拟依赖验证扣减、回执入队及失败补偿幂等。这里只审阅测试源码，删除后仍需 clean 编译并运行订单及依赖测试。未验证仓外调用、外部配置或线上 Bean 查找。若发现此类依赖，暂停退役或从上述基线恢复三个文件并重新构建。保留 MQ、配置和模块依赖。
