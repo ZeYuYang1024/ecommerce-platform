@@ -19,6 +19,7 @@
 [审查](product-stock-review.md)未发现商品端调用 `initStock`。删除 Feign 扫描的 `InventoryClient`、失败时返回成功的 `InventoryClientFallback` 和 `StockSetRequest`。保留 `product-created` 事件初始化缺失库存的链路及库存服务全部 API。
 
 本地执行 `env -u OUTBOX_PHASE1_MYSQL_URL mvn -o -B -ntp -pl ecommerce-product -am clean test`，商品 113 项、公共模块 121 项通过，跳过 11 项 Outbox MySQL 集成测试。商品编译目录无上述三类残留，`javap` 可读取 `MerchantSalesClient` 和 `ReviewOrderClient`。
+复核保留客户端可执行 `javap -classpath ecommerce-product/target/classes com.ecommerce.product.client.MerchantSalesClient com.ecommerce.product.client.ReviewOrderClient`。
 
 若发现仓库外运行时引用，从 `3f5ada1` 恢复商品端上述三个源文件并重跑同一命令。
 
