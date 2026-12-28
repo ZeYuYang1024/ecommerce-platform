@@ -14,6 +14,15 @@
 | 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十二组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
+## 08 商品端库存写客户端退役
+
+[审查](product-stock-review.md)未发现商品端调用 `initStock`。删除 Feign 扫描的 `InventoryClient`、失败时返回成功的 `InventoryClientFallback` 和 `StockSetRequest`。保留 `product-created` 事件初始化缺失库存的链路及库存服务全部 API。
+
+本地执行 `env -u OUTBOX_PHASE1_MYSQL_URL mvn -o -B -ntp -pl ecommerce-product -am clean test`，商品 113 项、公共模块 121 项通过，跳过 11 项 Outbox MySQL 集成测试。商品编译目录无上述三类残留，`javap` 可读取 `MerchantSalesClient` 和 `ReviewOrderClient`。
+复核保留客户端可执行 `javap -classpath ecommerce-product/target/classes com.ecommerce.product.client.MerchantSalesClient com.ecommerce.product.client.ReviewOrderClient`。
+
+若发现仓库外运行时引用，从 `3f5ada1` 恢复商品端上述三个源文件并重跑同一命令。
+
 ## 05 过期扫描与续租交错
 
 `5a78ec5` 在 `ShippingEvidenceTransactionTest` 中新增四组参数化用例。隔离 MySQL 完整类共 19 项，全部通过，无跳过。既有 `zeroRowsKeepsOriginalEvidenceDecision` 在按订单查询后删除占用。新增用例保留同键记录，验证清理写入时会重新检查 `expires_at <= NOW()`。
