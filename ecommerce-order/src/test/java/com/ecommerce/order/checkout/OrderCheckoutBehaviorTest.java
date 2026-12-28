@@ -32,6 +32,8 @@ import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
 import com.ecommerce.order.client.dto.CouponUseRequest;
 import com.ecommerce.order.client.dto.CouponVerifyRequest;
+import com.ecommerce.order.client.dto.MemberPointsReserveRequest;
+import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderVO;
@@ -241,6 +243,61 @@ class OrderCheckoutBehaviorTest {
         assertThat(result.getCouponDiscountAmount()).isEqualByComparingTo(discount);
         assertThat(result.getTotalAmount()).isEqualByComparingTo(payable);
         verifyCouponUseForInsertedOrder();
+    }
+
+    @Test
+    void shouldRejectPointsExceedingAfterCouponAmountByOneCentBeforeWrites() {
+        CreateOrderRequest request = couponDiscountRequest("40.01");
+        request.setUsePoints(true);
+        request.setPointsToUse(1000);
+
+        assertThatThrownBy(() -> checkout.place(1L, request))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(OrderErrorCode.ORDER_FORBIDDEN);
+
+        verifyCouponAgainstServerTotal();
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(itemMapper, never()).insert(any(OrderItem.class));
+        verify(couponClient, never()).use(any());
+        verify(memberClient, never()).reservePoints(any());
+        verifyNoInteractions(outboxService, couponReleaseOutboxService);
+    }
+
+    @Test
+    void shouldAllowPointsExactlyCoveringAfterCouponAmount() {
+        CreateOrderRequest request = couponDiscountRequest("40.00");
+        request.setUsePoints(true);
+        request.setPointsToUse(1000);
+        when(orderMapper.insert(any(Order.class))).thenReturn(1);
+        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+        when(couponClient.use(any())).thenReturn(Result.ok());
+        var reservation = new MemberPointsReserveResponse();
+        reservation.setReservationNo("PR1");
+        reservation.setReservedPoints(1000);
+        reservation.setStatus("RESERVED");
+        when(memberClient.reservePoints(any())).thenReturn(Result.ok(reservation));
+
+        OrderVO result = checkout.place(1L, request);
+
+        verifyCouponAgainstServerTotal();
+        assertThat(result.getTotalAmount()).isEqualByComparingTo("0.00");
+        String orderNo = verifyCouponUseForInsertedOrder();
+        var inserted = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(inserted.capture());
+        Order order = inserted.getValue();
+        assertThat(order.getOriginalAmount()).isEqualByComparingTo("50.00");
+        assertThat(order.getCouponDiscountAmount()).isEqualByComparingTo("40.00");
+        assertThat(order.getPointsUsed()).isEqualTo(1000);
+        assertThat(order.getPointsDeductionAmount()).isEqualByComparingTo("10.00");
+        assertThat(order.getPointsDeductionRatio()).isEqualTo(100);
+        assertThat(order.getTotalAmount()).isEqualByComparingTo("0.00");
+
+        var reserved = ArgumentCaptor.forClass(MemberPointsReserveRequest.class);
+        verify(memberClient).reservePoints(reserved.capture());
+        assertThat(reserved.getValue().getOrderNo()).isEqualTo(orderNo);
+        assertThat(reserved.getValue().getUserId()).isEqualTo(1L);
+        assertThat(reserved.getValue().getPoints()).isEqualTo(1000);
     }
 
     private CreateOrderRequest couponDiscountRequest(String discount) {
