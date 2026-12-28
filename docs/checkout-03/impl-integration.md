@@ -1,4 +1,53 @@
-# Phase 5 三服务隔离联调
+# Phase 5 四服务联调与历史三服务结果
+
+## 第二次返工 · 1de90ce
+
+本轮新增 V13、V19、V22、V27 与最终待办检查。下文前两轮结果仅为历史证据。脚本依赖本地 ecommerce-local/rocketmq:5.5.1 镜像、Docker 内部网络创建权限、GNU timeout、Python 3.10+ 和原构建环境。每次只运行一个实例。
+
+- V13 单独创建随机命名的 Docker internal 网络，不发布端口。该网络只有一个临时容器，内含 NameServer、broker 和 Java 17 探针。探针只发送一条真实支付 Outbox 的 order-refunded 消息，逐字节校验 broker 返回的载荷，通过标准输入交会员 JVM 实际监听器。等待账本恢复 200 且账户余额回到初值后，第一次返回 RECONSUME_LATER，第二次返回成功。断言 reconsumeTimes 依次为 0、1。此处验证真实 broker 的消费重投。订单通知或扫描也可先落账，不推断是哪条路径先完成。未接生产发布器，未覆盖 SEND_OK 后崩溃、死信或全部主题。
+- V22 真实支付 17 元，暂扣 order-paid。通过支付管理 HTTP 请求人工全退，订单仍为 PENDING，实际消费售后退款请求并重复投递成功结果。确认订单到 REFUNDED 后补投迟付，核对消费和恢复各 200、奖励成长及其冲回均 0、券仍绑定。
+- V27 接纳支付后发起三次独立人工退款 3、4、10 元，重复交付。累计恢复 35、82、200，奖励与成长累计冲回各 3、7、17。最终核对两端各 3 个成功号、余额复原且不放券。
+- V19 使用该笔实库支付和三笔退款，在一次性库将 paid_at 和退款 created_at 分别移至 2025-01-01 23:59:59 与 01-02 00:00:00，调用真实日结 HTTP 各两次。前日支付 1 笔 17 元、退款 0，次日支付 0、退款 3 笔 17 元，重算无翻倍。仅覆盖结算取数和重算，未模拟真实时钟跨日、报价和提交跨午夜或关账后调整。
+- 清零检查轮询会员 checkout_wakeup、未完成或版本落后的订单任务、checkout_payment_gap、未完成券 inbox、人工退款键及取消待补偿订单。订单 checkout_inbox 是追加证据，未按未处理队列计数。禁用发布器的历史 Outbox 不计入业务待办。
+
+### tests
+
+|命令|退出码|实测|
+|---|---|---|
+|bash scripts/checkout-v2/build.sh && FOCUS=1 python3 -u scripts/checkout-v2/run.py（扩展前）|0|复跑原四服务补偿链，旧券归还，v2 恢复 200、奖励及成长各冲回 17|
+|FOCUS=1 python3 -u scripts/checkout-v2/run.py（首轮扩展）|1|会员待办 6 → 0。初版检查把已全退的两笔历史补偿标记误计为待办。依据 OrderViews.setCompensationRefundPending 的条件，改查 CANCELLED 且 payment_refund_required，另验两笔实际全退及余额|
+|python3 -u scripts/checkout-v2/run.py（最终合跑）|0|四 JVM 强杀恢复、停写重开和两笔补偿回归通过。60 个不同键中 12 次先返回 503，最终全部成单。broker applied 0、1。V22、V27、V19 均通过，五组待办从 6/0/0/0/0 到 0/0/0/0/0|
+
+调试中无网卡容器导致 RocketMQ 本地地址解析失败，改用单独 internal 网络。最初在主题注册前发送报 No route info，后改为显式建业务及重试主题并等待路由。一次 Docker 随机端口冲突退出 125，重新分配后通过。探针在最终合跑前以 build.sh 末行等价命令单独重编。未发现新的业务代码阻塞。V13 未覆盖真实服务订阅配置和重试耗尽，V19 未覆盖所有历史日期回退分支。
+
+
+## 返工基线与复现
+
+当前开发分支 27d6753 已合入任务分支 e2f7b41。只修改联调工具和本报告，业务修订来自任务分支。以下结果优先于后面的三服务历史记录。
+
+先从 fea5233 导出旧源码并离线构建，将订单可执行包解压后的 BOOT-INF/classes 和 BOOT-INF/lib 下的 jar 作为类路径。按 impl-review.md 第 91–103 行用 jshell 执行探针，退出 0，打印 matches=false。再用旧四服务与新四服务分别实跑。命令在仓库根目录执行，REPRO_OLD 从 Git 提取固定审查提交到脚本下的 .build/old，单独使用该版迁移和 JVM。旧模式的成功表示命中缺陷。
+
+### tests
+
+|命令|退出码|结果|
+|---|---|---|
+|REPRO_OLD=1 bash scripts/checkout-v2/build.sh && REPRO_OLD=1 python3 -u scripts/checkout-v2/run.py|0|旧版三项反例命中|
+|bash scripts/checkout-v2/build.sh|0|构建当前四个 JVM 和 Harness|
+|FOCUS=1 python3 -u scripts/checkout-v2/run.py|0|专项初跑，旧支付先到保留待办，取消后放券，v2 全退入账|
+|python3 -u scripts/checkout-v2/run.py（首次合跑）|1|测试脚本误查支付库 checkout_branch，MySQL 1146。已限定分支查询为会员和券，仍强杀四个进程|
+|python3 -u scripts/checkout-v2/run.py（修正合跑）|0|原故障集 70 COMMIT、5 ABORT、余额 1120。追加旧协议与 v2 两笔支付和补偿后余额均回到 1120。|
+
+合跑四 JVM 全部强杀并恢复。不同键 60 次有 11 次先返回 503，最终全部成单。旧单退款 REF2137302897656991744，券 910 释放。v2 退款 REF2137302923410018304，重复交付后曾读到订单 4 和会员 Conflict 待办，随后实库等到订单 5、两端同一退款号、恢复 200、奖励成长各冲回 17、券 911 可用。未断言全部待办清空。
+
+### 交付顺序与核对依据
+
+四个进程各连独立 schema。支付 /api/v1/payment/pay、订单来源和明细反查、支付成功证据查询均走回环 HTTP 与真实 Feign。Harness 禁用订单及支付的 broker 发布器，脚本从 message_outbox 取原始 payload_json，经标准输入交给指定 JVM 的 Spring 消费者。库存失败由测试构造 status=4 事件。支付补偿请求、支付结果和退款成功消息直接取自服务 Outbox。未启动 RocketMQ，未接外部支付渠道，未验证 broker ACK、传输顺序或 TLS。
+
+- **P0-2** 先把 order-paid 交会员，读 PENDING 和 RESERVED 后才交订单，随后调用会员 reconcile。旧版待办为 0，接纳后仍 RESERVED，余额 2800。新版待办为 1，接纳后 CONSUMED，专项余额 2817，即 3000 减 200 加 17。
+- **P1-1** 旧协议订单库存取消，先执行支付全退，订单到 REFUNDED 后才投 coupon-release。旧版券 910 状态仍为 1，新版为 0。未仅凭退款事件直接解券。
+- **P0-1** v2 收款后先查消费，再造库存失败。支付原键为 compensation-refund 加冒号和单号，checkout_refund_attempt.request_key 只含单号。旧版退款 REF2137302684556988416 成功 17 元，订单仍为 4，会员消费及恢复为 200 和 0，奖励及成长各 17，冲回均 0。新版专项退款 REF2137302401718292480，重复交付后订单为 5，订单与会员 checkout_refund 均仅有该号，会员消费和恢复各 200，奖励及成长各 17 且各冲回 17。
+
+## 历史三服务联调
 
 基线 6a8087e 没有支付侧 v2 迁移。本轮只验证订单、会员、券，不据此放行。独立 JVM 各自启动实际 Spring Application，使用随机回环端口和真实 Feign。商品固定返回 20 元 SKU，支付查询返回空成功集。禁用 Nacos、RocketMQ 自动配置和订单 Outbox 发布器，保留实际写库和定时恢复。Harness 通过标准输入调用真实 CheckoutGate.change。HTTP 明文只限本机，直接注入测试买家头，未验证公网身份边界。一次性 Docker MySQL 8.4.13 使用 RR、上海时区、tmpfs，同实例分库，测试使用 root，不能代表生产授权隔离。
 
