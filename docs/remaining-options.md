@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要 v1 样本，商品维护商家 SPU 回查 v1 样本。两组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本。三组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -89,4 +89,23 @@ test_merchant_spu
 
 物流摘要显示发货数为零时，`ShippingEvidenceService` 对托管占用请求仓库取消。`true` 允许释放，`false` 使过期占用转为确认，清理已确认占用时则抛出需对账异常。响应为空、业务码非 200 或数据为空时，核验抛错，不释放该占用。
 
-`ShippingEvidenceTest` 用模拟客户端覆盖了 `false` 保留过期占用和 `true` 释放已确认占用。订单事务测试也模拟仓库，仓库测试未直接覆盖取消方法。尚缺共享样本核对仓库 MockMvc 的大整数路径传参与两种 JSON 响应，以及订单 Feign 映射和按实际返回泛型进行的 Jackson 解码。这类契约测试仅检查协议，无法验证完整 Feign 调用链、库存处理或并发出库与取消的分布式安全性。
+`ShippingEvidenceTest` 通过模拟客户端覆盖占用处理。仓库维护唯一的[取消响应样本](../ecommerce-warehouse/src/test/resources/contracts/cancel-unshipped-v1.json)，订单从相邻仓库模块源码读取。仓库用 standalone MockMvc 向真实控制器发送 PUT，验证模拟出库服务收到精确的 `9007199254740993L`，并对两种服务返回值逐一检查 HTTP 200 和完整 JSON 树。订单检查 Feign 的 PUT 路径、必填变量名和类型，按实际返回泛型用公共 `JacksonConfig` 解码，断言业务码 200、`releasable` 为 true、`retained` 为 false。
+
+在仓库根目录用 Bash 运行，需本地已缓存 Maven 依赖。`-fae` 让两端均执行，子 shell 退出时还原样本。
+
+```bash
+test_cancel_unshipped() {
+  mvn -o -B -ntp -fae -pl ecommerce-warehouse,ecommerce-order -am -Dtest=CancelUnshippedProviderTest,CancelUnshippedConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+test_cancel_unshipped
+(
+  sample=ecommerce-warehouse/src/test/resources/contracts/cancel-unshipped-v1.json
+  original=$(cat "$sample") || exit 1
+  trap 'printf "%s\n" "$original" > "$sample"' EXIT
+  sed -i '/"releasable"/s/"data": true/"data": false/; /"retained"/s/"data": false/"data": true/' "$sample"
+  test_cancel_unshipped
+) || echo "变异阶段退出码为 $?，请核对双端断言"
+test_cancel_unshipped
+```
+
+首轮和还原后均通过 5 项（订单 3 项、仓库 2 项），无错误或跳过。反转两处 `data` 后 Maven 退出码为 1，订单的两项布尔断言和仓库的两项 JSON 树断言均失败，映射检查通过。测试仅验证协议，未覆盖完整 Feign 调用链、库存处理或并发出库与取消的分布式安全性。
