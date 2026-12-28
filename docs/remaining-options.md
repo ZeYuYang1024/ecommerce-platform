@@ -115,3 +115,11 @@ test_cancel_unshipped
 基线 `2ab77cb` 的物流测试仅模拟 `ManagedOutboundService`，仓库与订单的取消协议测试未覆盖物流轮询。可用真实 `processPending()` 执行事务回调，模拟客户端和 Mapper，逐轮核对更新字段与参数。仓库取消返回 `true` 时物流状态已为 `CANCELLED`，出库状态仍须进入 `RELEASING_CLAIM`，提前终结会让轮询漏掉待释放占用。返回 `false` 时出库状态回到 `CREATED`，记录错误，不取消物流或释放占用。
 
 释放失败应保留出库阶段和错误，以本轮调用前后时间各加 30 秒限定重试时间。让候选行在加锁后显示尚未到期，断言无远程调用、无更新。到期后仅按订单 ID 和物流单号重试释放，成功才将出库状态置为 `CANCELLED` 并清空错误和重试时间。模拟查询无法验证实际 SQL 筛选及并发锁行为，提前终态变异能否被检出仍待实测。
+
+## 08 按订单查发货单成功契约审查
+
+基线 `cd46718` 中，物流控制器与订单客户端均声明 `GET /api/v1/internal/logistics/shipping/by-order/{orderId}`，参数为 Long。订单端 `ShippingOrderLookupVO` 只接收 `id`。`OrderQueriesImpl.buyerTracking` 检查业务码和数据后直接用该 ID 查轨迹，未检查 ID 是否为空。现有买家测试手工设置 `72L`，无法发现 JSON 键名变化导致的空 ID。
+
+方案 B 可沿用摘要测试共享物流侧唯一 v1 样本，无需跨模块编译依赖。物流侧用 MockMvc 核对服务收到的订单 ID、HTTP 200、业务码 200 和两个不同且大于 2^53 的 ID 的十进制字符串，避免整树比较。订单侧核对 Feign 映射，用公共 `JacksonConfig` 按实际返回泛型解码含 `orderId`、`shippingNo` 的样本，独立断言业务码和精确发货单 ID，再将解码结果交给买家查询，核对查单和查轨迹各自的参数。
+
+本次仅静态审查。双端执行、样本改键失败及还原复跑均待验证。模拟服务不覆盖数据库选单、缺单异常映射或完整 Feign 调用链。
