@@ -1,6 +1,6 @@
 # 普通下单积分预占成功响应审查
 
-基线 `a12bffa`（从 `457e216` 快进 29 个提交）。建议继续计划 B。[08 清单](remaining-options.md)的十一组契约中，积分预占和释放仅覆盖请求。会员的 `points-reserve-v1.json` 是请求体，订单的 `PointsReserveConsumerTest` 只比对出站请求。会员的 `MemberInternalControllerTest.shouldReservePoints` 已断言 HTTP 200、预占号和积分数，未断言业务码、状态。订单的 `OrderCheckoutPointsReservationTest` 模拟客户端返回 Java 对象。尚缺双端共享的成功响应 JSON 校验。
+本次审查对照远端 `origin/master` 的提交 `a12bffa`，核查 `POST /api/v1/internal/member/points/reservations` 的成功响应。建议继续计划 B。[08 清单](remaining-options.md)的十一组契约中，积分预占和释放仅覆盖请求。会员的 `points-reserve-v1.json` 是请求体，订单的 `PointsReserveConsumerTest` 只比对出站请求。会员的 `MemberInternalControllerTest.shouldReservePoints` 已断言 HTTP 200、预占号和积分数，未断言业务码、状态。订单的 `OrderCheckoutPointsReservationTest` 模拟客户端返回 Java 对象。尚缺双端共享的成功响应 JSON 校验。
 
 ## 成功条件与风险
 
