@@ -45,6 +45,7 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
                 props.put(
                         "checkout.v2.tokens." + peer + "-order-" + op,
                         UUID.randomUUID().toString());
+        props.put("checkout.v2.tokens.payment-order-source", UUID.randomUUID().toString());
         ctx.getEnvironment()
                 .getPropertySources()
                 .addFirst(new org.springframework.core.env.MapPropertySource("sandbox", props));
@@ -721,6 +722,28 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
         assertThrows(
                 IllegalStateException.class,
                 () -> com.ecommerce.order.checkout.CheckoutStartupGuard.verify(jdbc, true));
+    }
+
+    @Test
+    void missingPaymentSourceCredentialBlocksRestart() {
+        try (var app =
+                new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            var env = new org.springframework.mock.env.MockEnvironment();
+            var sandbox = (org.springframework.core.env.MapPropertySource)
+                    context.getEnvironment().getPropertySources().get("sandbox");
+            String missing = "checkout.v2.tokens.payment-order-source";
+            assertTrue(sandbox.containsProperty(missing));
+            sandbox.getSource().forEach((key, value) -> {
+                if (!key.equals(missing)) env.setProperty(key, value.toString());
+            });
+            assertNull(env.getProperty(missing));
+            app.setEnvironment(env);
+            app.registerBean(JdbcTemplate.class, () -> jdbc);
+            app.register(com.ecommerce.order.checkout.CheckoutStartupGuard.class);
+            var failure = assertThrows(org.springframework.beans.BeansException.class, app::refresh);
+            var cause = assertInstanceOf(IllegalStateException.class, failure.getMostSpecificCause());
+            assertEquals("Invalid or reused checkout credential: payment-order-source", cause.getMessage());
+        }
     }
 
     @Test
