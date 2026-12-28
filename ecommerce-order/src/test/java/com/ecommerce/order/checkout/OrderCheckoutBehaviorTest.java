@@ -2,6 +2,7 @@ package com.ecommerce.order.checkout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -23,6 +24,7 @@ import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.SkuBatchVO;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
@@ -298,7 +300,13 @@ class OrderCheckoutBehaviorTest {
             String scenario, Result<MemberPointsReserveResponse> response) {
         CreateOrderRequest request = pointsCheckout(response);
 
-        assertThatThrownBy(() -> checkout.place(1L, request)).isInstanceOf(BusinessException.class);
+        BusinessException error =
+                assertThrows(BusinessException.class, () -> checkout.place(1L, request));
+        Result<Void> result = new GlobalExceptionHandler().handleBusinessException(error);
+        boolean remoteFailure = response != null && response.getCode() == 500;
+        assertThat(result.getCode()).isEqualTo(remoteFailure ? 500 : 40010007);
+        assertThat(result.getMessage())
+                .isEqualTo(remoteFailure ? "insufficient points" : "points reservation failed");
 
         verifyCouponAgainstServerTotal();
         var inserted = ArgumentCaptor.forClass(Order.class);
@@ -312,6 +320,7 @@ class OrderCheckoutBehaviorTest {
     private static List<Arguments> invalidReservations() {
         var failure = reservationResponse(1000, "PR1");
         failure.setCode(500);
+        failure.setMessage("insufficient points");
         return List.of(
                 Arguments.of("null response", null),
                 Arguments.of("missing data", Result.<MemberPointsReserveResponse>ok()),
