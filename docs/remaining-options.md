@@ -388,3 +388,20 @@ check_reserve_response
 基线退出 0，4 项通过。改名后退出 1，会员端完整 JSON 树不匹配，订单端缺少整数节点，两端各有 1 项响应断言失败，执行错误均为 0，请求测试均通过。还原后退出 0，4 项通过。基线与复测样本 Git 对象哈希均为 `5d19563978f42ef282dac77e42e6579159346d65`。
 
 仅验证本地普通模式成功响应，未覆盖生产 Feign 解码器、网络、数据库、实际积分扣减或失败补偿。回退时撤销本次响应测试、样本和清单变更，保留请求契约。
+
+## 08 订单同步释放券入口退役
+
+基线 796f216 包含 c0f974e。按[退役审查](coupon-release-review.md)删除订单端 `CouponClient.release(CouponUseRequest)` 和对应 POST 映射。保留用券 DTO、券端同步接口、灰度逻辑和消息补偿。若发现仓外调用方，可恢复该方法和 `/api/v1/internal/coupons/release` 映射。
+
+仓库根目录离线复现（JDK 21、Maven 4.0.0-rc-7）：
+
+```bash
+mvn -o -B -ntp -pl ecommerce-order -am -Dtest=CouponVerifyConsumerTest,CouponUseConsumerTest,OrderCheckoutBehaviorTest -Dsurefire.failIfNoSpecifiedTests=false clean test
+javap -v -classpath ecommerce-order/target/classes com.ecommerce.order.client.CouponClient
+```
+
+两条命令均退出 0。验券契约 2 项、用券契约 1 项、下单行为 29 项，共 32 项通过，无失败、错误或跳过。字节码显示 methods: 2，仅有 verify 和 use，POST 路径分别为 `/api/v1/internal/coupons/verify` 和 `/api/v1/internal/coupons/use`，无 release 方法或路径。
+
+下单测试保留折扣与用券断言，通过 Spring 事务同步管理器注册实际回调并触发完成通知。用券成功或抛错后回滚，均验证完成通知前没有释放，通知后仅调用一次释放入队，券 ID 与请求一致，订单号与写入订单及用券请求一致。提交、无券回滚、LegacyScope 生效时回滚均未调用释放入队。LegacyScope 用例在下单期间设置真实线程上下文，完成通知前清理。
+
+仅本地模拟事务完成状态，外部客户端、订单写入和释放入队均使用 mock，未连接数据库或生产环境，未验证消息投递及迟到释放时序。
