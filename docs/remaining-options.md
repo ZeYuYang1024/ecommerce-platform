@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十二组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查与 SKU 归属成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十三组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 08 商品端库存写客户端退役
@@ -494,3 +494,35 @@ run_checkout_tests
 修订 D 前后均在原树执行上面的 `run_checkout_tests`。新增断言后旧版退出 1，43 项中仅第 2 至 7 例失败，实际业务码仍为 200。修复后退出 0，43 项全过，包含正常绑定后用券的对照。两轮均无错误或跳过。
 
 Mockito 仅验证调用，不能证明已写入的订单、明细及库存事件会回滚，也不能证明远程补偿。当前守卫未校验 status。未连接生产环境。
+
+## 08 第十三组 库存查询商品 SKU 归属
+
+按[审查记录](sku-owner-review.md)，商品维护唯一的 [sku-owner-v1.json](../ecommerce-product/src/test/resources/contracts/sku-owner-v1.json)。两端加载平台 JacksonConfig，独立固定预期值，核对数字 200、字符串 success 和三个互异且超过 JavaScript 安全整数范围的十进制字符串 ID。
+
+商品用 MockMvc 请求真实控制器，核对完整 JSON 树、SKU 单元素列表及 SPU 查询参数。缺 skuId 返回 400 且无服务调用，查无 SKU 返回成功并省略 data，且不查 SPU。库存用 SpringMvcContract 和内存 Client 核对真实 ProductClient 发出的 GET 路径与唯一查询项，按 Feign 传入的泛型解码并核对三个 Long。
+
+在仓库根目录用 Bash 离线复现，变异期间临时修改样本，子 shell 退出时还原。
+
+```bash
+run_owner_tests() {
+  mvn -o -B -ntp -fae -pl ecommerce-product,ecommerce-inventory -am test -Dtest=SkuOwnerProviderTest,SkuOwnerConsumerTest,StockMerchantServiceTest -Dsurefire.failIfNoSpecifiedTests=false
+}
+run_owner_tests
+sample=ecommerce-product/src/test/resources/contracts/sku-owner-v1.json
+before=$(sha256sum "$sample")
+(
+  set -e
+  trap 'sed -i "s/\"merchantKey\"/\"merchantId\"/" "$sample"' EXIT
+  sed -i 's/"merchantId"/"merchantKey"/' "$sample"
+  run_owner_tests
+)
+echo "mutation exit $?"
+echo "$before" | sha256sum -c - && run_owner_tests
+(cd ecommerce-inventory && mvn -o -B -ntp -fae -f ../pom.xml -pl ecommerce-inventory -am test -Dtest=SkuOwnerConsumerTest -Dsurefire.failIfNoSpecifiedTests=false)
+```
+
+基线与恢复后均退出 0，商品 3 项、库存消费端 1 项及 StockMerchantServiceTest 2 项全过。变异退出 1，商品完整 JSON 比对失败，库存 merchantId 解码为 null 导致断言失败，另 4 项通过。三轮均无错误或跳过。还原后 SHA-256 校验通过，值为 `9bcadc109a358841a7a82f7bd0b2cc1e398f0d5f6663a00031aae4fb9be3a3e2`。
+
+单独执行 `(cd ecommerce-inventory && mvn -o -B -ntp test -Dtest=SkuOwnerConsumerTest)` 因本地缺 ecommerce-common:1.0-SNAPSHOT 退出 1，未进入测试。上方最后一条命令从库存目录加载父工程并构建上游，退出 0，消费端 1 项通过。
+
+未访问生产或外部服务，未验证服务发现、降级及完整写入流程。库存对错误码携带同商户数据、错返同商户 SKU 的处理仍需另评。回退删除两端新增测试、样本和本节，恢复 08 表行。
