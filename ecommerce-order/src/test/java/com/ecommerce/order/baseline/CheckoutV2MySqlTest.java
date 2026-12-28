@@ -40,6 +40,11 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
                 props.put(
                         "checkout.v2.tokens.order-" + peer + "-" + op,
                         UUID.randomUUID().toString());
+        for (var peer : List.of("member", "coupon"))
+            for (var op : List.of("source", "outcome"))
+                props.put(
+                        "checkout.v2.tokens." + peer + "-order-" + op,
+                        UUID.randomUUID().toString());
         ctx.getEnvironment()
                 .getPropertySources()
                 .addFirst(new org.springframework.core.env.MapPropertySource("sandbox", props));
@@ -51,12 +56,28 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
                 () ->
                         new JdbcTemplate(ds) {
                             @Override
+                            public List<Map<String, Object>> queryForList(
+                                    String sql, Object... args) {
+                                if (failRepair
+                                        && sql.contains("as missing")
+                                        && args[0].equals("DRIVE"))
+                                    throw new org.springframework.dao.CannotAcquireLockException(
+                                            "repair deadlock");
+                                return super.queryForList(sql, args);
+                            }
+
+                            @Override
                             public int update(String sql, Object... args) {
+                                if (failRepair
+                                        && sql.contains("insert into checkout_work")
+                                        && sql.contains("select i.intent_id"))
+                                    throw new org.springframework.dao.CannotAcquireLockException(
+                                            "repair deadlock");
                                 if (expireBeforeWrite != null && sql.contains(expireBeforeWrite)) {
                                     expireBeforeWrite = null;
                                     jdbc.update(
                                             "update checkout_work set lease_until=now(6)-interval 1"
-                                                + " second where state='RUNNING'");
+                                                    + " second where state='RUNNING'");
                                 }
                                 return super.update(sql, args);
                             }
@@ -472,7 +493,18 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
             String type) {
         return JSON.writeValueAsString(
                 new com.ecommerce.common.dto.OrderRefundedMessage(
-                        id, no, BUYER, amount, type, "SUCCESS", null, key, null, null, 0, total,
+                        id,
+                        no,
+                        BUYER,
+                        amount,
+                        type,
+                        "SUCCESS",
+                        null,
+                        "payment-refund:" + no + ":" + id,
+                        null,
+                        null,
+                        0,
+                        total,
                         key));
     }
 
@@ -675,5 +707,102 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
                                                     .verify(jdbc, true));
                             t.setRollbackOnly();
                         });
+    }
+
+    static boolean failRepair;
+
+    @Test
+    void lostRouteBlocksRestart() {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "lost", r).clientRequestId());
+        checkout.place(BUYER, r);
+        jdbc.update("delete from checkout_route");
+        assertThrows(
+                IllegalStateException.class,
+                () -> com.ecommerce.order.checkout.CheckoutStartupGuard.verify(jdbc, true));
+    }
+
+    @Test
+    void missingAbortCredentialBlocksRestart() {
+        try (var app =
+                new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            app.setEnvironment(context.getEnvironment());
+            app.registerBean(JdbcTemplate.class, () -> jdbc);
+            app.register(com.ecommerce.order.checkout.CheckoutStartupGuard.class);
+            var props = app.getEnvironment().getPropertySources();
+            props.addFirst(
+                    new org.springframework.core.env.MapPropertySource(
+                            "bad", Map.of("checkout.v2.tokens.order-member-abort", "")));
+            try {
+                assertThrows(org.springframework.beans.BeansException.class, app::refresh);
+            } finally {
+                props.remove("bad");
+            }
+        }
+    }
+
+    @Test
+    void repairFailureCannotSkipExpiry() {
+        var v = context.getBean(RoutedCheckout.class);
+        var a = v.issue(BUYER, "expire", request(null, false));
+        jdbc.update("update checkout_route set expires=now(6)");
+        failRepair = true;
+        try {
+            context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class).scan();
+        } finally {
+            failRepair = false;
+        }
+        assertEquals("ABORT", v.attempt(BUYER, a.clientRequestId(), false).state());
+    }
+
+    @Test
+    void rejectWrongOriginalKey() {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "manual", r).clientRequestId());
+        var o = checkout.place(BUYER, r);
+        var no = o.getOrderNo();
+        sales.requestManualRefund(
+                no, new com.ecommerce.common.dto.ManualRefundCommand("m", "reason", null, false));
+        var amount = o.getTotalAmount();
+        var e =
+                new RefundEvidence(
+                        "p",
+                        "refund",
+                        no,
+                        BUYER,
+                        amount,
+                        amount,
+                        amount,
+                        RefundType.FULL,
+                        "SUCCESS",
+                        java.time.Instant.now(),
+                        List.of(new Association(no + ":m", null, no + ":m", null, "MANUAL")),
+                        original(no, "refund", amount, amount, no + ":m", "FULL")
+                                .replace("payment-refund:" + no + ":refund", no + ":m"));
+        assertThrows(RuntimeException.class, () -> sales.verifiedRefund(e));
+        assertEquals(0, count("checkout_refund"));
+        var valid = new RefundEvidence(e.paymentNo(),e.refundNo(),no,BUYER,amount,amount,amount,
+                e.refundType(),e.refundStatus(),e.occurredAt(),e.associations(),
+                original(no, "refund", amount, amount, no + ":m", "FULL"));
+        sales.verifiedRefund(valid);
+        assertThrows(IllegalStateException.class, () -> sales.verifiedRefund(e));
+        assertEquals(1, count("checkout_refund"));
+    }
+
+    @Test
+    void missingWorkBeyondFirstPageIsRebuilt() {
+        jdbc.update(
+                """
+                insert into checkout_intent(intent_id,order_no,decision,required_mask)
+                with recursive n(i) as (select 1 union all select i+1 from n where i<201)
+                select lpad(i,4,'0'),concat('order',i),'ABORT',1 from n
+                """);
+        var scanner = context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class);
+        for (int i = 0; i < 3; i++) {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(scanner, "decisions");
+        }
+        assertEquals(201, count("checkout_work"));
     }
 }

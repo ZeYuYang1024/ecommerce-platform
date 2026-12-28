@@ -1,3 +1,5 @@
+-- Fresh install only, after 2026-11-28-checkout-operations and subsequent order migrations.
+-- Existing first release: use ecommerce-order/upgrade-checkout-v1.sql instead.
 USE ecommerce_order;
 -- Run once with old writers drained. Enable audited buckets separately.
 CREATE TABLE checkout_gate (

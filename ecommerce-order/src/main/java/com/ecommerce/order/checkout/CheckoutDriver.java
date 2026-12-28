@@ -231,7 +231,8 @@ where intent_id=? and decision='OPEN' and version=?
                     boolean allowed = gate(row);
                     var intent = lock(id);
                     verifyOpen(intent, lease, (Long) row.get("version"));
-                    noOrder(intent);
+                    // T2 relies on the unique order number. A missing-row FOR UPDATE here
+                    // would acquire a gap lock and deadlock concurrent inserts in the same gap.
                     if (!allowed || expired(id)) {
                         abort(intent, allowed ? "EXPIRED" : "STOPPED", lease);
                         return false;

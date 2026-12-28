@@ -100,20 +100,20 @@ public class CheckoutLedger {
                     && e.refundType() == RefundType.FULL
                     && lock(order.getOrderNo()).cancelledOnce();
         }
-        if (a.manualRefundKey() == null && a.afterSaleId() == null) return false;
-        if (!a.requestKey().equals(m.getIdempotencyKey())
-                && !a.requestKey().equals(m.getManualRefundKey())
-                && !(m.getAfterSaleId() != null
-                        && a.requestKey()
-                                .equals(
-                                        m.getAfterSaleId()
-                                                + (attempt == null ? "" : ":" + attempt))))
-            return false;
-        if (a.manualRefundKey() != null && a.afterSaleId() != null) return false;
-        String key =
-                a.manualRefundKey() == null
-                        ? a.afterSaleId() + ":" + a.refundAttempt()
-                        : a.manualRefundKey();
+        if (!("payment-refund:" + order.getOrderNo() + ":" + e.refundNo())
+                .equals(m.getIdempotencyKey())) return false;
+        String key;
+        if (a.manualRefundKey() != null) {
+            if (!"MANUAL".equalsIgnoreCase(a.origin())
+                    || a.afterSaleId() != null
+                    || attempt != null) return false;
+            key = a.manualRefundKey();
+        } else {
+            if (!"AFTER_SALE".equals(a.origin()) || a.afterSaleId() == null || attempt == null)
+                return false;
+            key = a.afterSaleId() + ":" + attempt;
+        }
+        if (!key.equals(a.requestKey())) return false;
         var amounts =
                 db.queryForList(
                         "select amount from checkout_refund_request where order_no=? and"
@@ -139,6 +139,7 @@ public class CheckoutLedger {
                                 e.refundNo()),
                         RefundEvidence.class);
         if (!original.paymentNo().equals(e.paymentNo())
+                || !original.originalMessage().equals(e.originalMessage())
                 || !original.orderNo().equals(e.orderNo())
                 || original.userId() != e.userId()
                 || !original.paidAmount().equals(e.paidAmount())

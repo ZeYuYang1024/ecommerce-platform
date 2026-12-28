@@ -50,3 +50,34 @@
 |bash ecommerce-order/test-checkout.sh（最终）|0|隔离 MySQL，订单 363 项全部通过，含专项 21 项。common 144、inventory 66 全通过。payment 105 项中 7 项 RefundLedgerMySqlTest 缺支付专用环境而跳过，所有模块零失败和错误|
 
 未运行真实支付与券服务、MQ 跨进程联调、错位备份恢复、吞吐与长时间积压演练。测试中的旧券释放验证到现有接口返回的 Outcome 字段，未执行券库 B 单复用。启动保护测试直接执行同一检查函数，未启动生产容器。仍禁止据此开启灰度。
+
+## 第二轮复审返工 · 接口、部署和恢复
+
+基线 7e95066。先在独立 Docker MySQL 上加反例，再修改业务代码。三 JVM 脚本在 ecommerce-order/target 下的隔离归档运行，仅将订单源码替换为工作区版本，不修改共享脚本。
+
+### 启动及升级
+
+- 开启 v2 时校验订单实际使用的各项凭据，缺失、格式无效或重复均拒绝启动。会员和券各需 order 发出的 prepare、abort、outcome、seal、legacy，以及发往 order 的 source、outcome。另需 order-coupon-quote、order-payment-refund。payment-order-source 在三 JVM 中继环境不注入时该方向保持拒绝，真实支付部署必须另配。保持 run.py 原属性名。快照密钥须能解码为 32 字节，存在历史快照时另取一份实际解密。此检查依赖单一部署密钥。启动校验不证明远端配置匹配，放量前须在隔离网络逐方向实测认证，尤其封口与撤销，关闸时也必须保留执行器及密钥。
+- 仅 docs/init.sql 的旧库缺 client_request_id，默认关闭时先检查列存在性。正式新装按 scripts/test-order-phase1-mysql.sh 的基础迁移顺序执行，必须含 2026-11-28-checkout-operations、订单券、退款、秒杀与 Outbox 迁移，然后一次执行 docs/sql/migrations/2026-12-27-checkout-order.sql。禁止在已装首版的库重放整份 DDL。
+- 首版升级只适用于已证明原先从未安装 activation 和 legacy_cancel 的库。先备份、停入口、按桶禁用升代、保持旧执行器排空，核对主单、路由、意图、通知、资产分支及支付退款集合，确认无 REGISTERED、LEGACY_READY 或 OPEN 后停执行器。经审批在同一 MySQL 会话设置 @checkout_ticket 为实际工单号、@checkout_active 为经外部记录证实的历史启用位，再执行 SOURCE ecommerce-order/upgrade-checkout-v1.sql。需建表及存储过程权限。使用遇错即停的批处理客户端，禁止 --force。脚本拒绝无依据的标记，记录审核工单与执行账号。DDL 独立提交，失败后核查表和过程残留再处理，不自动覆盖。已有两表的上一版只需部署新版程序。错位备份不能运行升级脚本来伪造历史。
+- 启动时双向核实订单、路由、意图和 outcome，缺失或归属不符拒启。未接入远端主库比对，灾备恢复仍须线下核实所有服务的恢复点。启用后保持 checkout.v2.enabled=true，仅通过桶闸停新写。
+
+### 任务和退款
+
+五类任务分别按 intent_id 记进程内游标，每次只读最多 100 行，扫完回头，重启从头扫描。缺任务时按源记录短事务锁内复核，跳过被锁记录并按唯一键写 VALUES。按类型与单项捕获异常，避免阻断到期裁决。最老 OPEN 超过 60 秒记录告警。T2 依靠意图互斥和订单唯一约束，避免插入前对不存在的订单做间隙锁读，T3 仍锁读核实无单。
+
+人工与售后要求原事件键严格等于 payment-refund:单号:退款号，同时核对来源、请求键、尝试、买家、金额。补偿仍要求 compensation-refund:单号。已落账成功号重放时也核对原消息，避免篡改后被当作有效重放。
+
+### tests
+
+|命令|退出码|实测|
+|---|---|---|
+|bash ecommerce-order/test-checkout.sh -Dtest=CheckoutV2MySqlTest -Dsurefire.failIfNoSpecifiedTests=false（修复前）|1|25 项中 3 失败、1 错误。缺 abort 令牌和已成单路由仍能启动，人工错键未拒绝，模拟修复死锁中断到期处理|
+|bash scripts/checkout-v2/build.sh && python3 -u scripts/checkout-v2/run.py（修复前）|0|MySQL 8.4.13，60 个不同键首轮 49 个 200、11 个 503，订单日志 11 行含 deadlock，最终 70 COMMIT、5 ABORT|
+|同上（修复后首轮）|0|60 个不同键首轮全部 200，订单日志无 deadlock，最终 70 COMMIT、5 ABORT，余额 1120|
+|bash ecommerce-order/test-upgrade-checkout.sh|0|MySQL 26.10.0.1，已有 LEGACY 时初始化 0 按预期报 SQLSTATE 45000，审核初始化 1 成功，核实审计表|
+|bash ecommerce-order/test-checkout.sh -Dtest=CheckoutV2MySqlTest -Dsurefire.failIfNoSpecifiedTests=false（修复后首轮）|0|25 项通过，四个反例转绿|
+|bash ecommerce-order/test-checkout.sh（最终）|0|订单 368 项全部通过，含 26 项专项，覆盖 201 条跨页重建与退款原键首次和重放篡改。common 144、inventory 66 全通过。payment 109 项中专库 11 项跳过，合计通过 676，失败和错误为 0|
+|bash scripts/checkout-v2/build.sh && python3 -u scripts/checkout-v2/run.py（含快照启动探针）|0|48 次同键首轮 1 个 200、47 个 503，60 个不同键首轮全部 200，订单日志无 deadlock。SIGKILL 重启、提交断线、旧有键及无键通过，最终 70 COMMIT、5 ABORT，余额 1120|
+
+三 JVM 脚本使用真实订单、会员、券服务，支付和商品为中继替身。退款重放原文一致性新增断言由最终订单实库套件覆盖。当前未证明真实支付与订单的认证连通、全部方向令牌探活、MQ、TLS、跨库错位恢复或持续高负载下的追平上限。两次小规模复跑未见死锁不等于无死锁保证。保留灰度关闭。
