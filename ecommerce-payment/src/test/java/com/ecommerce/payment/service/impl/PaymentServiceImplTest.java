@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.common.dto.OrderPaidMessage;
@@ -33,13 +34,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -92,6 +103,41 @@ class PaymentServiceImplTest {
         payment.setAmount(new BigDecimal("6999.00"));
         payment.setStatus(1);
         payment.setPayMethod("wx_jsapi");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void manualRefundRequestV1(boolean afterShipment) throws Exception {
+        var method = OrderClient.class.getMethod("requestManualRefund", String.class, ManualRefundCommand.class);
+        assertThat(method.getAnnotation(PostMapping.class).value())
+                .containsExactly("/api/v1/internal/orders/{orderNo}/manual-refunds");
+        var path = method.getParameters()[0];
+        var variable = path.getAnnotation(PathVariable.class);
+        assertThat(variable.value().isEmpty() ? path.getName() : variable.value()).isEqualTo("orderNo");
+        assertThat(method.getParameters()[1].isAnnotationPresent(RequestBody.class)).isTrue();
+
+        when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+        when(orderClient.requestManualRefund(eq(payment.getOrderNo()), any())).thenReturn(Result.ok());
+        var request = new RefundRequest();
+        request.setClientRequestId(afterShipment ? "partial-2" : "full-1");
+        request.setReason(afterShipment ? "  damaged item  " : "  cancel order  ");
+        request.setAmount(afterShipment ? new BigDecimal("12.34") : null);
+        if (afterShipment) {
+            service.refundAfterShipment(payment.getOrderNo(), request);
+        } else {
+            service.refund(payment.getOrderNo(), request);
+        }
+
+        var command = ArgumentCaptor.forClass(ManualRefundCommand.class);
+        verify(orderClient).requestManualRefund(eq(payment.getOrderNo()), command.capture());
+        var sample = Path.of("../ecommerce-order/src/test/resources/contracts/manual-refund-request-v1.json");
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var body = mapper.readTree(mapper.writeValueAsBytes(command.getValue()));
+            assertThat(body.path("afterShipment").isBoolean()).isTrue();
+            assertThat(afterShipment ? body.path("amount").isNumber() : body.path("amount").isNull()).isTrue();
+            assertThat(body).isEqualTo(mapper.readTree(Files.readAllBytes(sample)).path(afterShipment ? "after" : "before"));
+        }
     }
 
     @Nested

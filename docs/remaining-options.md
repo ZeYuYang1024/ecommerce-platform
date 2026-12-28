@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查与 SKU 归属成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十三组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查与 SKU 归属成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本，订单维护手工退款请求 v1 样本。十四组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 08 商品端库存写客户端退役
@@ -581,3 +581,16 @@ test ! -e com/ecommerce/payment/dto/request/StatusRequest.class
 离线支付测试 106 项通过，含支付通知、对账、退款和结算，零跳过。接口和匿名降级类各保留审查表中七个方法，签名一致，无 `updateStatus`。DTO 字节码不存在，末条预期输出 `class not found`。
 
 未访问外部服务或生产环境。仓外已编译调用方或动态引用可能失效，回退可撤销本次提交，无需迁移数据。
+
+## 08 手工退款请求
+
+按[审查](manual-refund-request-review.md)，两端共用订单的 [v1 样本](../ecommerce-order/src/test/resources/contracts/manual-refund-request-v1.json)。支付从 refund 与 refundAfterShipment 捕获命令，核对 Feign 注解和完整 JSON。订单用 MockMvc 验证绑定、一次业务调用及 HTTP 和业务码均为 200。覆盖发货前全额（false、显式 null）、发货后部分（true、12.34）、固定请求号与去除首尾空格的原因。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-order,ecommerce-payment -am '-Dtest=ManualRefundRequestProviderTest,PaymentServiceImplTest#manualRefundRequestV1' -Dsurefire.failIfNoSpecifiedTests=false test
+mvn -o -B -ntp -fae -pl ecommerce-order -am '-Dtest=ManualRefundRequestProviderTest' -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+首条基线两端各 2 例通过。仅把 true 样本的 afterShipment 改为 afterShipping，首条支付端 JSON 树断言失败，订单被跳过。恢复后重做相同变异，用第二条验证订单端布尔字段断言失败。两次均仅第 2 例失败，退出码 1，变异 SHA-256 均为 `e87f4eb9c53b8b428d97a5518e602cf19e7ff286961e6bf30bd816f85ca03e25`。每次还原均核对原始 SHA-256 `e68ed767a8d92c9008d29fc3e9eda6f1518e170da0d81c67e47037e62fed81f1`，重跑首条均 4 例通过，无跳过。
+
+仅离线测试，未验证真实网络、混合版本部署或退款到账。回退可撤销本次测试、样本和文档提交。
