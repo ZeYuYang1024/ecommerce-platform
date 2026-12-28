@@ -37,7 +37,10 @@ public class OrderMerchantScope {
     public List<Long> loadMerchantSpuIds(Long merchantId) {
         try {
             Result<List<Long>> response = productSpuClient.getSpuIdsByMerchant(merchantId);
-            return response.getData() != null ? response.getData() : Collections.emptyList();
+            if (response == null || response.getCode() != 200 || response.getData() == null) {
+                return Collections.emptyList();
+            }
+            return response.getData().stream().filter(Objects::nonNull).toList();
         } catch (Exception e) {
             return Collections.emptyList();
         }
@@ -49,11 +52,13 @@ public class OrderMerchantScope {
 
     public boolean belongsTo(OrderItem item, Long merchantId, List<Long> legacySpuIds) {
         return Boolean.TRUE.equals(item.getMerchantScopeRecorded())
-                ? Objects.equals(merchantId, item.getMerchantId()) : legacySpuIds.contains(item.getSpuId());
+                ? Objects.equals(merchantId, item.getMerchantId())
+                : item.getSpuId() != null && legacySpuIds.contains(item.getSpuId());
     }
 
     public List<Long> loadMerchantOrderIds(Long merchantId, List<Long> spuIds) {
         LambdaQueryWrapper<OrderItem> scope = new LambdaQueryWrapper<OrderItem>()
+                .eq(OrderItem::getMerchantScopeRecorded, true)
                 .eq(OrderItem::getMerchantId, merchantId);
         if (!spuIds.isEmpty()) {
             scope.or(legacy -> legacy.eq(OrderItem::getMerchantScopeRecorded, false).in(OrderItem::getSpuId, spuIds));
