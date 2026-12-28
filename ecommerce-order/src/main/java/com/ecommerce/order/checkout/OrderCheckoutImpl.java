@@ -512,7 +512,7 @@ class OrderCheckoutImpl implements OrderCheckout {
                 || response.getData().getReservationNo() == null
                 || response.getData().getReservationNo().isBlank()) {
             throw remoteBusinessException(
-                    response,
+                    response != null && response.getCode() != 200 ? response : null,
                     OrderErrorCode.ORDER_FORBIDDEN.getCode(),
                     "points reservation failed");
         }
