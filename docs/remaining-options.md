@@ -432,3 +432,32 @@ mvn -o -B -ntp -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProv
 3. 删除模拟并恢复样本，SHA-256 与变异前一致（`74d9b9cc9da5333bd0d3f7c2eaa282139768c753153067cd6311e45f1864fb16`）。第三条命令退出 0，含原控制器在内共 6 项通过，无跳过。
 
 回退时仅撤销本次业务码测试加固提交，保留已合并历史和两份原始样本。
+
+### 08 普通下单验券成功响应的 JSON 类型
+
+消费端只读一次共享样本，绑定前检查 `/code` 为整数、`/data/valid` 为布尔、`/data/discount` 为数字、`/data/templateId` 为字符串，再用同一份字节按客户端实际泛型解码并保留全部值断言。提供端仍比较整树。
+
+在含本次提交的仓库根目录用 Bash 离线复现（JDK 21、Maven 4.0.0-rc-7）。
+
+```bash
+work=$(mktemp -d)
+git archive HEAD | tar -x -C "$work" && cd "$work" || exit 1
+f=ecommerce-coupon/src/test/resources/contracts/coupon-verify-success-v1.json
+cp "$f" original && sha256sum "$f" > checksum || exit 1
+run_tests() {
+  mvn -o -pl ecommerce-coupon,ecommerce-order -am -fae -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+run_tests || exit 1
+for edit in 's/200/"200"/' 's/true/"true"/' 's/12\.34/"12.34"/' 's/"9007199254740997"/9007199254740997/'; do
+  sed "$edit" original > "$f"
+  rc=0
+  run_tests || rc=$?
+  echo "$edit 退出码 $rc"
+  cp original "$f" && sha256sum -c checksum || exit 1
+done
+run_tests
+```
+
+原样与最终恢复均退出 0，4 项全过。四轮各仅改变一个字段的类型，均退出 1。每轮仅消费端 `decodesSuccessfulVerificationUsingClientReturnType` 的对应字段类型断言和提供端 `returnsSuccessfulVerificationWithStringTemplateId` 的整树断言失败，其余 2 项通过，无错误或跳过。逐轮恢复后 SHA-256 均为 `d9d7677dae3ade24d5acedc11188b1e2015e0be284b462159107668276888edc`。
+
+仅验证本地契约，未访问生产环境，未修改运行时解码、依赖或仓库样本。回退仅撤销本次消费端测试改动及本节。
