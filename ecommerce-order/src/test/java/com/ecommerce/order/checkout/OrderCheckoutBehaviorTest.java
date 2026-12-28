@@ -215,6 +215,37 @@ class OrderCheckoutBehaviorTest {
                                                 && use.getOrderNo() != null));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rejectedCouponResponses")
+    void shouldReportCouponVerificationFailureBeforeWrites(
+            String scenario, Result<CouponVerifyVO> response, int expectedCode, String expectedMessage) {
+        CreateOrderRequest request = couponRequest(scenario, response);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> checkout.place(1L, request));
+        Result<Void> result = new GlobalExceptionHandler().handleBusinessException(error);
+
+        verifyRejectedCouponBeforeWrites();
+        assertThat(result.getCode()).isEqualTo(expectedCode);
+        assertThat(result.getMessage()).isEqualTo(expectedMessage);
+    }
+
+    private static List<Arguments> rejectedCouponResponses() {
+        var invalid = new CouponVerifyVO();
+        invalid.setValid(false);
+        invalid.setDiscount(BigDecimal.ONE);
+        var missingDiscount = new CouponVerifyVO();
+        missingDiscount.setValid(true);
+        String fallback = "coupon verification failed";
+        return List.of(
+                Arguments.of("missing-data", Result.ok(), 40010007, fallback),
+                Arguments.of("invalid", Result.ok(invalid), 40010007, fallback),
+                Arguments.of("missing-discount", Result.ok(missingDiscount), 40010007, fallback),
+                Arguments.of("null-response", null, 40010007, fallback),
+                Arguments.of("remote-error", Result.fail(503, "unavailable"), 503, "unavailable"),
+                Arguments.of("null-message", Result.fail(503, null), 503, fallback),
+                Arguments.of("empty-message", Result.fail(503, ""), 503, ""));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"-0.01", "50.01"})
     void shouldRejectOutOfRangeCouponDiscountBeforeWrites(String discount) {
@@ -225,6 +256,10 @@ class OrderCheckoutBehaviorTest {
                 .extracting(e -> ((BusinessException) e).getErrorCode())
                 .isEqualTo(OrderErrorCode.ORDER_FORBIDDEN);
 
+        verifyRejectedCouponBeforeWrites();
+    }
+
+    private void verifyRejectedCouponBeforeWrites() {
         verifyCouponAgainstServerTotal();
         verify(orderMapper, never()).insert(any(Order.class));
         verify(itemMapper, never()).insert(any(OrderItem.class));
@@ -363,15 +398,19 @@ class OrderCheckoutBehaviorTest {
     }
 
     private CreateOrderRequest couponDiscountRequest(String discount) {
-        SkuBatchVO sku = buildSku(1L, 1L, "Product", "img", "25.00");
-        when(productSpuClient.batchQuerySkus(anyList())).thenReturn(Result.ok(List.of(sku)));
         CouponVerifyVO verification = new CouponVerifyVO();
         verification.setValid(true);
         verification.setDiscount(new BigDecimal(discount));
-        when(couponClient.verify(any())).thenReturn(Result.ok(verification));
+        return couponRequest(discount, Result.ok(verification));
+    }
+
+    private CreateOrderRequest couponRequest(String scenario, Result<CouponVerifyVO> response) {
+        SkuBatchVO sku = buildSku(1L, 1L, "Product", "img", "25.00");
+        when(productSpuClient.batchQuerySkus(anyList())).thenReturn(Result.ok(List.of(sku)));
+        when(couponClient.verify(any())).thenReturn(response);
 
         CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "1.00")));
-        request.setClientRequestId("coupon-limit-" + discount);
+        request.setClientRequestId("coupon-limit-" + scenario);
         request.setUserCouponId(900L);
         return request;
     }
