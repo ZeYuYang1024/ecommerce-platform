@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券与验券请求 v1 样本，会员维护普通收银台积分预占请求 v1 样本。九组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券与验券请求 v1 样本，会员维护普通收银台积分预占与下单失败积分释放请求 v1 样本。十组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -320,3 +320,29 @@ test "$before" = "$(git hash-object "$f")" && check_points_reserve
 实测基线退出 0，两端各 1 项通过。仅将样本中的 idempotencyKey 改名为 reservationKey 后退出 1，两端各 1 项断言失败，无执行错误。订单端仍发送 idempotencyKey，JSON 树不匹配。会员端 HTTP 仍为 200，服务入参的幂等键为 null。恢复后样本 Git 对象哈希一致，复测退出 0，两端各 1 项通过。
 
 仅验证请求。字符串 ID 格式由订单端约束，MVC 可能接受数字。测试替代传输、响应解码和服务实现，未覆盖下单构造、生产 Feign 自动配置、驱动鉴权、响应契约、幂等行为、真实积分扣减或跨服务联调。未访问生产。回退时删除新增双端测试和样本，撤销本文相关变更。
+
+## 08 普通下单失败的积分释放请求
+
+普通下单预占成功后，若用券失败且已有有效预占号，订单会尝试释放积分。会员端维护唯一静态样本 `points-release-v1.json`。预占号为 `PR1901234567890123456`，原因为 `ORDER_CREATE_FAILED`，幂等键为 `release:20261229123000123456:ORDER_CREATE_FAILED`。
+
+订单端独立构造参数，通过 SpringMvcContract 和平台 JsonMapper 调用 MemberClient.releasePoints，截获唯一一次 POST，核对完整 URL `http://ecommerce-member/api/v1/internal/member/points/reservations/PR1901234567890123456/release` 和整棵 JSON 树。会员端用 standalone MockMvc 向真实控制器提交样本原文，另测正文预占号冲突。两次分别要求 HTTP 200，捕获唯一一次 PointsReservationService.release 调用并核对三字段，预占号以路径为准。
+
+在仓库根目录使用 Bash 和缓存依赖离线复现。Maven 的 `-fae` 让另一端在首端失败后继续执行。
+
+```bash
+check_points_release() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReleaseProviderTest,PointsReleaseConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-release-v1.json
+before=$(git hash-object "$f")
+check_points_release || exit $?
+(
+  trap 'sed -i /reason/s/MUTATED_REASON/ORDER_CREATE_FAILED/ "$f"' EXIT
+  sed -i /reason/s/ORDER_CREATE_FAILED/MUTATED_REASON/ "$f" && check_points_release
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_points_release
+```
+
+基线退出 0，订单 1 项、会员 2 项通过。只把 reason 改为 `MUTATED_REASON` 后退出 1，订单 JSON 树断言失败，会员两项服务入参断言均失败，无执行错误。还原后样本 Git 对象哈希一致，复测退出 0，三项全通过。
+
+仅验证普通模式的 HTTP 请求。未注入 CheckoutDriver，注入时仍拒绝释放。测试替代传输、响应解码和服务实现，未覆盖下单流程、生产 Feign 自动配置、响应契约或跨服务联调。会员服务按预占号和状态处理，未使用原因或幂等键。订单忽略释放返回值，释放异常仅记日志，方法返回后的提交失败也不在此补偿路径内。测试不能证明实际释放成功、幂等性或补偿可靠性。未访问生产。回退时删除两端新增测试和样本，撤销本文相关改动。
