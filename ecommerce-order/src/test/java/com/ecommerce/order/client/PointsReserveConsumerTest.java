@@ -2,6 +2,7 @@ package com.ecommerce.order.client;
 
 import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.order.client.dto.MemberPointsReserveRequest;
+import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
 import com.ecommerce.common.result.Result;
 import feign.Feign;
 import feign.Request;
@@ -43,6 +44,27 @@ class PointsReserveConsumerTest {
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);
             assertThat(request.url()).isEqualTo("http://ecommerce-member/api/v1/internal/member/points/reservations");
             assertThat(mapper.readTree(request.body())).isEqualTo(mapper.readTree(Files.readAllBytes(sample)));
+        }
+    }
+
+    @Test
+    void decodesSuccessfulReservationUsingClientReturnType() throws Exception {
+        var sample = Path.of("../ecommerce-member/src/test/resources/contracts/points-reserve-success-v1.json");
+        var method = MemberClient.class.getMethod("reservePoints", MemberPointsReserveRequest.class);
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var bytes = Files.readAllBytes(sample);
+            assertThat(mapper.readTree(bytes).at("/data/reservedPoints").isIntegralNumber())
+                    .as("data.reservedPoints must be a JSON integer").isTrue();
+            var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
+            Result<?> result = mapper.readValue(bytes, type);
+            assertThat(result.getCode()).isEqualTo(200);
+            assertThat(result.getMessage()).isEqualTo("success");
+            assertThat(result.getData()).isInstanceOfSatisfying(MemberPointsReserveResponse.class, data -> {
+                assertThat(data.getReservationNo()).isEqualTo("PR-42");
+                assertThat(data.getReservedPoints()).isEqualTo(350);
+                assertThat(data.getStatus()).isEqualTo("RESERVED");
+            });
         }
     }
 }

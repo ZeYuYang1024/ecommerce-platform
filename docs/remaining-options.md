@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占与下单失败积分释放请求 v1 样本。十一组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十二组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -362,3 +362,29 @@ mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerify
 基线退出 0，双端各 2 项通过。仅将响应样本的 discount 改为 discountAmount 后退出 1，券端实际响应仍含 discount，订单端折扣为 null。两端各 1 项响应断言失败，无执行错误，原请求测试均通过。还原前后（基线与复测）样本 Git 对象哈希均为 `d40d57a73de14f7f819de72a7d535406075b9c49`。复测退出 0，4 项全通过。
 
 仅本地验证，未覆盖生产 Feign 解码器、网络、数据库或验券金额计算。回退时移除新增响应测试方法及相关导入、响应样本和本文相关变更，保留请求测试及样本。
+
+## 08 普通收银台积分预占成功响应
+
+按[积分预占成功响应审查](member-reserve-response-review.md)，会员维护唯一的 `contracts/points-reserve-success-v1.json`。会员端复用预占请求样本，模拟服务返回预占结果，不注入 CheckoutDriver。standalone MockMvc 使用公共 JacksonConfig 的 JsonMapper 序列化真实控制器响应，检查 HTTP 200、各字段及完整 JSON 树。订单端从 MemberClient.reservePoints(MemberPointsReserveRequest) 反射取得泛型返回类型，用公共 mapper 解码样本并核对 data 类型 MemberPointsReserveResponse。
+
+两端均检查 code 为 200、message 为 success、reservationNo 为 PR-42、reservedPoints 为与请求一致的 JSON 整数 350、status 为 RESERVED。status 属于协议字段，当前下单逻辑未用它判断成功。
+
+在仓库根目录用 Bash 离线复现，第二次运行预期失败。
+
+```bash
+check_reserve_response() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-reserve-success-v1.json
+git hash-object "$f"
+check_reserve_response
+sed -i 's/"reservedPoints"/"reservedAmount"/' "$f"
+check_reserve_response || echo "变异退出码 $?"
+sed -i 's/"reservedAmount"/"reservedPoints"/' "$f"
+git hash-object "$f"
+check_reserve_response
+```
+
+基线退出 0，4 项通过。改名后退出 1，会员端完整 JSON 树不匹配，订单端缺少整数节点，两端各有 1 项响应断言失败，执行错误均为 0，请求测试均通过。还原后退出 0，4 项通过。基线与复测样本 Git 对象哈希均为 `5d19563978f42ef282dac77e42e6579159346d65`。
+
+仅验证本地普通模式成功响应，未覆盖生产 Feign 解码器、网络、数据库、实际积分扣减或失败补偿。回退时撤销本次响应测试、样本和清单变更，保留请求契约。
