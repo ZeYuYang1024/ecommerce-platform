@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本。六组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本。十二组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -244,3 +244,147 @@ test "$before" = "$(git hash-object "$f")" && check_checkout_cart
 实测基线退出 0，购物车 2 项、订单 1 项通过。变异退出 1，两端各 1 项断言失败，均无执行错误。购物车 Mockito 期望 line-a、line-b，实际两行均为 lineId=null。订单 JSON 树预期 lineKey，实际请求仍为 lineId。恢复前后原样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
 
 测试替代了响应解码和服务实现，未覆盖部署时的 SpringEncoder、拦截器、真实网络或 Redis 写入，未访问生产。回退时删除两端新增测试、唯一样本并撤销本文相关变更。
+
+## 08 订单用券请求
+
+按[用券契约审查](coupon-use-contract-review.md)，券模块维护唯一样本，userCouponId 为字符串 "9007199254740993"，orderNo 为 "ORD-42"。订单端以 SpringMvcContract 和平台 JacksonConfig 的映射器调用真实 CouponClient.use，本地截获唯一一次 POST /api/v1/internal/coupons/use，比较完整 JSON 树。券端用 standalone MockMvc 将样本原文交给 InternalCouponController，两条分支均要求 HTTP 和业务码为 200。普通分支仅调用一次 CouponService.use，不读取 generation。受保护分支从同一请求读取一次模拟 generation，将 gen-17 透传给 LegacyCoupons.use。券端两个分支均核对精确参数、单次调用及互斥。
+
+在仓库根目录使用 Bash 和已缓存的 Maven 依赖复现。-fae 让变异时两个模块都执行。
+
+```bash
+check_coupon_use() {
+  mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponUseProviderTest,CouponUseConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-coupon/src/test/resources/contracts/coupon-use-v1.json
+before=$(git hash-object "$f")
+check_coupon_use || exit $?
+(
+  trap 'sed -i s/userCouponKey/userCouponId/g "$f"' EXIT
+  sed -i s/userCouponId/userCouponKey/g "$f" && check_coupon_use
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_coupon_use
+```
+
+实测基线退出 0，订单 1 项、券端 2 项通过。改名后退出 1，订单 JSON 树仍含 userCouponId，与样本 userCouponKey 不符。券端普通分支收到 null，Mockito 参数校验失败，受保护分支将 null 拆箱为 long 时抛出空指针异常。合计 2 项断言失败、1 项执行错误。恢复后样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
+
+字符串类型由订单端树比较约束，MVC 也可能接受数字。测试替代 Feign 传输、响应解码、认证和服务实现，未覆盖生产 Feign 自动配置、真实网络、数据库或实际核销，未访问生产。回退时删除新增两端测试和样本，撤销本文相关变更。
+
+## 08 订单验券请求
+
+按[验券契约审查](coupon-verify-contract-review.md)，券端维护唯一静态样本 `coupon-verify-v1.json`。两端独立写定参数。平台 Jackson 将 userCouponId 和 userId 写成字符串 "9007199254740993" 和 "9007199254740995"，将商家 Long 键写成对象成员名 "101" 和 "202"。两笔小计 100.12、23.45 和总额 123.57 均为 JSON 数字。小计之和等于总额仅是本样本条件，商家 ID 为空的订单行可能只计入总额。
+
+订单端使用 SpringMvcContract 和平台 JsonMapper 调用 CouponClient.verify，本地截获唯一一次 POST /api/v1/internal/coupons/verify。完整请求与样本均以 BigDecimal 读取小数并比较 JSON 树，避免 double 舍入。券端用 standalone MockMvc 发送样本原文，要求 HTTP 和业务码均为 200，并核对 CouponService.verify 仅调用一次，四参精确匹配，包括每个 Long 键对应的 BigDecimal 金额。
+
+在仓库根目录用 Bash 和缓存依赖离线复现，-fae 使变异后两端均执行。
+
+```bash
+check_coupon_verify() {
+  mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json
+before=$(git hash-object "$f")
+check_coupon_verify || exit $?
+(
+  trap 'sed -i s/merchantAmounts/merchantSubtotals/g "$f"' EXIT
+  sed -i s/merchantSubtotals/merchantAmounts/g "$f" && check_coupon_verify
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_coupon_verify
+```
+
+实测基线退出 0，两端各 1 项通过。将 merchantSubtotals 改名为 merchantAmounts 后退出 1，两端各 1 项断言失败，无执行错误。订单端实际仍发送 merchantSubtotals。券端两个成功码仍为 200，但服务第四参为 null。恢复后样本 Git 对象哈希一致，复测退出 0，两项均通过。
+
+字符串 ID 的线上格式由订单端树比较约束，MVC 可能接受数字。测试替代传输、响应解码和服务实现，未覆盖生产 Feign 自动配置、真实网络、数据库、验券业务计算或灰度新协议，未访问生产。回退时删除新增双端测试和样本，撤销本文相关变更。
+
+## 08 普通收银台积分预占请求
+
+按[积分预占契约审查](points-reserve-contract-review.md)，会员端维护唯一静态样本 `points-reserve-v1.json`。两端各自写定五个值。userId 为字符串 `"9007199254740993"`，points 为 JSON 整数 350，orderNo 为 `ORD-42`，sceneType 为 `ORDER_DEDUCTION`，idempotencyKey 为 `reserve:ORD-42`。
+
+订单端使用 SpringMvcContract 和平台 JsonMapper 调用 MemberClient.reservePoints，本地捕获唯一一次 POST，核对完整 URL `http://ecommerce-member/api/v1/internal/member/points/reservations` 和整棵 JSON 树。会员端用 standalone MockMvc 提交同一样本原文，不注入 CheckoutDriver，要求 HTTP 200，捕获 PointsReservationService.reserve 唯一一次调用，逐项核对五个字段，包括绑定为 Long 的用户 ID。
+
+在仓库根目录用 Bash 和缓存依赖离线复现。-fae 让首个模块失败后另一端仍能执行。
+
+```bash
+check_points_reserve() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-reserve-v1.json
+before=$(git hash-object "$f")
+check_points_reserve || exit $?
+(
+  trap 'sed -i s/reservationKey/idempotencyKey/ "$f"' EXIT
+  sed -i s/idempotencyKey/reservationKey/ "$f" && check_points_reserve
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_points_reserve
+```
+
+实测基线退出 0，两端各 1 项通过。仅将样本中的 idempotencyKey 改名为 reservationKey 后退出 1，两端各 1 项断言失败，无执行错误。订单端仍发送 idempotencyKey，JSON 树不匹配。会员端 HTTP 仍为 200，服务入参的幂等键为 null。恢复后样本 Git 对象哈希一致，复测退出 0，两端各 1 项通过。
+
+仅验证请求。字符串 ID 格式由订单端约束，MVC 可能接受数字。测试替代传输、响应解码和服务实现，未覆盖下单构造、生产 Feign 自动配置、驱动鉴权、响应契约、幂等行为、真实积分扣减或跨服务联调。未访问生产。回退时删除新增双端测试和样本，撤销本文相关变更。
+
+## 08 普通下单失败的积分释放请求
+
+普通下单预占成功后，若用券失败且已有有效预占号，订单会尝试释放积分。会员端维护唯一静态样本 `points-release-v1.json`。预占号为 `PR1901234567890123456`，原因为 `ORDER_CREATE_FAILED`，幂等键为 `release:20261229123000123456:ORDER_CREATE_FAILED`。
+
+订单端独立构造参数，通过 SpringMvcContract 和平台 JsonMapper 调用 MemberClient.releasePoints，截获唯一一次 POST，核对完整 URL `http://ecommerce-member/api/v1/internal/member/points/reservations/PR1901234567890123456/release` 和整棵 JSON 树。会员端用 standalone MockMvc 向真实控制器提交样本原文，另测正文预占号冲突。两次分别要求 HTTP 200，捕获唯一一次 PointsReservationService.release 调用并核对三字段，预占号以路径为准。
+
+在仓库根目录使用 Bash 和缓存依赖离线复现。Maven 的 `-fae` 让另一端在首端失败后继续执行。
+
+```bash
+check_points_release() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReleaseProviderTest,PointsReleaseConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-release-v1.json
+before=$(git hash-object "$f")
+check_points_release || exit $?
+(
+  trap 'sed -i /reason/s/MUTATED_REASON/ORDER_CREATE_FAILED/ "$f"' EXIT
+  sed -i /reason/s/ORDER_CREATE_FAILED/MUTATED_REASON/ "$f" && check_points_release
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_points_release
+```
+
+基线退出 0，订单 1 项、会员 2 项通过。只把 reason 改为 `MUTATED_REASON` 后退出 1，订单 JSON 树断言失败，会员两项服务入参断言均失败，无执行错误。还原后样本 Git 对象哈希一致，复测退出 0，三项全通过。
+
+仅验证普通模式的 HTTP 请求。未注入 CheckoutDriver，注入时仍拒绝释放。测试替代传输、响应解码和服务实现，未覆盖下单流程、生产 Feign 自动配置、响应契约或跨服务联调。会员服务按预占号和状态处理，未使用原因或幂等键。订单忽略释放返回值，释放异常仅记日志，方法返回后的提交失败也不在此补偿路径内。测试不能证明实际释放成功、幂等性或补偿可靠性。未访问生产。回退时删除两端新增测试和样本，撤销本文相关改动。
+
+## 08 订单验券成功响应
+
+按[验券成功响应审查](coupon-verify-response-review.md)，两端共用券模块的 `contracts/coupon-verify-success-v1.json`。券端复用原请求，模拟服务返回完整 VO，真实控制器用 Result.ok 包装。standalone MockMvc 使用公共 JacksonConfig 的 JsonMapper，检查 HTTP 200 并以 BigDecimal 读取小数，比较完整 JSON 树。当前响应没有动态字段。
+
+订单端从 CouponClient.verify(CouponVerifyRequest) 反射取得泛型返回类型，用公共 mapper 解码样本。断言业务码 200、消息 success、data 类型 CouponVerifyVO、valid 为 true、折扣为数字 12.34、券名为“满百优惠券”，模板 ID 字符串 "9007199254740997" 完整还原为 Long。
+
+在仓库根目录离线运行，包含原请求回归。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+基线退出 0，双端各 2 项通过。仅将响应样本的 discount 改为 discountAmount 后退出 1，券端实际响应仍含 discount，订单端折扣为 null。两端各 1 项响应断言失败，无执行错误，原请求测试均通过。还原前后（基线与复测）样本 Git 对象哈希均为 `d40d57a73de14f7f819de72a7d535406075b9c49`。复测退出 0，4 项全通过。
+
+仅本地验证，未覆盖生产 Feign 解码器、网络、数据库或验券金额计算。回退时移除新增响应测试方法及相关导入、响应样本和本文相关变更，保留请求测试及样本。
+
+## 08 普通收银台积分预占成功响应
+
+按[积分预占成功响应审查](member-reserve-response-review.md)，会员维护唯一的 `contracts/points-reserve-success-v1.json`。会员端复用预占请求样本，模拟服务返回预占结果，不注入 CheckoutDriver。standalone MockMvc 使用公共 JacksonConfig 的 JsonMapper 序列化真实控制器响应，检查 HTTP 200、各字段及完整 JSON 树。订单端从 MemberClient.reservePoints(MemberPointsReserveRequest) 反射取得泛型返回类型，用公共 mapper 解码样本并核对 data 类型 MemberPointsReserveResponse。
+
+两端均检查 code 为 200、message 为 success、reservationNo 为 PR-42、reservedPoints 为与请求一致的 JSON 整数 350、status 为 RESERVED。status 属于协议字段，当前下单逻辑未用它判断成功。
+
+在仓库根目录用 Bash 离线复现，第二次运行预期失败。
+
+```bash
+check_reserve_response() {
+  mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-member/src/test/resources/contracts/points-reserve-success-v1.json
+git hash-object "$f"
+check_reserve_response
+sed -i 's/"reservedPoints"/"reservedAmount"/' "$f"
+check_reserve_response || echo "变异退出码 $?"
+sed -i 's/"reservedAmount"/"reservedPoints"/' "$f"
+git hash-object "$f"
+check_reserve_response
+```
+
+基线退出 0，4 项通过。改名后退出 1，会员端完整 JSON 树不匹配，订单端缺少整数节点，两端各有 1 项响应断言失败，执行错误均为 0，请求测试均通过。还原后退出 0，4 项通过。基线与复测样本 Git 对象哈希均为 `5d19563978f42ef282dac77e42e6579159346d65`。
+
+仅验证本地普通模式成功响应，未覆盖生产 Feign 解码器、网络、数据库、实际积分扣减或失败补偿。回退时撤销本次响应测试、样本和清单变更，保留请求契约。
