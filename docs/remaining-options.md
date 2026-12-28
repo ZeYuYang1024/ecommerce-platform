@@ -58,3 +58,11 @@ mvn -o -pl ecommerce-logistics,ecommerce-order -am -Dtest=FulfillmentSummaryProv
 ```sh
 bash scripts/test-order-phase1-mysql.sh -- mvn -o -B -ntp -pl ecommerce-order -am -Dtest=OrderMerchantScopeMySqlTest -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+## 08 商家 SPU 回查契约审查
+
+基线 `ab8b90b` 中，`ProductController` 与 `ProductSpuClient` 均声明 `GET /api/v1/internal/spu-ids`，必填查询参数为 `Long merchantId`，返回 `Result<List<Long>>`。公共 `JacksonConfig` 将 Long 序列化为字符串。既有履约样本仅覆盖物流摘要，商品控制器测试未覆盖此方法，09 的权限测试直接模拟客户端返回值，绕过了 JSON 解码。若协议变更引发解码异常，`OrderMerchantScope.loadMerchantSpuIds` 会返回空列表，商家可能看不到依赖回查的旧单。
+
+计划由商品维护唯一成功响应样本，包含大于 2^53 的奇数 ID（如 `"9007199254740993"`）。双端核对映射与必填参数。商品侧用模拟服务验证真实控制器透传商家 ID，并用公共配置严格比对 JSON 树。订单侧按 Feign 方法声明的泛型解码同一样本，独立断言业务码和精确的 Long 列表，再用真实权限组件验证码为 200 时接受、仅改为非 200 时拒绝相同数据。
+
+本次仅做静态审查。后续限离线 Maven 双模块定向测试，计划临时改动样本 ID 检查双端能否同时检出偏差，恢复后复测并记录命令。不改生产代码，不连接数据库、生产环境或实际网络服务，不覆盖 HTTP 和完整 Feign 解码链。
