@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券与验券请求 v1 样本，会员维护普通收银台积分预占与下单失败积分释放请求 v1 样本。十组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占与下单失败积分释放请求 v1 样本。十一组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -346,3 +346,19 @@ test "$before" = "$(git hash-object "$f")" && check_points_release
 基线退出 0，订单 1 项、会员 2 项通过。只把 reason 改为 `MUTATED_REASON` 后退出 1，订单 JSON 树断言失败，会员两项服务入参断言均失败，无执行错误。还原后样本 Git 对象哈希一致，复测退出 0，三项全通过。
 
 仅验证普通模式的 HTTP 请求。未注入 CheckoutDriver，注入时仍拒绝释放。测试替代传输、响应解码和服务实现，未覆盖下单流程、生产 Feign 自动配置、响应契约或跨服务联调。会员服务按预占号和状态处理，未使用原因或幂等键。订单忽略释放返回值，释放异常仅记日志，方法返回后的提交失败也不在此补偿路径内。测试不能证明实际释放成功、幂等性或补偿可靠性。未访问生产。回退时删除两端新增测试和样本，撤销本文相关改动。
+
+## 08 订单验券成功响应
+
+按[验券成功响应审查](coupon-verify-response-review.md)，两端共用券模块的 `contracts/coupon-verify-success-v1.json`。券端复用原请求，模拟服务返回完整 VO，真实控制器用 Result.ok 包装。standalone MockMvc 使用公共 JacksonConfig 的 JsonMapper，检查 HTTP 200 并以 BigDecimal 读取小数，比较完整 JSON 树。当前响应没有动态字段。
+
+订单端从 CouponClient.verify(CouponVerifyRequest) 反射取得泛型返回类型，用公共 mapper 解码样本。断言业务码 200、消息 success、data 类型 CouponVerifyVO、valid 为 true、折扣为数字 12.34、券名为“满百优惠券”，模板 ID 字符串 "9007199254740997" 完整还原为 Long。
+
+在仓库根目录离线运行，包含原请求回归。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+基线退出 0，双端各 2 项通过。仅将响应样本的 discount 改为 discountAmount 后退出 1，券端实际响应仍含 discount，订单端折扣为 null。两端各 1 项响应断言失败，无执行错误，原请求测试均通过。还原前后（基线与复测）样本 Git 对象哈希均为 `d40d57a73de14f7f819de72a7d535406075b9c49`。复测退出 0，4 项全通过。
+
+仅本地验证，未覆盖生产 Feign 解码器、网络、数据库或验券金额计算。回退时移除新增响应测试方法及相关导入、响应样本和本文相关变更，保留请求测试及样本。

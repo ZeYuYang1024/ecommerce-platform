@@ -1,6 +1,7 @@
 package com.ecommerce.order.client;
 
 import com.ecommerce.common.config.JacksonConfig;
+import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.order.client.dto.CouponVerifyRequest;
 import com.ecommerce.common.result.Result;
 import feign.Feign;
@@ -50,6 +51,25 @@ class CouponVerifyConsumerTest {
             var actual = reader.readTree(request.body());
             var expected = reader.readTree(Files.readAllBytes(sample));
             assertThat(actual).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void decodesSuccessfulVerificationUsingClientReturnType() throws Exception {
+        var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-verify-success-v1.json");
+        var method = CouponClient.class.getMethod("verify", CouponVerifyRequest.class);
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
+            Result<?> result = mapper.readValue(Files.readAllBytes(sample), type);
+            assertThat(result.getCode()).isEqualTo(200);
+            assertThat(result.getMessage()).isEqualTo("success");
+            assertThat(result.getData()).isInstanceOfSatisfying(CouponVerifyVO.class, coupon -> {
+                assertThat(coupon.isValid()).isTrue();
+                assertThat(coupon.getDiscount()).isEqualByComparingTo(new BigDecimal("12.34"));
+                assertThat(coupon.getCouponName()).isEqualTo("满百优惠券");
+                assertThat(coupon.getTemplateId()).isEqualTo(9007199254740997L);
+            });
         }
     }
 }

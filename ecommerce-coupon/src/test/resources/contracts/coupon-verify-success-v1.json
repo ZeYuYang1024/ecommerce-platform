@@ -1,0 +1,10 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "valid": true,
+    "discount": 12.34,
+    "couponName": "满百优惠券",
+    "templateId": "9007199254740997"
+  }
+}
