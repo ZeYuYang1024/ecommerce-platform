@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要与按订单查发货单成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本。四组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本。五组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -148,3 +148,28 @@ test_shipping_by_order
 ```
 
 首轮和还原后均通过 3 项（物流 1 项、订单 2 项），无错误或跳过。将 `data.id` 改为 `data.shippingId` 后 Maven 退出码为 1，物流的字符串类型断言和订单的精确 ID 断言各失败 1 项，404 用例通过。本地模拟未覆盖数据库选单、真实缺单异常映射或完整 Feign 调用链。
+
+## 08 买家物流轨迹成功契约实施记录
+
+物流维护唯一的[轨迹成功样本](../ecommerce-logistics/src/test/resources/contracts/tracking-v1.json)。双端使用公共 `JacksonConfig`，核对 `GET /api/v1/internal/logistics/tracking/shipping/{shippingId}`。物流端 `TrackingProviderTest` 通过 MockMvc 调真实控制器，验证模拟服务收到查单返回的发货单 ID `9007199254740995L` 和空商家 ID。断言 HTTP 200 并对比完整 JSON 树，覆盖成功信封、七个业务字段、数字状态及两个降序节点，保留秒级时间和显式 null 位置。
+
+订单端 `TrackingConsumerTest` 核对必填 Long 路径变量，按 `LogisticsClient.getTrackingByShippingId` 的实际返回泛型解码，逐字段、按索引检查节点。在内存副本的 data 和首节点分别增加未知字段后重复断言。消费者允许扩展，提供方新增字段需同步审查样本。
+
+在仓库根目录用 Bash 和已缓存依赖离线复现。使用 `-fae` 让一个模块失败后另一个模块仍可运行。
+
+```bash
+test_tracking_contract() {
+  mvn -o -B -ntp -fae -pl ecommerce-logistics,ecommerce-order -am -Dtest=TrackingProviderTest,TrackingConsumerTest,ShippingByOrderProviderTest,BuyerLogisticsControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+test_tracking_contract
+(
+  sample=ecommerce-logistics/src/test/resources/contracts/tracking-v1.json
+  original=$(cat "$sample") || exit 1
+  trap 'printf "%s\n" "$original" > "$sample"' EXIT
+  sed -i '0,/"desc":/s/"desc":/"description":/' "$sample"
+  test_tracking_contract
+) || echo "变异退出码为 $?，请核对双端断言"
+test_tracking_contract
+```
+
+首轮及还原后均通过 5 项（物流 2 项、订单 3 项），无错误或跳过。仅将 `data.tracks[0].desc` 改名为 `description` 时 Maven 退出码为 1，物流完整树比对失败，订单首节点描述读为 null，原查单和买家测试 3 项仍通过。此回归验证控制器绑定与样本解码，未覆盖真实网络、Feign 解码器、数据库排序或生产环境。回退可撤销本轮测试、样本与文档变更。

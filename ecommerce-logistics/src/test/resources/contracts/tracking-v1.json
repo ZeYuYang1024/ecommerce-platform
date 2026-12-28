@@ -1,0 +1,26 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "shippingNo": "SHIP-08",
+    "providerName": "顺丰速运",
+    "providerCode": "SF",
+    "trackingNo": "SF080001",
+    "shippingStatus": 2,
+    "shippingStatusText": "运输中",
+    "tracks": [
+      {
+        "time": "2026-06-08 14:23:45",
+        "desc": "已到达上海分拨中心",
+        "location": "上海",
+        "eventType": "ARRIVED"
+      },
+      {
+        "time": "2026-06-08 08:12:34",
+        "desc": "已揽收",
+        "location": null,
+        "eventType": "PICKED_UP"
+      }
+    ]
+  }
+}
