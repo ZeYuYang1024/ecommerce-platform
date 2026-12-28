@@ -20,6 +20,7 @@ import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.common.PaymentErrorCode;
 import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.dto.response.OutboxMessageVO;
 import com.ecommerce.payment.dto.response.PaymentVO;
 import com.ecommerce.payment.entity.Payment;
@@ -52,6 +53,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -92,19 +94,90 @@ class PaymentServiceImplTest {
         payment.setPayMethod("wx_jsapi");
     }
 
-    @Test
-    void manualRefundResultUsesOrderAndOriginalRequestId() {
-        var query = new OutboxQuery("manual-refund", "order-refunded", null, "ORDER-1:original-id");
-        var page = new Page<OutboxMessage>(1, 1);
-        when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
-        assertThat(service.manualRefundResult("ORDER-1", "original-id").status()).isEqualTo("UNKNOWN");
+    @Nested
+    class ManualRefundResultTests {
+        private final OutboxQuery query = new OutboxQuery("manual-refund", "order-refunded", null, "ORDER-1:original-id");
+        private final Page<OutboxMessage> page = new Page<>(1, 1);
+        private final ManualRefundResult unknown = new ManualRefundResult("UNKNOWN", null, null);
 
-        var outcome = new OutboxMessage();
-        outcome.setPayloadJson("{\"refundStatus\":\"SUCCESS\",\"refundNo\":\"REF-1\"}");
-        page.setRecords(List.of(outcome));
-        var result = service.manualRefundResult("ORDER-1", "original-id");
-        assertThat(result.status()).isEqualTo("SUCCESS");
-        assertThat(result.refundNo()).isEqualTo("REF-1");
+        @BeforeEach
+        void stubLocalQuery() {
+            when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
+        }
+
+        @Test
+        void returnsLocalSuccessWithoutOrderLookup() {
+            assertLocal("""
+                    {"refundStatus":"SUCCESS","refundNo":"REF-1"}
+                    """, new ManualRefundResult("SUCCESS", "REF-1", null));
+        }
+
+        @Test
+        void returnsLocalFailureWithoutOrderLookup() {
+            assertLocal("""
+                    {"refundStatus":"FAILED","refundNo":null,"failureReason":"支付状态不支持此次退款"}
+                    """, new ManualRefundResult("FAILED", null, "支付状态不支持此次退款"));
+        }
+
+        @Test
+        void returnsOrderRejectionWithReason() {
+            assertFallback(Result.ok("REJECTED"),
+                    new ManualRefundResult("REJECTED", null, "当前订单状态或剩余可退金额不支持此次退款"));
+        }
+
+        @Test
+        void returnsPendingOrderState() {
+            assertFallback(Result.ok("PENDING"), new ManualRefundResult("PENDING", null, null));
+        }
+
+        @Test
+        void returnsUnknownForUnknownOrderState() {
+            assertFallback(Result.ok("UNKNOWN"), unknown);
+        }
+
+        @Test
+        void returnsUnknownForUnrecognizedOrderState() {
+            assertFallback(Result.ok("UNRECOGNIZED"), unknown);
+        }
+
+        @Test
+        void returnsUnknownForNullOrderData() {
+            assertFallback(Result.ok(), unknown);
+        }
+
+        @Test
+        void returnsUnknownForNullOrderResponse() {
+            assertFallback(null, unknown);
+        }
+
+        @Test
+        void ignoresRejectionOnNon200Response() {
+            var response = Result.ok("REJECTED");
+            response.setCode(500);
+            assertFallback(response, unknown);
+        }
+
+        private void assertLocal(String payload, ManualRefundResult expected) {
+            var outcome = new OutboxMessage();
+            outcome.setPayloadJson(payload);
+            page.setRecords(List.of(outcome));
+
+            assertResult(expected);
+            verifyNoMoreInteractions(outboxService, orderClient);
+        }
+
+        private void assertFallback(Result<String> response, ManualRefundResult expected) {
+            when(orderClient.manualRefundState("ORDER-1", "original-id")).thenReturn(response);
+
+            assertResult(expected);
+            verify(orderClient).manualRefundState("ORDER-1", "original-id");
+            verifyNoMoreInteractions(outboxService, orderClient);
+        }
+
+        private void assertResult(ManualRefundResult expected) {
+            assertThat(service.manualRefundResult("ORDER-1", "original-id")).isEqualTo(expected);
+            verify(outboxService).queryMessages(query, 1, 1);
+        }
     }
 
     @Nested
