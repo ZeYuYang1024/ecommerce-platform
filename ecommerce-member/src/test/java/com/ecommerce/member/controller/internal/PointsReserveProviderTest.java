@@ -68,6 +68,8 @@ class PointsReserveProviderTest {
                     .andExpect(status().isOk())
                     .andReturn().getResponse();
             var actual = mapper.readTree(response.getContentAsByteArray());
+            assertThat(actual.at("/code").isIntegralNumber())
+                    .as("code must be a JSON integer").isTrue();
             assertThat(actual.at("/data/reservedPoints").isIntegralNumber()).isTrue();
             assertThat(actual.at("/code").asInt()).isEqualTo(200);
             assertThat(actual.at("/message").asString()).isEqualTo("success");

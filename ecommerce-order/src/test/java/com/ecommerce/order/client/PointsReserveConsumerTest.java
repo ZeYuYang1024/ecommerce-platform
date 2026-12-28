@@ -55,12 +55,15 @@ class PointsReserveConsumerTest {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var bytes = Files.readAllBytes(sample);
-            assertThat(mapper.readTree(bytes).at("/data/reservedPoints").isIntegralNumber())
+            var tree = mapper.readTree(bytes);
+            assertThat(tree.at("/code").isIntegralNumber())
+                    .as("code must be a JSON integer").isTrue();
+            assertThat(tree.at("/data/reservedPoints").isIntegralNumber())
                     .as("data.reservedPoints must be a JSON integer").isTrue();
             var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
             assertSuccessfulReservation(mapper.readValue(bytes, type));
 
-            var extended = (ObjectNode) mapper.readTree(bytes);
+            var extended = (ObjectNode) tree;
             extended.put("traceId", "trace-42");
             ((ObjectNode) extended.get("data")).put("remainingPoints", 650);
             assertSuccessfulReservation(mapper.readValue(mapper.writeValueAsBytes(extended), type));

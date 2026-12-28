@@ -414,3 +414,21 @@ javap -v -classpath ecommerce-order/target/classes com.ecommerce.order.client.Co
 下单测试保留折扣与用券断言，通过 Spring 事务同步管理器注册实际回调并触发完成通知。用券成功或抛错后回滚，均验证完成通知前没有释放，通知后仅调用一次释放入队，券 ID 与请求一致，订单号与写入订单及用券请求一致。提交、无券回滚、LegacyScope 生效时回滚均未调用释放入队。LegacyScope 用例在下单期间设置真实线程上下文，完成通知前清理。
 
 仅本地模拟事务完成状态，外部客户端、订单写入和释放入队均使用 mock，未连接数据库或生产环境，未验证消息投递及迟到释放时序。
+
+### 08 积分预占成功响应业务码类型
+
+会员测试在 MVC 实际响应上、订单测试在成功样本解码前分别检查 `/code` 为 JSON 整数，保留原有值、整树和扩展字段验证。仅加固本地契约测试，未改变生产解码行为，未做跨服务联调。
+
+仓库根目录离线验证（JDK 21、Maven 4.0.0-rc-7），按以下顺序执行。
+
+```bash
+mvn -o -B -ntp -pl ecommerce-order -am -Dtest=PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+mvn -o -B -ntp -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,MemberInternalControllerTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test -fae
+mvn -o -B -ntp -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,MemberInternalControllerTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+1. 加固前只将 `points-reserve-success-v1.json` 的 code 改为字符串 `"200"`，订单 2 项通过，Jackson 自动转换掩盖了类型变化。
+2. 加固后保留变异样本，在会员测试读取 actual 后临时将其 code 同步改为字符串。第二条命令退出 1，双端成功用例均在新增整数断言失败，其余 4 项通过。
+3. 删除模拟并恢复样本，SHA-256 与变异前一致（`74d9b9cc9da5333bd0d3f7c2eaa282139768c753153067cd6311e45f1864fb16`）。第三条命令退出 0，含原控制器在内共 6 项通过，无跳过。
+
+回退时仅撤销本次业务码测试加固提交，保留已合并历史和两份原始样本。
