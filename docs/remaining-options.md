@@ -173,3 +173,26 @@ test_tracking_contract
 ```
 
 首轮及还原后均通过 5 项（物流 2 项、订单 3 项），无错误或跳过。仅将 `data.tracks[0].desc` 改名为 `description` 时 Maven 退出码为 1，物流完整树比对失败，订单首节点描述读为 null，原查单和买家测试 3 项仍通过。此回归验证控制器绑定与样本解码，未覆盖真实网络、Feign 解码器、数据库排序或生产环境。回退可撤销本轮测试、样本与文档变更。
+
+## 05/08 发货占用写协议
+
+按[固定协议](shipping-claim-contract.md)分别验证两端。物流用 SpringMvcContract 解析真实 OrderClient，内存 Client 捕获占用、确认、普通释放和取消释放请求，逐项检查 HTTP 方法、含订单 ID 的路径及完整查询参数。订单用独立 MockMvc 检查 HTTP 200、业务码 200 和 Claims 唯一调用及实参，另测旧占用请求省略 shippingId 和 managed 时传入 null 和 false。
+
+在仓库根目录用 Bash 离线复现。变异只改物流测试的预期路径，子 shell 退出时恢复。
+
+```bash
+test_shipping_claim() {
+  mvn -o -B -ntp -fae -pl ecommerce-logistics,ecommerce-order -am -Dtest=ShippingClaimConsumerTest,ShippingClaimProviderTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+test_shipping_claim
+(
+  test_file=ecommerce-logistics/src/test/java/com/ecommerce/logistics/client/ShippingClaimConsumerTest.java
+  original=$(cat "$test_file") || exit 1
+  trap 'printf "%s\n" "$original" > "$test_file"' EXIT
+  sed -i 's|BASE + "/cancelled"|BASE|' "$test_file"
+  test_shipping_claim
+) || echo "变异退出码为 $?"
+test_shipping_claim
+```
+
+首轮及恢复后均通过 9 项（物流 4 项、订单 5 项），无错误或跳过。将取消释放的预期路径改为普通释放路径后，实际请求仍带 `/cancelled`，仅 ShippingClaimConsumerTest.releaseCancelledShipping 失败，Maven 退出码为 1。未改生产映射。物流响应由测试模拟，两端未串联，不覆盖真实网络、响应解码、数据库释放效果或跨服务重试。
