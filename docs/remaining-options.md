@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要 v1 样本，双方保留各自的 FulfillmentSummaryVO，双端定向测试通过。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要 v1 样本，商品维护商家 SPU 回查 v1 样本。两组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -63,6 +63,22 @@ bash scripts/test-order-phase1-mysql.sh -- mvn -o -B -ntp -pl ecommerce-order -a
 
 基线 `ab8b90b` 中，`ProductController` 与 `ProductSpuClient` 均声明 `GET /api/v1/internal/spu-ids`，必填查询参数为 `Long merchantId`，返回 `Result<List<Long>>`。公共 `JacksonConfig` 将 Long 序列化为字符串。既有履约样本仅覆盖物流摘要，商品控制器测试未覆盖此方法，09 的权限测试直接模拟客户端返回值，绕过了 JSON 解码。若协议变更引发解码异常，`OrderMerchantScope.loadMerchantSpuIds` 会返回空列表，商家可能看不到依赖回查的旧单。
 
-计划由商品维护唯一成功响应样本，包含大于 2^53 的奇数 ID（如 `"9007199254740993"`）。双端核对映射与必填参数。商品侧用模拟服务验证真实控制器透传商家 ID，并用公共配置严格比对 JSON 树。订单侧按 Feign 方法声明的泛型解码同一样本，独立断言业务码和精确的 Long 列表，再用真实权限组件验证码为 200 时接受、仅改为非 200 时拒绝相同数据。
+商品维护唯一[成功响应样本](../ecommerce-product/src/test/resources/contracts/merchant-spu-ids-v1.json)。订单从 Maven 模块目录读取相邻商品源码中的同一文件。双端检查 GET 映射和必填参数声明。商品侧用模拟服务验证真实控制器透传商家 ID，并按公共 `JacksonConfig` 序列化后严格比对 JSON 树。订单侧用同一配置按 Feign 方法实际返回泛型解码，核对业务码 200 和精确列表 `[101L, 9007199254740993L]`。真实 `OrderMerchantScope` 接受该列表，仅将业务码改为 500 后返回空列表。
 
-本次仅做静态审查。后续限离线 Maven 双模块定向测试，计划临时改动样本 ID 检查双端能否同时检出偏差，恢复后复测并记录命令。不改生产代码，不连接数据库、生产环境或实际网络服务，不覆盖 HTTP 和完整 Feign 解码链。
+在仓库根目录运行，需本地已缓存 Maven 依赖。以下 Bash 命令在子 shell 退出时还原样本，`-fae` 让两端都执行。
+
+```bash
+test_merchant_spu() {
+  mvn -o -B -ntp -fae -pl ecommerce-product,ecommerce-order -am -Dtest=MerchantSpuProviderTest,MerchantSpuConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+test_merchant_spu
+(
+  sample=ecommerce-product/src/test/resources/contracts/merchant-spu-ids-v1.json
+  trap 'sed -i s/9007199254740995/9007199254740993/ "$sample"' EXIT
+  sed -i s/9007199254740993/9007199254740995/ "$sample"
+  test_merchant_spu
+) || echo "变异阶段退出码为 $?，请核对两端失败断言"
+test_merchant_spu
+```
+
+首轮和还原后均通过 4 项（商品、订单各 2 项），无错误或跳过。将超过 2^53 的奇数 ID 从 `"9007199254740993"` 改为 `"9007199254740995"` 后，Maven 退出码为 1，商品 JSON 树和订单 Long 列表断言各失败 1 项，两项映射检查通过。测试不经过 HTTP 或完整 Feign 解码链，不连接数据库、生产环境或实际网络服务。
