@@ -8,9 +8,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.lang.reflect.ParameterizedType;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -24,6 +26,12 @@ class FulfillmentSummaryProviderTest {
     void postsToFulfillmentSummary() throws Exception {
         var controller = InternalLogisticsController.class;
         var method = controller.getMethod("getFulfillmentSummary", List.class);
+        var body = method.getParameters()[0];
+        assertThat(body.isAnnotationPresent(RequestBody.class)).isTrue();
+        assertThat(body.getParameterizedType()).isInstanceOfSatisfying(ParameterizedType.class, type -> {
+            assertThat(type.getRawType()).isEqualTo(List.class);
+            assertThat(type.getActualTypeArguments()).containsExactly(Long.class);
+        });
         assertThat(controller.getAnnotation(RequestMapping.class).value())
                 .containsExactly("/api/v1/internal/logistics");
         assertThat(method.getAnnotation(PostMapping.class).value()).containsExactly("/fulfillment-summary");
