@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求 v1 样本。七组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券与验券请求 v1 样本。八组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -268,3 +268,29 @@ test "$before" = "$(git hash-object "$f")" && check_coupon_use
 实测基线退出 0，订单 1 项、券端 2 项通过。改名后退出 1，订单 JSON 树仍含 userCouponId，与样本 userCouponKey 不符。券端普通分支收到 null，Mockito 参数校验失败，受保护分支将 null 拆箱为 long 时抛出空指针异常。合计 2 项断言失败、1 项执行错误。恢复后样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
 
 字符串类型由订单端树比较约束，MVC 也可能接受数字。测试替代 Feign 传输、响应解码、认证和服务实现，未覆盖生产 Feign 自动配置、真实网络、数据库或实际核销，未访问生产。回退时删除新增两端测试和样本，撤销本文相关变更。
+
+## 08 订单验券请求
+
+按[验券契约审查](coupon-verify-contract-review.md)，券端维护唯一静态样本 `coupon-verify-v1.json`。两端独立写定参数。平台 Jackson 将 userCouponId 和 userId 写成字符串 "9007199254740993" 和 "9007199254740995"，将商家 Long 键写成对象成员名 "101" 和 "202"。两笔小计 100.12、23.45 和总额 123.57 均为 JSON 数字。小计之和等于总额仅是本样本条件，商家 ID 为空的订单行可能只计入总额。
+
+订单端使用 SpringMvcContract 和平台 JsonMapper 调用 CouponClient.verify，本地截获唯一一次 POST /api/v1/internal/coupons/verify。完整请求与样本均以 BigDecimal 读取小数并比较 JSON 树，避免 double 舍入。券端用 standalone MockMvc 发送样本原文，要求 HTTP 和业务码均为 200，并核对 CouponService.verify 仅调用一次，四参精确匹配，包括每个 Long 键对应的 BigDecimal 金额。
+
+在仓库根目录用 Bash 和缓存依赖离线复现，-fae 使变异后两端均执行。
+
+```bash
+check_coupon_verify() {
+  mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+f=ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json
+before=$(git hash-object "$f")
+check_coupon_verify || exit $?
+(
+  trap 'sed -i s/merchantAmounts/merchantSubtotals/g "$f"' EXIT
+  sed -i s/merchantSubtotals/merchantAmounts/g "$f" && check_coupon_verify
+) || echo "mutation=$?"
+test "$before" = "$(git hash-object "$f")" && check_coupon_verify
+```
+
+实测基线退出 0，两端各 1 项通过。将 merchantSubtotals 改名为 merchantAmounts 后退出 1，两端各 1 项断言失败，无执行错误。订单端实际仍发送 merchantSubtotals。券端两个成功码仍为 200，但服务第四参为 null。恢复后样本 Git 对象哈希一致，复测退出 0，两项均通过。
+
+字符串 ID 的线上格式由订单端树比较约束，MVC 可能接受数字。测试替代传输、响应解码和服务实现，未覆盖生产 Feign 自动配置、真实网络、数据库、验券业务计算或灰度新协议，未访问生产。回退时删除新增双端测试和样本，撤销本文相关变更。
