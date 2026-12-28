@@ -798,6 +798,124 @@ def finance():
                 print("settled", ledger())
 
 
+def manual(cid, amounts, targets):
+    before = balance()
+    b = issue("manual" + str(cid), cid)
+    order = call(body=b)[1]["data"]
+    no = order["orderNo"]
+    admin = url["payment"] + "/api/v1/admin"
+
+    def event(db, topic, key):
+        result = sql(
+            f"select payload_json from ecommerce_{db}.message_outbox where topic='{topic}' and aggregate_id='{key}'"
+        )
+        assert result, (topic, key)
+        return result
+
+    def status():
+        return sql(f"select status from `order` where order_no='{no}'")
+
+    def ledger():
+        return sql(
+            f"select spent,restored,reward,reward_reversed,growth,growth_reversed from ecommerce_member.member_order_finance where order_no='{no}'"
+        )
+
+    res = requests.post(
+        url["payment"] + "/api/v1/payment/pay",
+        headers={"X-User-Id": "701"},
+        json=dict(orderNo=no, amount=17),
+        timeout=10,
+    ).json()
+    assert res["code"] == 200, res
+    paid = event("payment", "order-paid", no)
+    early = len(amounts) == 1
+    if not early:
+        deliver("order", "orderPaidConsumer", paid)
+        deliver("member", "orderPaidConsumer", paid)
+        wait(lambda: balance() == before - 183)
+    for i, (amount, target) in enumerate(zip(amounts, targets)):
+        key = "r" + str(i)
+        res = requests.post(
+            admin + "/payment/" + no + "/refund",
+            json=dict(clientRequestId=key, reason="test", amount=amount),
+            timeout=10,
+        ).json()
+        print("manual", cid, amount, status(), res["code"])
+        assert res["code"] == 200, res
+        request = event("order", "after-sale-refund-requested", no + ":" + key)
+        deliver("payment", "afterSaleRefundRequestConsumer", request)
+        refund = event("payment", "order-refunded", no + ":" + key)
+        assert json.loads(refund)["refundStatus"] == "SUCCESS", refund
+        for _ in range(2):
+            deliver("order", "afterSaleRefundedConsumer", refund)
+            if not early:
+                deliver("member", "orderRefundedConsumer", refund)
+        if early:
+            import broker
+
+            def apply_retry(payload):
+                deliver("member", "orderRefundedConsumer", payload)
+                wait(lambda: ledger().split()[1:2] == ["200"])
+                assert balance() == before
+
+            broker.redeliver(refund, apply_retry)
+        wait(lambda: ledger().split()[1:2] == [str(target)])
+        print("applied", ledger())
+    wait(lambda: status() == "5")
+    if early:
+        for s in ["order", "member"]:
+            deliver(s, "orderPaidConsumer", paid)
+    assert status() == "5" and balance() == before
+    assert ledger().split() == ["200", "200"] + (["0"] if early else ["17"]) * 4
+    assert (
+        sql(f"select order_no from ecommerce_coupon.user_coupon where id={cid}") == no
+    )
+    for db in ["order", "member"]:
+        assert sql(
+            f"select count(*) from ecommerce_{db}.checkout_refund where order_no='{no}'"
+        ) == str(len(amounts))
+    return no
+
+
+def settle(no):
+    sql(f"""update ecommerce_payment.payment set paid_at='2025-01-01 23:59:59' where order_no='{no}';
+    update ecommerce_payment.refund set created_at='2025-01-02 00:00:00' where order_no='{no}'""")
+    for day, expected in [(1, (1, 17, 0, 0)), (2, (0, 0, 3, 17))]:
+        for _ in range(2):
+            r = requests.post(
+                url["payment"] + "/api/v1/admin/settlements",
+                params={"date": f"2025-01-0{day}"},
+                timeout=10,
+            ).json()
+            assert r["code"] == 200, r
+            actual = tuple(
+                r["data"]["total" + key]
+                for key in [
+                    "PaymentCount",
+                    "PaymentAmount",
+                    "RefundCount",
+                    "RefundAmount",
+                ]
+            )
+            print("settlement", day, actual)
+            assert actual == expected
+
+
+def drain():
+    def backlog():
+        return sql("""select count(*) from ecommerce_member.checkout_wakeup;
+        select count(*) from checkout_work where state<>'DONE' or acked_revision<target_revision and kind like 'NOTIFY%';
+        select count(*) from checkout_payment_gap;
+        select count(*) from ecommerce_coupon.checkout_coupon_inbox where state<>'DONE';
+        select count(*) from `order` where manual_refund_key is not null or (status=4 and payment_refund_required=1)""").split()
+
+    print("pending", backlog())
+    try:
+        wait(lambda: backlog() == ["0"] * 5, 40)
+    finally:
+        print("final pending", backlog())
+
+
 def kill(s):
     process[s].kill()
     process[s].wait()
@@ -844,6 +962,10 @@ if __name__ == "__main__":
         else:
             suite()
         finance()
+        if not os.getenv("REPRO_OLD"):
+            manual(912, [17], [200])
+            settle(manual(913, [3, 4, 10], [35, 82, 200]))
+            drain()
     finally:
         for s in process:
             kill(s)
