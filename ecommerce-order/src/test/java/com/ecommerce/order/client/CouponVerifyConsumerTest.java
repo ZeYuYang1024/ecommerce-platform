@@ -60,8 +60,15 @@ class CouponVerifyConsumerTest {
         var method = CouponClient.class.getMethod("verify", CouponVerifyRequest.class);
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
+            var bytes = Files.readAllBytes(sample);
+            var response = mapper.readTree(bytes);
+            assertThat(response.at("/code").isIntegralNumber()).as("/code").isTrue();
+            assertThat(response.at("/data/valid").isBoolean()).as("/data/valid").isTrue();
+            assertThat(response.at("/data/discount").isNumber()).as("/data/discount").isTrue();
+            assertThat(response.at("/data/templateId").isString()).as("/data/templateId").isTrue();
+
             var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
-            Result<?> result = mapper.readValue(Files.readAllBytes(sample), type);
+            Result<?> result = mapper.readValue(bytes, type);
             assertThat(result.getCode()).isEqualTo(200);
             assertThat(result.getMessage()).isEqualTo("success");
             assertThat(result.getData()).isInstanceOfSatisfying(CouponVerifyVO.class, coupon -> {
