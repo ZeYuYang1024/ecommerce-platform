@@ -16,7 +16,4 @@ public interface CouponClient {
 
     @PostMapping("/api/v1/internal/coupons/use")
     Result<Void> use(@RequestBody CouponUseRequest request);
-
-    @PostMapping("/api/v1/internal/coupons/release")
-    Result<Void> release(@RequestBody CouponUseRequest request);
 }
