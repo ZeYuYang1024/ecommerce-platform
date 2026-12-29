@@ -1,0 +1,4 @@
+{
+  "before": {"requestId": "full-1", "reason": "cancel order", "amount": null, "afterShipment": false},
+  "after": {"requestId": "partial-2", "reason": "damaged item", "amount": 12.34, "afterShipment": true}
+}
