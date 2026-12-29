@@ -2,6 +2,7 @@ package com.ecommerce.order.outbox;
 
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
+import com.ecommerce.common.dto.OrderItemMessage;
 import com.ecommerce.common.dto.RecommendationSignal;
 import com.ecommerce.common.dto.SeckillStockReleaseMessage;
 import com.ecommerce.common.outbox.OutboxLease;
@@ -144,6 +145,37 @@ class OrderOutboxPublisherTest {
 
         verify(outboxService).markFailed(same(LEASE), eq(reason));
         verifyNoMoreInteractions(outboxService);
+    }
+
+    @Test
+    void shouldMarkStockConsumptionSentOnlyForTheClaimedLease() {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifyStockConsumption(sendResult(SendStatus.SEND_OK));
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedResults")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedStockConsumption(SendResult result, String status) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifyStockConsumption(result);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    private void publishAndVerifyStockConsumption(SendResult result) {
+        var payload = publishAndCapture("order-stock-consumed", """
+                {"orderNo":"ORD-91","items":[{"skuId":4294967311,"quantity":2},{"skuId":22,"quantity":3}]}
+                """, result);
+        assertThat(payload).isExactlyInstanceOf(OrderInventoryMessage.class);
+        assertThat(payload).isEqualTo(new OrderInventoryMessage("ORD-91", null, null, List.of(
+                new OrderItemMessage(4294967311L, 2), new OrderItemMessage(22L, 3))));
     }
 
     private void publishAndVerifyCouponRelease(SendResult result) {
