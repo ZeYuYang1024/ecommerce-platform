@@ -30,8 +30,8 @@ class RefundLedgerAttemptTest {
 
     static Stream<Arguments> attempts() {
         return Stream.of(
-                arguments(request(null, 0), "MANUAL", "manual-42"),
-                arguments(request(null, 2), "MANUAL", "manual-42"),
+                arguments(request(null, 0), "MANUAL", "order-5:manual-42"),
+                arguments(request(null, 2), "MANUAL", "order-5:manual-42"),
                 arguments(request(9L, 0), "AFTER_SALE", "9"),
                 arguments(request(9L, 2), "AFTER_SALE", "9:2"));
     }
@@ -60,7 +60,7 @@ class RefundLedgerAttemptTest {
                 arguments(retry, "AFTER_SALE", "9:2", "after_sale_id", 10L),
                 arguments(retry, "AFTER_SALE", "9:2", "after_sale_id", null),
                 arguments(retry, "AFTER_SALE", "9:2", "refund_attempt", 1),
-                arguments(request(null, 0), "MANUAL", "manual-42", "after_sale_id", 9L),
+                arguments(request(null, 0), "MANUAL", "order-5:manual-42", "after_sale_id", 9L),
                 arguments(request(9L, 0), "AFTER_SALE", "9", "refund_attempt", null));
     }
 
@@ -110,7 +110,7 @@ class RefundLedgerAttemptTest {
 
     private static AfterSaleRefundRequest request(Long afterSaleId, int attempt) {
         return new AfterSaleRefundRequest(afterSaleId, 5L, "order-5", 21L, "refund", attempt,
-                BigDecimal.TEN, afterSaleId == null ? "manual-42" : null);
+                BigDecimal.TEN, afterSaleId == null ? "order-5:manual-42" : null);
     }
 
     private static Map<String, Object> row(AfterSaleRefundRequest request, String status) {
