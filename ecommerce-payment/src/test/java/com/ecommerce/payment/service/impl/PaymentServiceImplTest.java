@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.common.dto.OrderPaidMessage;
@@ -20,6 +21,7 @@ import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.common.PaymentErrorCode;
 import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
+import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.dto.response.OutboxMessageVO;
 import com.ecommerce.payment.dto.response.PaymentVO;
 import com.ecommerce.payment.entity.Payment;
@@ -32,13 +34,27 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -50,8 +66,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -92,19 +112,154 @@ class PaymentServiceImplTest {
         payment.setPayMethod("wx_jsapi");
     }
 
-    @Test
-    void manualRefundResultUsesOrderAndOriginalRequestId() {
-        var query = new OutboxQuery("manual-refund", "order-refunded", null, "ORDER-1:original-id");
-        var page = new Page<OutboxMessage>(1, 1);
-        when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
-        assertThat(service.manualRefundResult("ORDER-1", "original-id").status()).isEqualTo("UNKNOWN");
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void manualRefundRequestV1(boolean afterShipment) throws Exception {
+        var method = OrderClient.class.getMethod("requestManualRefund", String.class, ManualRefundCommand.class);
+        assertThat(method.getAnnotation(PostMapping.class).value())
+                .containsExactly("/api/v1/internal/orders/{orderNo}/manual-refunds");
+        var path = method.getParameters()[0];
+        var variable = path.getAnnotation(PathVariable.class);
+        assertThat(variable.value().isEmpty() ? path.getName() : variable.value()).isEqualTo("orderNo");
+        assertThat(method.getParameters()[1].isAnnotationPresent(RequestBody.class)).isTrue();
 
-        var outcome = new OutboxMessage();
-        outcome.setPayloadJson("{\"refundStatus\":\"SUCCESS\",\"refundNo\":\"REF-1\"}");
-        page.setRecords(List.of(outcome));
-        var result = service.manualRefundResult("ORDER-1", "original-id");
-        assertThat(result.status()).isEqualTo("SUCCESS");
-        assertThat(result.refundNo()).isEqualTo("REF-1");
+        when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+        when(orderClient.requestManualRefund(eq(payment.getOrderNo()), any())).thenReturn(Result.ok());
+        var request = new RefundRequest();
+        request.setClientRequestId(afterShipment ? "partial-2" : "full-1");
+        request.setReason(afterShipment ? "  damaged item  " : "  cancel order  ");
+        request.setAmount(afterShipment ? new BigDecimal("12.34") : null);
+        if (afterShipment) {
+            service.refundAfterShipment(payment.getOrderNo(), request);
+        } else {
+            service.refund(payment.getOrderNo(), request);
+        }
+
+        var command = ArgumentCaptor.forClass(ManualRefundCommand.class);
+        verify(orderClient).requestManualRefund(eq(payment.getOrderNo()), command.capture());
+        var sample = Path.of("../ecommerce-order/src/test/resources/contracts/manual-refund-request-v1.json");
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var body = mapper.readTree(mapper.writeValueAsBytes(command.getValue()));
+            assertThat(body.path("afterShipment").isBoolean()).isTrue();
+            assertThat(afterShipment ? body.path("amount").isNumber() : body.path("amount").isNull()).isTrue();
+            assertThat(body).isEqualTo(mapper.readTree(Files.readAllBytes(sample)).path(afterShipment ? "after" : "before"));
+        }
+    }
+
+    @Nested
+    class ManualRefundResultTests {
+        private final OutboxQuery query = new OutboxQuery("manual-refund", "order-refunded", null, "ORDER-1:original-id");
+        private final Page<OutboxMessage> page = new Page<>(1, 1);
+        private final ManualRefundResult unknown = new ManualRefundResult("UNKNOWN", null, null);
+
+        @BeforeEach
+        void stubLocalQuery() {
+            when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"REJECTED", "PENDING", "UNKNOWN"})
+        void manualRefundStateV1(String state) throws Exception {
+            var method = OrderClient.class.getMethod("manualRefundState", String.class, String.class);
+            assertThat(method.getAnnotation(GetMapping.class).value())
+                    .containsExactly("/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}");
+            assertThat(method.getParameters()).extracting(parameter -> {
+                var variable = AnnotatedElementUtils.findMergedAnnotation(parameter, PathVariable.class);
+                assertThat(variable).isNotNull();
+                return variable.value().isEmpty() ? parameter.getName() : variable.value();
+            }).containsExactly("orderNo", "requestId");
+
+            var sample = Path.of("../ecommerce-order/src/test/resources/contracts/manual-refund-state-v1.json");
+            try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+                var mapper = context.getBean(JsonMapper.class);
+                var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
+                assertThat(type.getRawClass()).isEqualTo(Result.class);
+                assertThat(type.containedType(0).getRawClass()).isEqualTo(String.class);
+                var body = mapper.readTree(Files.readAllBytes(sample)).required(state);
+                Result<String> response = mapper.treeToValue(body, type);
+                assertThat(response.getCode()).isEqualTo(200);
+                assertThat(response.getMessage()).isEqualTo("success");
+                assertThat(response.getData()).isEqualTo(state);
+
+                String reason = "REJECTED".equals(state) ? "当前订单状态或剩余可退金额不支持此次退款" : null;
+                assertFallback(response, new ManualRefundResult(state, null, reason));
+            }
+        }
+
+        @Test
+        void returnsLocalSuccessWithoutOrderLookup() {
+            assertLocal("""
+                    {"refundStatus":"SUCCESS","refundNo":"REF-1"}
+                    """, new ManualRefundResult("SUCCESS", "REF-1", null));
+        }
+
+        @Test
+        void returnsLocalFailureWithoutOrderLookup() {
+            assertLocal("""
+                    {"refundStatus":"FAILED","refundNo":null,"failureReason":"支付状态不支持此次退款"}
+                    """, new ManualRefundResult("FAILED", null, "支付状态不支持此次退款"));
+        }
+
+        @Test
+        void returnsOrderRejectionWithReason() {
+            assertFallback(Result.ok("REJECTED"),
+                    new ManualRefundResult("REJECTED", null, "当前订单状态或剩余可退金额不支持此次退款"));
+        }
+
+        @Test
+        void returnsPendingOrderState() {
+            assertFallback(Result.ok("PENDING"), new ManualRefundResult("PENDING", null, null));
+        }
+
+        @Test
+        void returnsUnknownForUnknownOrderState() {
+            assertFallback(Result.ok("UNKNOWN"), unknown);
+        }
+
+        @Test
+        void returnsUnknownForUnrecognizedOrderState() {
+            assertFallback(Result.ok("UNRECOGNIZED"), unknown);
+        }
+
+        @Test
+        void returnsUnknownForNullOrderData() {
+            assertFallback(Result.ok(), unknown);
+        }
+
+        @Test
+        void returnsUnknownForNullOrderResponse() {
+            assertFallback(null, unknown);
+        }
+
+        @Test
+        void ignoresRejectionOnNon200Response() {
+            var response = Result.ok("REJECTED");
+            response.setCode(500);
+            assertFallback(response, unknown);
+        }
+
+        private void assertLocal(String payload, ManualRefundResult expected) {
+            var outcome = new OutboxMessage();
+            outcome.setPayloadJson(payload);
+            page.setRecords(List.of(outcome));
+
+            assertResult(expected);
+            verifyNoMoreInteractions(outboxService, orderClient);
+        }
+
+        private void assertFallback(Result<String> response, ManualRefundResult expected) {
+            when(orderClient.manualRefundState("ORDER-1", "original-id")).thenReturn(response);
+
+            assertResult(expected);
+            verify(orderClient).manualRefundState("ORDER-1", "original-id");
+            verifyNoMoreInteractions(outboxService, orderClient);
+        }
+
+        private void assertResult(ManualRefundResult expected) {
+            assertThat(service.manualRefundResult("ORDER-1", "original-id")).isEqualTo(expected);
+            verify(outboxService).queryMessages(query, 1, 1);
+        }
     }
 
     @Nested
@@ -317,6 +472,105 @@ class PaymentServiceImplTest {
     }
 
     @Nested
+    class MerchantRefundTests {
+        private final String orderNo = "202605091200000001";
+        private final String requestId = "merchant-12";
+        private final BigDecimal amount = new BigDecimal("123.45");
+
+        private RefundRequest request() {
+            var request = new RefundRequest();
+            request.setClientRequestId(requestId);
+            request.setReason("  merchant refund  ");
+            request.setAmount(amount);
+            return request;
+        }
+
+        static List<Result<Boolean>> deniedOwnership() {
+            var unavailable = Result.ok(true);
+            unavailable.setCode(503);
+            return Arrays.asList(null, unavailable, Result.ok(), Result.ok(false));
+        }
+
+        // Keep stubbed calls visible to verifyNoMoreInteractions under STRICT_STUBS.
+        private void stubOwnership(Result<Boolean> response) {
+            lenient().when(orderClient.merchantOwnsEntireOrder(2001L, orderNo)).thenReturn(response);
+        }
+
+        private void verifyDenied() {
+            verify(orderClient).merchantOwnsEntireOrder(2001L, orderNo);
+            verifyNoMoreInteractions(orderClient);
+            verifyNoInteractions(paymentMapper, refundMapper, outboxService, rocketMQTemplate);
+        }
+
+        @ParameterizedTest
+        @MethodSource("deniedOwnership")
+        void rejectsRefundBeforePaymentLookup(Result<Boolean> response) {
+            stubOwnership(response);
+
+            assertThatThrownBy(() -> service.refundByMerchant(2001L, orderNo, request()))
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND));
+            verifyDenied();
+        }
+
+        @ParameterizedTest
+        @MethodSource("deniedOwnership")
+        void rejectsResultBeforeOutboxLookup(Result<Boolean> response) {
+            stubOwnership(response);
+
+            assertThatThrownBy(() -> service.manualRefundResultByMerchant(2001L, orderNo, requestId))
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND));
+            verifyDenied();
+        }
+
+        @Test
+        void authorizesBeforePaymentLookupAndRefundCommand() {
+            stubOwnership(Result.ok(true));
+            lenient().when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            var command = new ManualRefundCommand(requestId, "merchant refund", amount, false);
+            lenient().when(orderClient.requestManualRefund(orderNo, command)).thenReturn(Result.ok());
+
+            PaymentVO result = service.refundByMerchant(2001L, orderNo, request());
+
+            var calls = inOrder(orderClient, paymentMapper);
+            calls.verify(orderClient).merchantOwnsEntireOrder(2001L, orderNo);
+            ArgumentCaptor<LambdaQueryWrapper<Payment>> lookup = ArgumentCaptor.captor();
+            calls.verify(paymentMapper).selectOne(lookup.capture());
+            calls.verify(orderClient).requestManualRefund(orderNo, command);
+            verifyNoMoreInteractions(orderClient, paymentMapper);
+            verifyNoInteractions(refundMapper, outboxService, rocketMQTemplate);
+            LambdaQueryWrapper<Payment> wrapper = lookup.getValue();
+            assertThat(wrapper.getSqlSegment()).contains("order_no =");
+            assertThat(wrapper.getParamNameValuePairs().values()).containsExactly(orderNo);
+            assertThat(result).usingRecursiveComparison().ignoringFields("statusText").isEqualTo(payment);
+            assertThat(result.getStatusText()).isEqualTo("已支付");
+        }
+
+        @Test
+        void authorizesBeforeLocalResultLookup() {
+            stubOwnership(Result.ok(true));
+            var query = new OutboxQuery("manual-refund", "order-refunded", null, orderNo + ":" + requestId);
+            var message = new OutboxMessage();
+            message.setPayloadJson("""
+                    {"refundStatus":"FAILED","refundNo":"REF-12","failureReason":"refund declined"}
+                    """);
+            var page = new Page<OutboxMessage>(1, 1);
+            page.setRecords(List.of(message));
+            lenient().when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
+
+            var result = service.manualRefundResultByMerchant(2001L, orderNo, requestId);
+
+            var calls = inOrder(orderClient, outboxService);
+            calls.verify(orderClient).merchantOwnsEntireOrder(2001L, orderNo);
+            calls.verify(outboxService).queryMessages(query, 1, 1);
+            verifyNoMoreInteractions(orderClient, outboxService);
+            verifyNoInteractions(paymentMapper, refundMapper, rocketMQTemplate);
+            assertThat(result).isEqualTo(new ManualRefundResult("FAILED", "REF-12", "refund declined"));
+        }
+    }
+
+    @Nested
     class RefundTests {
         @Test
         void adminRefundRequestsOrderGuardBeforeWritingAnyRefund() {
@@ -400,20 +654,6 @@ class PaymentServiceImplTest {
                     .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
                     .isEqualTo(PaymentErrorCode.REFUND_AMOUNT_INVALID.getCode());
             verify(orderClient, never()).requestManualRefund(anyString(), any());
-        }
-
-        @Test
-        void shouldRejectMerchantRefundForForeignOrder() {
-            when(orderClient.merchantOwnsEntireOrder(2001L, "202605091200000001"))
-                    .thenReturn(Result.ok(false));
-
-            RefundRequest req = new RefundRequest();
-            req.setReason("merchant refund");
-
-            assertThatThrownBy(() -> service.refundByMerchant(2001L, "202605091200000001", req))
-                    .isInstanceOf(BusinessException.class)
-                    .extracting(e -> ((BusinessException) e).getErrorCode().getCode())
-                    .isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND.getCode());
         }
 
         @Test
