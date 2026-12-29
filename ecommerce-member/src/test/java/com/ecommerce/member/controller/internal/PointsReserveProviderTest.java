@@ -1,50 +1,82 @@
 package com.ecommerce.member.controller.internal;
 
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.member.dto.response.internal.PointsReserveResponse;
+import com.ecommerce.member.dto.request.internal.PointsReserveRequest;
 import com.ecommerce.member.service.PointsReservationService;
 import com.ecommerce.member.service.RefundCompensationService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import tools.jackson.databind.json.JsonMapper;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class PointsReserveProviderTest {
     @Test
-    void returnsStableReservationFields() throws Exception {
+    void bindsReservationWithoutCheckoutDriver() throws Exception {
+        var service = mock(PointsReservationService.class);
+        var controller = new MemberInternalController(service, mock(RefundCompensationService.class));
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        var sample = new ClassPathResource("contracts/points-reserve-v1.json");
+
+        mvc.perform(post("/api/v1/internal/member/points/reservations")
+                        .contentType(MediaType.APPLICATION_JSON).content(sample.getContentAsByteArray()))
+                .andExpect(status().isOk());
+
+        var captured = ArgumentCaptor.forClass(PointsReserveRequest.class);
+        verify(service).reserve(captured.capture());
+        verifyNoMoreInteractions(service);
+        var request = captured.getValue();
+        assertThat(request.getUserId()).isEqualTo(9007199254740993L);
+        assertThat(request.getOrderNo()).isEqualTo("ORD-42");
+        assertThat(request.getSceneType()).isEqualTo("ORDER_DEDUCTION");
+        assertThat(request.getPoints()).isEqualTo(350);
+        assertThat(request.getIdempotencyKey()).isEqualTo("reserve:ORD-42");
+    }
+
+    @Test
+    void returnsSuccessfulReservationWithoutCheckoutDriver() throws Exception {
         var service = mock(PointsReservationService.class);
         var reservation = new PointsReserveResponse();
-        reservation.setReservationNo("PR1");
-        reservation.setReservedPoints(120);
+        reservation.setReservationNo("PR-42");
+        reservation.setReservedPoints(350);
         reservation.setStatus("RESERVED");
-        when(service.reserve(any())).thenReturn(reservation);
+        when(service.reserve(any(PointsReserveRequest.class))).thenReturn(reservation);
 
         var controller = new MemberInternalController(service, mock(RefundCompensationService.class));
-        var response = MockMvcBuilders.standaloneSetup(controller).build()
-                .perform(post("/api/v1/internal/member/points/reservations")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"userId":10001,"orderNo":"ORD-1","sceneType":"ORDER_DEDUCTION",
-                                 "points":120,"idempotencyKey":"reserve:ORD-1"}
-                                """))
-                .andExpect(status().isOk())
-                .andReturn().getResponse();
-
-        var mapper = JsonMapper.builder().build();
+        var request = new ClassPathResource("contracts/points-reserve-v1.json");
         var sample = new ClassPathResource("contracts/points-reserve-success-v1.json");
-        var expected = mapper.readTree(sample.getContentAsByteArray());
-        var actual = mapper.readTree(response.getContentAsByteArray());
-        for (String path : new String[]{"/code", "/message", "/data/reservationNo",
-                "/data/reservedPoints", "/data/status"}) {
-            assertThat(expected.at(path).isValueNode()).as("sample %s", path).isTrue();
-            assertThat(actual.at(path)).as(path).isEqualTo(expected.at(path));
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var response = MockMvcBuilders.standaloneSetup(controller)
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build()
+                    .perform(post("/api/v1/internal/member/points/reservations")
+                            .contentType(MediaType.APPLICATION_JSON).content(request.getContentAsByteArray()))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse();
+            var actual = mapper.readTree(response.getContentAsByteArray());
+            assertThat(actual.at("/code").isIntegralNumber())
+                    .as("code must be a JSON integer").isTrue();
+            assertThat(actual.at("/data/reservedPoints").isIntegralNumber()).isTrue();
+            assertThat(actual.at("/code").asInt()).isEqualTo(200);
+            assertThat(actual.at("/message").asString()).isEqualTo("success");
+            assertThat(actual.at("/data/reservationNo").asString()).isEqualTo("PR-42");
+            assertThat(actual.at("/data/reservedPoints").asInt()).isEqualTo(350);
+            assertThat(actual.at("/data/status").asString()).isEqualTo("RESERVED");
+            assertThat(actual).isEqualTo(mapper.readTree(sample.getContentAsByteArray()));
         }
     }
 }

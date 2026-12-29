@@ -1,15 +1,9 @@
-# 积分预留成功响应审查（457e216）
+# 积分预占成功响应的扩展兼容性
 
-双端路由与字段当前一致，可仅用测试锁定 v1 成功响应。主要缺口是订单测试绕过了 JSON 解码，两个模块的 DTO 单独改名仍能编译。
+对照本地与 `origin/master`（`319729f`，已含 `dc5ef9f`），两者对 `points-reserve-v1.json` 的用途不同。本地用它保存成功响应，远端用它保存请求，成功响应另存为 `points-reserve-success-v1.json`。沿用远端两份样本及现有测试。
 
-## 调用路径与风险
+远端会员端 `PointsReserveProviderTest` 用 MockMvc 比对完整成功响应。订单端 `PointsReserveConsumerTest` 用 Feign 验证请求，另用公共 `JacksonConfig` 的 `JsonMapper` 按 `MemberClient.reservePoints` 的泛型返回类型读取成功样本。原样本没有未知字段，无法检验订单端能否接受响应扩展。
 
-- 会员端 `ecommerce-member` 的 `controller/internal/MemberInternalController.reserve` 接收 `POST /api/v1/internal/member/points/reservations`，通过可选的 CheckoutDriver 或直接调用预留服务，返回 `Result.ok(PointsReserveResponse)`。成功时业务码为 200，message 为 success。
-- 订单端 `ecommerce-order` 的 `client/MemberClient.reservePoints` 声明返回 `Result<MemberPointsReserveResponse>`。两端分别定义字符串 reservationNo、整数 reservedPoints 和字符串 status。`checkout/OrderCheckoutImpl.reservePointsIfNeeded` 要求响应及 data 非空、业务码为 200、预留积分等于抵扣积分且预留号非空白。字段改名可能导致解码失败或收银台拒绝预留结果。status 当前不参与判断，丢失时收银台校验无法发现。
+仅在订单端测试中读取远端成功样本，在内存中追加顶层 `traceId` 和 `data.remainingPoints`。按相同泛型反序列化后，断言 `code`、`message` 及 `data` 中的 `reservationNo`、`reservedPoints`、`status` 与原样本一致。保留原有整数类型断言，不改样本或运行时配置。
 
-## 已有覆盖与建议
-
-- 会员 `MemberInternalControllerTest` 已用 MockMvc 验证 HTTP 200、预留号和积分，未断言业务码、message 和 status。可沿用模拟服务，按会员测试资源中唯一的 v1 JSON 逐项核对稳定字段和值，忽略动态元数据。
-- 订单 `OrderCheckoutPointsReservationTest` 和 `OrderCheckoutTransactionTest` 直接模拟客户端返回对象。可复用 `client/CheckoutCartConsumerTest` 的 SpringMvcContract 和内存传输，断言 POST 与完整路径，返回同一文件的字节。购物车示例的解码器固定返回成功，积分测试需用 Jackson 按 Feign 提供的泛型解码，并独立断言包括 status 在内的预期值。
-
-仅将样本中的 reservedPoints 改名时，会员字段比较和订单积分断言均应失败。该方案无需生产改动或新增运行依赖，覆盖 HTTP 契约，不验证驱动分支及真实账本行为。
+该检查只覆盖新增字段时的响应体解码，不覆盖字段删除、改名、类型变化或线上 Feign 解码链路。
