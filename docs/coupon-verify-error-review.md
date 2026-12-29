@@ -8,3 +8,5 @@
 
 - 券端用合法请求调用 `POST /api/v1/internal/coupons/verify`，仅让验券服务桩抛上述业务异常。MockMvc 接入真实 `InternalCouponController` 和全局处理器，断言 HTTP 200 并逐字段比对样本，包括显式存在的 null 字段。
 - 订单端让内存 Feign 返回 HTTP 200 和同一文件的原始字节，调用 `CouponClient.verify`，独立断言上述业务码、中文消息和空数据。该测试只验证传输与解码，不覆盖下单流程。
+
+本轮不验证真实网络通信。
