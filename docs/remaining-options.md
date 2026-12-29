@@ -677,3 +677,16 @@ mvn -o -B -ntp -pl ecommerce-order,ecommerce-member -am test -Dtest=OrderCheckou
 第一条退出 1，59 例中 9 例未抛出预期的 BusinessException。固定业务码 200、预占号 PR1 和 1000 积分，仅改变 status 为 null、空串、纯空白、RELEASED、CONSUMED、CONFIRMED、UNKNOWN、reserved 或 ` RESERVED `。第二条退出 0，订单 68 例、会员 7 例全部通过，无跳过。上述异常状态均只请求一次预占，返回 40010007 和 `points reservation failed`，未绑定、未用券、未直接释放。原有 `shouldAllowPointsExactlyCoveringAfterCouponAmount` 验证精确 RESERVED 时绑定并用券。
 
 本地测试未验证数据库回滚或远程积分恢复。上线前需核对旧版本返回的状态格式，异常响应可能留下真实预占，详见[状态审查](points-status-review.md)。回退可撤销本次提交，恢复原状态校验行为。
+
+### 03 普通下单验券金额精度回归
+
+在基线 `ff34a9d` 上先仅扩展并重命名参数测试，运行第一条命令。再按[金额精度审查](coupon-cent-review.md)修改 `verifyCoupon`，运行第二条命令。
+
+```bash
+mvn -o -B -ntp -pl ecommerce-order -am test -Dtest=OrderCheckoutBehaviorTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -o -B -ntp -pl ecommerce-order -am test -Dtest=OrderCheckoutBehaviorTest,OrderCheckoutTest,OrderCheckoutPointsReservationTest,SeckillOrderCreationServiceTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+第一条退出 1，62 例中仅 0.001 和 1.005 两例未返回预期的 `ORDER_FORBIDDEN`。第二条退出 0，74 例全部通过，无跳过。非整分折扣与越界值 −0.01、50.01 均在写前拒绝，不插入订单或明细、不核销、不预占积分、不写 outbox。校验时忽略尾零，保留有效折扣原值，不做舍入。原价 50.00 时，1.2300 正常核销，实付 48.77，零抵扣和全额抵扣仍通过。
+
+仅运行本地离线单测，未运行依赖 MySQL 的事务测试。回退可用 `git revert <本次提交 SHA>` 撤销本次提交，恢复仅校验折扣范围的行为，无需回退数据库。
