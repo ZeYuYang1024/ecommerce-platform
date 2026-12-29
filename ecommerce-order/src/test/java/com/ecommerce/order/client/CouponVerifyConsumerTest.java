@@ -8,14 +8,8 @@ import feign.Feign;
 import feign.Request;
 import feign.Response;
 import org.junit.jupiter.api.Test;
-import org.springframework.cloud.openfeign.support.FeignHttpMessageConverters;
-import org.springframework.cloud.openfeign.support.HttpMessageConverterCustomizer;
-import org.springframework.cloud.openfeign.support.SpringEncoder;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -34,7 +28,7 @@ class CouponVerifyConsumerTest {
     void sendsStringIdsAndNumericMerchantSubtotals() throws IOException {
         var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json");
         var successBody = Files.readAllBytes(sample.resolveSibling("coupon-verify-success-v1.json"));
-        try (var context = couponContext()) {
+        try (var context = JsonClientTestSupport.clientContext()) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
             var result = verifyCoupon(context, successBody, requests);
@@ -44,8 +38,7 @@ class CouponVerifyConsumerTest {
             var request = requests.getFirst();
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);
             assertThat(request.url()).isEqualTo("http://ecommerce-coupon/api/v1/internal/coupons/verify");
-            assertThat(request.headers().get(HttpHeaders.CONTENT_TYPE)).singleElement().satisfies(value ->
-                    assertThat(MediaType.APPLICATION_JSON.includes(MediaType.parseMediaType(value))).isTrue());
+            JsonClientTestSupport.assertJsonContentType(request.headers());
             var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
             var actual = reader.readTree(request.body());
             var expected = reader.readTree(Files.readAllBytes(sample));
@@ -56,7 +49,7 @@ class CouponVerifyConsumerTest {
     @Test
     void decodesMerchantNotInOrderFailure() throws IOException {
         var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-verify-merchant-not-in-order-v1.json");
-        try (var context = couponContext()) {
+        try (var context = JsonClientTestSupport.clientContext()) {
             var mapper = context.getBean(JsonMapper.class);
             var bytes = Files.readAllBytes(sample);
             assertThat(mapper.readTree(bytes).has("data")).as("/data").isFalse();
@@ -68,21 +61,12 @@ class CouponVerifyConsumerTest {
         }
     }
 
-    private static AnnotationConfigApplicationContext couponContext() {
-        var context = new AnnotationConfigApplicationContext();
-        context.register(JacksonConfig.class, FeignHttpMessageConverters.class);
-        context.registerBean(HttpMessageConverterCustomizer.class, () -> converters ->
-                converters.addFirst(new JacksonJsonHttpMessageConverter(context.getBean(JsonMapper.class))));
-        context.refresh();
-        return context;
-    }
-
     private static Result<CouponVerifyVO> verifyCoupon(AnnotationConfigApplicationContext context, byte[] responseBody,
                                                        List<Request> requests) {
         var mapper = context.getBean(JsonMapper.class);
         var client = Feign.builder()
                 .contract(new SpringMvcContract())
-                .encoder(new SpringEncoder(context.getBeanProvider(FeignHttpMessageConverters.class)))
+                .encoder(JsonClientTestSupport.encoder(context))
                 .client((request, options) -> {
                     requests.add(request);
                     return Response.builder().request(request).status(200).reason("OK")
