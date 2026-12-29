@@ -4,7 +4,7 @@
 
 订单侧 `RefundRecovery` 和会员侧 `CheckoutDriver` 都按全量或指定订单读取，每页请求 100 条，依赖 `nextCursor` 续读。两个令牌的配置默认值均为空字符串，因此需要分别验证只配置一方时的访问行为。
 
-## 本次新增 7 个用例
+## 本次新增 8 个用例
 
 通过 standalone MockMvc 请求 `GET /internal/checkout/v2/refunds`，使用合成令牌。空头值表示显式传入空字符串，与远端已有的缺头用例分开验证。
 
@@ -15,6 +15,7 @@
 | 均未配置 | 无 | 空字符串 |
 
 两个成功用例均验证仅调用一次 `RefundLedger.page(null, 0L, 100)`，检查成功响应包装、空列表和字符串游标。五个拒绝用例均验证账本零交互。
+双配置下，使用有效会员令牌传入 `limit=abc`，验证返回 HTTP 400 且账本零交互。
 
 ## 离线验证
 
@@ -22,4 +23,4 @@
 mvn -o -pl ecommerce-payment -am -Dtest=CheckoutRefundControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-27 个用例全部通过，失败、错误、跳过均为 0。验证范围限于控制器 HTTP 契约，未连接数据库或外部服务。
+28 个用例全部通过，失败、错误、跳过均为 0。验证范围限于控制器 HTTP 契约，未连接数据库或外部服务。

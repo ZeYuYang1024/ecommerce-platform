@@ -198,6 +198,7 @@ class CheckoutRefundControllerTest {
             "cursor,-1",
             "cursor,9223372036854775808",
             "limit,01",
+            "limit,abc",
             "limit,0",
             "limit,501"
     })
