@@ -43,6 +43,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -149,6 +151,35 @@ class PaymentServiceImplTest {
         @BeforeEach
         void stubLocalQuery() {
             when(outboxService.queryMessages(query, 1, 1)).thenReturn(page);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"REJECTED", "PENDING", "UNKNOWN"})
+        void manualRefundStateV1(String state) throws Exception {
+            var method = OrderClient.class.getMethod("manualRefundState", String.class, String.class);
+            assertThat(method.getAnnotation(GetMapping.class).value())
+                    .containsExactly("/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}");
+            assertThat(method.getParameters()).extracting(parameter -> {
+                var variable = AnnotatedElementUtils.findMergedAnnotation(parameter, PathVariable.class);
+                assertThat(variable).isNotNull();
+                return variable.value().isEmpty() ? parameter.getName() : variable.value();
+            }).containsExactly("orderNo", "requestId");
+
+            var sample = Path.of("../ecommerce-order/src/test/resources/contracts/manual-refund-state-v1.json");
+            try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+                var mapper = context.getBean(JsonMapper.class);
+                var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
+                assertThat(type.getRawClass()).isEqualTo(Result.class);
+                assertThat(type.containedType(0).getRawClass()).isEqualTo(String.class);
+                var body = mapper.readTree(Files.readAllBytes(sample)).required(state);
+                Result<String> response = mapper.treeToValue(body, type);
+                assertThat(response.getCode()).isEqualTo(200);
+                assertThat(response.getMessage()).isEqualTo("success");
+                assertThat(response.getData()).isEqualTo(state);
+
+                String reason = "REJECTED".equals(state) ? "当前订单状态或剩余可退金额不支持此次退款" : null;
+                assertFallback(response, new ManualRefundResult(state, null, reason));
+            }
         }
 
         @Test
