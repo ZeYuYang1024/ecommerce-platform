@@ -3,6 +3,7 @@ package com.ecommerce.order.outbox;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.RecommendationSignal;
+import com.ecommerce.common.dto.SeckillStockReleaseMessage;
 import com.ecommerce.common.outbox.OutboxLease;
 import com.ecommerce.common.outbox.OutboxMessage;
 import com.ecommerce.common.outbox.OutboxService;
@@ -123,11 +124,49 @@ class OrderOutboxPublisherTest {
         verifyNoMoreInteractions(outboxService);
     }
 
+    @Test
+    void shouldMarkSeckillStockReleaseSentOnlyForTheClaimedLease() {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifySeckillStockRelease(sendResult(SendStatus.SEND_OK));
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedResults")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedSeckillStockRelease(SendResult result, String status) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifySeckillStockRelease(result);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
     private void publishAndVerifyCouponRelease(SendResult result) {
+        var payload = publishAndCapture("coupon-release", "{\"userCouponId\":\"901\",\"orderNo\":\"ORD-C7\"}", result);
+        assertThat(payload).isExactlyInstanceOf(CouponReleaseMessage.class);
+        var release = (CouponReleaseMessage) payload;
+        assertThat(release.getUserCouponId()).isEqualTo(901L);
+        assertThat(release.getOrderNo()).isEqualTo("ORD-C7");
+    }
+
+    private void publishAndVerifySeckillStockRelease(SendResult result) {
+        var payload = publishAndCapture("seckill-stock-release", "{\"itemId\":4294967311,\"orderNo\":\"SK-91\"}", result);
+        assertThat(payload).isExactlyInstanceOf(SeckillStockReleaseMessage.class);
+        var release = (SeckillStockReleaseMessage) payload;
+        assertThat(release.getItemId()).isEqualTo(4294967311L);
+        assertThat(release.getOrderNo()).isEqualTo("SK-91");
+    }
+
+    private Object publishAndCapture(String topic, String json, SendResult result) {
         var message = new OutboxMessage();
         message.setId(LEASE.messageId());
-        message.setTopic("coupon-release");
-        message.setPayloadJson("{\"userCouponId\":\"901\",\"orderNo\":\"ORD-C7\"}");
+        message.setTopic(topic);
+        message.setPayloadJson(json);
         when(outboxService.loadPendingBatch(50)).thenReturn(List.of(message));
         when(outboxService.markSending(message)).thenReturn(Optional.of(LEASE));
         when(rocketMQTemplate.syncSend(any(String.class), any(Object.class))).thenReturn(result);
@@ -138,13 +177,10 @@ class OrderOutboxPublisherTest {
         var payload = ArgumentCaptor.forClass(Object.class);
         verify(rocketMQTemplate).syncSend(destination.capture(), payload.capture());
         verifyNoMoreInteractions(rocketMQTemplate);
-        assertThat(destination.getValue()).isEqualTo("coupon-release");
-        assertThat(payload.getValue()).isExactlyInstanceOf(CouponReleaseMessage.class);
-        var release = (CouponReleaseMessage) payload.getValue();
-        assertThat(release.getUserCouponId()).isEqualTo(901L);
-        assertThat(release.getOrderNo()).isEqualTo("ORD-C7");
+        assertThat(destination.getValue()).isEqualTo(topic);
         verify(outboxService).loadPendingBatch(50);
         verify(outboxService).markSending(same(message));
+        return payload.getValue();
     }
 
     @Test
