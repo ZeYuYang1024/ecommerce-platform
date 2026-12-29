@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查与 SKU 归属成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本，订单维护手工退款请求 v1 样本。十四组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查、SKU 归属与批量 SKU 查询成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本，订单维护手工退款请求 v1 样本。十五组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 08 商品端库存写客户端退役
@@ -596,3 +596,30 @@ mvn -o -B -ntp -fae -pl ecommerce-order -am '-Dtest=ManualRefundRequestProviderT
 首条基线两端各 2 例通过。仅把 true 样本的 afterShipment 改为 afterShipping，首条支付端 JSON 树断言失败，订单被跳过。恢复后重做相同变异，用第二条验证订单端布尔字段断言失败。两次均仅第 2 例失败，退出码 1，变异 SHA-256 均为 `e87f4eb9c53b8b428d97a5518e602cf19e7ff286961e6bf30bd816f85ca03e25`。每次还原均核对原始 SHA-256 `e68ed767a8d92c9008d29fc3e9eda6f1518e170da0d81c67e47037e62fed81f1`，重跑首条均 4 例通过，无跳过。
 
 仅离线测试，未验证真实网络、混合版本部署或退款到账。回退可撤销本次测试、样本和文档提交。
+
+## 08 批量 SKU 查询成功响应
+
+按[审查记录](sku-batch-review.md)，商品维护唯一的 [sku-batch-v1.json](../ecommerce-product/src/test/resources/contracts/sku-batch-v1.json)。公共 JacksonConfig 将 Long 写为十进制字符串，SkuBatchVO 的 spec 标注 NON_NULL，空值时省略该键。当前成功信封无动态字段。
+
+商品用 MockMvc 请求真实控制器，核对两个 ids、SKU 和 SPU 查询实参及 HTTP 200。模拟服务反序返回 SPU，按 skuId 比对两条完整记录，验证不同商户和状态的关联，不限制响应顺序。订单从相邻商品源码目录读取样本，用 SpringMvcContract 捕获 ProductSpuClient 唯一一次 GET，核对路径及重复的 ids。内存返回样本后按 Feign 提供的泛型用公共配置解码，核对成功信封和两个 SkuBatchVO 的全部字段。
+
+在仓库根目录用 Bash 离线复现。第二轮仅改变蓝杯的 merchantId，`-fae` 让双端都执行。
+
+```bash
+check_sku_batch() {
+  mvn -o -B -ntp -fae -pl ecommerce-product,ecommerce-order -am -Dtest=SkuBatchProviderTest,SkuBatchConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+}
+check_sku_batch
+sample=ecommerce-product/src/test/resources/contracts/sku-batch-v1.json
+before=$(sha256sum "$sample")
+(
+  trap 'sed -i s/9007199254741005/9007199254741001/ "$sample"' EXIT
+  sed -i s/9007199254741001/9007199254741005/ "$sample" && check_sku_batch
+)
+echo "mutation exit $?"
+echo "$before" | sha256sum -c - && check_sku_batch
+```
+
+基线退出 0，双端各 1 项通过。变异退出 1，商品实际返回字符串 `9007199254741001`，与样本的 `9007199254741005` 不符。订单解码得到 Long 值 `9007199254741005`，与预期 `9007199254741001` 不符。双端各 1 项断言失败，无执行错误或跳过。恢复后 SHA-256 校验通过（`e5faa47402e64a9287806ae1f6235088c57e5cce30581258945d9905f3e30a0e`），复测退出 0，两项均通过。
+
+仅覆盖非空成功响应，未连接数据库或生产环境，未验证真实网络及生产 Feign 解码器。回退时删除两端新增测试、共享样本和本节，恢复 08 表行。
