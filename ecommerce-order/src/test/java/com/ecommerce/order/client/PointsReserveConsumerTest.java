@@ -48,7 +48,10 @@ class PointsReserveConsumerTest {
             var request = requests.getFirst();
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);
             assertThat(request.url()).isEqualTo("http://ecommerce-member/api/v1/internal/member/points/reservations");
-            assertThat(mapper.readTree(request.body())).isEqualTo(mapper.readTree(Files.readAllBytes(sample)));
+            var actual = mapper.readTree(request.body());
+            assertThat(actual.at("/userId").isString()).as("userId must be a JSON string").isTrue();
+            assertThat(actual.at("/points").isIntegralNumber()).as("points must be a JSON integer").isTrue();
+            assertThat(actual).isEqualTo(mapper.readTree(Files.readAllBytes(sample)));
         }
     }
 
