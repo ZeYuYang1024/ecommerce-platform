@@ -1,0 +1,9 @@
+{
+  "userCouponId": "9007199254740993",
+  "userId": "42",
+  "orderAmount": 109.68,
+  "merchantSubtotals": {
+    "17": 75.23,
+    "29": 34.45
+  }
+}
