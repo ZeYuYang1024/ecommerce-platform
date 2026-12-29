@@ -1,5 +1,6 @@
 package com.ecommerce.order.outbox;
 
+import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
@@ -102,6 +103,59 @@ class OrderOutboxPublisherTest {
 
         verify(rocketMQTemplate).syncSend(RecommendationSignal.TOPIC, signal);
         verify(outboxService).markSent(lease);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldMarkAfterSaleRefundSentOnlyForTheClaimedLease(boolean manual) {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifyAfterSaleRefund(sendResult(SendStatus.SEND_OK), manual);
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedAfterSaleRefunds")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedAfterSaleRefund(SendResult result, String status, boolean manual) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifyAfterSaleRefund(result, manual);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    private static Stream<Arguments> unconfirmedAfterSaleRefunds() {
+        return unconfirmedResults().flatMap(result -> {
+            Object[] args = result.get();
+            return Stream.of(Arguments.of(args[0], args[1], false), Arguments.of(args[0], args[1], true));
+        });
+    }
+
+    private void publishAndVerifyAfterSaleRefund(SendResult result, boolean manual) {
+        String json = manual ? """
+                {"afterSaleId":null,"orderId":102,"orderNo":"O-2","userId":56,
+                 "reason":"手工退款","refundAttempt":0,"amount":8.67,"manualRefundKey":"O-2:m-02"}
+                """ : """
+                {"afterSaleId":91,"orderId":101,"orderNo":"O-1","userId":55,
+                 "reason":"退货","refundAttempt":2,"amount":12.35,"manualRefundKey":null}
+                """;
+        var payload = publishAndCapture("after-sale-refund-requested", json, result);
+        assertThat(payload).isExactlyInstanceOf(AfterSaleRefundRequest.class);
+        var request = (AfterSaleRefundRequest) payload;
+        assertThat(request.afterSaleId()).isEqualTo(manual ? null : 91L);
+        assertThat(request.orderId()).isEqualTo(manual ? 102L : 101L);
+        assertThat(request.orderNo()).isEqualTo(manual ? "O-2" : "O-1");
+        assertThat(request.userId()).isEqualTo(manual ? 56L : 55L);
+        assertThat(request.reason()).isEqualTo(manual ? "手工退款" : "退货");
+        assertThat(request.refundAttempt()).isEqualTo(manual ? 0 : 2);
+        assertThat(request.amount()).isEqualByComparingTo(manual ? "8.67" : "12.35");
+        assertThat(request.manualRefundKey()).isEqualTo(manual ? "O-2:m-02" : null);
+        assertThat(request.manual()).isEqualTo(manual);
+        assertThat(request.outcomeKey()).isEqualTo(manual ? "O-2:m-02" : "91:2");
     }
 
     @ParameterizedTest
