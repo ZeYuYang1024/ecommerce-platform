@@ -1,7 +1,9 @@
 package com.ecommerce.order.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.constant.OrderStatus;
+import com.ecommerce.order.controller.AfterSaleController;
 import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderRefundedMessage;
@@ -26,6 +28,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -48,6 +55,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class AfterSaleServiceTest {
@@ -89,6 +98,26 @@ class AfterSaleServiceTest {
         verify(outbox, times(expected.size())).queryMessages(queries.capture(), eq(1), eq(1));
         assertThat(queries.getAllValues()).containsExactlyElementsOf(expected);
         verifyNoMoreInteractions(outbox);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,REJECTED", "false,true,PENDING", "false,false,UNKNOWN"})
+    void manualRefundStateV1(boolean rejected, boolean requested, String state) throws Exception {
+        stubHistory(rejected, requested);
+        var controller = new AfterSaleController(service, service, null, null);
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var mvc = MockMvcBuilders.standaloneSetup(controller)
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper)).build();
+            var sample = new ClassPathResource("contracts/manual-refund-state-v1.json");
+            var expected = mapper.readTree(sample.getContentAsByteArray()).required(state);
+
+            var response = mvc.perform(get("/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}",
+                            "ORDER-1", "original"))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(mapper.readTree(response.getContentAsByteArray())).isEqualTo(expected);
+            verifyHistory(rejected);
+        }
     }
 
     @ParameterizedTest
