@@ -1,5 +1,6 @@
 package com.ecommerce.order.outbox;
 
+import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.RecommendationSignal;
 import com.ecommerce.common.outbox.OutboxLease;
@@ -16,6 +17,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.json.JsonMapper;
@@ -25,14 +27,17 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -94,6 +99,52 @@ class OrderOutboxPublisherTest {
 
         verify(rocketMQTemplate).syncSend(RecommendationSignal.TOPIC, signal);
         verify(outboxService).markSent(lease);
+    }
+
+    @Test
+    void shouldMarkCouponReleaseSentOnlyForTheClaimedLease() {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifyCouponRelease(sendResult(SendStatus.SEND_OK));
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedResults")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedCouponRelease(SendResult result, String status) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifyCouponRelease(result);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    private void publishAndVerifyCouponRelease(SendResult result) {
+        var message = new OutboxMessage();
+        message.setId(LEASE.messageId());
+        message.setTopic("coupon-release");
+        message.setPayloadJson("{\"userCouponId\":\"901\",\"orderNo\":\"ORD-C7\"}");
+        when(outboxService.loadPendingBatch(50)).thenReturn(List.of(message));
+        when(outboxService.markSending(message)).thenReturn(Optional.of(LEASE));
+        when(rocketMQTemplate.syncSend(any(String.class), any(Object.class))).thenReturn(result);
+
+        runPublisher();
+
+        var destination = ArgumentCaptor.forClass(String.class);
+        var payload = ArgumentCaptor.forClass(Object.class);
+        verify(rocketMQTemplate).syncSend(destination.capture(), payload.capture());
+        verifyNoMoreInteractions(rocketMQTemplate);
+        assertThat(destination.getValue()).isEqualTo("coupon-release");
+        assertThat(payload.getValue()).isExactlyInstanceOf(CouponReleaseMessage.class);
+        var release = (CouponReleaseMessage) payload.getValue();
+        assertThat(release.getUserCouponId()).isEqualTo(901L);
+        assertThat(release.getOrderNo()).isEqualTo("ORD-C7");
+        verify(outboxService).loadPendingBatch(50);
+        verify(outboxService).markSending(same(message));
     }
 
     @Test

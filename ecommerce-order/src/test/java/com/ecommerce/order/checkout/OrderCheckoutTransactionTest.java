@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.SeckillOrderMessage;
+import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.order.baseline.OrderMySqlFixture;
 import com.ecommerce.order.client.CouponClient;
@@ -27,19 +28,32 @@ import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderVO;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.interceptor.TransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxy;
+import ch.qos.logback.core.read.ListAppender;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -442,7 +456,75 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
     }
 
     @Test
-    void bodyFailureReleasesPointsThenCommitsCouponCompensationOnSeparateConnection() {
+    void pointsLinkFailureWithoutCouponReleasesReservationAndRollsBackAllWrites() {
+        var request = request("points-link-failure", false);
+        request.setUsePoints(true);
+        request.setPointsToUse(200);
+        var response = reservation(200);
+        when(member.reservePoints(any())).thenReturn(Result.ok(response));
+
+        var failure = new IllegalStateException("points link fixture failure");
+        var attempts = new AtomicInteger();
+        String update = "OrderMapper.setPointsReservation UPDATE ";
+        hook.set(
+                (label, after) -> {
+                    if (!after && label.startsWith(update)) {
+                        attempts.incrementAndGet();
+                        throw failure;
+                    }
+                });
+        try {
+            assertThatThrownBy(() -> place(BUYER, request))
+                    .satisfies(
+                            error ->
+                                    assertThat(NestedExceptionUtils.getMostSpecificCause(error))
+                                            .isSameAs(failure));
+        } finally {
+            hook.remove();
+        }
+        assertThat(attempts).hasValue(1);
+        var writes =
+                links.stream()
+                        .filter(sql -> sql.contains(".insert INSERT") || sql.contains(update))
+                        .toList();
+        assertThat(writes).allMatch(sql -> sql.startsWith("main|true|"));
+        assertThat(writes.stream().map(sql -> sql.split("\\|", 4)[2]).distinct().toList())
+                .hasSize(1);
+        assertThat(writes)
+                .satisfiesExactly(
+                        sql -> assertThat(sql).contains("OrderMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains("OrderItemMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains("OutboxMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains(update));
+
+        var reserve = ArgumentCaptor.forClass(MemberPointsReserveRequest.class);
+        verify(member).reservePoints(reserve.capture());
+        String orderNo = reserve.getValue().getOrderNo();
+        assertThat(orderNo).isNotBlank();
+        verify(member).releasePoints(any(), any());
+        verify(member)
+                .releasePoints(
+                        response.getReservationNo(),
+                        new MemberPointsReservationReleaseRequest(
+                                response.getReservationNo(),
+                                "ORDER_CREATE_FAILED",
+                                "release:" + orderNo + ":ORDER_CREATE_FAILED"));
+        verifyNoInteractions(coupon);
+        assertCreated(0);
+        assertThat(count("message_outbox")).isZero();
+    }
+
+    private enum ReleaseOutcome {
+        FAILURE_CODE,
+        NULL_RESPONSE,
+        SUCCESS,
+        EXCEPTION
+    }
+
+    @ParameterizedTest
+    @EnumSource(ReleaseOutcome.class)
+    void bodyFailureReleasesPointsThenCommitsCouponCompensationOnSeparateConnection(
+            ReleaseOutcome outcome) {
         var request = request("body-failure", true);
         request.setUsePoints(true);
         request.setPointsToUse(200);
@@ -451,15 +533,57 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
         when(coupon.use(any()))
                 .thenAnswer(
                         call -> {
+                            assertThat(TransactionSynchronizationManager.isSynchronizationActive())
+                                    .isTrue();
                             orderNo.set(call.<CouponUseRequest>getArgument(0).getOrderNo());
                             return Result.fail(40010007, "coupon fixture failure");
                         });
         when(member.releasePoints(any(), any()))
-                .thenThrow(new IllegalStateException("points release failed"));
+                .thenAnswer(
+                        call ->
+                                switch (outcome) {
+                                    case FAILURE_CODE -> Result.fail(503, "private release message");
+                                    case NULL_RESPONSE -> null;
+                                    case SUCCESS -> Result.ok();
+                                    case EXCEPTION -> throw new IllegalStateException("points release failed");
+                                });
 
-        assertThatThrownBy(() -> place(BUYER, request)).hasMessage("coupon fixture failure");
+        var logger = (Logger) LoggerFactory.getLogger(OrderCheckoutImpl.class);
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            assertThatThrownBy(() -> place(BUYER, request))
+                    .hasMessage("coupon fixture failure")
+                    .isInstanceOfSatisfying(
+                            BusinessException.class,
+                            ex -> assertThat(ex.getErrorCode().getCode()).isEqualTo(40010007));
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+        if (outcome == ReleaseOutcome.SUCCESS) {
+            assertThat(logs.list).isEmpty();
+        } else {
+            assertThat(logs.list).hasSize(1);
+            var event = logs.list.get(0);
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            String fields =
+                    "reservationNo=PR-CHECKOUT, orderNo=" + orderNo.get() + ", reason=ORDER_CREATE_FAILED";
+            if (outcome == ReleaseOutcome.EXCEPTION) {
+                assertThat(event.getFormattedMessage())
+                        .isEqualTo("release reserved points failed: " + fields);
+                assertThat(event.getThrowableProxy().getMessage()).isEqualTo("points release failed");
+            } else {
+                String code = outcome == ReleaseOutcome.NULL_RESPONSE ? "null" : "503";
+                assertThat(event.getFormattedMessage())
+                        .isEqualTo("reserved points release unconfirmed: " + fields + ", code=" + code);
+                assertThat(event.getThrowableProxy()).isNull();
+            }
+        }
+        verify(member).releasePoints(any(), any());
         assertCreated(0);
-        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        assertCouponRelease();
         verify(member)
                 .releasePoints(
                         "PR-CHECKOUT",
@@ -476,23 +600,67 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
 
     @Test
     void couponCompensationFailureKeepsOriginalBusinessError() {
-        when(coupon.use(any())).thenReturn(Result.fail(40010007, "original checkout error"));
+        var used = new AtomicReference<CouponUseRequest>();
+        when(coupon.use(any()))
+                .thenAnswer(
+                        call -> {
+                            used.set(call.getArgument(0));
+                            return Result.fail(40010007, "original checkout error");
+                        });
+        var logger = (Logger) LoggerFactory.getLogger(OrderCheckoutImpl.class);
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        var failure = new IllegalStateException("coupon compensation fixture failure");
+        var injections = new AtomicInteger();
         var writes = new AtomicInteger();
         hook.set(
                 (sql, after) -> {
                     if (!after
                             && sql.startsWith("OutboxMapper.insert INSERT")
-                            && writes.incrementAndGet() == 2) {
-                        throw new IllegalStateException("coupon compensation fixture failure");
+                            && writes.incrementAndGet() == 2
+                            && used.get() != null) {
+                        injections.incrementAndGet();
+                        throw failure;
                     }
                 });
         try {
             assertThatThrownBy(() -> place(BUYER, request("compensation-failure", true)))
-                    .hasMessage("original checkout error");
+                    .hasMessage("original checkout error")
+                    .isInstanceOfSatisfying(
+                            BusinessException.class,
+                            ex -> assertThat(ex.getErrorCode().getCode()).isEqualTo(40010007));
         } finally {
             hook.remove();
+            logger.detachAppender(logs);
+            logs.stop();
         }
         assertThat(writes).hasValue(2);
+        assertThat(injections).hasValue(1);
+        verify(coupon).use(any());
+        var use = used.get();
+        assertThat(use.getUserCouponId()).isEqualTo(901L);
+        assertThat(use.getOrderNo()).isNotBlank();
+        var warnings =
+                logs.list.stream()
+                        .filter(event -> event.getLevel() == Level.WARN)
+                        .filter(event -> event.getLoggerName().equals(logger.getName()))
+                        .filter(event -> event.getMessage().startsWith("enqueue coupon release "))
+                        .toList();
+        assertThat(warnings).hasSize(1);
+        var warning = warnings.get(0);
+        assertThat(warning.getFormattedMessage())
+                .isEqualTo(
+                        "enqueue coupon release after checkout failure failed: userCouponId="
+                                + use.getUserCouponId()
+                                + ", orderNo="
+                                + use.getOrderNo());
+        assertThat(warning.getThrowableProxy())
+                .isInstanceOfSatisfying(
+                        ThrowableProxy.class,
+                        proxy ->
+                                assertThat(NestedExceptionUtils.getMostSpecificCause(proxy.getThrowable()))
+                                        .isSameAs(failure));
         assertCreated(0);
         assertThat(countTopic("coupon-release")).isZero();
     }
@@ -511,8 +679,29 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
                     status.setRollbackOnly();
                 });
         assertCreated(0);
-        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        assertCouponRelease();
         assertThat(mockingDetails(member).getInvocations()).hasSize(1);
+    }
+
+    private void assertCouponRelease() {
+        var captor = ArgumentCaptor.forClass(CouponUseRequest.class);
+        verify(coupon).use(captor.capture());
+        var use = captor.getValue();
+        assertThat(use.getUserCouponId()).isEqualTo(901L);
+        assertThat(use.getOrderNo()).isNotBlank();
+
+        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        var row =
+                jdbc.queryForMap(
+                        "SELECT aggregate_type, aggregate_id, payload_json "
+                                + "FROM message_outbox WHERE topic='coupon-release'");
+        assertThat(row).containsEntry("aggregate_type", "order")
+                .containsEntry("aggregate_id", use.getOrderNo());
+        var payload = JsonMapper.shared().readTree((String) row.get("payload_json"));
+        assertThat(payload.required("userCouponId").asString()).as("userCouponId")
+                .isEqualTo(use.getUserCouponId().toString());
+        assertThat(payload.required("orderNo").stringValue()).as("orderNo")
+                .isEqualTo(use.getOrderNo());
     }
 
     private void assertCreated(int expected) {

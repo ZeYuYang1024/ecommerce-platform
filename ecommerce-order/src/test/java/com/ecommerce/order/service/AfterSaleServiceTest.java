@@ -1,7 +1,9 @@
 package com.ecommerce.order.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.constant.OrderStatus;
+import com.ecommerce.order.controller.AfterSaleController;
 import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderRefundedMessage;
@@ -21,7 +23,17 @@ import com.ecommerce.order.fulfillment.evidence.ShippingEvidence;
 import com.ecommerce.order.mapper.AfterSaleMapper;
 import com.ecommerce.order.mapper.OrderItemMapper;
 import com.ecommerce.order.mapper.OrderMapper;
+import com.ecommerce.order.settlement.CheckoutLedger;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -41,7 +53,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class AfterSaleServiceTest {
@@ -59,17 +74,92 @@ class AfterSaleServiceTest {
                 new RefundShippingInterlock(cases), catalog, outbox);
     }
 
+    private static final OutboxQuery REJECTION =
+            new OutboxQuery("manual-refund", "manual-refund-rejected", null, "ORDER-1:original");
+    private static final OutboxQuery REQUEST =
+            new OutboxQuery("manual-refund", AfterSaleRefundRequest.TOPIC, null, "ORDER-1:original");
+
+    @Mock private CheckoutLedger ledger;
+
+    private void stubHistory(boolean rejected, boolean requested) {
+        when(outbox.queryMessages(any(), eq(1), eq(1))).thenAnswer(call -> {
+            OutboxQuery query = call.getArgument(0);
+            var page = new Page<OutboxMessage>(1, 1);
+            if ((rejected && REJECTION.equals(query)) || (requested && REQUEST.equals(query))) {
+                page.setRecords(List.of(new OutboxMessage()));
+            }
+            return page;
+        });
+    }
+
+    private void verifyHistory(boolean rejectionOnly) {
+        var expected = rejectionOnly ? List.of(REJECTION) : List.of(REJECTION, REQUEST);
+        var queries = ArgumentCaptor.forClass(OutboxQuery.class);
+        verify(outbox, times(expected.size())).queryMessages(queries.capture(), eq(1), eq(1));
+        assertThat(queries.getAllValues()).containsExactlyElementsOf(expected);
+        verifyNoMoreInteractions(outbox);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,REJECTED", "false,true,PENDING", "false,false,UNKNOWN"})
+    void manualRefundStateV1(boolean rejected, boolean requested, String state) throws Exception {
+        stubHistory(rejected, requested);
+        var controller = new AfterSaleController(service, service, null, null);
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var mvc = MockMvcBuilders.standaloneSetup(controller)
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper)).build();
+            var sample = new ClassPathResource("contracts/manual-refund-state-v1.json");
+            var expected = mapper.readTree(sample.getContentAsByteArray()).required(state);
+
+            var response = mvc.perform(get("/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}",
+                            "ORDER-1", "original"))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(mapper.readTree(response.getContentAsByteArray())).isEqualTo(expected);
+            verifyHistory(rejected);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,REJECTED", "false,true,PENDING", "false,false,UNKNOWN"})
+    void manualRefundStateChecksRejectionFirst(boolean rejected, boolean requested, String state) {
+        stubHistory(rejected, requested);
+
+        assertThat(service.manualRefundState("ORDER-1", "original")).isEqualTo(state);
+
+        verifyHistory(rejected);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,original", "false,original", "false,other"})
+    void manualRefundReplayDoesNotWrite(boolean rejected, String currentId) {
+        ReflectionTestUtils.setField(service, "ledger", ledger);
+        Order order = paidOrder();
+        order.setManualRefundKey("ORDER-1:" + currentId);
+        when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(order);
+        stubHistory(rejected, true);
+        var command = new ManualRefundCommand("original", "测试", BigDecimal.ONE, false);
+
+        if (rejected) {
+            assertThatThrownBy(() -> service.requestManualRefund("ORDER-1", command))
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.MANUAL_REFUND_INVALID));
+        } else {
+            service.requestManualRefund("ORDER-1", command);
+        }
+
+        verify(orders).selectOne(any(LambdaQueryWrapper.class));
+        verifyNoMoreInteractions(orders, ledger);
+        verifyHistory("original".equals(currentId));
+    }
+
     @Test
     void rejectedManualRefundStaysRejectedForTheOriginalRequestId() {
-        var rejected = new OutboxQuery(
-                "manual-refund", "manual-refund-rejected", null, "ORDER-1:original");
-        var accepted = new OutboxQuery(
-                "manual-refund", com.ecommerce.common.dto.AfterSaleRefundRequest.TOPIC, null, "ORDER-1:original");
         var empty = new Page<OutboxMessage>(1, 1);
         var recorded = new Page<OutboxMessage>(1, 1);
         recorded.setRecords(List.of(new OutboxMessage()));
-        when(outbox.queryMessages(rejected, 1, 1)).thenReturn(empty, recorded);
-        when(outbox.queryMessages(accepted, 1, 1)).thenReturn(empty);
+        when(outbox.queryMessages(REJECTION, 1, 1)).thenReturn(empty, recorded);
+        when(outbox.queryMessages(REQUEST, 1, 1)).thenReturn(empty);
         when(orders.selectOne(any(LambdaQueryWrapper.class))).thenReturn(paidOrder());
         var command = new ManualRefundCommand("original", "测试", new BigDecimal("11"), false);
 
