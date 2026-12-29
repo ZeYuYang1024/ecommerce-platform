@@ -1,6 +1,6 @@
 # 手工退款状态回查独立复核
 
-基线 `b71d4b1`。建议在持久化迁移前补齐 GET 三态双端契约。现有 `manual-refund-request-v1.json` 覆盖 POST 请求，订单 `order-phase1/http/manual-refund-state.json` 仅记录拒绝响应。订单已有三态业务测试，支付 `PaymentServiceImplTest` 直接模拟 Java 返回值，双方尚未用同一份 JSON 验证回查。
+本地分支起点为 `457e216`，本次独立审查依据的远端快照为 `b71d4b1`。建议在持久化迁移前补齐 GET 三态双端契约。现有 `manual-refund-request-v1.json` 覆盖 POST 请求，订单 `order-phase1/http/manual-refund-state.json` 仅记录拒绝响应。订单已有三态业务测试，支付 `PaymentServiceImplTest` 直接模拟 Java 返回值，双方尚未用同一份 JSON 验证回查。
 
 `AfterSaleController` 与 `OrderClient` 均声明 GET `/api/v1/internal/orders/{orderNo}/manual-refunds/{requestId}`。订单 `ManualRefundHistory.state()` 优先返回 `REJECTED`，无拒绝时有请求返回 `PENDING`，两者皆无返回 `UNKNOWN`。支付 `PaymentServiceImpl.manualRefundResult` 在本地结果为空时回查，仅对业务码 200 的前两种字面值单独处理。拼写漂移也会落入 `UNKNOWN`，只断言最终状态可能漏报。
 
