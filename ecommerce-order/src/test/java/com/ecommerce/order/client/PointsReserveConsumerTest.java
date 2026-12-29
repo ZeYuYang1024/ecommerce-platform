@@ -8,14 +8,8 @@ import feign.Feign;
 import feign.Request;
 import feign.Response;
 import org.junit.jupiter.api.Test;
-import org.springframework.cloud.openfeign.support.FeignHttpMessageConverters;
-import org.springframework.cloud.openfeign.support.HttpMessageConverterCustomizer;
-import org.springframework.cloud.openfeign.support.SpringEncoder;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -32,7 +26,7 @@ class PointsReserveConsumerTest {
     void sendsPointsReservationWithStringUserId() throws IOException {
         var sample = Path.of("../ecommerce-member/src/test/resources/contracts/points-reserve-v1.json");
         var successBody = Files.readAllBytes(sample.resolveSibling("points-reserve-success-v1.json"));
-        try (var context = clientContext()) {
+        try (var context = JsonClientTestSupport.clientContext()) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
             var client = memberClient(context, requests, successBody);
@@ -45,13 +39,7 @@ class PointsReserveConsumerTest {
             var request = requests.getFirst();
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);
             assertThat(request.url()).isEqualTo("http://ecommerce-member/api/v1/internal/member/points/reservations");
-            var contentTypes = request.headers().entrySet().stream()
-                    .filter(entry -> HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
-                    .flatMap(entry -> entry.getValue().stream())
-                    .toList();
-            assertThat(contentTypes).as("Content-Type").singleElement().satisfies(value ->
-                    assertThat(MediaType.APPLICATION_JSON.equalsTypeAndSubtype(MediaType.parseMediaType(value)))
-                            .as("Expected application/json Content-Type, got %s", value).isTrue());
+            JsonClientTestSupport.assertJsonContentType(request.headers());
             var actual = mapper.readTree(request.body());
             assertThat(actual.at("/userId").isString()).as("userId must be a JSON string").isTrue();
             assertThat(actual.at("/points").isIntegralNumber()).as("points must be a JSON integer").isTrue();
@@ -84,7 +72,7 @@ class PointsReserveConsumerTest {
     @Test
     void decodesInsufficientPointsFailure() throws IOException {
         var sample = Path.of("../ecommerce-member/src/test/resources/contracts/points-reserve-failure-v1.json");
-        try (var context = clientContext()) {
+        try (var context = JsonClientTestSupport.clientContext()) {
             var client = memberClient(context, new ArrayList<>(), Files.readAllBytes(sample));
             var result = client.reservePoints(new MemberPointsReserveRequest(
                     9007199254740993L, "ORD-42", "ORDER_DEDUCTION", 350, "reserve:ORD-42"));
@@ -96,21 +84,12 @@ class PointsReserveConsumerTest {
         }
     }
 
-    private static AnnotationConfigApplicationContext clientContext() {
-        var context = new AnnotationConfigApplicationContext();
-        context.register(JacksonConfig.class, FeignHttpMessageConverters.class);
-        context.registerBean(HttpMessageConverterCustomizer.class, () -> converters ->
-                converters.addFirst(new JacksonJsonHttpMessageConverter(context.getBean(JsonMapper.class))));
-        context.refresh();
-        return context;
-    }
-
     private static MemberClient memberClient(AnnotationConfigApplicationContext context,
                                              List<Request> requests, byte[] responseBody) {
         var mapper = context.getBean(JsonMapper.class);
         return Feign.builder()
                 .contract(new SpringMvcContract())
-                .encoder(new SpringEncoder(context.getBeanProvider(FeignHttpMessageConverters.class)))
+                .encoder(JsonClientTestSupport.encoder(context))
                 .client((request, options) -> {
                     requests.add(request);
                     return Response.builder().request(request).status(200).reason("OK")
