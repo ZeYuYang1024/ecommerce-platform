@@ -18,6 +18,7 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,21 +31,7 @@ class CouponVerifyConsumerTest {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
-            var client = Feign.builder()
-                    .contract(new SpringMvcContract())
-                    .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
-                    .client((request, options) -> {
-                        requests.add(request);
-                        return Response.builder().request(request).status(200).reason("OK")
-                                .body(successBody).build();
-                    })
-                    .decoder((response, type) -> mapper.readValue(
-                            response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
-                    .target(CouponClient.class, "http://ecommerce-coupon");
-
-            var result = client.verify(new CouponVerifyRequest(
-                    9007199254740993L, 9007199254740995L, new BigDecimal("123.57"),
-                    Map.of(101L, new BigDecimal("100.12"), 202L, new BigDecimal("23.45"))));
+            var result = verifyCoupon(mapper, successBody, requests);
 
             assertSuccessfulVerification(result);
             assertThat(requests).hasSize(1);
@@ -56,6 +43,40 @@ class CouponVerifyConsumerTest {
             var expected = reader.readTree(Files.readAllBytes(sample));
             assertThat(actual).isEqualTo(expected);
         }
+    }
+
+    @Test
+    void decodesMerchantNotInOrderFailure() throws IOException {
+        var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-verify-merchant-not-in-order-v1.json");
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var bytes = Files.readAllBytes(sample);
+            assertThat(mapper.readTree(bytes).has("data")).as("/data").isFalse();
+
+            var result = verifyCoupon(mapper, bytes, new ArrayList<>());
+            assertThat(result.getCode()).isEqualTo(70010011);
+            assertThat(result.getMessage()).isEqualTo("订单没有该店铺的商品");
+            assertThat(result.getData()).isNull();
+        }
+    }
+
+    private static Result<CouponVerifyVO> verifyCoupon(JsonMapper mapper, byte[] responseBody,
+                                                       List<Request> requests) {
+        var client = Feign.builder()
+                .contract(new SpringMvcContract())
+                .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
+                .client((request, options) -> {
+                    requests.add(request);
+                    return Response.builder().request(request).status(200).reason("OK")
+                            .body(responseBody).build();
+                })
+                .decoder((response, type) -> mapper.readValue(
+                        response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
+                .target(CouponClient.class, "http://ecommerce-coupon");
+
+        return client.verify(new CouponVerifyRequest(
+                9007199254740993L, 9007199254740995L, new BigDecimal("123.57"),
+                Map.of(101L, new BigDecimal("100.12"), 202L, new BigDecimal("23.45"))));
     }
 
     @Test
