@@ -26,6 +26,7 @@ class CouponVerifyConsumerTest {
     @Test
     void sendsStringIdsAndNumericMerchantSubtotals() throws IOException {
         var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json");
+        var successBody = Files.readAllBytes(sample.resolveSibling("coupon-verify-success-v1.json"));
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
@@ -34,15 +35,18 @@ class CouponVerifyConsumerTest {
                     .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
                     .client((request, options) -> {
                         requests.add(request);
-                        return Response.builder().request(request).status(200).reason("OK").build();
+                        return Response.builder().request(request).status(200).reason("OK")
+                                .body(successBody).build();
                     })
-                    .decoder((response, type) -> Result.ok())
+                    .decoder((response, type) -> mapper.readValue(
+                            response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
                     .target(CouponClient.class, "http://ecommerce-coupon");
 
-            client.verify(new CouponVerifyRequest(
+            var result = client.verify(new CouponVerifyRequest(
                     9007199254740993L, 9007199254740995L, new BigDecimal("123.57"),
                     Map.of(101L, new BigDecimal("100.12"), 202L, new BigDecimal("23.45"))));
 
+            assertSuccessfulVerification(result);
             assertThat(requests).hasSize(1);
             var request = requests.getFirst();
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);
@@ -69,14 +73,18 @@ class CouponVerifyConsumerTest {
 
             var type = mapper.getTypeFactory().constructType(method.getGenericReturnType());
             Result<?> result = mapper.readValue(bytes, type);
-            assertThat(result.getCode()).isEqualTo(200);
-            assertThat(result.getMessage()).isEqualTo("success");
-            assertThat(result.getData()).isInstanceOfSatisfying(CouponVerifyVO.class, coupon -> {
-                assertThat(coupon.isValid()).isTrue();
-                assertThat(coupon.getDiscount()).isEqualByComparingTo(new BigDecimal("12.34"));
-                assertThat(coupon.getCouponName()).isEqualTo("满百优惠券");
-                assertThat(coupon.getTemplateId()).isEqualTo(9007199254740997L);
-            });
+            assertSuccessfulVerification(result);
         }
+    }
+
+    private static void assertSuccessfulVerification(Result<?> result) {
+        assertThat(result.getCode()).isEqualTo(200);
+        assertThat(result.getMessage()).isEqualTo("success");
+        assertThat(result.getData()).isInstanceOfSatisfying(CouponVerifyVO.class, coupon -> {
+            assertThat(coupon.isValid()).isTrue();
+            assertThat(coupon.getDiscount()).isEqualByComparingTo(new BigDecimal("12.34"));
+            assertThat(coupon.getCouponName()).isEqualTo("满百优惠券");
+            assertThat(coupon.getTemplateId()).isEqualTo(9007199254740997L);
+        });
     }
 }
