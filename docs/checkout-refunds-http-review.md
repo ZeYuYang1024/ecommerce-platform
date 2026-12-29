@@ -1,13 +1,25 @@
 # 退款证据分页 HTTP 复核
 
-基线 `7fec00d`，结论为**可实施**。支付模块已有 `spring-boot-starter-test`，父 POM 保留方法参数名，支持控制器按名绑定。可用 standalone MockMvc 构造 `CheckoutRefundController`，注入模拟的 `RefundLedger` 和两枚不同的 32 位合成字母数字令牌，无需启动服务或连接数据库。
+初审基线为 `7fec00d`。本次合并以 `origin/master` 的 `72f3854` 为准，完整保留其 20 个用例。双配置下的订单和会员默认分页、边界参数、退款证据和续页游标、鉴权优先级及非法参数均沿用远端测试。远端另有双空配置拒绝非空订单令牌的用例。
 
-订单侧 `RefundRecovery` 和会员侧 `CheckoutDriver` 都按全量或指定订单读取，每页请求 100 条，依赖 `nextCursor` 续读。`RefundLedgerMySqlTest.accessAndBounds` 直接调用控制器，仅验证会员成功、缺头、重复头和上限 501，未验证路由、默认绑定、订单身份和响应序列化。
+订单侧 `RefundRecovery` 和会员侧 `CheckoutDriver` 都按全量或指定订单读取，每页请求 100 条，依赖 `nextCursor` 续读。两个令牌的配置默认值均为空字符串，因此需要分别验证只配置一方时的访问行为。
 
-## 建议断言
+## 本次新增 7 个用例
 
-- 固定 `GET /internal/checkout/v2/refunds` 和 `X-Checkout-Token` 字面值。两种身份各测省略参数和显式边界，分别验证仅调用一次 `page(null, 0L, 100)` 和 `page(32字符订单号, Long.MAX_VALUE, 500)`。断言 HTTP 200、`code=200`、`message=success` 和 `data.items`。默认请求用非空续页验证 `data.nextCursor` 为字符串，最大游标请求用空末页，避免虚构更大的游标。
-- 缺头、错误令牌、重复同值头、两项令牌配置均空应返回 403。另将无效身份与非法参数组合，验证鉴权优先。单项配置为空时另一有效身份仍可访问。
-- 有效身份下分别传空白或 33 字符订单号、负游标或 `9223372036854775808`、limit 为 0、501 或非数字，应返回 400。该溢出值为 19 位，可走到 Long 解析分支。所有拒绝均验证账本零交互。
+通过 standalone MockMvc 请求 `GET /internal/checkout/v2/refunds`，使用合成令牌。空头值表示显式传入空字符串，与远端已有的缺头用例分开验证。
 
-本次仅静态复核。HTTP 测试覆盖参数传递和响应契约，实际 SQL 分页与关联去重仍由账本集成测试验证。
+| 已配置令牌 | 返回 200 的 X-Checkout-Token | 返回 403 的 X-Checkout-Token |
+| --- | --- | --- |
+| 仅订单 | 订单令牌 | 会员令牌、空字符串 |
+| 仅会员 | 会员令牌 | 订单令牌、空字符串 |
+| 均未配置 | 无 | 空字符串 |
+
+两个成功用例均验证仅调用一次 `RefundLedger.page(null, 0L, 100)`，检查成功响应包装、空列表和字符串游标。五个拒绝用例均验证账本零交互。
+
+## 离线验证
+
+```sh
+mvn -o -pl ecommerce-payment -am -Dtest=CheckoutRefundControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+27 个用例全部通过，失败、错误、跳过均为 0。验证范围限于控制器 HTTP 契约，未连接数据库或外部服务。
