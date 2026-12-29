@@ -50,6 +50,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxy;
 import ch.qos.logback.core.read.ListAppender;
 
 import java.math.BigDecimal;
@@ -597,23 +598,67 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
 
     @Test
     void couponCompensationFailureKeepsOriginalBusinessError() {
-        when(coupon.use(any())).thenReturn(Result.fail(40010007, "original checkout error"));
+        var used = new AtomicReference<CouponUseRequest>();
+        when(coupon.use(any()))
+                .thenAnswer(
+                        call -> {
+                            used.set(call.getArgument(0));
+                            return Result.fail(40010007, "original checkout error");
+                        });
+        var logger = (Logger) LoggerFactory.getLogger(OrderCheckoutImpl.class);
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        var failure = new IllegalStateException("coupon compensation fixture failure");
+        var injections = new AtomicInteger();
         var writes = new AtomicInteger();
         hook.set(
                 (sql, after) -> {
                     if (!after
                             && sql.startsWith("OutboxMapper.insert INSERT")
-                            && writes.incrementAndGet() == 2) {
-                        throw new IllegalStateException("coupon compensation fixture failure");
+                            && writes.incrementAndGet() == 2
+                            && used.get() != null) {
+                        injections.incrementAndGet();
+                        throw failure;
                     }
                 });
         try {
             assertThatThrownBy(() -> place(BUYER, request("compensation-failure", true)))
-                    .hasMessage("original checkout error");
+                    .hasMessage("original checkout error")
+                    .isInstanceOfSatisfying(
+                            BusinessException.class,
+                            ex -> assertThat(ex.getErrorCode().getCode()).isEqualTo(40010007));
         } finally {
             hook.remove();
+            logger.detachAppender(logs);
+            logs.stop();
         }
         assertThat(writes).hasValue(2);
+        assertThat(injections).hasValue(1);
+        verify(coupon).use(any());
+        var use = used.get();
+        assertThat(use.getUserCouponId()).isEqualTo(901L);
+        assertThat(use.getOrderNo()).isNotBlank();
+        var warnings =
+                logs.list.stream()
+                        .filter(event -> event.getLevel() == Level.WARN)
+                        .filter(event -> event.getLoggerName().equals(logger.getName()))
+                        .filter(event -> event.getMessage().startsWith("enqueue coupon release "))
+                        .toList();
+        assertThat(warnings).hasSize(1);
+        var warning = warnings.get(0);
+        assertThat(warning.getFormattedMessage())
+                .isEqualTo(
+                        "enqueue coupon release after checkout failure failed: userCouponId="
+                                + use.getUserCouponId()
+                                + ", orderNo="
+                                + use.getOrderNo());
+        assertThat(warning.getThrowableProxy())
+                .isInstanceOfSatisfying(
+                        ThrowableProxy.class,
+                        proxy ->
+                                assertThat(NestedExceptionUtils.getMostSpecificCause(proxy.getThrowable()))
+                                        .isSameAs(failure));
         assertCreated(0);
         assertThat(countTopic("coupon-release")).isZero();
     }
