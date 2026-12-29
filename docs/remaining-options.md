@@ -664,3 +664,16 @@ cmp ecommerce-coupon/{src/test/resources,target/test-classes}/contracts/coupon-v
 | 还原 | 0 | 两端各 3 例通过 |
 
 三轮均无跳过，cmp 均一致。还原前后原样本 SHA-256 均为 `7de68e95506edc91b2e8b4416955631f85ca9c440f1f4d2fa67036f4185cf76d`。回退可撤销本次测试、样本与文档提交。
+
+## 08 普通下单积分预占状态校验
+
+在基线 `1be1179` 上先仅应用本次测试改动，运行第一条命令。再应用 `OrderCheckoutImpl.reservePointsIfNeeded` 的状态检查，运行第二条命令。
+
+```bash
+mvn -o -B -ntp -pl ecommerce-order -am test -Dtest=OrderCheckoutBehaviorTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -o -B -ntp -pl ecommerce-order,ecommerce-member -am test -Dtest=OrderCheckoutBehaviorTest,OrderCheckoutPointsReservationTest,PointsReserveConsumerTest,PointsReserveProviderTest,PointsReservationServiceImplTest -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+第一条退出 1，59 例中 9 例未抛出预期的 BusinessException。固定业务码 200、预占号 PR1 和 1000 积分，仅改变 status 为 null、空串、纯空白、RELEASED、CONSUMED、CONFIRMED、UNKNOWN、reserved 或 ` RESERVED `。第二条退出 0，订单 68 例、会员 7 例全部通过，无跳过。上述异常状态均只请求一次预占，返回 40010007 和 `points reservation failed`，未绑定、未用券、未直接释放。原有 `shouldAllowPointsExactlyCoveringAfterCouponAmount` 验证精确 RESERVED 时绑定并用券。
+
+本地测试未验证数据库回滚或远程积分恢复。上线前需核对旧版本返回的状态格式，异常响应可能留下真实预占，详见[状态审查](points-status-review.md)。回退可撤销本次提交，恢复原状态校验行为。
