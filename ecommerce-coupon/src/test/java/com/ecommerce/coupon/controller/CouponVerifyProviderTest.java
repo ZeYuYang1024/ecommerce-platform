@@ -2,7 +2,10 @@ package com.ecommerce.coupon.controller;
 
 import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.dto.CouponVerifyVO;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
+import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.coupon.checkout.CheckoutAuth;
+import com.ecommerce.coupon.common.CouponErrorCode;
 import com.ecommerce.coupon.checkout.LegacyCoupons;
 import com.ecommerce.coupon.service.CouponService;
 import org.junit.jupiter.api.Test;
@@ -57,11 +60,24 @@ class CouponVerifyProviderTest {
         coupon.setTemplateId(9007199254740997L);
         when(service.verify(anyLong(), anyLong(), any(BigDecimal.class), anyMap())).thenReturn(coupon);
 
+        assertVerificationResponse("coupon-verify-success-v1.json");
+    }
+
+    @Test
+    void returnsMerchantNotInOrderFailure() throws Exception {
+        when(service.verify(anyLong(), anyLong(), any(BigDecimal.class), anyMap()))
+                .thenThrow(new BusinessException(CouponErrorCode.COUPON_MERCHANT_NOT_IN_ORDER));
+
+        assertVerificationResponse("coupon-verify-merchant-not-in-order-v1.json");
+    }
+
+    private void assertVerificationResponse(String filename) throws Exception {
         var request = new ClassPathResource("contracts/coupon-verify-v1.json");
-        var sample = new ClassPathResource("contracts/coupon-verify-success-v1.json");
+        var sample = new ClassPathResource("contracts/" + filename);
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var response = MockMvcBuilders.standaloneSetup(new InternalCouponController(service, guarded, auth))
+                    .setControllerAdvice(new GlobalExceptionHandler())
                     .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
                     .build()
                     .perform(post("/api/v1/internal/coupons/verify")

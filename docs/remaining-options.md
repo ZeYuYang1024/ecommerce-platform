@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查、SKU 归属与批量 SKU 查询成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求及验券成功响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本，订单维护手工退款请求 v1 样本。十五组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查、SKU 归属与批量 SKU 查询成功响应，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，券模块维护订单用券请求、验券请求、验券成功响应及商家不匹配失败响应 v1 样本，会员维护普通收银台积分预占请求、预占成功响应与下单失败积分释放请求 v1 样本，订单维护手工退款请求 v1 样本。原十五组契约及本次验券失败响应均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 08 商品端库存写客户端退役
@@ -645,3 +645,22 @@ cmp ecommerce-member/{src/test/resources,target/test-classes}/contracts/points-r
 四轮 cmp 均一致，MemberInternalControllerTest 两例均通过。恢复后样本 SHA-256 与初始值相同，为 `bae173e3293e0d44fadc96da716c27574e6cfe0c46aa384df27cfb951cbed588`。
 
 仅变异样本时，订单原有完整树比较也能检出差异。实际请求未变，两轮均未触发订单新增断言。新增断言独立约束发送类型，防止样本与序列化配置同步改变时完整树仍相等。本轮未模拟同步变化，未连接真实服务或数据库。回退仅需撤销本节与两处测试改动。
+
+## 08 验券商家不匹配失败响应 v1
+
+券端维护唯一的 `ecommerce-coupon/src/test/resources/contracts/coupon-verify-merchant-not-in-order-v1.json`。按评审末节先试显式 `"data":null` 时，券端完整 JSON 比较失败。公共 Result 标有 `@JsonInclude(JsonInclude.Include.NON_NULL)`，实际 HTTP 200 响应为 `{"code":70010011,"message":"订单没有该店铺的商品"}`。样本按实测省略 data，订单端解码后 data 为 null。
+
+券端 MockMvc 以原合法请求调用 InternalCouponController，验券服务桩抛出 COUPON_MERCHANT_NOT_IN_ORDER 对应的 BusinessException，经 GlobalExceptionHandler 和平台 Jackson 输出后比较完整 JSON。订单端内存 Feign 以 HTTP 200 返回样本原始字节，调用 CouponClient.verify 并独立断言业务码、消息及空数据。仅覆盖传输和解码，未运行下单流程或连接真实服务。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+cmp ecommerce-coupon/{src/test/resources,target/test-classes}/contracts/coupon-verify-merchant-not-in-order-v1.json
+```
+
+| 样本 | Maven 退出码 | 双端结果 |
+| --- | --- | --- |
+| 实测响应 | 0 | 两端各 3 例通过 |
+| 仅改 code 为 70010012 | 1 | 券端实际仍为 70010011，订单端解码得到 70010012。各失败 1 例，原 4 例通过 |
+| 还原 | 0 | 两端各 3 例通过 |
+
+三轮均无跳过，cmp 均一致。还原前后原样本 SHA-256 均为 `7de68e95506edc91b2e8b4416955631f85ca9c440f1f4d2fa67036f4185cf76d`。回退可撤销本次测试、样本与文档提交。
