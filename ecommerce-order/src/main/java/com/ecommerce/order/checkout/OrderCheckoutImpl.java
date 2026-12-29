@@ -510,6 +510,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         if (response == null
                 || response.getCode() != 200
                 || response.getData() == null
+                || !"RESERVED".equals(response.getData().getStatus())
                 || !Objects.equals(response.getData().getReservedPoints(), deduction.pointsUsed())
                 || response.getData().getReservationNo() == null
                 || response.getData().getReservationNo().isBlank()) {
