@@ -247,8 +247,8 @@ class OrderCheckoutBehaviorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"-0.01", "50.01"})
-    void shouldRejectOutOfRangeCouponDiscountBeforeWrites(String discount) {
+    @ValueSource(strings = {"-0.01", "50.01", "0.001", "1.005"})
+    void shouldRejectInvalidCouponDiscountBeforeWrites(String discount) {
         CreateOrderRequest request = couponDiscountRequest(discount);
 
         assertThatThrownBy(() -> checkout.place(1L, request))
@@ -269,8 +269,8 @@ class OrderCheckoutBehaviorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0.00, 50.00", "50.00, 0.00"})
-    void shouldConsumeCouponAtDiscountLimits(String discount, String payable) {
+    @CsvSource({"0.00, 50.00", "1.2300, 48.77", "50.00, 0.00"})
+    void shouldConsumeCouponWithValidDiscount(String discount, String payable) {
         CreateOrderRequest request = couponDiscountRequest(discount);
         when(orderMapper.insert(any(Order.class))).thenReturn(1);
         when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
@@ -364,7 +364,22 @@ class OrderCheckoutBehaviorTest {
                 Arguments.of("null number", reservationResponse(1000, null)),
                 Arguments.of("empty number", reservationResponse(1000, "")),
                 Arguments.of("blank number", reservationResponse(1000, " \t")),
+                invalidStatus("null status", null),
+                invalidStatus("empty status", ""),
+                invalidStatus("blank status", " \t"),
+                invalidStatus("released", "RELEASED"),
+                invalidStatus("consumed", "CONSUMED"),
+                invalidStatus("confirmed", "CONFIRMED"),
+                invalidStatus("unknown status", "UNKNOWN"),
+                invalidStatus("lowercase status", "reserved"),
+                invalidStatus("padded status", " RESERVED "),
                 Arguments.of("failure with complete data", failure));
+    }
+
+    private static Arguments invalidStatus(String scenario, String status) {
+        var response = reservationResponse(1000, "PR1");
+        response.getData().setStatus(status);
+        return Arguments.of(scenario, response);
     }
 
     private static Result<MemberPointsReserveResponse> reservationResponse(

@@ -258,7 +258,9 @@ class OrderCheckoutImpl implements OrderCheckout {
                     "coupon verification failed");
         }
         BigDecimal discount = result.getData().getDiscount();
-        if (discount.signum() < 0 || discount.compareTo(originalTotal) > 0) {
+        if (discount.signum() < 0
+                || discount.compareTo(originalTotal) > 0
+                || discount.stripTrailingZeros().scale() > 2) {
             throw new BusinessException(OrderErrorCode.ORDER_FORBIDDEN);
         }
         return discount;
@@ -510,6 +512,7 @@ class OrderCheckoutImpl implements OrderCheckout {
         if (response == null
                 || response.getCode() != 200
                 || response.getData() == null
+                || !"RESERVED".equals(response.getData().getStatus())
                 || !Objects.equals(response.getData().getReservedPoints(), deduction.pointsUsed())
                 || response.getData().getReservationNo() == null
                 || response.getData().getReservationNo().isBlank()) {
