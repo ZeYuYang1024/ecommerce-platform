@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,17 +29,7 @@ class PointsReserveConsumerTest {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
-            var client = Feign.builder()
-                    .contract(new SpringMvcContract())
-                    .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
-                    .client((request, options) -> {
-                        requests.add(request);
-                        return Response.builder().request(request).status(200).reason("OK")
-                                .body(successBody).build();
-                    })
-                    .decoder((response, type) -> mapper.readValue(
-                            response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
-                    .target(MemberClient.class, "http://ecommerce-member");
+            var client = memberClient(mapper, requests, successBody);
 
             var result = client.reservePoints(new MemberPointsReserveRequest(
                     9007199254740993L, "ORD-42", "ORDER_DEDUCTION", 350, "reserve:ORD-42"));
@@ -75,6 +66,36 @@ class PointsReserveConsumerTest {
             ((ObjectNode) extended.get("data")).put("remainingPoints", 650);
             assertSuccessfulReservation(mapper.readValue(mapper.writeValueAsBytes(extended), type));
         }
+    }
+
+    @Test
+    void decodesInsufficientPointsFailure() throws IOException {
+        var sample = Path.of("../ecommerce-member/src/test/resources/contracts/points-reserve-failure-v1.json");
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var client = memberClient(mapper, new ArrayList<>(), Files.readAllBytes(sample));
+            var result = client.reservePoints(new MemberPointsReserveRequest(
+                    9007199254740993L, "ORD-42", "ORDER_DEDUCTION", 350, "reserve:ORD-42"));
+
+            assertThat(result).isNotNull();
+            assertThat(result.getCode()).isEqualTo(10020010);
+            assertThat(result.getMessage()).isEqualTo("积分不足");
+            assertThat(result.getData()).isNull();
+        }
+    }
+
+    private static MemberClient memberClient(JsonMapper mapper, List<Request> requests, byte[] responseBody) {
+        return Feign.builder()
+                .contract(new SpringMvcContract())
+                .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
+                .client((request, options) -> {
+                    requests.add(request);
+                    return Response.builder().request(request).status(200).reason("OK")
+                            .body(responseBody).build();
+                })
+                .decoder((response, type) -> mapper.readValue(
+                        response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
+                .target(MemberClient.class, "http://ecommerce-member");
     }
 
     private static void assertSuccessfulReservation(Result<?> result) {
