@@ -1,5 +1,6 @@
 package com.ecommerce.order.outbox;
 
+import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.CouponReleaseMessage;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.OrderItemMessage;
@@ -101,6 +102,43 @@ class OrderOutboxPublisherTest {
 
         verify(rocketMQTemplate).syncSend(RecommendationSignal.TOPIC, signal);
         verify(outboxService).markSent(lease);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldMarkCompensationRefundSentOnlyForTheClaimedLease(boolean replay) {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifyCompensationRefund(sendResult(SendStatus.SEND_OK), replay);
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedResults")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedCompensationRefund(SendResult result, String status) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifyCompensationRefund(result, false);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    private void publishAndVerifyCompensationRefund(SendResult result, boolean replay) {
+        String json = replay ? """
+                {"orderNo":"PAY-RETRY","reason":"管理员重试订单补偿退款","replay":true}
+                """ : """
+                {"orderNo":"PAY-EXPIRE","reason":"订单在支付确认前已取消","replay":false}
+                """;
+        var payload = publishAndCapture("order-refund-required", json, result);
+        assertThat(payload).isExactlyInstanceOf(CompensationRefundRequest.class);
+        var request = (CompensationRefundRequest) payload;
+        assertThat(request.orderNo()).isEqualTo(replay ? "PAY-RETRY" : "PAY-EXPIRE");
+        assertThat(request.reason()).isEqualTo(replay ? "管理员重试订单补偿退款" : "订单在支付确认前已取消");
+        assertThat(request.replay()).isEqualTo(replay);
     }
 
     @Test
