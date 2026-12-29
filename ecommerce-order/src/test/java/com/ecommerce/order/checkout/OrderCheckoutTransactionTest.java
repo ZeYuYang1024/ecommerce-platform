@@ -28,6 +28,8 @@ import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderVO;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -581,7 +583,7 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
         }
         verify(member).releasePoints(any(), any());
         assertCreated(0);
-        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        assertCouponRelease();
         verify(member)
                 .releasePoints(
                         "PR-CHECKOUT",
@@ -677,8 +679,29 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
                     status.setRollbackOnly();
                 });
         assertCreated(0);
-        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        assertCouponRelease();
         assertThat(mockingDetails(member).getInvocations()).hasSize(1);
+    }
+
+    private void assertCouponRelease() {
+        var captor = ArgumentCaptor.forClass(CouponUseRequest.class);
+        verify(coupon).use(captor.capture());
+        var use = captor.getValue();
+        assertThat(use.getUserCouponId()).isEqualTo(901L);
+        assertThat(use.getOrderNo()).isNotBlank();
+
+        assertThat(countTopic("coupon-release")).isEqualTo(1);
+        var row =
+                jdbc.queryForMap(
+                        "SELECT aggregate_type, aggregate_id, payload_json "
+                                + "FROM message_outbox WHERE topic='coupon-release'");
+        assertThat(row).containsEntry("aggregate_type", "order")
+                .containsEntry("aggregate_id", use.getOrderNo());
+        var payload = JsonMapper.shared().readTree((String) row.get("payload_json"));
+        assertThat(payload.required("userCouponId").asString()).as("userCouponId")
+                .isEqualTo(use.getUserCouponId().toString());
+        assertThat(payload.required("orderNo").stringValue()).as("orderNo")
+                .isEqualTo(use.getOrderNo());
     }
 
     private void assertCreated(int expected) {
