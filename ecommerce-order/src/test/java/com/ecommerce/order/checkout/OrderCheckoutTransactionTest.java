@@ -33,7 +33,9 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -439,6 +441,65 @@ class OrderCheckoutTransactionTest extends OrderMySqlFixture {
         verify(coupon).use(new CouponUseRequest(901L, placed.getOrderNo()));
         assertCreated(1);
         assertThat(countTopic("coupon-release")).isZero();
+    }
+
+    @Test
+    void pointsLinkFailureWithoutCouponReleasesReservationAndRollsBackAllWrites() {
+        var request = request("points-link-failure", false);
+        request.setUsePoints(true);
+        request.setPointsToUse(200);
+        var response = reservation(200);
+        when(member.reservePoints(any())).thenReturn(Result.ok(response));
+
+        var failure = new IllegalStateException("points link fixture failure");
+        var attempts = new AtomicInteger();
+        String update = "OrderMapper.setPointsReservation UPDATE ";
+        hook.set(
+                (label, after) -> {
+                    if (!after && label.startsWith(update)) {
+                        attempts.incrementAndGet();
+                        throw failure;
+                    }
+                });
+        try {
+            assertThatThrownBy(() -> place(BUYER, request))
+                    .satisfies(
+                            error ->
+                                    assertThat(NestedExceptionUtils.getMostSpecificCause(error))
+                                            .isSameAs(failure));
+        } finally {
+            hook.remove();
+        }
+        assertThat(attempts).hasValue(1);
+        var writes =
+                links.stream()
+                        .filter(sql -> sql.contains(".insert INSERT") || sql.contains(update))
+                        .toList();
+        assertThat(writes).allMatch(sql -> sql.startsWith("main|true|"));
+        assertThat(writes.stream().map(sql -> sql.split("\\|", 4)[2]).distinct().toList())
+                .hasSize(1);
+        assertThat(writes)
+                .satisfiesExactly(
+                        sql -> assertThat(sql).contains("OrderMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains("OrderItemMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains("OutboxMapper.insert INSERT"),
+                        sql -> assertThat(sql).contains(update));
+
+        var reserve = ArgumentCaptor.forClass(MemberPointsReserveRequest.class);
+        verify(member).reservePoints(reserve.capture());
+        String orderNo = reserve.getValue().getOrderNo();
+        assertThat(orderNo).isNotBlank();
+        verify(member).releasePoints(any(), any());
+        verify(member)
+                .releasePoints(
+                        response.getReservationNo(),
+                        new MemberPointsReservationReleaseRequest(
+                                response.getReservationNo(),
+                                "ORDER_CREATE_FAILED",
+                                "release:" + orderNo + ":ORDER_CREATE_FAILED"));
+        verifyNoInteractions(coupon);
+        assertCreated(0);
+        assertThat(count("message_outbox")).isZero();
     }
 
     @Test
