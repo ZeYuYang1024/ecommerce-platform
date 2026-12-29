@@ -3,7 +3,6 @@ package com.ecommerce.payment.client;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.common.dto.ManualRefundCommand;
 import com.ecommerce.common.result.Result;
-import com.ecommerce.payment.dto.request.StatusRequest;
 import com.ecommerce.common.dto.ReconOrderVO;
 import org.springframework.cloud.openfeign.FallbackFactory;
 import org.springframework.stereotype.Component;
@@ -16,10 +15,6 @@ public class OrderClientFallback implements FallbackFactory<OrderClient> {
     @Override
     public OrderClient create(Throwable cause) {
         return new OrderClient() {
-            @Override
-            public Result<Void> updateStatus(Long id, StatusRequest request) {
-                return Result.ok();
-            }
             @Override
             public Result<OrderInternalVO> getOrderByOrderNo(String orderNo, Long userId) {
                 return Result.fail(500, "order service unavailable");
