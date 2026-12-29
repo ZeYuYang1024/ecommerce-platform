@@ -1,0 +1,7 @@
+{
+  "method": "GET",
+  "path": "/api/v1/internal/orders/merchant/owns-entire-order",
+  "query": {"merchantId": "2001", "orderNo": "ORDER-1"},
+  "owned": {"code": 200, "message": "success", "data": true},
+  "denied": {"code": 200, "message": "success", "data": false}
+}

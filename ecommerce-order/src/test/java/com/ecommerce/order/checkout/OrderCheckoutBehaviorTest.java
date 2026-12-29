@@ -2,23 +2,29 @@ package com.ecommerce.order.checkout;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ecommerce.common.checkout.CheckoutV2.Source;
 import com.ecommerce.common.dto.CheckoutCartLine;
 import com.ecommerce.common.dto.CouponVerifyVO;
 import com.ecommerce.common.dto.OrderInventoryMessage;
 import com.ecommerce.common.dto.SkuBatchVO;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
@@ -27,6 +33,10 @@ import com.ecommerce.order.client.CouponClient;
 import com.ecommerce.order.client.LogisticsClient;
 import com.ecommerce.order.client.MemberClient;
 import com.ecommerce.order.client.ProductSpuClient;
+import com.ecommerce.order.client.dto.CouponUseRequest;
+import com.ecommerce.order.client.dto.CouponVerifyRequest;
+import com.ecommerce.order.client.dto.MemberPointsReserveRequest;
+import com.ecommerce.order.client.dto.MemberPointsReserveResponse;
 import com.ecommerce.order.common.OrderErrorCode;
 import com.ecommerce.order.dto.request.CreateOrderRequest;
 import com.ecommerce.order.dto.response.OrderVO;
@@ -47,13 +57,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -200,33 +215,332 @@ class OrderCheckoutBehaviorTest {
                                                 && use.getOrderNo() != null));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rejectedCouponResponses")
+    void shouldReportCouponVerificationFailureBeforeWrites(
+            String scenario, Result<CouponVerifyVO> response, int expectedCode, String expectedMessage) {
+        CreateOrderRequest request = couponRequest(scenario, response);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> checkout.place(1L, request));
+        Result<Void> result = new GlobalExceptionHandler().handleBusinessException(error);
+
+        verifyRejectedCouponBeforeWrites();
+        assertThat(result.getCode()).isEqualTo(expectedCode);
+        assertThat(result.getMessage()).isEqualTo(expectedMessage);
+    }
+
+    private static List<Arguments> rejectedCouponResponses() {
+        var invalid = new CouponVerifyVO();
+        invalid.setValid(false);
+        invalid.setDiscount(BigDecimal.ONE);
+        var missingDiscount = new CouponVerifyVO();
+        missingDiscount.setValid(true);
+        String fallback = "coupon verification failed";
+        return List.of(
+                Arguments.of("missing-data", Result.ok(), 40010007, fallback),
+                Arguments.of("invalid", Result.ok(invalid), 40010007, fallback),
+                Arguments.of("missing-discount", Result.ok(missingDiscount), 40010007, fallback),
+                Arguments.of("null-response", null, 40010007, fallback),
+                Arguments.of("remote-error", Result.fail(503, "unavailable"), 503, "unavailable"),
+                Arguments.of("null-message", Result.fail(503, null), 503, fallback),
+                Arguments.of("empty-message", Result.fail(503, ""), 503, ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-0.01", "50.01"})
+    void shouldRejectOutOfRangeCouponDiscountBeforeWrites(String discount) {
+        CreateOrderRequest request = couponDiscountRequest(discount);
+
+        assertThatThrownBy(() -> checkout.place(1L, request))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(OrderErrorCode.ORDER_FORBIDDEN);
+
+        verifyRejectedCouponBeforeWrites();
+    }
+
+    private void verifyRejectedCouponBeforeWrites() {
+        verifyCouponAgainstServerTotal();
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(itemMapper, never()).insert(any(OrderItem.class));
+        verify(couponClient, never()).use(any());
+        verify(memberClient, never()).reservePoints(any());
+        verifyNoInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0.00, 50.00", "50.00, 0.00"})
+    void shouldConsumeCouponAtDiscountLimits(String discount, String payable) {
+        CreateOrderRequest request = couponDiscountRequest(discount);
+        when(orderMapper.insert(any(Order.class))).thenReturn(1);
+        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+        when(couponClient.use(any())).thenReturn(Result.ok());
+
+        OrderVO result = checkout.place(1L, request);
+
+        verifyCouponAgainstServerTotal();
+        assertThat(result.getOriginalAmount()).isEqualByComparingTo("50.00");
+        assertThat(result.getCouponDiscountAmount()).isEqualByComparingTo(discount);
+        assertThat(result.getTotalAmount()).isEqualByComparingTo(payable);
+        verifyCouponUseForInsertedOrder();
+    }
+
+    @Test
+    void shouldRejectPointsExceedingAfterCouponAmountByOneCentBeforeWrites() {
+        CreateOrderRequest request = couponDiscountRequest("40.01");
+        request.setUsePoints(true);
+        request.setPointsToUse(1000);
+
+        assertThatThrownBy(() -> checkout.place(1L, request))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).getErrorCode())
+                .isEqualTo(OrderErrorCode.ORDER_FORBIDDEN);
+
+        verifyCouponAgainstServerTotal();
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(itemMapper, never()).insert(any(OrderItem.class));
+        verify(couponClient, never()).use(any());
+        verify(memberClient, never()).reservePoints(any());
+        verifyNoInteractions(outboxService, couponReleaseOutboxService);
+    }
+
+    @Test
+    void shouldAllowPointsExactlyCoveringAfterCouponAmount() {
+        CreateOrderRequest request = pointsCheckout(reservationResponse(1000, "PR1"));
+
+        OrderVO result = checkout.place(1L, request);
+
+        verifyCouponAgainstServerTotal();
+        assertThat(result.getTotalAmount()).isEqualByComparingTo("0.00");
+        String orderNo = verifyCouponUseForInsertedOrder();
+        var inserted = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(inserted.capture());
+        Order order = inserted.getValue();
+        assertThat(order.getOriginalAmount()).isEqualByComparingTo("50.00");
+        assertThat(order.getCouponDiscountAmount()).isEqualByComparingTo("40.00");
+        assertThat(order.getPointsUsed()).isEqualTo(1000);
+        assertThat(order.getPointsDeductionAmount()).isEqualByComparingTo("10.00");
+        assertThat(order.getPointsDeductionRatio()).isEqualTo(100);
+        assertThat(order.getTotalAmount()).isEqualByComparingTo("0.00");
+
+        verifyPointsRequest(orderNo);
+        var sequence = inOrder(orderMapper, couponClient);
+        sequence.verify(orderMapper).setPointsReservation(order.getId(), "PR1");
+        sequence.verify(couponClient).use(any());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidReservations")
+    void shouldRejectInvalidPointsReservation(
+            String scenario, Result<MemberPointsReserveResponse> response) {
+        CreateOrderRequest request = pointsCheckout(response);
+
+        BusinessException error =
+                assertThrows(BusinessException.class, () -> checkout.place(1L, request));
+        Result<Void> result = new GlobalExceptionHandler().handleBusinessException(error);
+        boolean remoteFailure = response != null && response.getCode() == 500;
+        assertThat(result.getCode()).isEqualTo(remoteFailure ? 500 : 40010007);
+        assertThat(result.getMessage())
+                .isEqualTo(remoteFailure ? "insufficient points" : "points reservation failed");
+
+        verifyCouponAgainstServerTotal();
+        var inserted = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(inserted.capture());
+        verifyPointsRequest(inserted.getValue().getOrderNo());
+        verify(orderMapper, never()).setPointsReservation(any(), any());
+        verify(couponClient, never()).use(any());
+        verify(memberClient, never()).releasePoints(any(), any());
+    }
+
+    private static List<Arguments> invalidReservations() {
+        var failure = reservationResponse(1000, "PR1");
+        failure.setCode(500);
+        failure.setMessage("insufficient points");
+        return List.of(
+                Arguments.of("null response", null),
+                Arguments.of("missing data", Result.<MemberPointsReserveResponse>ok()),
+                Arguments.of("missing points", reservationResponse(null, "PR1")),
+                Arguments.of("wrong points", reservationResponse(999, "PR1")),
+                Arguments.of("null number", reservationResponse(1000, null)),
+                Arguments.of("empty number", reservationResponse(1000, "")),
+                Arguments.of("blank number", reservationResponse(1000, " \t")),
+                Arguments.of("failure with complete data", failure));
+    }
+
+    private static Result<MemberPointsReserveResponse> reservationResponse(
+            Integer points, String number) {
+        var reservation = new MemberPointsReserveResponse();
+        reservation.setReservationNo(number);
+        reservation.setReservedPoints(points);
+        reservation.setStatus("RESERVED");
+        return Result.ok(reservation);
+    }
+
+    private CreateOrderRequest pointsCheckout(Result<MemberPointsReserveResponse> response) {
+        CreateOrderRequest request = couponDiscountRequest("40.00");
+        request.setUsePoints(true);
+        request.setPointsToUse(1000);
+        when(orderMapper.insert(any(Order.class))).thenReturn(1);
+        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+        when(memberClient.reservePoints(any())).thenReturn(response);
+        // Let an incorrectly accepted reservation reach successful checkout.
+        lenient().when(couponClient.use(any())).thenReturn(Result.ok());
+        return request;
+    }
+
+    private void verifyPointsRequest(String orderNo) {
+        assertThat(orderNo).isNotBlank();
+        var reserved = ArgumentCaptor.forClass(MemberPointsReserveRequest.class);
+        verify(memberClient).reservePoints(reserved.capture());
+        assertThat(reserved.getValue().getOrderNo()).isEqualTo(orderNo);
+        assertThat(reserved.getValue().getUserId()).isEqualTo(1L);
+        assertThat(reserved.getValue().getPoints()).isEqualTo(1000);
+    }
+
+    private CreateOrderRequest couponDiscountRequest(String discount) {
+        CouponVerifyVO verification = new CouponVerifyVO();
+        verification.setValid(true);
+        verification.setDiscount(new BigDecimal(discount));
+        return couponRequest(discount, Result.ok(verification));
+    }
+
+    private CreateOrderRequest couponRequest(String scenario, Result<CouponVerifyVO> response) {
+        SkuBatchVO sku = buildSku(1L, 1L, "Product", "img", "25.00");
+        when(productSpuClient.batchQuerySkus(anyList())).thenReturn(Result.ok(List.of(sku)));
+        when(couponClient.verify(any())).thenReturn(response);
+
+        CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "1.00")));
+        request.setClientRequestId("coupon-limit-" + scenario);
+        request.setUserCouponId(900L);
+        return request;
+    }
+
+    private void verifyCouponAgainstServerTotal() {
+        var check = ArgumentCaptor.forClass(CouponVerifyRequest.class);
+        verify(couponClient).verify(check.capture());
+        assertThat(check.getValue().getUserCouponId()).isEqualTo(900L);
+        assertThat(check.getValue().getOrderAmount()).isEqualByComparingTo("50.00");
+    }
+
     @Test
     void shouldReleaseCouponWhenCheckoutTransactionRollsBackAfterCouponUse() {
+        CreateOrderRequest request = checkoutRequest(900L);
+        when(couponClient.use(any())).thenReturn(Result.ok());
+
+        completeCheckout(
+                TransactionSynchronization.STATUS_ROLLED_BACK, () -> checkout.place(1L, request));
+
+        String orderNo = verifyCouponUseForInsertedOrder();
+        verify(couponReleaseOutboxService, only()).enqueue(900L, orderNo);
+    }
+
+    @Test
+    void shouldReleaseSameCouponOnceWhenUseThrowsAndCheckoutRollsBack() {
+        CreateOrderRequest request = checkoutRequest(900L);
+        var failure = new IllegalStateException("coupon use timed out");
+        when(couponClient.use(any())).thenThrow(failure);
+
+        completeCheckout(
+                TransactionSynchronization.STATUS_ROLLED_BACK,
+                () -> assertThatThrownBy(() -> checkout.place(1L, request)).isSameAs(failure));
+
+        String orderNo = verifyCouponUseForInsertedOrder();
+        verify(couponReleaseOutboxService, only()).enqueue(900L, orderNo);
+    }
+
+    @Test
+    void shouldKeepCouponWhenCheckoutCommits() {
+        CreateOrderRequest request = checkoutRequest(900L);
+        when(couponClient.use(any())).thenReturn(Result.ok());
+
+        completeCheckout(
+                TransactionSynchronization.STATUS_COMMITTED, () -> checkout.place(1L, request));
+
+        verifyCouponUseForInsertedOrder();
+        verifyNoInteractions(couponReleaseOutboxService);
+    }
+
+    @Test
+    void shouldSkipCouponReleaseWhenCheckoutWithoutCouponRollsBack() {
+        CreateOrderRequest request = checkoutRequest(null);
+
+        completeCheckout(
+                TransactionSynchronization.STATUS_ROLLED_BACK, () -> checkout.place(1L, request));
+
+        verify(orderMapper).insert(any(Order.class));
+        verifyNoInteractions(couponClient, couponReleaseOutboxService);
+    }
+
+    @Test
+    void shouldSkipOrdinaryCouponReleaseWhenLegacyCheckoutRollsBack() {
+        CreateOrderRequest request = checkoutRequest(900L);
+        when(couponClient.use(any())).thenReturn(Result.ok());
+        Source source =
+                LegacyScope.source(
+                        Map.of(
+                                "order_no", "legacy-order",
+                                "user_id", 1L,
+                                "origin", "LEGACY",
+                                "phase", "LEGACY_READY",
+                                "generation", "test-generation",
+                                "user_coupon_id", 900L,
+                                "points", 0));
+        // Mirror LegacyScope.run without its database transactions.
+        @SuppressWarnings("unchecked")
+        var active = (ThreadLocal<Source>) ReflectionTestUtils.getField(LegacyScope.class, "ACTIVE");
+        assertThat(LegacyScope.current()).isNull();
+
+        completeCheckout(
+                TransactionSynchronization.STATUS_ROLLED_BACK,
+                () -> {
+                    active.set(source);
+                    try {
+                        checkout.place(1L, request);
+                    } finally {
+                        active.remove();
+                    }
+                });
+
+        assertThat(verifyCouponUseForInsertedOrder()).isEqualTo("legacy-order");
+        verifyNoInteractions(couponReleaseOutboxService);
+    }
+
+    private CreateOrderRequest checkoutRequest(Long couponId) {
         when(orderMapper.insert(any(Order.class))).thenReturn(1);
         when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
         when(productSpuClient.batchQuerySkus(anyList()))
                 .thenReturn(Result.ok(List.of(buildSku(1L, 1L, "Product", "img-1", "99.00"))));
-        CouponVerifyVO verification = new CouponVerifyVO();
-        verification.setValid(true);
-        verification.setDiscount(BigDecimal.ZERO);
-        when(couponClient.verify(any())).thenReturn(Result.ok(verification));
-        when(couponClient.use(any())).thenReturn(Result.ok());
-
+        if (couponId != null) {
+            CouponVerifyVO verification = new CouponVerifyVO();
+            verification.setValid(true);
+            verification.setDiscount(BigDecimal.ZERO);
+            when(couponClient.verify(any())).thenReturn(Result.ok(verification));
+        }
         CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 1, "99.00")));
-        request.setUserCouponId(900L);
+        request.setUserCouponId(couponId);
+        return request;
+    }
+
+    private String verifyCouponUseForInsertedOrder() {
+        var inserted = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(inserted.capture());
+        var used = ArgumentCaptor.forClass(CouponUseRequest.class);
+        verify(couponClient).use(used.capture());
+        assertThat(used.getValue().getUserCouponId()).isEqualTo(900L);
+        String orderNo = used.getValue().getOrderNo();
+        assertThat(orderNo).isNotBlank().isEqualTo(inserted.getValue().getOrderNo());
+        return orderNo;
+    }
+
+    private void completeCheckout(int status, Runnable action) {
         TransactionSynchronizationManager.initSynchronization();
         try {
-            checkout.place(1L, request);
-            TransactionSynchronizationManager.getSynchronizations()
-                    .forEach(
-                            synchronization ->
-                                    synchronization.afterCompletion(
-                                            TransactionSynchronization.STATUS_ROLLED_BACK));
+            action.run();
+            verifyNoInteractions(couponReleaseOutboxService);
+            TransactionSynchronizationUtils.triggerAfterCompletion(status);
         } finally {
             TransactionSynchronizationManager.clearSynchronization();
         }
-
-        verify(couponReleaseOutboxService).enqueue(eq(900L), anyString());
     }
 
     @Test
