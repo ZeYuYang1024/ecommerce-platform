@@ -364,7 +364,22 @@ class OrderCheckoutBehaviorTest {
                 Arguments.of("null number", reservationResponse(1000, null)),
                 Arguments.of("empty number", reservationResponse(1000, "")),
                 Arguments.of("blank number", reservationResponse(1000, " \t")),
+                invalidStatus("null status", null),
+                invalidStatus("empty status", ""),
+                invalidStatus("blank status", " \t"),
+                invalidStatus("released", "RELEASED"),
+                invalidStatus("consumed", "CONSUMED"),
+                invalidStatus("confirmed", "CONFIRMED"),
+                invalidStatus("unknown status", "UNKNOWN"),
+                invalidStatus("lowercase status", "reserved"),
+                invalidStatus("padded status", " RESERVED "),
                 Arguments.of("failure with complete data", failure));
+    }
+
+    private static Arguments invalidStatus(String scenario, String status) {
+        var response = reservationResponse(1000, "PR1");
+        response.getData().setStatus(status);
+        return Arguments.of(scenario, response);
     }
 
     private static Result<MemberPointsReserveResponse> reservationResponse(
