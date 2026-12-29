@@ -1,0 +1,5 @@
+{
+  "REJECTED": {"code": 200, "message": "success", "data": "REJECTED"},
+  "PENDING": {"code": 200, "message": "success", "data": "PENDING"},
+  "UNKNOWN": {"code": 200, "message": "success", "data": "UNKNOWN"}
+}

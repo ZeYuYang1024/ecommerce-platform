@@ -1,15 +1,18 @@
-# 下单验券请求 v1 独立复核
+# 订单验券请求契约审查（A）
 
-基线 `457e216`。A 静态复核通过。现有 OpenFeign 和 Spring 测试依赖支持设计方案，建议按 B、C 继续。
+**两端路径、字段和 Java 类型一致。现有测试未覆盖商家小计从 Feign 编码到 MVC 绑定的过程。** 若小计字段丢失，平台券仍可按总额验券，商家券却会因找不到对应商家而失败。
 
-## 请求链路
+## 调用链与缺口
 
-- `OrderCheckoutImpl:128–139,244–249` 按商家累加行金额，将券实例 ID、用户 ID、原始总额和商家小计依次传给 `CouponVerifyRequest`。总额包含全部行，只有商家 ID 非空的行计入小计，因此两家小计之和等于总额是本样本的条件。
-- `CouponClient.verify` 与 `InternalCouponController.verify` 对应 `POST /api/v1/internal/coupons/verify`。券端独立的 `VerifyCouponRequest` 绑定后按同一顺序传入 `CouponService.verify`。`CouponServiceImpl:383` 按券模板的商家 ID 查小计，丢失键会影响商家券可用性。
-- 公共 `JacksonConfig` 将 Long 写成字符串。`userCouponId`、`userId` 应为不同的十进制字符串，至少一个取大于 2^53 的奇数。`orderAmount` 为 JSON 数字，`merchantSubtotals` 为对象，键为商家 ID 字符串，值为数字。券端应还原为两个 Long、BigDecimal 和 Map<Long, BigDecimal>。
+- `OrderCheckoutImpl:128–139,240–249` 按单价乘数量累计原始总额，仅对商家 ID 非空的行按商家合并小计。无券时跳过调用。因此两商家小计之和等于总额是本次样本条件，不能推为所有订单的约束。
+- `CouponClient.verify` 将 `CouponVerifyRequest` 发往 `POST /api/v1/internal/coupons/verify`。`InternalCouponController:24–28` 用独立的 `VerifyCouponRequest` 绑定，按顺序将 `Long userCouponId`、`Long userId`、`BigDecimal orderAmount`、`Map<Long, BigDecimal> merchantSubtotals` 直接传给 `CouponService.verify`，不走 use 的授权分流。
+- `CouponServiceImpl:381–393` 按模板商家 ID 取小计，用于门槛、折扣计算和折扣封顶。即使总额正确，调换两家金额也可能改变结果。
+- `OrderCheckoutBehaviorTest:166,212` 用 `verify(any())` 模拟客户端。`CouponServiceImplTest:161–194` 直接传入 Java 参数验证金额规则。`CouponUseConsumerTest` 和 `CouponUseProviderTest` 的共享样本只覆盖 use。
 
-## 覆盖缺口与验收建议
+## 后续验收建议
 
-`OrderCheckoutTransactionTest` 校验传给模拟客户端的 DTO，`CouponServiceImplTest` 直接验证商家券规则。未发现覆盖该请求的 Feign 编码或控制器 HTTP 绑定测试。
+1. 券端在 `src/test/resources/contracts/coupon-verify-v1.json` 维护唯一静态样本。两端分别写定输入或预期，不从样本反推。取两个不同且超过 JS 安全整数上限的 Long ID、两个不同商家键和两笔不同小数金额，精确相加得到总额。
+2. 沿用 use 的 SpringMvcContract、平台 JsonMapper 和本地替代传输，调用真实 Feign 接口，断言仅一次 POST、完整路径和完整 JSON。`JacksonConfig:44–45` 将 Long 值写成字符串，商家键为 JSON 对象成员名。按平台实测锁定金额节点类型，数字用 BigDecimal 精确读取和比较，避免经 double 中转。
+3. standalone MockMvc 发送样本原文，断言 HTTP 200、业务码 200。核对服务仅调用一次，四参精确匹配，包括两个 Long 键及各自金额。仅看成功码会漏掉空小计。临时改名样本中的 `merchantSubtotals` 应使双端均失败，恢复后复测。
 
-订单端可沿用 `CheckoutCartConsumerTest` 的跨模块样本路径和请求捕获方式。该先例手写请求体，验券应改用 SpringEncoder 和平台 JsonMapper 对应的消息转换器，断言方法、路径、JSON 媒体类型及完整字段、类型和值。两端共读 `ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json`，选两家不同的含分小计。券端 MockMvc 显式使用平台转换器，校验成功响应及服务四个实参。后续分别变异订单字段名和券端 ID 传参顺序，确认对应测试失败后还原复测。
+A 仅做本地静态审查。双端测试及改名验证留给 B、C。排除运行时变更、真实网络、数据库、响应解码和灰度新协议。
