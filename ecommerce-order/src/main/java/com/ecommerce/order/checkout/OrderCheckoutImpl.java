@@ -551,10 +551,19 @@ class OrderCheckoutImpl implements OrderCheckout {
             return;
         }
         try {
-            memberClient.releasePoints(
-                    reservationNo,
-                    new MemberPointsReservationReleaseRequest(
-                            reservationNo, reason, "release:" + orderNo + ":" + reason));
+            Result<Void> result =
+                    memberClient.releasePoints(
+                            reservationNo,
+                            new MemberPointsReservationReleaseRequest(
+                                    reservationNo, reason, "release:" + orderNo + ":" + reason));
+            if (result == null || result.getCode() != 200) {
+                log.warn(
+                        "reserved points release unconfirmed: reservationNo={}, orderNo={}, reason={}, code={}",
+                        reservationNo,
+                        orderNo,
+                        reason,
+                        result == null ? "null" : result.getCode());
+            }
         } catch (Exception ex) {
             log.warn(
                     "release reserved points failed: reservationNo={}, orderNo={}, reason={}",
