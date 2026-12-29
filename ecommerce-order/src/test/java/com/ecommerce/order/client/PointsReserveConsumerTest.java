@@ -24,6 +24,7 @@ class PointsReserveConsumerTest {
     @Test
     void sendsPointsReservationWithStringUserId() throws IOException {
         var sample = Path.of("../ecommerce-member/src/test/resources/contracts/points-reserve-v1.json");
+        var successBody = Files.readAllBytes(sample.resolveSibling("points-reserve-success-v1.json"));
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var requests = new ArrayList<Request>();
@@ -32,14 +33,17 @@ class PointsReserveConsumerTest {
                     .encoder((body, type, template) -> template.body(mapper.writeValueAsString(body)))
                     .client((request, options) -> {
                         requests.add(request);
-                        return Response.builder().request(request).status(200).reason("OK").build();
+                        return Response.builder().request(request).status(200).reason("OK")
+                                .body(successBody).build();
                     })
-                    .decoder((response, type) -> Result.ok())
+                    .decoder((response, type) -> mapper.readValue(
+                            response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
                     .target(MemberClient.class, "http://ecommerce-member");
 
-            client.reservePoints(new MemberPointsReserveRequest(
+            var result = client.reservePoints(new MemberPointsReserveRequest(
                     9007199254740993L, "ORD-42", "ORDER_DEDUCTION", 350, "reserve:ORD-42"));
 
+            assertSuccessfulReservation(result);
             assertThat(requests).hasSize(1);
             var request = requests.getFirst();
             assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.POST);

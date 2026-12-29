@@ -376,6 +376,8 @@ mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerify
 
 按[积分预占成功响应审查](member-reserve-response-review.md)，会员维护唯一的 `contracts/points-reserve-success-v1.json`。会员端复用预占请求样本，模拟服务返回预占结果，不注入 CheckoutDriver。standalone MockMvc 使用公共 JacksonConfig 的 JsonMapper 序列化真实控制器响应，检查 HTTP 200、各字段及完整 JSON 树。订单端从 MemberClient.reservePoints(MemberPointsReserveRequest) 反射取得泛型返回类型，用公共 mapper 解码样本并核对 data 类型 MemberPointsReserveResponse。
 
+订单端的请求测试还通过 SpringMvcContract 调用 MemberClient.reservePoints。内存传输返回同一成功样本，测试解码器按 Feign 实际传入的泛型类型读取响应体，复用 assertSuccessfulReservation 校验调用结果。此路径未覆盖生产解码器或真实网络。
+
 两端均检查 code 为 200、message 为 success、reservationNo 为 PR-42、reservedPoints 为与请求一致的 JSON 整数 350、status 为 RESERVED。status 属于协议字段，当前下单逻辑未用它判断成功。
 
 在仓库根目录用 Bash 离线复现，第二次运行预期失败。
