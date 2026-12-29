@@ -623,3 +623,25 @@ echo "$before" | sha256sum -c - && check_sku_batch
 基线退出 0，双端各 1 项通过。变异退出 1，商品实际返回字符串 `9007199254741001`，与样本的 `9007199254741005` 不符。订单解码得到 Long 值 `9007199254741005`，与预期 `9007199254741001` 不符。双端各 1 项断言失败，无执行错误或跳过。恢复后 SHA-256 校验通过（`e5faa47402e64a9287806ae1f6235088c57e5cce30581258945d9905f3e30a0e`），复测退出 0，两项均通过。
 
 仅覆盖非空成功响应，未连接数据库或生产环境，未验证真实网络及生产 Feign 解码器。回退时删除两端新增测试、共享样本和本节，恢复 08 表行。
+
+### 08 积分预占请求 JSON 类型回归
+
+订单从 Feign 截获的实际请求体直接读树，先断言 `userId` 为字符串、`points` 为整数，再比较完整请求树。会员用公共 JacksonConfig 的 JsonMapper 对唯一请求样本原文做同样检查，再把同一份字节交给使用该 mapper 的 MockMvc 绑定，保留服务参数校验，避免 DTO 强转掩盖类型变化。
+
+在仓库根目录每轮执行以下命令。Maven 退出后用 cmp 核实会员类路径资源已刷新，订单直接读取源文件。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-member,ecommerce-order -am -Dtest=PointsReserveProviderTest,MemberInternalControllerTest,PointsReserveConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+cmp ecommerce-member/{src/test/resources,target/test-classes}/contracts/points-reserve-v1.json
+```
+
+| 请求样本 | Maven 退出码 | 结果 |
+| --- | --- | --- |
+| 原文 | 0 | 6 例通过 |
+| 仅将 `"9007199254740993"` 去引号 | 1 | 会员 userId 类型断言失败，订单完整树比较失败 |
+| 恢复原文后仅将积分 350 改为 `"350"` | 1 | 会员 points 类型断言失败，订单完整树比较失败 |
+| 恢复原文复测 | 0 | 6 例通过 |
+
+四轮 cmp 均一致，MemberInternalControllerTest 两例均通过。恢复后样本 SHA-256 与初始值相同，为 `bae173e3293e0d44fadc96da716c27574e6cfe0c46aa384df27cfb951cbed588`。
+
+仅变异样本时，订单原有完整树比较也能检出差异。实际请求未变，两轮均未触发订单新增断言。新增断言独立约束发送类型，防止样本与序列化配置同步改变时完整树仍相等。本轮未模拟同步变化，未连接真实服务或数据库。回退仅需撤销本节与两处测试改动。

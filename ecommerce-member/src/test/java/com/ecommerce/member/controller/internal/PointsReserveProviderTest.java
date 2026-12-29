@@ -28,12 +28,20 @@ class PointsReserveProviderTest {
     void bindsReservationWithoutCheckoutDriver() throws Exception {
         var service = mock(PointsReservationService.class);
         var controller = new MemberInternalController(service, mock(RefundCompensationService.class));
-        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
-        var sample = new ClassPathResource("contracts/points-reserve-v1.json");
+        var bytes = new ClassPathResource("contracts/points-reserve-v1.json").getContentAsByteArray();
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var actual = mapper.readTree(bytes);
+            assertThat(actual.at("/userId").isString()).as("userId must be a JSON string").isTrue();
+            assertThat(actual.at("/points").isIntegralNumber()).as("points must be a JSON integer").isTrue();
 
-        mvc.perform(post("/api/v1/internal/member/points/reservations")
-                        .contentType(MediaType.APPLICATION_JSON).content(sample.getContentAsByteArray()))
-                .andExpect(status().isOk());
+            MockMvcBuilders.standaloneSetup(controller)
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build()
+                    .perform(post("/api/v1/internal/member/points/reservations")
+                            .contentType(MediaType.APPLICATION_JSON).content(bytes))
+                    .andExpect(status().isOk());
+        }
 
         var captured = ArgumentCaptor.forClass(PointsReserveRequest.class);
         verify(service).reserve(captured.capture());
