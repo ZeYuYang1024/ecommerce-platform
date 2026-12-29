@@ -1,0 +1,27 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": [
+    {
+      "skuId": "9007199254740993",
+      "skuName": "蓝杯",
+      "spec": "蓝色",
+      "spuId": "9007199254740997",
+      "spuName": "水杯",
+      "price": 12.34,
+      "image": "/cup.png",
+      "merchantId": "9007199254741001",
+      "spuStatus": 1
+    },
+    {
+      "skuId": "9007199254740995",
+      "skuName": "茶壶套装",
+      "spuId": "9007199254740999",
+      "spuName": "茶壶",
+      "price": 56.78,
+      "image": "/pot.png",
+      "merchantId": "9007199254741003",
+      "spuStatus": 0
+    }
+  ]
+}
