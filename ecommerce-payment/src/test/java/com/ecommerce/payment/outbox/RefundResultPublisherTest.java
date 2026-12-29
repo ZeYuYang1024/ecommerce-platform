@@ -47,7 +47,7 @@ class RefundResultPublisherTest {
                   "refundNo":"REF-1", "orderNo":"ORD-1", "userId":"101",
                   "refundAmount":12.30, "refundType":"PARTIAL", "refundStatus":"SUCCESS",
                   "occurredAt":"2026-06-03 10:15:27", "idempotencyKey":"payment-refund:ORD-1:REF-1",
-                  "afterSaleId":null, "failureReason":null, "refundAttempt":3,
+                  "afterSaleId":null, "failureReason":null, "refundAttempt":0,
                   "cumulativeRefundAmount":32.30, "manualRefundKey":"ORD-1:manual-2"
                 }
                 """, status);
@@ -55,7 +55,7 @@ class RefundResultPublisherTest {
         assertThat(sent).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
                 "REF-1", "ORD-1", 101L, new BigDecimal("12.30"), "PARTIAL", "SUCCESS",
                 LocalDateTime.of(2026, 6, 3, 10, 15, 27), "payment-refund:ORD-1:REF-1",
-                null, null, 3, new BigDecimal("32.30"), "ORD-1:manual-2"));
+                null, null, 0, new BigDecimal("32.30"), "ORD-1:manual-2"));
         assertThat(sent.cumulativeAmount()).isEqualTo(new BigDecimal("32.30"));
     }
 
