@@ -3,7 +3,11 @@ package com.ecommerce.order.client;
 import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.order.client.dto.TrackingVO;
+import feign.Feign;
+import feign.Request;
+import feign.Response;
 import org.junit.jupiter.api.Test;
+import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -13,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,8 +43,35 @@ class TrackingConsumerTest {
             var extended = mapper.readTree(bytes);
             ((ObjectNode) extended.required("data")).put("providerPhone", "12345");
             ((ObjectNode) extended.at("/data/tracks/0")).put("stationCode", "SH01");
-            assertTracking(mapper.readValue(mapper.writeValueAsBytes(extended), type));
+            var extendedBytes = mapper.writeValueAsBytes(extended);
+            assertTracking(mapper.readValue(extendedBytes, type));
+
+            assertTrackingViaFeign(mapper, bytes);
+            assertTrackingViaFeign(mapper, extendedBytes);
         }
+    }
+
+    private static void assertTrackingViaFeign(JsonMapper mapper, byte[] json) {
+        var requests = new ArrayList<Request>();
+        var client = Feign.builder()
+                .contract(new SpringMvcContract())
+                .client((request, options) -> {
+                    requests.add(request);
+                    return Response.builder().request(request).status(200).reason("OK").body(json).build();
+                })
+                .decoder((response, type) -> mapper.readValue(
+                        response.body().asInputStream(), mapper.constructType(type)))
+                .target(LogisticsClient.class, "http://ecommerce-logistics");
+
+        var result = client.getTrackingByShippingId(9007199254740995L);
+
+        assertThat(requests).hasSize(1);
+        var request = requests.getFirst();
+        assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.GET);
+        assertThat(request.url()).isEqualTo(
+                "http://ecommerce-logistics/api/v1/internal/logistics/tracking/shipping/9007199254740995");
+        assertThat(request.body()).isNull();
+        assertTracking(result);
     }
 
     private static void assertTracking(Result<TrackingVO> result) {

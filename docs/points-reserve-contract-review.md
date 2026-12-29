@@ -1,15 +1,25 @@
-# 积分预占请求独立审查（A0）
+# 08 普通收银台积分预占请求审查
 
-基线 `457e216`。两端声明一致，建议按购物车模式补双端请求契约测试，仅涉及测试和文档。
+**可实施。** 两端路径和 DTO 一致，可沿用[用券请求测试](remaining-options.md)的离线方式，无需改运行时代码。按 [03 设计](checkout-03/design.md)区分 legacy 与 v2，本次只审查普通下单的预占请求。
 
-## 路径与缺口
+## 源码与风险
 
-`OrderCheckoutImpl.reservePointsIfNeeded` 将 `MemberPointsReserveRequest` 交给 `MemberClient.reservePoints`，经 `POST /api/v1/internal/member/points/reservations` 由 `MemberInternalController.reserve` 绑定为 `PointsReserveRequest`。
+`OrderCheckoutImpl.reservePointsIfNeeded` 仅在启用积分且抵扣快照的 pointsUsed 为正时调用 `MemberClient.reservePoints`。其 POST 路径与 `MemberInternalController` 的类、方法映射拼接结果一致，为 `/api/v1/internal/member/points/reservations`。
 
-`OrderCheckoutTransactionTest` 已核对模拟客户端的全部五个 Java 参数，未验证编码结果。会员端 `shouldReservePoints` 手写数字用户 ID，以 `any()` 返回固定响应，字段漏绑仍可能通过。实际服务按幂等键查预占记录，注入 `CheckoutDriver` 时还校验场景和键与订单号的关系。
+| JSON 字段 | 订单构造值 | 会员 PointsReserveRequest |
+| --- | --- | --- |
+| userId | 用户 ID，平台 JacksonConfig 将 Long 写成字符串 | Long |
+| orderNo | 本次生成的订单号 | String |
+| sceneType | ORDER_DEDUCTION | String |
+| points | 快照 pointsUsed，JSON 整数 | Integer |
+| idempotencyKey | `reserve:` 拼接同一订单号 | String |
 
-## 建议与边界
+`PointsReservationServiceImpl.reserve` 按幂等键查重，复用时核对用户、订单和数量。键名漂移可能使查重失效，数量错传可能导致拒绝或错误预占。注入 CheckoutDriver 时控制器改走驱动，另校验授权、generation、场景、幂等键及来源。
 
-- 会员测试资源维护唯一 v1 JSON，订单测试直接读取。按公共 `JacksonConfig`，`userId` 用超出 int 的十进制字符串，`points` 用正整数，`orderNo`、`sceneType`、`idempotencyKey` 分别用字符串 `ORD-81`、`ORDER_DEDUCTION`、`reserve:ORD-81`。
-- 订单独立构造 DTO，用真实 Feign 接口、SpringMvcContract 和平台 Jackson 在本地截获请求，核对方法、路径及完整 JSON 树。会员 MockMvc 提交样本原文，保留响应断言，核对服务调用一次及五项独立预期值。两端分别变异关键字段，确认失败后还原复测。
-- 独立 MockMvc 未注入驱动时只覆盖直调服务分支。上述测试不验证部署编码器、鉴权、代际请求头或账本效果。本次仅静态审查，未执行变异或访问生产。
+## 测试缺口与建议
+
+- `OrderCheckoutPointsReservationTest` 核对用户、场景和数量，`OrderCheckoutTransactionTest` 已核对五个 Java 值，但两者均模拟 MemberClient，无法发现 HTTP 映射或序列化变化。
+- `MemberInternalControllerTest.shouldReservePoints` 内联数字 userId，以 `reserve(any())` 返回固定响应，只断言状态和响应字段。服务单测直接传 DTO，均未证明订单发出的五字段正确绑定。
+- 会员测试资源维护唯一静态 v1 JSON。参照 `CouponUseConsumerTest`，用 SpringMvcContract、平台映射器和真实 MemberClient 接口，以独立常量构造请求，本地断言仅一次 POST、完整路径及整棵 JSON 树。会员 standalone MockMvc 提交同文件原文，不注入驱动，捕获唯一一次服务 reserve 入参，用独立常量逐字段核对。仅改样本 idempotencyKey 键名时两端均应失败。
+
+该方案只验证请求，不执行下单构造、驱动鉴权或真实扣减，不验证响应、幂等行为或跨服务联调。
