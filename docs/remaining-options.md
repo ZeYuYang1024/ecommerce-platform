@@ -11,7 +11,7 @@
 | 05 发货占用 | 四组清理与续租交错回归均通过。 | 物流 ManagedOutboundService.processPending 仍跨服务释放占用。跨服务取消重试与状态机合并另评。 |
 | 06 双账本 | inventory 的 StockServiceImpl.setStock 调逻辑库存，warehouse 的 reconcileCount 调实物库存。 | 先定义在途、占用与可售量口径，按 SKU 只读对账。 |
 | 07 订单拆分 | OrderInternalController 已独立，order-deep-modules-final-report.md 记录七个能力本地验收。 | 补真实跨服务联调。 |
-| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本。六组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
+| 08 契约归属 | 物流维护履约摘要、按订单查发货单与买家物流轨迹成功响应 v1 样本，商品维护商家 SPU 回查，仓库维护托管发货取消 v1 样本，购物车维护下单后清理请求 v1 样本，优惠券维护下单验券请求 v1 样本。七组契约均通过双端变异检查及还原复测。 | 其余接口与公共模块拆包另行评估。 |
 | 09 商家归属 | `6f547ef` 已收紧旧单 SPU 回查授权，分页候选与明细归属判断一致，新增隔离 MySQL 回归。 | 回填并核验历史归属后，再退役商品回查。 |
 
 ## 05 过期扫描与续租交错
@@ -244,3 +244,13 @@ test "$before" = "$(git hash-object "$f")" && check_checkout_cart
 实测基线退出 0，购物车 2 项、订单 1 项通过。变异退出 1，两端各 1 项断言失败，均无执行错误。购物车 Mockito 期望 line-a、line-b，实际两行均为 lineId=null。订单 JSON 树预期 lineKey，实际请求仍为 lineId。恢复前后原样本 Git 对象哈希一致，复测退出 0，3 项全部通过。
 
 测试替代了响应解码和服务实现，未覆盖部署时的 SpringEncoder、拦截器、真实网络或 Redis 写入，未访问生产。回退时删除两端新增测试、唯一样本并撤销本文相关变更。
+
+## 08 下单验券请求
+
+优惠券维护唯一样本 `ecommerce-coupon/src/test/resources/contracts/coupon-verify-v1.json`。订单侧 CouponVerifyConsumerTest 使用真实 CouponClient、SpringMvcContract 和 SpringEncoder，捕获并检查 POST 路径、JSON 媒体类型及完整请求树。券侧 CouponVerifyProviderTest 通过 MockMvc 调用 InternalCouponController，检查服务的两个 Long、BigDecimal 总额、商家小计映射及成功响应。两端均使用平台 JacksonConfig。样本中券实例 ID 为超过 2^53 的奇数，用户 ID 为 42，两家小计 75.23 和 34.45 合计 109.68。
+
+```bash
+mvn -o -B -ntp -fae -pl ecommerce-coupon,ecommerce-order -am -Dtest=CouponVerifyProviderTest,CouponVerifyConsumerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+本地基线和还原复测均退出 0，各通过 2 项。仅临时修改样本，先将 `merchantSubtotals` 改为 `merchantTotals`，还原后再交换 `userCouponId` 与 `userId` 的值。两轮均退出 1，每轮订单 JSON 树和券端服务入参断言各失败 1 项，执行错误为 0。每次还原均核对样本 Git 对象哈希一致。测试替代网络、响应解码和服务实现，仅覆盖 verify 请求。
