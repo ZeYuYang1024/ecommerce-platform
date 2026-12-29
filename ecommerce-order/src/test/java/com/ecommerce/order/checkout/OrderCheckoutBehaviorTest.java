@@ -591,6 +591,48 @@ class OrderCheckoutBehaviorTest {
                 .isEqualTo(OrderErrorCode.ORDER_ITEMS_EMPTY.getCode());
     }
 
+    @ParameterizedTest
+    @CsvSource({"0.001, 1", "1.005, 2"})
+    void shouldRejectFractionalCentSkuPriceBeforeDiscountsAndWrites(String price, int quantity) {
+        when(productSpuClient.batchQuerySkus(anyList()))
+                .thenReturn(Result.ok(List.of(buildSku(1L, 99L, "SKU", "sku.png", price))));
+        CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, quantity, "1.00")));
+        request.setUserCouponId(900L);
+        request.setUsePoints(true);
+        request.setPointsToUse(1);
+
+        BusinessException error =
+                assertThrows(BusinessException.class, () -> checkout.place(1L, request));
+
+        assertThat(error.getErrorCode().getCode())
+                .isEqualTo(OrderErrorCode.ORDER_ITEM_UNAVAILABLE.getCode());
+        verifyNoInteractions(couponClient, memberClient, outboxService, couponReleaseOutboxService);
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(itemMapper, never()).insert(any(OrderItem.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1.2300, 2.46", "0.00, 0.00"})
+    void shouldPreserveWholeCentSkuPrice(String price, String total) {
+        when(productSpuClient.batchQuerySkus(anyList()))
+                .thenReturn(Result.ok(List.of(buildSku(1L, 99L, "SKU", "sku.png", price))));
+        when(orderMapper.insert(any(Order.class))).thenReturn(1);
+        when(itemMapper.insert(any(OrderItem.class))).thenReturn(1);
+        CreateOrderRequest request = buildRequest(List.of(buildRequestItem(1L, 2, "1.00")));
+
+        OrderVO result = checkout.place(1L, request);
+
+        ArgumentCaptor<OrderItem> item = ArgumentCaptor.forClass(OrderItem.class);
+        verify(itemMapper).insert(item.capture());
+        assertThat(item.getValue().getPrice()).isEqualTo(new BigDecimal(price));
+        assertThat(item.getValue().getTotalPrice()).isEqualByComparingTo(total);
+        ArgumentCaptor<Order> saved = ArgumentCaptor.forClass(Order.class);
+        verify(orderMapper).insert(saved.capture());
+        assertThat(saved.getValue().getOriginalAmount()).isEqualByComparingTo(total);
+        assertThat(saved.getValue().getTotalAmount()).isEqualByComparingTo(total);
+        assertThat(result.getTotalAmount()).isEqualByComparingTo(total);
+    }
+
     @Test
     void shouldUseTrustedSkuSnapshotWhenCreatingOrder() {
         when(orderMapper.insert(any(Order.class))).thenReturn(1);

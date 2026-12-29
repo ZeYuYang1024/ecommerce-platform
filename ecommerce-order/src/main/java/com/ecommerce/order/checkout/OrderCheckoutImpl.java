@@ -421,7 +421,8 @@ class OrderCheckoutImpl implements OrderCheckout {
                 throw new BusinessException(OrderErrorCode.ORDER_ITEMS_EMPTY);
             }
             if (!Integer.valueOf(1).equals(snapshot.getSpuStatus())
-                    || snapshot.getPrice().signum() < 0) {
+                    || snapshot.getPrice().signum() < 0
+                    || snapshot.getPrice().stripTrailingZeros().scale() > 2) {
                 throw remoteBusinessException(
                         null,
                         OrderErrorCode.ORDER_ITEM_UNAVAILABLE.getCode(),
