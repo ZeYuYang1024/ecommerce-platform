@@ -9,12 +9,9 @@ import com.ecommerce.member.dto.request.PointsGrantRequest;
 import com.ecommerce.member.dto.response.MemberLevelVO;
 import com.ecommerce.member.dto.response.MemberProfileVO;
 import com.ecommerce.member.dto.response.PointsTransactionVO;
-import com.ecommerce.member.entity.MemberLevel;
-import com.ecommerce.member.entity.MemberProfile;
 import com.ecommerce.member.entity.PointsTransaction;
-import com.ecommerce.member.mapper.MemberLevelMapper;
-import com.ecommerce.member.mapper.MemberProfileMapper;
 import com.ecommerce.member.mapper.PointsTransactionMapper;
+import com.ecommerce.member.service.AdminMemberProfileQueryService;
 import com.ecommerce.member.service.LevelService;
 import com.ecommerce.member.service.PointsService;
 import jakarta.validation.Valid;
@@ -28,18 +25,15 @@ public class MemberAdminController {
 
     private final LevelService levelService;
     private final PointsService pointsService;
-    private final MemberProfileMapper memberProfileMapper;
-    private final MemberLevelMapper memberLevelMapper;
+    private final AdminMemberProfileQueryService profileQueryService;
     private final PointsTransactionMapper pointsTransactionMapper;
 
     public MemberAdminController(LevelService levelService, PointsService pointsService,
-                                 MemberProfileMapper memberProfileMapper,
-                                 MemberLevelMapper memberLevelMapper,
+                                 AdminMemberProfileQueryService profileQueryService,
                                  PointsTransactionMapper pointsTransactionMapper) {
         this.levelService = levelService;
         this.pointsService = pointsService;
-        this.memberProfileMapper = memberProfileMapper;
-        this.memberLevelMapper = memberLevelMapper;
+        this.profileQueryService = profileQueryService;
         this.pointsTransactionMapper = pointsTransactionMapper;
     }
 
@@ -72,69 +66,13 @@ public class MemberAdminController {
             @RequestParam(required = false) String levelCode,
             @RequestParam(required = false) String keyword) {
 
-        Page<MemberProfile> p = new Page<>(page, size);
-        LambdaQueryWrapper<MemberProfile> wrapper = new LambdaQueryWrapper<>();
-
-        // 按等级筛选
-        if (levelCode != null && !levelCode.isEmpty()) {
-            MemberLevel level = memberLevelMapper.selectOne(
-                    new LambdaQueryWrapper<MemberLevel>().eq(MemberLevel::getLevelCode, levelCode));
-            if (level != null) {
-                wrapper.eq(MemberProfile::getLevelId, level.getId());
-            }
-        }
-
-        IPage<MemberProfile> result = memberProfileMapper.selectPage(p, wrapper);
-
-        return Result.ok(result.convert(profile -> {
-            MemberProfileVO vo = new MemberProfileVO();
-            vo.setUserId(profile.getUserId());
-
-            MemberLevel level = memberLevelMapper.selectById(profile.getLevelId());
-            if (level != null) {
-                vo.setLevel(toLevelVO(level));
-
-                // 计算下一级门槛
-                MemberLevel nextLevel = memberLevelMapper.selectList(
-                        new LambdaQueryWrapper<MemberLevel>()
-                                .gt(MemberLevel::getSortOrder, level.getSortOrder())
-                                .orderByAsc(MemberLevel::getSortOrder)
-                                .last("LIMIT 1"))
-                        .stream().findFirst().orElse(null);
-                vo.setNextLevelGrowth(nextLevel != null ? nextLevel.getGrowthThreshold() : null);
-            }
-
-            vo.setGrowthValue(profile.getGrowthValue());
-            vo.setTotalGrowthValue(profile.getTotalGrowthValue());
-            vo.setAvailablePoints(profile.getAvailablePoints());
-            vo.setTotalEarnedPoints(profile.getTotalEarnedPoints());
-            vo.setTotalSpentPoints(profile.getTotalSpentPoints());
-            return vo;
-        }));
+        return Result.ok(profileQueryService.listProfiles(page, size, levelCode));
     }
 
     @GetMapping("/profiles/{userId}")
     public Result<MemberProfileVO> getProfile(@PathVariable Long userId) {
-        MemberProfile profile = memberProfileMapper.selectOne(
-                new LambdaQueryWrapper<MemberProfile>().eq(MemberProfile::getUserId, userId));
-        if (profile == null) {
-            return Result.fail(404, "会员档案不存在");
-        }
-
-        MemberProfileVO vo = new MemberProfileVO();
-        vo.setUserId(profile.getUserId());
-
-        MemberLevel level = memberLevelMapper.selectById(profile.getLevelId());
-        if (level != null) {
-            vo.setLevel(toLevelVO(level));
-        }
-
-        vo.setGrowthValue(profile.getGrowthValue());
-        vo.setTotalGrowthValue(profile.getTotalGrowthValue());
-        vo.setAvailablePoints(profile.getAvailablePoints());
-        vo.setTotalEarnedPoints(profile.getTotalEarnedPoints());
-        vo.setTotalSpentPoints(profile.getTotalSpentPoints());
-        return Result.ok(vo);
+        MemberProfileVO profile = profileQueryService.getProfile(userId);
+        return profile == null ? Result.fail(404, "会员档案不存在") : Result.ok(profile);
     }
 
     @GetMapping("/points/transactions")
@@ -184,22 +122,5 @@ public class MemberAdminController {
                 "GRANT:" + userId + ":" + sourceId,
                 request.getRemark() != null ? request.getRemark() : "后台发放积分");
         return Result.ok();
-    }
-    private MemberLevelVO toLevelVO(MemberLevel level) {
-        MemberLevelVO levelVO = new MemberLevelVO();
-        levelVO.setId(level.getId());
-        levelVO.setName(level.getName());
-        levelVO.setLevelCode(level.getLevelCode());
-        levelVO.setSortOrder(level.getSortOrder());
-        levelVO.setGrowthThreshold(level.getGrowthThreshold());
-        levelVO.setPointsMultiplier(level.getPointsMultiplier());
-        levelVO.setBirthdayGiftPoints(level.getBirthdayGiftPoints());
-        levelVO.setDiscountRate(level.getDiscountRate());
-        levelVO.setFreeShipping(level.getFreeShipping());
-        levelVO.setPrioritySupport(level.getPrioritySupport());
-        levelVO.setEarlyAccess(level.getEarlyAccess());
-        levelVO.setIconUrl(level.getIconUrl());
-        levelVO.setDescription(level.getDescription());
-        return levelVO;
     }
 }
