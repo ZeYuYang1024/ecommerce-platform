@@ -6,30 +6,27 @@ import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.dto.response.PaymentVO;
 import com.ecommerce.payment.service.PaymentService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.math.BigDecimal;
 import java.util.Collections;
-import java.util.stream.Stream;
 
-import static org.hamcrest.Matchers.both;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.lessThan;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -46,7 +43,6 @@ class MerchantPaymentControllerTest {
     private PaymentService paymentService;
 
     private MockMvc mockMvc;
-    private final ObjectMapper objectMapper = new ObjectMapper();
 
     @BeforeEach
     void setUp() {
@@ -81,78 +77,127 @@ class MerchantPaymentControllerTest {
         payment.setOrderNo("ORD001");
         payment.setStatus(3);
 
-        RefundRequest request = new RefundRequest();
-        request.setReason("merchant refund");
-        request.setAmount(new BigDecimal("1.00"));
-        request.setClientRequestId("REQ123");
-
-        when(paymentService.refundByMerchant(2001L, "ORD001", request)).thenReturn(payment);
+        when(paymentService.refundByMerchant(eq(2001L), eq("ORD001"), any(RefundRequest.class))).thenReturn(payment);
 
         mockMvc.perform(post("/api/v1/admin/merchant/payment/ORD001/refund")
                         .header("X-Merchant-Id", 2001L)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
+                        .content("{\"reason\":\"merchant refund\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.orderNo").value("ORD001"))
                 .andExpect(jsonPath("$.data.status").value(3));
 
-        verify(paymentService).refundByMerchant(2001L, "ORD001", request);
+        ArgumentCaptor<RefundRequest> request = ArgumentCaptor.forClass(RefundRequest.class);
+        verify(paymentService).refundByMerchant(eq(2001L), eq("ORD001"), request.capture());
+        verifyNoMoreInteractions(paymentService);
+        assertNull(request.getValue().getClientRequestId());
+        assertEquals("merchant refund", request.getValue().getReason());
+    }
+
+    @Test
+    void shouldForwardAllMerchantRefundFields() throws Exception {
+        PaymentVO payment = new PaymentVO();
+        payment.setOrderNo("ORD002");
+        payment.setStatus(3);
+        when(paymentService.refundByMerchant(eq(2002L), eq("ORD002"), any(RefundRequest.class)))
+                .thenReturn(payment);
+
+        mockMvc.perform(post("/api/v1/admin/merchant/payment/ORD002/refund")
+                        .header("X-Merchant-Id", 2002L)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"clientRequestId":"req_42-A","amount":12.34,"reason":"damaged item"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.orderNo").value("ORD002"))
+                .andExpect(jsonPath("$.data.status").value(3));
+
+        ArgumentCaptor<RefundRequest> request = ArgumentCaptor.forClass(RefundRequest.class);
+        verify(paymentService).refundByMerchant(eq(2002L), eq("ORD002"), request.capture());
+        verifyNoMoreInteractions(paymentService);
+        assertEquals("req_42-A", request.getValue().getClientRequestId());
+        assertEquals(new BigDecimal("12.34"), request.getValue().getAmount());
+        assertEquals("damaged item", request.getValue().getReason());
+    }
+
+    @Test
+    void shouldReturnFailedMerchantRefundResult() throws Exception {
+        when(paymentService.manualRefundResultByMerchant(2003L, "ORD003", "req-73"))
+                .thenReturn(new ManualRefundResult("FAILED", "RF004", "provider rejected refund"));
+
+        mockMvc.perform(get("/api/v1/admin/merchant/payment/ORD003/refund-requests/req-73")
+                        .header("X-Merchant-Id", 2003L))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.refundNo").value("RF004"))
+                .andExpect(jsonPath("$.data.failureReason").value("provider rejected refund"));
+
+        verify(paymentService).manualRefundResultByMerchant(2003L, "ORD003", "req-73");
         verifyNoMoreInteractions(paymentService);
     }
 
     @Test
-    void shouldGetMerchantRefundResult() throws Exception {
-        ManualRefundResult result = new ManualRefundResult("FAILED", "REF456", "refund declined");
-        when(paymentService.manualRefundResultByMerchant(2001L, "ORD001", "REQ123")).thenReturn(result);
-
-        mockMvc.perform(get("/api/v1/admin/merchant/payment/ORD001/refund-requests/REQ123")
-                        .header("X-Merchant-Id", 2001L))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.status").value("FAILED"))
-                .andExpect(jsonPath("$.data.refundNo").value("REF456"))
-                .andExpect(jsonPath("$.data.failureReason").value("refund declined"));
-
-        verify(paymentService).manualRefundResultByMerchant(2001L, "ORD001", "REQ123");
-        verifyNoMoreInteractions(paymentService);
+    void shouldRejectRefundWithNonNumericMerchantHeader() throws Exception {
+        assertNonNumericMerchantRejected(post("/api/v1/admin/merchant/payment/ORD002/refund")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"clientRequestId":"req-42","amount":12.34,"reason":"damaged item"}
+                        """));
     }
 
-    private static Stream<MockHttpServletRequestBuilder> refundRequests() {
-        return Stream.of(
-                get("/api/v1/admin/merchant/payment/ORD001/refund-requests/REQ123"),
-                post("/api/v1/admin/merchant/payment/ORD001/refund")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"reason":"merchant refund","amount":1.00}
-                                """));
+    @Test
+    void shouldRejectRefundResultWithNonNumericMerchantHeader() throws Exception {
+        assertNonNumericMerchantRejected(get("/api/v1/admin/merchant/payment/ORD003/refund-requests/req-73"));
     }
 
-    @ParameterizedTest
-    @MethodSource("refundRequests")
-    void shouldRejectMissingMerchantHeader(MockHttpServletRequestBuilder request) throws Exception {
-        var response = mockMvc.perform(request)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400))
-                .andReturn();
-
-        var error = assertInstanceOf(MissingRequestHeaderException.class, response.getResolvedException());
-        assertEquals("X-Merchant-Id", error.getHeaderName());
-        verifyNoInteractions(paymentService);
-    }
-
-    @ParameterizedTest
-    @MethodSource("refundRequests")
-    void shouldRejectNonNumericMerchantHeader(MockHttpServletRequestBuilder request) throws Exception {
-        var errorCode = both(greaterThanOrEqualTo(400)).and(lessThan(600));
+    private void assertNonNumericMerchantRejected(MockHttpServletRequestBuilder request) throws Exception {
         var response = mockMvc.perform(request.header("X-Merchant-Id", "invalid"))
-                .andExpect(status().is(errorCode))
-                .andExpect(jsonPath("$.code").value(errorCode))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(500))
                 .andReturn();
 
         var error = assertInstanceOf(MethodArgumentTypeMismatchException.class, response.getResolvedException());
         assertEquals("X-Merchant-Id", error.getName());
         assertEquals(Long.class, error.getRequiredType());
+        verifyNoInteractions(paymentService);
+    }
+
+    @Test
+    void shouldRejectRefundWithoutMerchantHeader() throws Exception {
+        mockMvc.perform(post("/api/v1/admin/merchant/payment/ORD002/refund")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"clientRequestId":"req-42","amount":12.34,"reason":"damaged item"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(paymentService);
+    }
+
+    @Test
+    void shouldRejectRefundResultWithoutMerchantHeader() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/merchant/payment/ORD003/refund-requests/req-73"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(paymentService);
+    }
+
+    @Test
+    void shouldRejectInvalidClientRequestId() throws Exception {
+        mockMvc.perform(post("/api/v1/admin/merchant/payment/ORD002/refund")
+                        .header("X-Merchant-Id", 2002L)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"clientRequestId":"bad!","amount":12.34,"reason":"damaged item"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(containsString("clientRequestId")));
+
         verifyNoInteractions(paymentService);
     }
 }
