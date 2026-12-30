@@ -1,0 +1,102 @@
+package com.ecommerce.order.client;
+
+import com.ecommerce.common.checkout.CheckoutV2.Association;
+import com.ecommerce.common.checkout.CheckoutV2.RefundEvidence;
+import com.ecommerce.common.checkout.CheckoutV2.RefundPage;
+import com.ecommerce.common.checkout.CheckoutV2.RefundType;
+import com.ecommerce.common.result.Result;
+import feign.Feign;
+import feign.Request;
+import feign.Response;
+import org.junit.jupiter.api.Test;
+import org.springframework.cloud.openfeign.support.SpringMvcContract;
+import org.springframework.core.ParameterizedTypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class CheckoutRefundConsumerTest {
+    private static final String TOKEN = "refund-consumer-test-token-0123456789";
+    private static final String FIRST_PAGE = """
+            {"code":200,"message":"success","data":{"items":[{
+              "paymentNo":"P1","refundNo":"R1","orderNo":"O1","userId":17,
+              "paidAmount":100.00,"refundAmount":12.34,"cumulativeRefundAmount":42.34,
+              "refundType":"PARTIAL","refundStatus":"SUCCESS","occurredAt":"2026-01-02T03:04:05Z",
+              "associations":[{"requestKey":"req1","afterSaleId":41,"manualRefundKey":"manual1",
+                               "refundAttempt":2,"origin":"V2"}],
+              "originalMessage":"refund confirmed"
+            }],"nextCursor":"23"}}
+            """;
+    private static final String LAST_PAGE = """
+            {"code":200,"message":"success","data":{"items":[]}}
+            """;
+
+    @Test
+    void globalScanOmitsMissingOrderAndCursor() {
+        var page = fetch(null, null, FIRST_PAGE, "limit=100");
+
+        assertThat(page.nextCursor()).isEqualTo("23");
+        assertThat(page.items()).containsExactly(new RefundEvidence(
+                "P1", "R1", "O1", 17L, new BigDecimal("100.00"), new BigDecimal("12.34"),
+                new BigDecimal("42.34"), RefundType.PARTIAL, "SUCCESS", Instant.parse("2026-01-02T03:04:05Z"),
+                List.of(new Association("req1", 41L, "manual1", 2, "V2")), "refund confirmed"));
+    }
+
+    @Test
+    void globalScanPreservesExplicitZeroCursor() {
+        fetch(null, "0", FIRST_PAGE, "cursor=0", "limit=100");
+    }
+
+    @Test
+    void firstOrderScanOmitsMissingCursor() {
+        fetch("O1", null, FIRST_PAGE, "orderNo=O1", "limit=100");
+    }
+
+    @Test
+    void continuedOrderScanDecodesEmptyTerminalPage() {
+        var page = fetch("O1", "23", LAST_PAGE, "orderNo=O1", "cursor=23", "limit=100");
+
+        assertThat(page.items()).isEmpty();
+        assertThat(page.nextCursor()).isNull();
+    }
+
+    private static RefundPage fetch(String orderNo, String cursor, String json, String... expectedQuery) {
+        try (var context = JsonClientTestSupport.clientContext()) {
+            var mapper = context.getBean(JsonMapper.class);
+            var requests = new ArrayList<Request>();
+            var client = Feign.builder()
+                    .contract(new SpringMvcContract())
+                    .client((request, options) -> {
+                        requests.add(request);
+                        return Response.builder().request(request).status(200).reason("OK")
+                                .body(json, StandardCharsets.UTF_8).build();
+                    })
+                    .decoder((response, type) -> {
+                        assertThat(type).isEqualTo(new ParameterizedTypeReference<Result<RefundPage>>() {}.getType());
+                        return mapper.readValue(response.body().asInputStream(), mapper.constructType(type));
+                    })
+                    .target(CheckoutPeers.Payment.class, "http://ecommerce-payment");
+
+            var result = client.refunds(TOKEN, orderNo, cursor, 100);
+
+            assertThat(requests).hasSize(1);
+            var request = requests.getFirst();
+            assertThat(request.httpMethod()).isEqualTo(Request.HttpMethod.GET);
+            assertThat(request.headers().get("X-Checkout-Token")).containsExactly(TOKEN);
+            var uri = URI.create(request.url());
+            assertThat(uri.getRawPath()).isEqualTo("/internal/checkout/v2/refunds");
+            assertThat(uri.getRawQuery().split("&", -1)).containsExactlyInAnyOrder(expectedQuery);
+            assertThat(result.getCode()).isEqualTo(200);
+            assertThat(result.getMessage()).isEqualTo("success");
+            assertThat(result.getData()).isNotNull();
+            return result.getData();
+        }
+    }
+}
