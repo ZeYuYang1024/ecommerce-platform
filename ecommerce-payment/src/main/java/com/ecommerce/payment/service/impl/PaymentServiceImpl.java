@@ -41,7 +41,6 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -89,11 +88,12 @@ public class PaymentServiceImpl implements PaymentService {
         }
 
         var orderRes = orderClient.getOrderByOrderNo(request.getOrderNo(), userId);
-        if (orderRes == null || orderRes.getData() == null || orderRes.getData().getId() == null) {
+        if (orderRes == null || orderRes.getCode() != 200
+                || orderRes.getData() == null || orderRes.getData().getId() == null) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
         var order = orderRes.getData();
-        if (source != null && (orderRes.getCode() != 200 || !source.orderNo().equals(order.getOrderNo())
+        if (source != null && (!source.orderNo().equals(order.getOrderNo())
                 || !Objects.equals(order.getUserId(), userId))) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
@@ -379,7 +379,7 @@ public class PaymentServiceImpl implements PaymentService {
 
     @Override
     public Page<PaymentVO> listByMerchant(Long merchantId, Integer status, int page, int size) {
-        List<String> orderNos = loadMerchantOrderNos(merchantId);
+        List<String> orderNos = MerchantOrderScope.load(orderClient, merchantId);
         if (orderNos.isEmpty()) {
             return new Page<>(page, size, 0);
         }
@@ -492,15 +492,6 @@ public class PaymentServiceImpl implements PaymentService {
         vo.setNextRetryAt(message.getNextRetryAt());
         vo.setCreatedAt(message.getCreatedAt());
         return vo;
-    }
-
-    private List<String> loadMerchantOrderNos(Long merchantId) {
-        try {
-            var response = orderClient.listOrderNosByMerchant(merchantId);
-            return response.getData() != null ? response.getData() : Collections.emptyList();
-        } catch (Exception e) {
-            return Collections.emptyList();
-        }
     }
 
     private String generatePaymentNo() {
