@@ -1,5 +1,7 @@
 # 订单退款恢复 Feign 契约审查（de23c4a9）
 
+已逐一比对 7fec00df 与 de23c4a9，订单侧 CheckoutPeers.java、RefundRecovery.java 和公共模块 CheckoutV2.java 在两个版本中均无差异。
+
 ## A 覆盖缺口
 
 支付侧 CheckoutRefundControllerTest 已验证令牌、参数默认值、关联和字符串游标，RefundLedgerPageTest 已覆盖分页边界。订单侧 CheckoutV2MySqlTest 模拟 CheckoutPeers.Payment，无法发现 Feign 查询键漂移、空参数误发或泛型解码错误。支付端允许省略 orderNo，但空白订单号会返回 400，全局扫描需验证实际出站请求。
