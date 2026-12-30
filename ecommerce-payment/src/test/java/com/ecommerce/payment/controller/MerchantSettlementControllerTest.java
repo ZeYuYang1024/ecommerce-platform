@@ -60,7 +60,8 @@ class MerchantSettlementControllerTest {
     @ParameterizedTest
     @CsvSource({
             "3101, 4202, 2, 15",
-            "4202, 3101, 4, 23"
+            "4202, 3101, 4, 23",
+            "4294967297, 4202, 3, 17"
     })
     void shouldUseMerchantHeaderAndExplicitPagination(long headerId, long queryId, int page, int size)
             throws Exception {
@@ -99,9 +100,12 @@ class MerchantSettlementControllerTest {
     @CsvSource({
             "invalid, 2, 15",
             "3101, invalid, 15",
-            "3101, 2, invalid"
+            "3101, 2, invalid",
+            "9223372036854775808, 2, 15",
+            "3101, 2147483648, 15",
+            "3101, 2, 2147483648"
     })
-    void shouldReturnBadRequestForNonNumericArguments(String header, String page, String size)
+    void shouldReturnBadRequestForNonNumericOrOverflowingArguments(String header, String page, String size)
             throws Exception {
         mockMvc.perform(get("/api/v1/admin/merchant/settlement")
                         .header("X-Merchant-Id", header)
