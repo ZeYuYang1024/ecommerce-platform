@@ -13,6 +13,8 @@ import com.ecommerce.common.dto.OrderRefundedMessage;
 import com.ecommerce.common.outbox.OutboxMapper;
 import com.ecommerce.common.outbox.OutboxServiceImpl;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
+import com.ecommerce.payment.controller.PaymentController;
 import com.ecommerce.payment.controller.CheckoutRefundController;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.payment.client.OrderClient;
@@ -34,6 +36,8 @@ import org.springframework.transaction.annotation.AnnotationTransactionAttribute
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -45,6 +49,8 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @EnabledIfEnvironmentVariable(named = "PAYMENT_TEST_PORT", matches = "[0-9]{4,5}")
 class RefundLedgerMySqlTest {
@@ -101,6 +107,39 @@ class RefundLedgerMySqlTest {
                 INSERT INTO payment(id,payment_no,order_no,order_id,user_id,amount,status)
                 VALUES (1,'payA','A',1,701,17,1),(2,'payB','B',2,701,0,1)
                 """);
+    }
+
+    @Test
+    void buyerQueriesAreIsolatedOnBothRoutes() throws Exception {
+        assertThat(jdbc.update("UPDATE payment SET user_id = 702 WHERE order_no = 'B'")).isOne();
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new PaymentController(service))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+
+        for (String route : new String[]{"/api/v1/payment/{orderNo}", "/api/v1/payment/orders/{orderNo}"}) {
+            assertOwnPayment(mvc, route, 701, "A", "payA");
+            assertOwnPayment(mvc, route, 702, "B", "payB");
+            assertPaymentNotFound(mvc, route, 701, "B");
+            assertPaymentNotFound(mvc, route, 702, "A");
+            assertPaymentNotFound(mvc, route, 701, "missing");
+            assertPaymentNotFound(mvc, route, 702, "missing");
+        }
+    }
+
+    private void assertOwnPayment(MockMvc mvc, String route, int buyer, String order, String payment) throws Exception {
+        mvc.perform(get(route, order).header("X-User-Id", buyer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.userId").value(buyer))
+                .andExpect(jsonPath("$.data.orderNo").value(order))
+                .andExpect(jsonPath("$.data.paymentNo").value(payment));
+    }
+
+    private void assertPaymentNotFound(MockMvc mvc, String route, int buyer, String order) throws Exception {
+        mvc.perform(get(route, order).header("X-User-Id", buyer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(50010001))
+                .andExpect(jsonPath("$.message").value("支付记录不存在"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
     }
 
     private AfterSaleRefundRequest manual(String key, int amount) {
