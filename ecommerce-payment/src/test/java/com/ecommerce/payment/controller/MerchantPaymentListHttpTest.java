@@ -7,24 +7,28 @@ import com.ecommerce.payment.service.PaymentService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.List;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -79,15 +83,31 @@ class MerchantPaymentListHttpTest {
 
     @Test
     void shouldRejectNonNumericHeaderDespiteMerchantQueryParameter() throws Exception {
-        mockMvc.perform(get(URL).header(HEADER, "abc").param("merchantId", "9002"))
-                .andExpect(result -> assertEquals(HEADER, assertInstanceOf(
+        String invalidId = "invalid-merchant";
+        assertTypeMismatch(get(URL).header(HEADER, invalidId).param("merchantId", "9002"), HEADER, invalidId);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "status, invalid-status",
+            "page, invalid-page",
+            "size, invalid-size",
+            "status, 2147483648",
+            "page, 2147483648",
+            "size, 2147483648"
+    })
+    void shouldRejectInvalidListParameter(String name, String value) throws Exception {
+        assertTypeMismatch(get(URL).header(HEADER, "2001").param(name, value), name, value);
+    }
+
+    private void assertTypeMismatch(RequestBuilder request, String name, String value) throws Exception {
+        mockMvc.perform(request)
+                .andExpect(result -> assertEquals(name, assertInstanceOf(
                         MethodArgumentTypeMismatchException.class, result.getResolvedException()).getName()))
-                .andExpect(result -> {
-                    int status = result.getResponse().getStatus();
-                    assertTrue(status >= 400 && status < 600, "Expected HTTP error, got " + status);
-                })
-                .andExpect(jsonPath("$.code").isNumber())
-                .andExpect(jsonPath("$.code").value(not(200)));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("Invalid request parameter type"))
+                .andExpect(content().string(not(containsString(value))));
 
         verifyNoInteractions(paymentService);
     }
