@@ -7,6 +7,8 @@ import com.ecommerce.payment.service.SettlementService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
@@ -16,6 +18,8 @@ import java.time.LocalDate;
 import java.util.Collections;
 
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -51,5 +55,61 @@ class MerchantSettlementControllerTest {
                 .andExpect(jsonPath("$.data.records[0].settlementDate").value("2026-05-15"));
 
         verify(settlementService).listByMerchant(2001L, 1, 10);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "3101, 4202, 2, 15",
+            "4202, 3101, 4, 23"
+    })
+    void shouldUseMerchantHeaderAndExplicitPagination(long headerId, long queryId, int page, int size)
+            throws Exception {
+        SettlementVO settlement = new SettlementVO();
+        settlement.setId(501L);
+        Page<SettlementVO> result = new Page<>(page, size, (long) (page - 1) * size + 1);
+        result.setRecords(Collections.singletonList(settlement));
+        when(settlementService.listByMerchant(headerId, page, size)).thenReturn(result);
+
+        mockMvc.perform(get("/api/v1/admin/merchant/settlement")
+                        .header("X-Merchant-Id", headerId)
+                        .param("merchantId", Long.toString(queryId))
+                        .param("page", Integer.toString(page))
+                        .param("size", Integer.toString(size)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.current").value(page))
+                .andExpect(jsonPath("$.data.size").value(size))
+                .andExpect(jsonPath("$.data.records[0].id").value(501));
+
+        verify(settlementService).listByMerchant(headerId, page, size);
+        verifyNoMoreInteractions(settlementService);
+    }
+
+    @Test
+    void shouldRejectQueryMerchantIdWithoutHeader() throws Exception {
+        mockMvc.perform(get("/api/v1/admin/merchant/settlement")
+                        .param("merchantId", "3101"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(settlementService);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "invalid, 2, 15",
+            "3101, invalid, 15",
+            "3101, 2, invalid"
+    })
+    void shouldReturnBadRequestForNonNumericArguments(String header, String page, String size)
+            throws Exception {
+        mockMvc.perform(get("/api/v1/admin/merchant/settlement")
+                        .header("X-Merchant-Id", header)
+                        .param("page", page)
+                        .param("size", size))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(settlementService);
     }
 }
