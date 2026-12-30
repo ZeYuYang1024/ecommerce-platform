@@ -36,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -453,14 +454,40 @@ class PaymentServiceImplTest {
         }
 
         @Test
-        void shouldRejectPaymentListOnFailedOrderScope() {
-            Result<List<String>> failure = Result.fail(500, "order lookup failed");
-            failure.setData(List.of("ORD001"));
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+        void shouldIgnoreOrderNosFromFailedResponse() {
+            Result<List<String>> failed = Result.fail(503, "unavailable");
+            failed.setData(List.of("202605091200000001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failed);
+            assertEmptyMerchantPage();
+        }
 
-            var page = service.listByMerchant(2001L, null, 3, 17);
+        @Test
+        void shouldHandleMissingMerchantOrderResponse() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(null);
+            assertEmptyMerchantPage();
+        }
 
-            verify(orderClient).listOrderNosByMerchant(2001L);
+        @Test
+        void shouldHandleMissingMerchantOrderData() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok());
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleEmptyMerchantOrders() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of()));
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleMerchantOrderLookupException() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenThrow(new IllegalStateException());
+            assertEmptyMerchantPage();
+        }
+
+        private void assertEmptyMerchantPage() {
+            Page<PaymentVO> page = service.listByMerchant(2001L, 1, 3, 17);
+
             verifyNoInteractions(paymentMapper);
             assertThat(page.getCurrent()).isEqualTo(3);
             assertThat(page.getSize()).isEqualTo(17);
@@ -468,23 +495,42 @@ class PaymentServiceImplTest {
             assertThat(page.getRecords()).isEmpty();
         }
 
-        @Test
-        void shouldListPaymentsByMerchant() {
-            payment.setOrderNo("ORD001");
-            when(orderClient.listOrderNosByMerchant(2001L))
-                    .thenReturn(Result.ok(List.of("ORD001")));
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(ints = 1)
+        void shouldListPaymentsByMerchant(Integer status) {
+            List<String> orderNos = List.of("202605091200000001", "202605091200000002");
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(orderNos));
             when(paymentMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
                     .thenAnswer(invocation -> {
                         Page<Payment> page = invocation.getArgument(0);
                         page.setRecords(Collections.singletonList(payment));
-                        page.setTotal(1);
+                        page.setTotal(35);
                         return page;
                     });
 
-            Page<PaymentVO> page = service.listByMerchant(2001L, null, 1, 10);
+            Page<PaymentVO> page = service.listByMerchant(2001L, status, 3, 17);
 
-            assertThat(page.getRecords()).hasSize(1);
-            assertThat(page.getRecords().get(0).getOrderNo()).isEqualTo("ORD001");
+            ArgumentCaptor<Page<Payment>> request = ArgumentCaptor.captor();
+            ArgumentCaptor<LambdaQueryWrapper<Payment>> query = ArgumentCaptor.captor();
+            verify(paymentMapper).selectPage(request.capture(), query.capture());
+            assertThat(request.getValue().getCurrent()).isEqualTo(3);
+            assertThat(request.getValue().getSize()).isEqualTo(17);
+            var wrapper = query.getValue();
+            String sql = wrapper.getSqlSegment();
+            assertThat(sql).contains("order_no IN").endsWith("ORDER BY created_at DESC");
+            var bindings = wrapper.getParamNameValuePairs().values();
+            if (status == null) {
+                assertThat(sql).doesNotContain("status");
+                assertThat(bindings).containsExactlyInAnyOrderElementsOf(orderNos);
+            } else {
+                assertThat(sql).contains("AND status =");
+                assertThat(bindings).containsExactlyInAnyOrder(orderNos.get(0), orderNos.get(1), status);
+            }
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isEqualTo(35);
+            assertThat(page.getRecords()).extracting(PaymentVO::getOrderNo).containsExactly(orderNos.get(0));
         }
     }
 
