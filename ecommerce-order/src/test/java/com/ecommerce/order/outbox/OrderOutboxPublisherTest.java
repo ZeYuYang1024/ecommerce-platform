@@ -105,6 +105,43 @@ class OrderOutboxPublisherTest {
         verify(outboxService).markSent(lease);
     }
 
+    @Test
+    void shouldMarkPaidRecommendationSentOnlyForTheClaimedLease() {
+        when(outboxService.markSent(same(LEASE))).thenReturn(true);
+
+        publishAndVerifyPaidRecommendation(sendResult(SendStatus.SEND_OK));
+
+        verify(outboxService).markSent(same(LEASE));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfirmedResults")
+    void shouldFailOnlyTheClaimedLeaseForUnconfirmedPaidRecommendation(SendResult result, String status) {
+        String reason = "RocketMQ send unconfirmed: " + status;
+        when(outboxService.markFailed(same(LEASE), eq(reason))).thenReturn(true);
+
+        publishAndVerifyPaidRecommendation(result);
+
+        verify(outboxService).markFailed(same(LEASE), eq(reason));
+        verifyNoMoreInteractions(outboxService);
+    }
+
+    private void publishAndVerifyPaidRecommendation(SendResult result) {
+        var payload = publishAndCapture("recommendation-signal", """
+                {"eventId":"ORD-971","type":"PAID","userId":71,"spuIds":[903,802],
+                 "skuId":null,"occurredAtMillis":1735000000123}
+                """, result);
+        assertThat(payload).isExactlyInstanceOf(RecommendationSignal.class);
+        var signal = (RecommendationSignal) payload;
+        assertThat(signal.eventId()).isEqualTo("ORD-971");
+        assertThat(signal.type()).isEqualTo(RecommendationSignal.Type.PAID);
+        assertThat(signal.userId()).isEqualTo(71L);
+        assertThat(signal.spuIds()).containsExactly(903L, 802L);
+        assertThat(signal.skuId()).isNull();
+        assertThat(signal.occurredAtMillis()).isEqualTo(1735000000123L);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void shouldMarkAfterSaleRefundSentOnlyForTheClaimedLease(boolean manual) {
