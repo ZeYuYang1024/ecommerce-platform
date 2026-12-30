@@ -37,7 +37,7 @@ class RefundResultPublisherTest {
     @ParameterizedTest
     @EnumSource(Delivery.class)
     void publishesAfterSaleSuccess(Delivery delivery) {
-        OrderRefundedMessage actual = publish(delivery, "ORD-41", """
+        OrderRefundedMessage actual = publish(delivery, "253:1", """
                 {
                   "refundNo":"REF-12", "orderNo":"ORD-41", "userId":81,
                   "refundAmount":70.00, "refundType":"FULL", "refundStatus":"SUCCESS",
@@ -56,7 +56,7 @@ class RefundResultPublisherTest {
     @ParameterizedTest
     @EnumSource(Delivery.class)
     void publishesManualRefundFailure(Delivery delivery) {
-        OrderRefundedMessage actual = publish(delivery, "ORD-52", """
+        OrderRefundedMessage actual = publish(delivery, "ORD-52:REQ-91", """
                 {
                   "refundNo":null, "orderNo":"ORD-52", "userId":92,
                   "refundAmount":null, "refundType":"FULL", "refundStatus":"FAILED",
@@ -72,14 +72,14 @@ class RefundResultPublisherTest {
                 "支付状态不支持此次退款", 0, null, "ORD-52:REQ-91"));
     }
 
-    private OrderRefundedMessage publish(Delivery delivery, String orderNo, String json) {
+    private OrderRefundedMessage publish(Delivery delivery, String outcomeKey, String json) {
         OutboxService outbox = mock(OutboxService.class);
         RocketMQTemplate broker = mock(RocketMQTemplate.class);
         OutboxLease lease = new OutboxLease(37L, LocalDateTime.of(2026, 6, 3, 15, 0), 2);
         OutboxMessage row = new OutboxMessage();
         row.setId(lease.messageId());
         row.setTopic(TOPIC);
-        row.setAggregateId(orderNo);
+        row.setAggregateId(outcomeKey);
         row.setPayloadJson(json);
         when(outbox.loadPendingBatch(20)).thenReturn(List.of(row));
         when(outbox.markSending(row)).thenReturn(Optional.of(lease));
