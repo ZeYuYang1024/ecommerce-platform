@@ -17,6 +17,6 @@
 
 ## 非数字商家头与额外调用
 
-离线 MockMvc 实测，POST（有效请求体）和 GET 传入非数字 `X-Merchant-Id` 时，绑定到 `Long` 失败，触发 `MethodArgumentTypeMismatchException`。全局处理器当前返回 HTTP 500 和 `code=500`，两个入口均未调用支付服务。客户端输入错误映射为 500 的风险仍在，本次仅记录并验证现有行为。
+离线 MockMvc 实测，POST（有效请求体）和 GET 传入非数字 `X-Merchant-Id` 时，绑定到 `Long` 失败，触发 `MethodArgumentTypeMismatchException`。全局处理器当前返回 HTTP 500 和 `code=500`，两个入口均未调用支付服务。为允许后续修正为 400，测试要求 HTTP 状态和业务码均在 400–599 范围内，并核对异常类型、头名、目标类型及服务零交互。
 
 三个退款成功响应用例在核对商家专用方法及参数后，均用 `verifyNoMoreInteractions(paymentService)` 排除额外服务调用。
