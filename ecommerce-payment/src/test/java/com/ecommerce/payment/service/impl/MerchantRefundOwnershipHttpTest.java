@@ -1,6 +1,8 @@
 package com.ecommerce.payment.service.impl;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
+import com.ecommerce.common.outbox.OutboxQuery;
 import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.client.OrderClient;
@@ -27,10 +29,12 @@ import java.util.stream.Stream;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThan;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -106,6 +110,47 @@ class MerchantRefundOwnershipHttpTest {
 
         verifyNoInteractions(orderClient);
         verifyNoRefundProcessing();
+    }
+
+    private static MockHttpServletRequestBuilder refundResultRequest() {
+        return get("/api/v1/admin/merchant/payment/{orderNo}/refund-requests/{requestId}", "ORD002", "req-42")
+                .header("X-Merchant-Id", "2002");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("deniedOwnership")
+    void hidesRefundResultWhenOwnershipIsUnconfirmed(String scenario, Result<Boolean> ownership) throws Exception {
+        when(orderClient.merchantOwnsEntireOrder(2002L, "ORD002")).thenReturn(ownership);
+
+        mockMvc.perform(refundResultRequest())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(50010001))
+                .andExpect(jsonPath("$.message").value("支付记录不存在"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
+
+        verify(orderClient).merchantOwnsEntireOrder(2002L, "ORD002");
+        verifyNoMoreInteractions(orderClient);
+        verifyNoRefundProcessing();
+    }
+
+    @Test
+    void checksOwnershipBeforeReadingOutboxAndFallingBackToOrderState() throws Exception {
+        var query = new OutboxQuery("manual-refund", "order-refunded", null, "ORD002:req-42");
+        when(orderClient.merchantOwnsEntireOrder(2002L, "ORD002")).thenReturn(Result.ok(true));
+        when(outboxService.queryMessages(query, 1, 1)).thenReturn(new Page<>());
+        when(orderClient.manualRefundState("ORD002", "req-42")).thenReturn(Result.ok("PENDING"));
+
+        mockMvc.perform(refundResultRequest())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("PENDING"));
+
+        var calls = inOrder(orderClient, outboxService);
+        calls.verify(orderClient).merchantOwnsEntireOrder(2002L, "ORD002");
+        calls.verify(outboxService).queryMessages(query, 1, 1);
+        calls.verify(orderClient).manualRefundState("ORD002", "req-42");
+        verifyNoMoreInteractions(orderClient, outboxService);
+        verifyNoInteractions(paymentMapper, refundMapper, ledger, transactionManager);
     }
 
     private void verifyNoRefundProcessing() {
