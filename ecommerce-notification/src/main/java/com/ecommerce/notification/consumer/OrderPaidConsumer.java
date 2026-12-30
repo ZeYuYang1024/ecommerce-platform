@@ -1,5 +1,6 @@
 package com.ecommerce.notification.consumer;
 
+import com.ecommerce.common.constant.OrderStatus;
 import com.ecommerce.common.dto.OrderPaidMessage;
 import com.ecommerce.notification.dto.request.SendNotificationRequest;
 import com.ecommerce.notification.service.NotificationService;
@@ -23,6 +24,9 @@ public class OrderPaidConsumer implements RocketMQListener<OrderPaidMessage> {
 
     @Override
     public void onMessage(OrderPaidMessage msg) {
+        if (!Integer.valueOf(OrderStatus.PAID).equals(msg.getStatus())) {
+            return;
+        }
         log.info("Order paid: orderNo={}", msg.getOrderNo());
         SendNotificationRequest req = new SendNotificationRequest();
         req.setParams(Map.of(
