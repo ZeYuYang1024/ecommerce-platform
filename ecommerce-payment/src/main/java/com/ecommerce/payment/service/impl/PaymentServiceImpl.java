@@ -497,7 +497,10 @@ public class PaymentServiceImpl implements PaymentService {
     private List<String> loadMerchantOrderNos(Long merchantId) {
         try {
             var response = orderClient.listOrderNosByMerchant(merchantId);
-            return response.getData() != null ? response.getData() : Collections.emptyList();
+            if (response == null || response.getCode() != 200 || response.getData() == null) {
+                return Collections.emptyList();
+            }
+            return response.getData();
         } catch (Exception e) {
             return Collections.emptyList();
         }
