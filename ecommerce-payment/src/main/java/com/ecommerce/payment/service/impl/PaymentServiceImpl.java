@@ -93,8 +93,10 @@ public class PaymentServiceImpl implements PaymentService {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
         var order = orderRes.getData();
-        if (source != null && (!source.orderNo().equals(order.getOrderNo())
-                || !Objects.equals(order.getUserId(), userId))) {
+        if (order.getOrderNo() == null || order.getOrderNo().isBlank()
+                || !order.getOrderNo().equals(request.getOrderNo())
+                || order.getUserId() == null || !order.getUserId().equals(userId)
+                || (source != null && !order.getOrderNo().equals(source.orderNo()))) {
             throw new BusinessException(PaymentErrorCode.PAYMENT_NOT_FOUND);
         }
         if (order.getStatus() == null || order.getStatus() != 0) {

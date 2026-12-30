@@ -291,7 +291,6 @@ class PaymentServiceImplTest {
 
         private OrderInternalVO payableOrder() {
             var order = buildOrder(payment.getOrderNo(), payment.getOrderId(), payment.getAmount(), 0);
-            order.setUserId(1L);
             order.setPaymentExpiresAt(java.time.LocalDateTime.now().plusHours(1));
             return order;
         }
@@ -313,18 +312,36 @@ class PaymentServiceImplTest {
             assertRejected(preparePayment(v2, response));
         }
 
-        @Test
-        void shouldRejectWrongV2OrderNumber() {
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectWrongOrderNumber(boolean v2) {
             var order = payableOrder();
             order.setOrderNo("another-order");
-            assertRejected(preparePayment(true, Result.ok(order)));
+            assertRejected(preparePayment(v2, Result.ok(order)));
         }
 
-        @Test
-        void shouldRejectWrongV2Buyer() {
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectWrongBuyer(boolean v2) {
             var order = payableOrder();
             order.setUserId(2L);
-            assertRejected(preparePayment(true, Result.ok(order)));
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectMissingOrderNumber(boolean v2) {
+            var order = payableOrder();
+            order.setOrderNo(null);
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectMissingBuyer(boolean v2) {
+            var order = payableOrder();
+            order.setUserId(null);
+            assertRejected(preparePayment(v2, Result.ok(order)));
         }
 
         @ParameterizedTest
@@ -377,7 +394,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("6999.00"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND));
         }
 
         @Test
@@ -391,7 +409,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("0.01"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.REFUND_AMOUNT_INVALID));
         }
 
         @Test
@@ -405,7 +424,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("6999.00"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_PAID));
         }
 
         @Test
@@ -869,6 +889,7 @@ class PaymentServiceImplTest {
     private OrderInternalVO buildOrder(String orderNo, Long id, BigDecimal totalAmount, Integer status) {
         OrderInternalVO order = new OrderInternalVO();
         order.setId(id);
+        order.setUserId(1L);
         order.setOrderNo(orderNo);
         order.setTotalAmount(totalAmount);
         order.setStatus(status);
