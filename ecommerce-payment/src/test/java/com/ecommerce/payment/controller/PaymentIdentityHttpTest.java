@@ -128,8 +128,8 @@ class PaymentIdentityHttpTest {
 
     private void expectInvalidHeader(MockHttpServletRequestBuilder request) throws Exception {
         mockMvc.perform(request.header("X-User-Id", "invalid"))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
 
         verifyNoInteractions(paymentService);
     }

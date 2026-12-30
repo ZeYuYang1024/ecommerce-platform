@@ -101,14 +101,14 @@ class MerchantSettlementControllerTest {
             "3101, invalid, 15",
             "3101, 2, invalid"
     })
-    void shouldPreserveCurrentErrorMappingForNonNumericArguments(String header, String page, String size)
+    void shouldReturnBadRequestForNonNumericArguments(String header, String page, String size)
             throws Exception {
         mockMvc.perform(get("/api/v1/admin/merchant/settlement")
                         .header("X-Merchant-Id", header)
                         .param("page", page)
                         .param("size", size))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
 
         verifyNoInteractions(settlementService);
     }

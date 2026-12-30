@@ -21,10 +21,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import java.math.BigDecimal;
 import java.util.Collections;
 
-import static org.hamcrest.Matchers.both;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
-import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -156,10 +153,10 @@ class MerchantPaymentControllerTest {
     }
 
     private void assertNonNumericMerchantRejected(MockHttpServletRequestBuilder request) throws Exception {
-        var errorCode = both(greaterThanOrEqualTo(400)).and(lessThan(600));
         var response = mockMvc.perform(request.header("X-Merchant-Id", "invalid"))
-                .andExpect(status().is(errorCode))
-                .andExpect(jsonPath("$.code").value(errorCode))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("Invalid request parameter type"))
                 .andReturn();
 
         var error = assertInstanceOf(MethodArgumentTypeMismatchException.class, response.getResolvedException());
