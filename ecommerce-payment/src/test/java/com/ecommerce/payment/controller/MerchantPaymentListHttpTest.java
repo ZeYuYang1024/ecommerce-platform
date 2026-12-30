@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.web.servlet.MockMvc;
@@ -50,15 +51,16 @@ class MerchantPaymentListHttpTest {
                 .build();
     }
 
-    @Test
-    void shouldUseHeaderMerchantAndBindStatusAndPagination() throws Exception {
+    @ParameterizedTest
+    @ValueSource(longs = {2001L, 4294967297L})
+    void shouldUseHeaderMerchantAndBindStatusAndPagination(long merchantId) throws Exception {
         PaymentVO payment = new PaymentVO();
         payment.setPaymentNo("PAY035");
         Page<PaymentVO> page = new Page<>(3, 17, 35);
         page.setRecords(List.of(payment));
-        when(paymentService.listByMerchant(2001L, 2, 3, 17)).thenReturn(page);
+        when(paymentService.listByMerchant(merchantId, 2, 3, 17)).thenReturn(page);
 
-        mockMvc.perform(get(URL).header(HEADER, "2001")
+        mockMvc.perform(get(URL).header(HEADER, Long.toString(merchantId))
                         .param("merchantId", "9002")
                         .param("status", "2")
                         .param("page", "3")
@@ -67,7 +69,7 @@ class MerchantPaymentListHttpTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.records[0].paymentNo").value("PAY035"));
 
-        verify(paymentService, only()).listByMerchant(2001L, 2, 3, 17);
+        verify(paymentService, only()).listByMerchant(merchantId, 2, 3, 17);
     }
 
     @Test
@@ -81,9 +83,9 @@ class MerchantPaymentListHttpTest {
         verifyNoInteractions(paymentService);
     }
 
-    @Test
-    void shouldRejectNonNumericHeaderDespiteMerchantQueryParameter() throws Exception {
-        String invalidId = "invalid-merchant";
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid-merchant", "9223372036854775808"})
+    void shouldRejectInvalidHeaderDespiteMerchantQueryParameter(String invalidId) throws Exception {
         assertTypeMismatch(get(URL).header(HEADER, invalidId).param("merchantId", "9002"), HEADER, invalidId);
     }
 
