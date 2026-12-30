@@ -3,12 +3,16 @@ package com.ecommerce.recommendation;
 import com.ecommerce.common.dto.RecommendationSignal;
 import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
 import org.apache.rocketmq.spring.core.RocketMQListener;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.stream.Stream;
 
 import static com.ecommerce.common.dto.RecommendationSignal.Type.PAID;
+import static org.junit.jupiter.api.Assertions.*;
 
 class RecommendationSignalConsumerTest {
     private static final List<Long> SPU_IDS = List.of(903L, 802L);
@@ -16,39 +20,44 @@ class RecommendationSignalConsumerTest {
     private static final RecommendationSignal PAYMENT =
             new RecommendationSignal("ORD-971", PAID, 71L, SPU_IDS, null, OCCURRED_AT);
 
-    // This module has no test framework dependency. Run main after Maven test-compile.
-    public static void main(String[] args) {
+    private final RecordingService service = new RecordingService();
+    private final RocketMQListener<RecommendationSignal> consumer = new RecommendationSignalConsumer(service);
+
+    @Test
+    void registersForRecommendationSignals() {
         Class<?> listener = RecommendationSignalConsumer.class;
-        check(listener.isAnnotationPresent(Component.class), "missing @Component");
+        assertTrue(listener.isAnnotationPresent(Component.class));
         RocketMQMessageListener registration = listener.getAnnotation(RocketMQMessageListener.class);
-        check(registration != null, "missing @RocketMQMessageListener");
-        check("recommendation-signal".equals(registration.topic()), "wrong topic");
-        check("ecommerce-recommendation-signals".equals(registration.consumerGroup()), "wrong group");
-
-        RecordingService service = new RecordingService();
-        RocketMQListener<RecommendationSignal> consumer = new RecommendationSignalConsumer(service);
-        malformedSignals().forEach(signal -> {
-            consumer.onMessage(signal);
-            check(service.calls == 0, "unexpected delegation for " + signal);
-        });
-
-        consumer.onMessage(PAYMENT);
-        check(service.calls == 1 && service.received == PAYMENT, "expected original payment once");
-
-        service.failure = new IllegalStateException("recording failed");
-        try {
-            consumer.onMessage(PAYMENT);
-            throw new AssertionError("service failure was swallowed");
-        } catch (IllegalStateException failure) {
-            check(failure == service.failure, "service failure was replaced");
-        }
-        check(service.calls == 2 && service.received == PAYMENT, "expected one failing call");
+        assertNotNull(registration);
+        assertEquals("recommendation-signal", registration.topic());
+        assertEquals("ecommerce-recommendation-signals", registration.consumerGroup());
     }
 
-    private static void check(boolean condition, String message) {
-        if (!condition) {
-            throw new AssertionError(message);
-        }
+    @Test
+    void forwardsOriginalPaymentOnce() {
+        consumer.onMessage(PAYMENT);
+
+        assertEquals(1, service.calls);
+        assertSame(PAYMENT, service.received);
+    }
+
+    @Test
+    void propagatesOriginalServiceFailure() {
+        service.failure = new IllegalStateException("recording failed");
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> consumer.onMessage(PAYMENT));
+
+        assertSame(service.failure, thrown);
+        assertEquals(1, service.calls);
+        assertSame(PAYMENT, service.received);
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedSignals")
+    void ignoresMalformedSignals(RecommendationSignal signal) {
+        consumer.onMessage(signal);
+
+        assertEquals(0, service.calls);
     }
 
     private static final class RecordingService extends RecommendationService {
