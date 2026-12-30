@@ -9,6 +9,7 @@ import com.ecommerce.common.config.MetaObjectHandlerConfig;
 import com.ecommerce.common.config.MybatisPlusConfig;
 import com.ecommerce.common.dto.AfterSaleRefundRequest;
 import com.ecommerce.common.dto.CompensationRefundRequest;
+import com.ecommerce.common.dto.OrderRefundedMessage;
 import com.ecommerce.common.outbox.OutboxMapper;
 import com.ecommerce.common.outbox.OutboxServiceImpl;
 import com.ecommerce.common.result.Result;
@@ -16,6 +17,7 @@ import com.ecommerce.payment.controller.CheckoutRefundController;
 import com.ecommerce.common.dto.OrderInternalVO;
 import com.ecommerce.payment.client.OrderClient;
 import com.ecommerce.payment.dto.request.PayRequest;
+import com.ecommerce.payment.entity.Payment;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import com.ecommerce.payment.mapper.PaymentMapper;
@@ -33,9 +35,11 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -49,6 +53,7 @@ class RefundLedgerMySqlTest {
     private JdbcTemplate jdbc;
     private PaymentServiceImpl service;
     private RefundLedger ledger;
+    private TransactionTemplate transactions;
 
     @BeforeEach
     void setup() throws Exception {
@@ -81,6 +86,7 @@ class RefundLedgerMySqlTest {
         service = new PaymentServiceImpl(sessions.getMapper(PaymentMapper.class),
                 sessions.getMapper(RefundMapper.class), orders, outbox);
         var manager = new DataSourceTransactionManager(ds);
+        transactions = new TransactionTemplate(manager);
         var interceptor = new TransactionInterceptor();
         interceptor.setTransactionManager(manager);
         interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
@@ -281,6 +287,42 @@ class RefundLedgerMySqlTest {
         } finally {
             jdbc.update("UPDATE checkout_payment_gate SET guarded=1");
         }
+    }
+
+    @Test
+    void conflictingRequestRollsBackNewEvidenceAndOriginalReplayIsIdempotent() {
+        var payment = new Payment();
+        payment.setPaymentNo("payA");
+        payment.setAmount(BigDecimal.valueOf(17));
+        var request = manual("A:conflict", 3);
+        var event = new OrderRefundedMessage("R1", "A", 701L, request.amount(), "PARTIAL", "SUCCESS",
+                LocalDateTime.of(2026, 12, 27, 12, 0), "payment-refund:A:R1", null, null,
+                request.refundAttempt(), request.amount(), request.manualRefundKey());
+
+        // The caller owns the transaction because record uses MANDATORY propagation.
+        Runnable record = () -> transactions.executeWithoutResult(status ->
+                ledger.record(payment, request.outcomeKey(), "MANUAL", event));
+        record.run();
+        String evidenceSql = "SELECT refund_no, original_message FROM checkout_refund_evidence";
+        String attemptSql = "SELECT id, refund_no, original_message FROM checkout_refund_attempt";
+        var evidence = jdbc.queryForMap(evidenceSql);
+        var attempt = jdbc.queryForMap(attemptSql);
+        assertThat(evidence).containsEntry("refund_no", "R1");
+        assertThat(attempt).containsEntry("refund_no", "R1")
+                .containsEntry("original_message", evidence.get("original_message"));
+
+        Runnable assertOriginalOnly = () -> {
+            assertThat(jdbc.queryForList(evidenceSql)).containsExactly(evidence);
+            assertThat(jdbc.queryForList(attemptSql)).containsExactly(attempt);
+        };
+        event.setRefundNo("R2");
+        assertThatThrownBy(record::run).isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage("Conflicting refund request");
+        assertOriginalOnly.run();
+
+        event.setRefundNo("R1");
+        record.run();
+        assertOriginalOnly.run();
     }
 
     private int count(String table) {
