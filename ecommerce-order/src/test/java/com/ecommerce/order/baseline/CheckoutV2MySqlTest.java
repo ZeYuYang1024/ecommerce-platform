@@ -20,7 +20,9 @@ import org.springframework.transaction.support.*;
 import org.springframework.web.context.request.*;
 import org.springframework.web.context.support.GenericWebApplicationContext;
 
+import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 @ResourceLock("order-phase1-sandbox")
 @EnabledIfEnvironmentVariable(named = "ORDER_CHECKOUT_TEST", matches = "1")
@@ -319,6 +321,144 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
         context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class).scan();
         assertEquals("COMMIT", v.attempt(BUYER, r.getClientRequestId(), false).state());
         assertEquals(1, countTopic("order-created"));
+    }
+
+    private static final String MEMBER_WORK = " where intent_id=? and kind='NOTIFY_MEMBER'";
+
+    private record MemberWork(
+            String state,
+            String owner,
+            long epoch,
+            int attempts,
+            LocalDateTime leaseUntil,
+            LocalDateTime nextAt,
+            long targetRevision,
+            long ackedRevision,
+            String receiptHash) {}
+
+    private MemberWork memberWork(String id) {
+        return independentJdbc.queryForObject(
+                "select * from checkout_work" + MEMBER_WORK,
+                org.springframework.jdbc.core.DataClassRowMapper.newInstance(MemberWork.class),
+                id);
+    }
+
+    private LocalDateTime databaseNow() {
+        return independentJdbc.queryForObject("select now(6)", LocalDateTime.class);
+    }
+
+    @Test
+    void memberFailureBacksOffCurrentLeaseAndRecovers() {
+        verifyMemberFailure(false);
+    }
+
+    @Test
+    void memberFailurePreservesSuccessorLeaseAndRecovers() {
+        verifyMemberFailure(true);
+    }
+
+    private void verifyMemberFailure(boolean takeover) {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "once", r).clientRequestId());
+        var order = checkout.place(BUYER, r);
+        String id =
+                jdbc.queryForObject(
+                        "select intent_id from checkout_outcome where order_no=?",
+                        String.class,
+                        order.getOrderNo());
+        var initial = memberWork(id);
+        assertEquals("READY", initial.state());
+        assertEquals(1, initial.targetRevision());
+        assertEquals(0, initial.ackedRevision());
+        assertNull(initial.receiptHash());
+
+        var member = context.getBean(CheckoutPeers.Member.class);
+        var beforeFailure = new AtomicReference<MemberWork>();
+        var failureTime = new AtomicReference<LocalDateTime>();
+        when(member.notifyOutcome(any(), any(), any()))
+                .thenAnswer(
+                        call -> {
+                            assertFalse(
+                                    TransactionSynchronizationManager.isActualTransactionActive());
+                            Outcome sent = call.getArgument(2);
+                            assertEquals(id, sent.intentId());
+                            var claimed = memberWork(id);
+                            assertEquals("RUNNING", claimed.state());
+                            assertNotNull(claimed.owner());
+                            assertEquals(initial.epoch() + 1, claimed.epoch());
+                            assertEquals(initial.attempts() + 1, claimed.attempts());
+                            assertTrue(claimed.leaseUntil().isAfter(databaseNow()));
+                            if (takeover) {
+                                assertEquals(
+                                        1,
+                                        independentJdbc.update(
+                                                """
+                                                update checkout_work set owner=?,epoch=epoch+1,
+                                                lease_until=now(6)+interval 1 minute,
+                                                next_at=now(6)+interval 1 hour
+                                                """ + MEMBER_WORK,
+                                                UUID.randomUUID().toString(),
+                                                id));
+                                var successor = memberWork(id);
+                                assertNotEquals(claimed.owner(), successor.owner());
+                                assertEquals(claimed.epoch() + 1, successor.epoch());
+                                beforeFailure.set(successor);
+                            } else {
+                                beforeFailure.set(claimed);
+                            }
+                            failureTime.set(databaseNow());
+                            throw new IllegalStateException("member unavailable");
+                        })
+                .thenAnswer(
+                        call -> {
+                            Outcome sent = call.getArgument(2);
+                            return Result.ok(
+                                    new Ack(
+                                            sent.orderNo(),
+                                            sent.intentId(),
+                                            sent.userId(),
+                                            Asset.POINTS,
+                                            sent.revision(),
+                                            "receipt"));
+                        });
+
+        var scanner = context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class);
+        scanner.scan();
+        var afterScan = databaseNow();
+        verify(member).notifyOutcome(any(), any(), any());
+        var failed = memberWork(id);
+        var lease = beforeFailure.get();
+        assertNotNull(lease);
+        assertEquals(takeover ? "RUNNING" : "READY", failed.state());
+        assertEquals(lease.attempts(), failed.attempts());
+        assertEquals(initial.targetRevision(), failed.targetRevision());
+        assertEquals(initial.ackedRevision(), failed.ackedRevision());
+        assertEquals(initial.receiptHash(), failed.receiptHash());
+        if (takeover) {
+            assertEquals(lease, failed);
+        } else {
+            int base = 1 << Math.min(lease.attempts(), 9);
+            assertFalse(failed.nextAt().isBefore(failureTime.get().plusSeconds(Math.min(300, base))));
+            assertFalse(failed.nextAt().isAfter(afterScan.plusSeconds(Math.min(300, base + 2))));
+        }
+
+        String dueColumn = takeover ? "lease_until" : "next_at";
+        assertEquals(
+                1,
+                jdbc.update(
+                        "update checkout_work set " + dueColumn + "=now(6)-interval 1 second"
+                                + MEMBER_WORK,
+                        id));
+        scanner.scan();
+        verify(member, times(2)).notifyOutcome(any(), any(), any());
+        var done = memberWork(id);
+        assertEquals("DONE", done.state());
+        assertEquals(lease.epoch() + 1, done.epoch());
+        assertEquals(lease.attempts() + 1, done.attempts());
+        assertEquals(initial.targetRevision(), done.targetRevision());
+        assertEquals(initial.targetRevision(), done.ackedRevision());
+        assertEquals(jdbc.queryForObject("select sha2('receipt',256)", String.class), done.receiptHash());
     }
 
     @Test
