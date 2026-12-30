@@ -107,10 +107,10 @@ class AdminSettlementControllerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"page", "size"})
-    void shouldPreserveCurrent500MappingForNonNumericPagination(String parameter) throws Exception {
+    void shouldReturnBadRequestForNonNumericPagination(String parameter) throws Exception {
         mockMvc.perform(get(URL).param(parameter, "abc"))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
 
         verifyNoInteractions(settlementService);
     }

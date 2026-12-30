@@ -143,12 +143,12 @@ class MerchantReconciliationControllerTest {
 
     @ParameterizedTest
     @ValueSource(strings = {LIST, DETAIL})
-    void shouldPreserveCurrentErrorMappingForNonNumericMerchantHeader(String path) throws Exception {
+    void shouldReturnBadRequestForNonNumericMerchantHeader(String path) throws Exception {
         mockMvc.perform(get(path)
                         .header("X-Merchant-Id", "invalid")
                         .param("merchantId", "2001"))
-                .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
 
         verifyNoInteractions(reconciliationService);
     }
