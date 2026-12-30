@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.ecommerce.common.checkout.CheckoutV2.*;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.order.checkout.CheckoutRecovery;
 import com.ecommerce.order.checkout.RoutedCheckout;
 import com.ecommerce.order.client.CheckoutPeers;
 import com.ecommerce.order.settlement.CheckoutLedger;
@@ -901,6 +902,68 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
                 assertThrows(org.springframework.beans.BeansException.class, app::refresh);
             } finally {
                 props.remove("bad");
+            }
+        }
+    }
+
+    @Test
+    void expiredRoutesAdvanceAndWrapAfterShortPage() {
+        var checkout = context.getBean(RoutedCheckout.class);
+        // Keep cursor state local to this test across all three scans.
+        var scanner = context.getAutowireCapableBeanFactory().createBean(CheckoutRecovery.class);
+        for (int i = 0; i < 102; i++)
+            checkout.issue(BUYER, "page-" + i, request(null, false));
+
+        var keys =
+                jdbc.queryForList(
+                        "select order_no from checkout_route order by order_no", String.class);
+        assertEquals(102, keys.size());
+        assertEquals(0, jdbc.queryForObject("select count(*) from checkout_intent", Integer.class));
+        assertExpiryPage(keys, 0, Set.copyOf(keys));
+
+        jdbc.update(
+                """
+update checkout_route set expires=if(order_no=?,now(6)+interval 1 day,now(6)-interval 1 day)
+""",
+                keys.getFirst());
+        scanner.scan();
+        assertExpiryPage(keys, 1, Set.of(keys.getFirst(), keys.getLast()));
+
+        // The newly expired first key is behind the cursor until the short page resets it.
+        assertEquals(
+                1,
+                jdbc.update(
+                        "update checkout_route set expires=now(6)-interval 1 day where order_no=?",
+                        keys.getFirst()));
+        scanner.scan();
+        assertExpiryPage(keys, 2, Set.of(keys.getFirst()));
+
+        scanner.scan();
+        assertExpiryPage(keys, 3, Set.of());
+    }
+
+    private void assertExpiryPage(List<String> keys, int round, Set<String> registered) {
+        var rows =
+                jdbc.queryForList(
+                        """
+select r.order_no, r.phase, i.intent_id, i.order_no as intent_order_no, i.decision, i.reason_code
+from checkout_route r left join checkout_intent i on i.intent_id=r.intent_id
+order by r.order_no
+""");
+        assertEquals(keys.size(), rows.size(), "scan " + round);
+        for (int i = 0; i < keys.size(); i++) {
+            var key = keys.get(i);
+            var row = rows.get(i);
+            var message = "scan " + round + " K" + (i + 1) + " " + key;
+            assertEquals(key, row.get("order_no"), message);
+            if (registered.contains(key)) {
+                assertEquals("REGISTERED", row.get("phase"), message);
+                assertNull(row.get("intent_id"), message);
+            } else {
+                assertEquals("CLOSED", row.get("phase"), message);
+                assertEquals(key, row.get("intent_order_no"), message);
+                assertEquals("ABORT", row.get("decision"), message);
+                assertEquals("EXPIRED", row.get("reason_code"), message);
             }
         }
     }
