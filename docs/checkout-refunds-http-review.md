@@ -24,3 +24,7 @@ mvn -o -pl ecommerce-payment -am -Dtest=CheckoutRefundControllerTest -Dsurefire.
 ```
 
 28 个用例全部通过，失败、错误、跳过均为 0。验证范围限于控制器 HTTP 契约，未连接数据库或外部服务。
+
+## bf11abd4 鉴权优先级复核
+
+控制器先鉴权再校验参数。错误令牌搭配非法参数的测试仅覆盖 `cursor=invalid`，无法发现单独提前校验 `limit` 或 `orderNo` 的回归。建议分别用错误令牌搭配 `limit=abc` 和 33 位订单号，断言返回 403 且账本零交互。现有有效会员令牌用例已对这三组相同输入断言返回 400 且账本零交互。
