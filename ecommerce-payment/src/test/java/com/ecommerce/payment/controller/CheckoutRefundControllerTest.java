@@ -237,9 +237,14 @@ class CheckoutRefundControllerTest {
         verifyNoInteractions(ledger);
     }
 
-    @Test
-    void authorizationPrecedesNumberValidation() throws Exception {
-        assertForbidden(get(PATH).header(HEADER, WRONG).param("cursor", "invalid"));
+    @ParameterizedTest
+    @CsvSource({
+            "cursor,invalid",
+            "limit,abc",
+            "orderNo,123456789012345678901234567890123"
+    })
+    void authorizationPrecedesNumberValidation(String name, String value) throws Exception {
+        assertForbidden(get(PATH).header(HEADER, WRONG).param(name, value));
     }
 
     private void assertForbidden(MockHttpServletRequestBuilder request) throws Exception {
