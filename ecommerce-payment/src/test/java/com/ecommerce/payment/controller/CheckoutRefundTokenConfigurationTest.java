@@ -33,11 +33,22 @@ class CheckoutRefundTokenConfigurationTest {
         return standaloneSetup(new CheckoutRefundController(ledger, orderToken, memberToken)).build();
     }
 
+    private static Stream<Arguments> maxLengthTokenConfigurations() {
+        String token = "x".repeat(256);
+        return Stream.of(Arguments.of(token, MEMBER, token), Arguments.of(ORDER, token, token));
+    }
+
+    @ParameterizedTest
+    @MethodSource("maxLengthTokenConfigurations")
+    void acceptsMatchingMaxLengthToken(String order, String member, String token) throws Exception {
+        assertDefaultPage(mvc(order, member), token);
+    }
 
     private static Stream<Arguments> invalidTokenConfigurations() {
         return Stream.of("x".repeat(31), "x".repeat(257),
                         "x".repeat(16) + "," + "x".repeat(15),
-                        "x".repeat(16) + " " + "x".repeat(15))
+                        "x".repeat(16) + " " + "x".repeat(15),
+                        "x".repeat(16) + "é" + "x".repeat(15))
                 .flatMap(invalid -> Stream.of(
                         Arguments.of(invalid, MEMBER, invalid, MEMBER),
                         Arguments.of(ORDER, invalid, invalid, ORDER)));
@@ -51,6 +62,10 @@ class CheckoutRefundTokenConfigurationTest {
         client.perform(get(PATH).header(HEADER, invalid)).andExpect(status().isForbidden());
         verifyNoInteractions(ledger);
 
+        assertDefaultPage(client, valid);
+    }
+
+    private void assertDefaultPage(MockMvc client, String valid) throws Exception {
         when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
         assertPage(client.perform(get(PATH).header(HEADER, valid)), "123");
         verify(ledger).page(null, 0L, 100);
