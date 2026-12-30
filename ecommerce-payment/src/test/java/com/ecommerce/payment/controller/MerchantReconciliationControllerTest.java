@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -129,6 +130,52 @@ class MerchantReconciliationControllerTest {
                 .andExpect(jsonPath("$.data.batchNo").value("REC073"));
 
         verify(reconciliationService, only()).getReconciliationDetailByMerchant(HEADER_MERCHANT_ID, 73L);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "invalid, 10",
+            "2147483648, 10",
+            "1, invalid",
+            "1, 2147483648"
+    })
+    void shouldRejectInvalidPagination(String page, String size) throws Exception {
+        mockMvc.perform(get(LIST)
+                        .header("X-Merchant-Id", HEADER_MERCHANT_ID)
+                        .param("page", page)
+                        .param("size", size))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(reconciliationService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"invalid", "9223372036854775808"})
+    void shouldRejectInvalidReconciliationId(String id) throws Exception {
+        mockMvc.perform(get(LIST + "/{id}", id)
+                        .header("X-Merchant-Id", HEADER_MERCHANT_ID))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+
+        verifyNoInteractions(reconciliationService);
+    }
+
+    @Test
+    void shouldPreserveReconciliationIdBeyondIntegerRange() throws Exception {
+        long id = 4_294_967_302L;
+        ReconciliationVO detail = new ReconciliationVO();
+        detail.setId(id);
+        when(reconciliationService.getReconciliationDetailByMerchant(HEADER_MERCHANT_ID, id))
+                .thenReturn(detail);
+
+        mockMvc.perform(get(LIST + "/{id}", id)
+                        .header("X-Merchant-Id", HEADER_MERCHANT_ID))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(id));
+
+        verify(reconciliationService, only()).getReconciliationDetailByMerchant(HEADER_MERCHANT_ID, id);
     }
 
     @ParameterizedTest
