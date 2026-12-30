@@ -29,3 +29,11 @@
 `CheckoutRefundController.refunds` 只捕获游标解析异常，账本读取发生在该捕获范围之外。支付应用通过 Spring Boot 自动配置加载公共模块，后者的 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 列出了 `GlobalExceptionHandler`。普通 `IllegalStateException` 进入其通用异常分支，返回 HTTP 500 和业务码 500。业务异常、`IllegalArgumentException` 和实现 `ErrorResponse` 的异常另有处理，不能套用这一预期。现有 standalone MockMvc 不会自动加载该处理器。
 
 建议保留上游用例，在异常用例里用真实控制器并显式调用 `setControllerAdvice(new GlobalExceptionHandler())`。携带有效订单令牌请求上述 GET 路径，省略查询参数，让 `page(null, 0L, 100)` 抛出带唯一合成标记的 `IllegalStateException`。验证该调用恰好一次且账本无其他交互，断言 HTTP 500、`code=500`、`message=Internal server error`，响应全文不含标记，`data` 缺失或为 null，无分页内容。后续可在隔离副本中临时改为捕获异常并返回成功空页，确认用例失败后还原复测。本次仅静态复核，未验证运行时自动装配。
+
+## 配置令牌边界复核（origin/master a55b9778）
+
+控制器要求单个请求头，再分别调用 `CheckoutV2.authorized`，任一调用方通过即可。该方法先校验配置格式，再比较请求值。仅向合法配置发送异常头，即使移除格式校验也可能因值不同而返回 403，因此需让请求值与待测配置完全相同。
+
+`CheckoutRefundControllerTest` 已覆盖匹配的 31 字符配置。`CheckoutRefundTokenConfigurationTest` 还对订单和会员两侧分别覆盖了 31、257 字符及内含逗号或空格的配置，验证 403、账本零交互和另一方查询成功。两类测试离线共通过 44 例。
+
+两侧仍缺少 256 个合法字符匹配成功，以及长度合规但内含非 ASCII 字符的匹配配置被拒绝。建议用合成值在同一 MockMvc 实例中验证后者返回 403 且未访问账本，再用另一方有效令牌确认默认分页成功。此处只验证控制器，不推断真实网关对请求头的处理。
