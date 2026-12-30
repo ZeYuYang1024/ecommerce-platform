@@ -4,6 +4,7 @@ import com.ecommerce.common.checkout.CheckoutV2.Association;
 import com.ecommerce.common.checkout.CheckoutV2.RefundEvidence;
 import com.ecommerce.common.checkout.CheckoutV2.RefundPage;
 import com.ecommerce.common.checkout.CheckoutV2.RefundType;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.payment.service.RefundLedger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,12 +19,15 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
@@ -48,6 +52,24 @@ class CheckoutRefundControllerTest {
         when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
 
         assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER)), "123");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
+    void ledgerReadFailureReturnsServerErrorWithoutExposingDetails() throws Exception {
+        String marker = "private-ledger-failure-4f83";
+        when(ledger.page(null, 0L, 100)).thenThrow(new IllegalStateException(marker));
+        MockMvc client = standaloneSetup(new CheckoutRefundController(ledger, ORDER, MEMBER))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        client.perform(get(PATH).header(HEADER, ORDER))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("Internal server error"))
+                .andExpect(jsonPath("$.data").doesNotExist())
+                .andExpect(content().string(not(containsString(marker))));
         verify(ledger).page(null, 0L, 100);
         verifyNoMoreInteractions(ledger);
     }
