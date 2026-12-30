@@ -19,7 +19,7 @@ CheckoutDriver.java 第 284–340 行按 event、legacy、branch、finance 顺�
 | branch / checkout_branch | HELD 和 SPENT 各一单 | ABORTED。branch_key 和 order_no 分别唯一，填 user_id 和 identity_json={} |
 | finance / member_order_finance | (applied_revision, fully_refunded) 为 (1,0)、(2,0) | (0,0)、(1,1) 分别隔离两个谓词，可加 (-1,0) 区分非零与正数 |
 
-用 MockEnvironment 配置 checkout.v2.tokens.member-order-source，模拟 CheckoutOrders.source(order, token)。在 Answer 入口记录订单，正常返回 Result.ok 包装的同号 Origin.V2、Phase.ACCEPTED、Decision 为 null 的 Source，使 replay 在第 214–217 行提前返回，保留记录供下一轮扫描。指定故障单始终抛 IllegalStateException。调用后在测试线程核对参数、调用和数据库状态，避免把桩配置错误当作预期失败。只调用 scanOrders，比较 refund 的 position_key、scanned、updated_at 全部不变。
+用 MockEnvironment 配置 checkout.v2.tokens.member-order-source，模拟 CheckoutOrders.source(order, token)。在 Answer 入口记录订单，正常返回 Result.ok 包装的同号 Origin.V2、Phase.REGISTERED、intentId 非空、decision 为 null 的 Source，使 replay 在第 214–217 行提前返回，保留记录供下一轮扫描。CheckoutV2.Source 构造器要求 V2 的 ACCEPTED 阶段已有决策，传入空决策会在构造时失败。指定故障单始终抛 IllegalStateException。调用后在测试线程核对参数、调用和数据库状态，避免把桩配置错误当作预期失败。只调用 scanOrders，比较 refund 的 position_key、scanned、updated_at 全部不变。
 
 ## 预算、推进与重试
 
@@ -31,6 +31,8 @@ CheckoutDriver.java 第 284–340 行按 event、legacy、branch、finance 顺�
 
 ## 隔离与验收建议
 
-只用一次性本地空库 ecommerce_member，按 MemberRefundScanTest 设置数字 MEMBER_DOCKER_PORT，串行执行。MemberLedgerTest 会写固定主键并留下数据，建议独立建库运行或放最后。随机前缀不能限制扫描 SQL 的全表候选范围。建夹具前保存五路完整进度，清理时按本次订单精确删除四表样本，在 finally 恢复五路位置、计数及时间戳并复查。
+最终采用一次性本地 MySQL 库 ecommerce_member，按 MemberRefundScanTest 设置数字 MEMBER_DOCKER_PORT，串行执行。MemberOrderScanTest 每个用例用 DataSourceTransactionManager 开启事务，在事务内隔离先前的账本夹具，结束时回滚，恢复原有数据和扫描进度。随机前缀无法限制扫描 SQL 的全表候选范围。
+
+原审查建议将 MemberLedgerTest 放在最后或另建库运行，并手动删除样本、恢复五路游标、计数和时间戳。最终实现通过事务回滚完成隔离，无需依赖上述执行顺序或手动清理。
 
 后续检查新测试、MemberRefundScanTest 和 MemberLedgerTest 的 Surefire 报告，要求实际执行且零跳过。可在一次性副本分别移除 event DISTINCT、legacy 空键条件、branch 的 SPENT、finance 全退过滤，确认对应列表断言失败，再还原复测。未执行数据库测试或变异，本审查不涉及生产环境。
