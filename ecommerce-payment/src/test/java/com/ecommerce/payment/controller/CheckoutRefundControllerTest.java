@@ -262,11 +262,13 @@ class CheckoutRefundControllerTest {
             "orderNo,'   '",
             "orderNo,123456789012345678901234567890123",
             "cursor,invalid",
+            "cursor,１２",
             "cursor,00000000000000000001",
             "cursor,-1",
             "cursor,9223372036854775808",
             "limit,01",
             "limit,abc",
+            "limit,1٢",
             "limit,0",
             "limit,501"
     })
