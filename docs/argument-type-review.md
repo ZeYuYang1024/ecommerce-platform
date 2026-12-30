@@ -1,5 +1,6 @@
 # 请求参数类型错误审查（b209c46f）
 
+本次审查对象为远端 `origin/master` 的提交 `b209c46f`，上游变更由主流程另行同步。
 方案可行，但只改退款测试会留下跨模块冲突。注册 common `GlobalExceptionHandler` 的 MVC 接口均受影响，包括请求头、查询参数和路径变量的类型转换失败。
 
 `MethodArgumentTypeMismatchException` 继承 `TypeMismatchException`，当前落入普通异常的 500 分支。建议仅为该子类增加专用处理，HTTP 和 `Result.code` 均为 400，消息固定且不拼接原值或异常文本。保留缺头等 `ErrorResponse` 状态、校验、非法参数、坏 JSON 和内部异常的现有行为。
