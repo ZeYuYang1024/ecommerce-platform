@@ -225,7 +225,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
 
     @Override
     public Page<ReconciliationVO> listByMerchant(Long merchantId, int page, int size) {
-        Set<String> merchantOrderNos = loadMerchantOrderNos(merchantId);
+        Set<String> merchantOrderNos = new HashSet<>(MerchantOrderScope.load(orderClient, merchantId));
         if (merchantOrderNos.isEmpty()) {
             return new Page<>(page, size, 0);
         }
@@ -251,7 +251,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
         if (rec == null) {
             return null;
         }
-        Set<String> merchantOrderNos = loadMerchantOrderNos(merchantId);
+        Set<String> merchantOrderNos = new HashSet<>(MerchantOrderScope.load(orderClient, merchantId));
         if (merchantOrderNos.isEmpty()) {
             return null;
         }
@@ -295,16 +295,6 @@ public class ReconciliationServiceImpl implements ReconciliationService {
     private String generateBatchNo() {
         return "REC" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                 + String.format("%04d", SnowflakeUtils.nextId() % 10000);
-    }
-
-    private Set<String> loadMerchantOrderNos(Long merchantId) {
-        try {
-            var response = orderClient.listOrderNosByMerchant(merchantId);
-            List<String> orderNos = response.getData() != null ? response.getData() : Collections.emptyList();
-            return new HashSet<>(orderNos);
-        } catch (Exception e) {
-            return Collections.emptySet();
-        }
     }
 
     private ReconciliationVO toMerchantView(Reconciliation rec, Set<String> merchantOrderNos, boolean includeDetails) {
