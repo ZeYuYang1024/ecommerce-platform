@@ -453,9 +453,26 @@ class PaymentServiceImplTest {
         }
 
         @Test
+        void shouldRejectPaymentListOnFailedOrderScope() {
+            Result<List<String>> failure = Result.fail(500, "order lookup failed");
+            failure.setData(List.of("ORD001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+
+            var page = service.listByMerchant(2001L, null, 3, 17);
+
+            verify(orderClient).listOrderNosByMerchant(2001L);
+            verifyNoInteractions(paymentMapper);
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isZero();
+            assertThat(page.getRecords()).isEmpty();
+        }
+
+        @Test
         void shouldListPaymentsByMerchant() {
+            payment.setOrderNo("ORD001");
             when(orderClient.listOrderNosByMerchant(2001L))
-                    .thenReturn(Result.ok(List.of("202605091200000001")));
+                    .thenReturn(Result.ok(List.of("ORD001")));
             when(paymentMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
                     .thenAnswer(invocation -> {
                         Page<Payment> page = invocation.getArgument(0);
@@ -467,7 +484,7 @@ class PaymentServiceImplTest {
             Page<PaymentVO> page = service.listByMerchant(2001L, null, 1, 10);
 
             assertThat(page.getRecords()).hasSize(1);
-            assertThat(page.getRecords().get(0).getOrderNo()).isEqualTo("202605091200000001");
+            assertThat(page.getRecords().get(0).getOrderNo()).isEqualTo("ORD001");
         }
     }
 
