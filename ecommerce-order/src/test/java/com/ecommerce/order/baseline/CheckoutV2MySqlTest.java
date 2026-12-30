@@ -1031,4 +1031,47 @@ order by r.order_no
         }
         assertEquals(201, count("checkout_work"));
     }
+
+    @Test
+    void decisionsRebuildMissingCouponNotificationsAtOutcomeRevision() {
+        jdbc.update(
+                """
+                insert into checkout_outcome(order_no,intent_id,revision,payload) values
+                ('order1','integer',3,'{"userCouponId":12}'),
+                ('order2','string',5,'{"userCouponId":"13"}'),
+                ('order3','missing',7,'{}'),
+                ('order4','null',9,'{"userCouponId":null}'),
+                ('order5','boolean',11,'{"userCouponId":true}'),
+                ('order6','existing',13,'{"userCouponId":14}')
+                """);
+        jdbc.update(
+                """
+                insert into checkout_work(intent_id,kind,state,target_revision,acked_revision,epoch)
+                values ('existing','NOTIFY_COUPON','DONE',8,8,4)
+                """);
+
+        var expected =
+                List.of(
+                        "boolean NOTIFY_MEMBER READY 11 0 0",
+                        "existing NOTIFY_COUPON DONE 8 8 4",
+                        "existing NOTIFY_MEMBER READY 13 0 0",
+                        "integer NOTIFY_COUPON READY 3 0 0",
+                        "integer NOTIFY_MEMBER READY 3 0 0",
+                        "missing NOTIFY_MEMBER READY 7 0 0",
+                        "null NOTIFY_MEMBER READY 9 0 0",
+                        "string NOTIFY_COUPON READY 5 0 0",
+                        "string NOTIFY_MEMBER READY 5 0 0");
+        var scanner = context.getBean(CheckoutRecovery.class);
+        for (int scan = 1; scan <= 2; scan++) {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(scanner, "decisions");
+            var actual =
+                    jdbc.queryForList(
+                            """
+                            select concat_ws(' ',intent_id,kind,state,target_revision,acked_revision,epoch)
+                            from checkout_work order by intent_id,kind
+                            """,
+                            String.class);
+            assertEquals(expected, actual, "decisions scan " + scan);
+        }
+    }
 }
