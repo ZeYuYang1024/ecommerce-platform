@@ -1,120 +1,279 @@
 package com.ecommerce.payment.controller;
 
-import com.ecommerce.common.checkout.CheckoutV2;
+import com.ecommerce.common.checkout.CheckoutV2.Association;
+import com.ecommerce.common.checkout.CheckoutV2.RefundEvidence;
 import com.ecommerce.common.checkout.CheckoutV2.RefundPage;
+import com.ecommerce.common.checkout.CheckoutV2.RefundType;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.payment.service.RefundLedger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
 
 class CheckoutRefundControllerTest {
-    private static final String ORDER = "O1".repeat(16);
-    private static final String MEMBER = "M2".repeat(16);
+    private static final String PATH = "/internal/checkout/v2/refunds";
+    private static final String HEADER = "X-Checkout-Token";
+    private static final String ORDER = "o".repeat(32);
+    private static final String MEMBER = "m".repeat(32);
+    private static final String WRONG = "w".repeat(32);
+
+    private static final String ORDER_NO = "A".repeat(32);
+
     private final RefundLedger ledger = mock(RefundLedger.class);
 
     private MockMvc mvc(String orderToken, String memberToken) {
-        return MockMvcBuilders.standaloneSetup(
-                new CheckoutRefundController(ledger, orderToken, memberToken)).build();
+        return standaloneSetup(new CheckoutRefundController(ledger, orderToken, memberToken)).build();
     }
 
     @Test
-    void orderTokenUsesDefaultsForOmittedParameters() throws Exception {
-        assertPage(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, ORDER),
-                null, 0L, 100, "72");
-    }
+    void orderScansAllRefundsWithDefaults() throws Exception {
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
 
-    @Test
-    void memberTokenAcceptsAllUpperBounds() throws Exception {
-        String orderNo = "ORD1".repeat(8);
-        assertPage(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, MEMBER)
-                        .param("orderNo", orderNo).param("cursor", Long.toString(Long.MAX_VALUE))
-                        .param("limit", "500"),
-                orderNo, Long.MAX_VALUE, 500, "921");
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void soleConfiguredTokenWorksWithEmptyPagingParameters(boolean orderOnly) throws Exception {
-        MockMvc client = orderOnly ? mvc(ORDER, "") : mvc("", MEMBER);
-        assertPage(client, get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, orderOnly ? ORDER : MEMBER)
-                .param("cursor", "").param("limit", ""), null, 0L, 100, "36");
-    }
-
-    private void assertPage(MockMvc client, MockHttpServletRequestBuilder request,
-                            String orderNo, long cursor, int limit, String nextCursor) throws Exception {
-        when(ledger.page(orderNo, cursor, limit)).thenReturn(new RefundPage(List.of(), nextCursor));
-        client.perform(request)
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.items").isArray())
-                .andExpect(jsonPath("$.data.items").isEmpty())
-                .andExpect(jsonPath("$.data.nextCursor").isString())
-                .andExpect(jsonPath("$.data.nextCursor").value(nextCursor));
-        verify(ledger).page(orderNo, cursor, limit);
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER)), "123");
+        verify(ledger).page(null, 0L, 100);
         verifyNoMoreInteractions(ledger);
     }
 
     @Test
-    void missingTokenIsForbidden() throws Exception {
-        assertForbidden(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS));
+    void ledgerReadFailureReturnsServerErrorWithoutExposingDetails() throws Exception {
+        String marker = "private-ledger-failure-4f83";
+        when(ledger.page(null, 0L, 100)).thenThrow(new IllegalStateException(marker));
+        MockMvc client = standaloneSetup(new CheckoutRefundController(ledger, ORDER, MEMBER))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        client.perform(get(PATH).header(HEADER, ORDER))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("Internal server error"))
+                .andExpect(jsonPath("$.data").doesNotExist())
+                .andExpect(content().string(not(containsString(marker))));
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
     }
 
     @Test
-    void wrongTokenIsForbidden() throws Exception {
-        assertForbidden(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, "X".repeat(32)));
+    void emptyPaginationParametersUseDefaults() throws Exception {
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER)
+                .param("cursor", "").param("limit", "")), "123");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
     }
 
     @Test
-    void duplicateValidTokenIsForbidden() throws Exception {
-        assertForbidden(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, ORDER, ORDER));
+    void memberQueriesOrderAtMaximumLengthAndPageSize() throws Exception {
+        String orderNo = "1".repeat(32);
+        when(ledger.page(orderNo, 42L, 500)).thenReturn(new RefundPage(List.of(), "678"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, MEMBER)
+                .param("orderNo", orderNo).param("cursor", "42").param("limit", "500")), "678");
+        verify(ledger).page(orderNo, 42L, 500);
+        verifyNoMoreInteractions(ledger);
     }
 
     @Test
-    void emptyConfigurationDeniesAccess() throws Exception {
-        assertForbidden(mvc("", ""), get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, ORDER));
+    void memberScansAllRefundsWithDefaults() throws Exception {
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, MEMBER)), "123");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private static List<String> callerTokens() {
+        return List.of(ORDER, MEMBER);
+    }
+
+    @ParameterizedTest
+    @MethodSource("callerTokens")
+    void acceptsMaximumBoundsAndReturnsLastPage(String token) throws Exception {
+        when(ledger.page(ORDER_NO, Long.MAX_VALUE, 500)).thenReturn(new RefundPage(List.of(), null));
+
+        mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, token).param("orderNo", ORDER_NO)
+                        .param("cursor", Long.toString(Long.MAX_VALUE)).param("limit", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.items").isArray())
+                .andExpect(jsonPath("$.data.items").isEmpty())
+                .andExpect(jsonPath("$.data.nextCursor").doesNotExist());
+        verify(ledger).page(ORDER_NO, Long.MAX_VALUE, 500);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @ParameterizedTest
+    @MethodSource("callerTokens")
+    void returnsEvidenceAndAdvancingStringCursor(String token) throws Exception {
+        var link = new Association("request-1", 7L, null, 1, "V2");
+        var evidence = new RefundEvidence("payment-1", "refund-1", ORDER_NO, 42L,
+                BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, RefundType.PARTIAL,
+                "SUCCESS", Instant.parse("2026-01-01T00:00:00Z"), List.of(link), "{}");
+        when(ledger.page(ORDER_NO, 17L, 1)).thenReturn(new RefundPage(List.of(evidence), "23"));
+
+        mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, token).param("orderNo", ORDER_NO)
+                        .param("cursor", "17").param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].refundNo").value("refund-1"))
+                .andExpect(jsonPath("$.data.items[0].orderNo").value(ORDER_NO))
+                .andExpect(jsonPath("$.data.items[0].associations[0].requestKey").value("request-1"))
+                .andExpect(jsonPath("$.data.nextCursor").isString())
+                .andExpect(jsonPath("$.data.nextCursor").value("23"));
+        verify(ledger).page(ORDER_NO, 17L, 1);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private void assertPage(ResultActions response, String nextCursor) throws Exception {
+        response.andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"))
+                .andExpect(jsonPath("$.data.items").isArray())
+                .andExpect(jsonPath("$.data.items").isEmpty())
+                .andExpect(jsonPath("$.data.nextCursor").isString())
+                .andExpect(jsonPath("$.data.nextCursor").value(nextCursor));
     }
 
     @Test
-    void authorizationPrecedesParameterValidation() throws Exception {
-        assertForbidden(mvc(ORDER, MEMBER), get(CheckoutV2.REFUNDS)
-                .param("orderNo", " ").param("cursor", "-1").param("limit", "501"));
+    void missingToken() throws Exception {
+        assertForbidden(get(PATH));
     }
 
-    private void assertForbidden(MockMvc client, MockHttpServletRequestBuilder request) throws Exception {
-        client.perform(request).andExpect(status().isForbidden());
+    @Test
+    void wrongToken() throws Exception {
+        assertForbidden(get(PATH).header(HEADER, WRONG));
+    }
+
+    @Test
+    void duplicateValidHeaders() throws Exception {
+        assertForbidden(get(PATH).header(HEADER, ORDER, ORDER));
+    }
+
+    @Test
+    void mixedValidHeaders() throws Exception {
+        assertForbidden(get(PATH).header(HEADER, ORDER, MEMBER));
+    }
+
+    @Test
+    void rejectsCommaJoinedTokensInOneHeader() throws Exception {
+        assertForbidden(get(PATH).header(HEADER, ORDER + "," + MEMBER));
+    }
+
+    private static final String SHORT_TOKEN = "s".repeat(31);
+
+    private static List<Arguments> shortTokenConfigurations() {
+        return List.of(Arguments.of(SHORT_TOKEN, MEMBER, MEMBER), Arguments.of(ORDER, SHORT_TOKEN, ORDER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("shortTokenConfigurations")
+    void rejectsMatchingShortTokenButAcceptsOtherCaller(String order, String member, String valid) throws Exception {
+        MockMvc client = mvc(order, member);
+        client.perform(get(PATH).header(HEADER, SHORT_TOKEN)).andExpect(status().isForbidden())
+                .andExpect(content().bytes(new byte[0]));
+        verifyNoInteractions(ledger);
+
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
+        assertPage(client.perform(get(PATH).header(HEADER, valid)), "123");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private static List<Arguments> singleTokenConfigurations() {
+        return List.of(Arguments.of(ORDER, "", ORDER), Arguments.of("", MEMBER, MEMBER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("singleTokenConfigurations")
+    void acceptsSoleConfiguredToken(String order, String member, String token) throws Exception {
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
+
+        assertPage(mvc(order, member).perform(get(PATH).header(HEADER, token)), "123");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private static List<Arguments> unconfiguredTokens() {
+        return List.of(
+                Arguments.of(ORDER, "", MEMBER),
+                Arguments.of("", MEMBER, ORDER),
+                Arguments.of(ORDER, "", ""),
+                Arguments.of("", MEMBER, ""),
+                Arguments.of("", "", ""));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unconfiguredTokens")
+    void rejectsUnconfiguredCallerOrEmptyHeader(String order, String member, String token) throws Exception {
+        mvc(order, member).perform(get(PATH).header(HEADER, token)).andExpect(status().isForbidden())
+                .andExpect(content().bytes(new byte[0]));
+        verifyNoInteractions(ledger);
+    }
+
+    @Test
+    void bothTokensUnconfigured() throws Exception {
+        mvc("", "").perform(get(PATH).header(HEADER, ORDER)).andExpect(status().isForbidden())
+                .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
     }
 
     @ParameterizedTest
     @CsvSource({
-            "orderNo, '   '",
-            "orderNo, 123456789012345678901234567890123",
-            "cursor, -1",
-            "cursor, 00000000000000000001",
-            "cursor, 9223372036854775808",
-            "limit, abc",
-            "limit, 01",
-            "limit, 0",
-            "limit, 501"
+            "cursor,invalid",
+            "limit,abc",
+            "orderNo,123456789012345678901234567890123"
     })
-    void invalidParameterIsRejectedBeforeLedgerAccess(String name, String value) throws Exception {
-        mvc(ORDER, MEMBER).perform(get(CheckoutV2.REFUNDS).header(CheckoutV2.TOKEN, ORDER).param(name, value))
-                .andExpect(status().isBadRequest());
+    void authorizationPrecedesNumberValidation(String name, String value) throws Exception {
+        assertForbidden(get(PATH).header(HEADER, WRONG).param(name, value));
+    }
+
+    private void assertForbidden(MockHttpServletRequestBuilder request) throws Exception {
+        mvc(ORDER, MEMBER).perform(request).andExpect(status().isForbidden())
+                .andExpect(content().bytes(new byte[0]));
+        verifyNoInteractions(ledger);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "orderNo,''",
+            "orderNo,'   '",
+            "orderNo,123456789012345678901234567890123",
+            "cursor,invalid",
+            "cursor,00000000000000000001",
+            "cursor,-1",
+            "cursor,9223372036854775808",
+            "limit,01",
+            "limit,abc",
+            "limit,0",
+            "limit,501"
+    })
+    void invalidParameterWithValidToken(String name, String value) throws Exception {
+        mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, MEMBER).param(name, value))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
     }
 }
