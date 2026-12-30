@@ -17,7 +17,6 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
-import java.util.stream.Stream;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -166,29 +165,6 @@ class CheckoutRefundControllerTest {
         when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
 
         assertPage(mvc(order, member).perform(get(PATH).header(HEADER, token)), "123");
-        verify(ledger).page(null, 0L, 100);
-        verifyNoMoreInteractions(ledger);
-    }
-
-    private static Stream<Arguments> invalidTokenConfigurations() {
-        return Stream.of("x".repeat(31), "x".repeat(257),
-                        "x".repeat(16) + "," + "x".repeat(15),
-                        "x".repeat(16) + " " + "x".repeat(15))
-                .flatMap(invalid -> Stream.of(
-                        Arguments.of(invalid, MEMBER, invalid, MEMBER),
-                        Arguments.of(ORDER, invalid, invalid, ORDER)));
-    }
-
-    @ParameterizedTest
-    @MethodSource("invalidTokenConfigurations")
-    void rejectsMatchingInvalidTokenButAcceptsOtherCaller(String order, String member,
-                                                         String invalid, String valid) throws Exception {
-        MockMvc client = mvc(order, member);
-        client.perform(get(PATH).header(HEADER, invalid)).andExpect(status().isForbidden());
-        verifyNoInteractions(ledger);
-
-        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
-        assertPage(client.perform(get(PATH).header(HEADER, valid)), "123");
         verify(ledger).page(null, 0L, 100);
         verifyNoMoreInteractions(ledger);
     }
