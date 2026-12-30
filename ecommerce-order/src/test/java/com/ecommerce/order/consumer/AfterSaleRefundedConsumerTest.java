@@ -1,0 +1,81 @@
+package com.ecommerce.order.consumer;
+
+import com.ecommerce.common.dto.OrderRefundedMessage;
+import com.ecommerce.order.aftersale.OrderAfterSales;
+import org.apache.rocketmq.spring.annotation.RocketMQMessageListener;
+import org.apache.rocketmq.spring.core.RocketMQListener;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.ParameterizedTypeReference;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+
+class AfterSaleRefundedConsumerTest {
+    private final OrderAfterSales.Outcomes outcomes = mock(OrderAfterSales.Outcomes.class);
+    private final AfterSaleRefundedConsumer consumer = new AfterSaleRefundedConsumer(outcomes);
+
+    @Test
+    void subscribesToRefundResultsForAfterSales() {
+        RocketMQMessageListener listener = AfterSaleRefundedConsumer.class.getAnnotation(RocketMQMessageListener.class);
+
+        assertThat(listener).isNotNull();
+        assertThat(listener.topic()).isEqualTo("order-refunded");
+        assertThat(listener.consumerGroup()).isEqualTo("${spring.application.name}-after-sale");
+        assertThat(AfterSaleRefundedConsumer.class.getGenericInterfaces())
+                .contains(new ParameterizedTypeReference<RocketMQListener<OrderRefundedMessage>>() {}.getType());
+    }
+
+    @Test
+    void forwardsManualPartialRefundOnce() {
+        OrderRefundedMessage message = new OrderRefundedMessage(
+                "REF-1", "ORD-1", 101L, new BigDecimal("12.30"), "PARTIAL", "SUCCESS",
+                LocalDateTime.of(2026, 6, 3, 10, 15, 27), "payment-refund:ORD-1:REF-1",
+                null, null, 0, new BigDecimal("32.30"), "ORD-1:manual-2");
+
+        consumer.onMessage(message);
+
+        verify(outcomes).finish(same(message));
+        verifyNoMoreInteractions(outcomes);
+    }
+
+    @Test
+    void forwardsAfterSaleFailureOnce() {
+        OrderRefundedMessage message = afterSaleFailure();
+
+        consumer.onMessage(message);
+
+        verify(outcomes).finish(same(message));
+        verifyNoMoreInteractions(outcomes);
+    }
+
+    @Test
+    void propagatesFinishExceptionAndAcceptsRedelivery() {
+        OrderRefundedMessage message = afterSaleFailure();
+        IllegalStateException failure = new IllegalStateException("finish failed");
+        doThrow(failure).doNothing().when(outcomes).finish(same(message));
+
+        assertThat(assertThrows(IllegalStateException.class, () -> consumer.onMessage(message))).isSameAs(failure);
+        verify(outcomes).finish(same(message));
+
+        consumer.onMessage(message);
+
+        verify(outcomes, times(2)).finish(same(message));
+        verifyNoMoreInteractions(outcomes);
+    }
+
+    private static OrderRefundedMessage afterSaleFailure() {
+        return new OrderRefundedMessage(
+                null, "ORD-2", 102L, null, "FULL", "FAILED",
+                LocalDateTime.of(2026, 6, 3, 11, 5, 31), null,
+                802L, "支付状态不支持此次退款", 2, null, null);
+    }
+}
