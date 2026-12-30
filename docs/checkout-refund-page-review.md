@@ -1,9 +1,10 @@
-# 退款分页入口离线审查
+# 会员退款分页 Feign 契约审查
 
-**结论：通过，需修正覆盖描述。** `RefundLedgerMySqlTest.accessAndBounds` 已在订单令牌为空时直接调用控制器，覆盖会员成功、缺头、重复头和 limit=501。缺口是订单成功、双令牌并存时分别授权、MVC 路由与默认值绑定、JSON 响应及拒绝时账本零交互。
+**结论：通过。** 在 `f325b41b`，支付端 `CheckoutRefundControllerTest` 已覆盖 MVC，订单端 `CheckoutRefundConsumerTest` 验证的是订单客户端。会员端 `MemberLedgerTest` 和 `MemberOutcomeHttpTest` 模拟了 `CheckoutPayments`，无法发现该接口的请求注解或响应泛型回归。
 
-`CheckoutRefundController.refunds` 以字符串接收分页参数，先检查唯一请求头，再校验参数。父 POM 已保留参数名，支付模块已有 standalone MockMvc 用例。直接构造控制器并模拟 `RefundLedger` 可离线验证，无需数据库。
+`CheckoutDriver.page` 调用 `refunds(order, cursor, 100, token)`，令牌位于末位，与订单接口顺序不同。建议仅新增会员 `CheckoutPaymentsContractTest`，用 SpringMvcContract 和内存 Client 驱动真实会员代理，核对以下契约。
 
-- 固定 `GET /internal/checkout/v2/refunds` 和 `X-Checkout-Token`，配置两个不同的 32 位字母数字令牌。订单省略参数，会员携带单号和分页上界，分别核对 `page(null, 0L, 100)`、`page(orderNo, Long.MAX_VALUE, 500)` 及响应中的 items 和字符串 nextCursor。
-- 缺头、错误、重复、匹配非法短配置及未授权叠加坏参数应返回 403。两路授权为或关系，另一合法令牌仍应可用。合法请求头搭配空白或 33 字符单号、负游标、游标 9223372036854775808、limit 为 0 或 501 应返回 400。所有拒绝用例均验证账本零交互。
-- 溢出值选 19 位才能触发 long 解析异常，20 位会先被正则拒绝。模拟账本仅验证入口契约，无法证明数据库分页结果或部署配置正确。
+- 请求为 `GET /internal/checkout/v2/refunds`，仅一个 `X-Checkout-Token` 值且与传入值一致。逐项比对完整查询参数及重复次数。全局扫描省略 orderNo，按单补偿携带单号，null 游标省略，显式 0 和续页游标保留，均带 limit=100。
+- Jackson 按代理传入的实际返回类型解码，核对成功的 `Result<RefundPage>`、支付号、退款号、订单号、用户、三项金额、退款枚举、状态、时间、关联、原消息及 nextCursor。末页应为项目空列表且 nextCursor 为 null。
+
+方案可离线执行。代理测试中令牌和页大小由测试传入，无法验证驱动选取配置或生产解码器装配。
