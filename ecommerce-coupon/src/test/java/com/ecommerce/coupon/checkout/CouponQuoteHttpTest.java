@@ -2,13 +2,17 @@ package com.ecommerce.coupon.checkout;
 
 import com.ecommerce.common.checkout.CheckoutV2.Quote;
 import com.ecommerce.common.checkout.CheckoutV2.QuoteRequest;
+import com.ecommerce.common.config.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
@@ -36,16 +40,22 @@ class CouponQuoteHttpTest {
     private final CouponLedger ledger = mock(CouponLedger.class);
     private final CouponBranches branches = mock(CouponBranches.class);
     private final LegacyCoupons legacy = mock(LegacyCoupons.class);
+    private final BranchController controller;
     private final MockMvc mvc;
 
     CouponQuoteHttpTest() {
         var env = new MockEnvironment().withProperty("checkout.v2.tokens.order-coupon-quote", TOKEN);
         OTHER_TOKENS.forEach((operation, token) ->
                 env.setProperty("checkout.v2.tokens.order-coupon-" + operation, token));
-        mvc = standaloneSetup(new BranchController(new CheckoutAuth(env), ledger, branches, legacy)).build();
+        controller = new BranchController(new CheckoutAuth(env), ledger, branches, legacy);
+        mvc = standaloneSetup(controller).build();
     }
 
     private ResultActions send(String body, String... tokens) throws Exception {
+        return send(mvc, body, tokens);
+    }
+
+    private ResultActions send(MockMvc mvc, String body, String... tokens) throws Exception {
         var request = post("/internal/checkout/v2/coupons/quote")
                 .contentType(MediaType.APPLICATION_JSON).content(body);
         for (String token : tokens) request.header("X-Checkout-Token", token);
@@ -80,6 +90,41 @@ class CouponQuoteHttpTest {
         assertEquals(expiry, json.treeToValue(validUntil, Instant.class));
         verify(ledger).quote(expected);
         verifyNoMoreInteractions(ledger, branches, legacy);
+    }
+
+    @Test
+    void bindsAdjacentMerchantKeysAndReturnsLargeQuoteIdsAsStrings() throws Exception {
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var platformMvc = standaloneSetup(controller)
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build();
+            var expected = new QuoteRequest(9007199254740995L, 9007199254740997L, new BigDecimal("40.35"),
+                    Map.of(9007199254740992L, new BigDecimal("28.01"), 9007199254740993L, new BigDecimal("12.34")));
+            var quote = new Quote(expected, 9007199254740999L, "b".repeat(64),
+                    new BigDecimal("3.25"), Instant.parse("2035-01-01T00:00:00Z"));
+            when(ledger.quote(expected)).thenReturn(quote);
+
+            var response = send(platformMvc, """
+                    {"userId":"9007199254740995","userCouponId":"9007199254740997","originalTotal":40.35,
+                     "merchantSubtotals":{"9007199254740992":28.01,"9007199254740993":12.34}}
+                    """, TOKEN)
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                    .andReturn().getResponse();
+
+            verify(ledger).quote(expected);
+            verifyNoMoreInteractions(ledger, branches, legacy);
+            var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            assertEquals(reader.readTree("""
+                    {"code":200,"message":"success","data":{
+                      "request":{"userId":"9007199254740995","userCouponId":"9007199254740997","originalTotal":40.35,
+                                 "merchantSubtotals":{"9007199254740992":28.01,"9007199254740993":12.34}},
+                      "templateId":"9007199254740999",
+                      "ruleHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "discount":3.25,"validUntil":"2035-01-01T00:00:00Z"}}
+                    """), reader.readTree(response.getContentAsByteArray()));
+        }
     }
 
     static Stream<String> otherOperations() {

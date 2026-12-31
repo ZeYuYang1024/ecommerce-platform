@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.ParameterizedTypeReference;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
@@ -71,7 +72,44 @@ class CheckoutQuoteConsumerTest {
         }
     }
 
+    @Test
+    void preservesLargeQuoteIdsAndAdjacentMerchantKeys() {
+        try (var context = JsonClientTestSupport.clientContext()) {
+            var mapper = context.getBean(JsonMapper.class);
+            var requests = new ArrayList<Request>();
+            var client = client(context, requests, """
+                    {"code":200,"message":"success","data":{
+                      "request":{"userId":"9007199254740995","userCouponId":"9007199254740997","originalTotal":40.35,
+                                 "merchantSubtotals":{"9007199254740992":28.01,"9007199254740993":12.34}},
+                      "templateId":"9007199254740999",
+                      "ruleHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "discount":3.25,"validUntil":"2035-01-01T00:00:00Z"}}
+                    """);
+            var request = new QuoteRequest(9007199254740995L, 9007199254740997L, new BigDecimal("40.35"),
+                    Map.of(9007199254740992L, new BigDecimal("28.01"), 9007199254740993L, new BigDecimal("12.34")));
+
+            Result<Quote> result = client.quote("test-quote-token", request);
+
+            assertThat(requests).hasSize(1);
+            var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            assertThat(reader.readTree(requests.getFirst().body())).isEqualTo(reader.readTree("""
+                    {"userId":"9007199254740995","userCouponId":"9007199254740997","originalTotal":40.35,
+                     "merchantSubtotals":{"9007199254740992":28.01,"9007199254740993":12.34}}
+                    """));
+
+            assertThat(result.getCode()).isEqualTo(200);
+            assertThat(result.getMessage()).isEqualTo("success");
+            assertThat(result.getData()).isEqualTo(new Quote(request, 9007199254740999L, "b".repeat(64),
+                    new BigDecimal("3.25"), Instant.parse("2035-01-01T00:00:00Z")));
+        }
+    }
+
     private static CheckoutPeers.Coupon client(AnnotationConfigApplicationContext context, List<Request> requests) {
+        return client(context, requests, SUCCESS);
+    }
+
+    private static CheckoutPeers.Coupon client(AnnotationConfigApplicationContext context, List<Request> requests,
+                                               String responseBody) {
         var mapper = context.getBean(JsonMapper.class);
         return Feign.builder()
                 .contract(new SpringMvcContract())
@@ -79,7 +117,7 @@ class CheckoutQuoteConsumerTest {
                 .client((request, options) -> {
                     requests.add(request);
                     return Response.builder().request(request).status(200).reason("OK")
-                            .body(SUCCESS, StandardCharsets.UTF_8).build();
+                            .body(responseBody, StandardCharsets.UTF_8).build();
                 })
                 .decoder((response, type) -> {
                     assertThat(type).isEqualTo(new ParameterizedTypeReference<Result<Quote>>() {}.getType());
