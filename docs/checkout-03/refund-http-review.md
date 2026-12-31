@@ -1,7 +1,19 @@
 # 退款查询 HTTP 契约复核 A
 
-基线 `7fec00df`，建议按 B、C 补充 standalone MockMvc 测试。支付模块的 `RefundLedgerMySqlTest.accessAndBounds`（第 214–221 行）直接调用控制器，仅检查缺头、会员令牌成功、limit 501 和重复头的状态码。未覆盖 GET 路由、默认值绑定、响应 JSON 或拒绝时账本是否被调用。
+合并 `origin/master`（`bbd70223`）时，双方都新增了 `CheckoutRefundControllerTest`。本次完整采用远端文件，未新增测试。合并后本地离线复跑该类，42 例全部通过，无跳过。
 
-- **成功路径**　请求 `GET /internal/checkout/v2/refunds`，分别使用不同的订单和会员令牌。核对 `RefundLedger.page(null, 0L, 100)` 与显式订单号、`Long.MAX_VALUE`、500 两组调用，断言 HTTP 200、`code=200`、`message=success`、非空样例的 `data.items` 内容和字符串 `data.nextCursor`。
-- **鉴权优先**　`CheckoutRefundController` 要求恰好一个 `X-Checkout-Token` 值。`CheckoutV2.authorized` 要求配置值为 32–256 个可见 ASCII 字符（排除空格和逗号），且与请求值完全一致。任一配置匹配即可。缺头、错误、重复、两项均未配置及错误令牌叠加非法参数均应返回 403。
-- **参数边界**　鉴权通过后，空白或超过 32 字符的订单号、非数字游标、19 位溢出值 `9223372036854775808`、limit 0 或 501 均应返回 400。空字符串 cursor 和 limit 会触发 Spring 默认值，不能用来测试格式错误。所有 403 和 400 用例均应断言 `verifyNoInteractions(ledger)`。
+## 远端已有覆盖
+
+- standalone MockMvc 和模拟的 `RefundLedger` 已覆盖 `GET /internal/checkout/v2/refunds`。订单、会员令牌均可使用默认分页或指定 32 字符订单号、最大 long 游标及 500 条上限。另有空分页参数回落默认值、末页无非空游标、非空退款记录与超过 JavaScript 安全整数范围的字符串游标用例。
+- 控制器要求恰好一个 `X-Checkout-Token`，与任一有效配置匹配。远端覆盖缺失、错误、重复、混合、逗号拼接、过短配置和未配置，以及鉴权先于参数校验。非法订单号、游标格式或溢出、非法 limit 等在已授权时返回 400。400 和 403 均检查空响应体和账本零调用。另有注册全局异常处理器的账本读取失败用例，检查 500 响应不泄露异常详情。
+- 远端非空页核对退款号、订单号和关联请求键。原分支还直接断言 `paymentNo`、`refundAmount` 和 `refundStatus`，这三项断言未随合并保留。
+
+## 连续请求隔离设计复核
+
+修订方案可行。控制器把令牌配置和账本保存在实例中，每次请求单独读取头和参数。远端 `rejectsMatchingShortTokenButAcceptsOtherCaller` 已在同一实例先拒绝再放行，但首个请求未产生成功页，无法检验成功后是否沿用授权、筛选或响应数据。建议后续在同一 MockMvc 和账本上依次执行，每次新建 GET 请求。
+
+1. 订单令牌带订单号和显式非默认分页，断言 200、单条记录及字符串游标，立即精确验证对应的 `page` 调用一次，并检查无额外交互。
+2. 缺令牌且不带参数，断言 403 和空响应体。此时首笔调用已验证，用 `verifyNoMoreInteractions(ledger)` 检查拒绝期间没有新增调用。`verifyNoInteractions` 会把首笔也计入，不能直接复用现有拒绝辅助方法。
+3. 会员令牌不带参数，断言 200，精确验证 `page(null, 0L, 100)` 一次并检查无额外交互。两次成功使用独立的非空页，分别断言唯一记录的退款号、订单号、关联请求键和不同的字符串游标，避免旧页或混合数据通过检查。
+
+该序列验证同一控制器实例上的顺序请求隔离，不涵盖并发或跨服务调用。
