@@ -14,3 +14,4 @@
 三处空页均保留 page、size，total 为 0。符合[历史范围约束](payment-merchant-scope-review.md)，退款独立归属判断不变。商家仍无法从查询结果区分故障与无订单。
 
 现有模拟客户端测试无法发现工厂误报成功。应直接断言真实工厂返回 503 且无数据，再经范围入口验证为空，并保留正常成功空列表用例。
+本地实测建议用 `OrderClientFallbackTest` 验证降级工厂，并运行 `MerchantOrderScopeTest`、`PaymentServiceImplTest`、`SettlementServiceImplTest`、`MerchantSettlementFilterTest` 和 `ReconciliationServiceImplTest` 做回归。
