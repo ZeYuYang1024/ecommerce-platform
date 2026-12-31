@@ -155,6 +155,50 @@ class CheckoutRefundControllerTest {
         verifyNoMoreInteractions(ledger);
     }
 
+    @Test
+    void isolatesAuthorizationFiltersAndResultsAcrossConsecutiveRequests() throws Exception {
+        MockMvc client = mvc(ORDER, MEMBER);
+        String otherOrder = "B".repeat(32);
+        when(ledger.page(ORDER_NO, 17L, 1)).thenReturn(singleRefundPage(ORDER_NO, "1", "23"));
+        when(ledger.page(null, 0L, 100)).thenReturn(singleRefundPage(otherOrder, "2", "45"));
+
+        assertSingleRefund(client.perform(get(PATH).header(HEADER, ORDER)
+                .param("orderNo", ORDER_NO).param("cursor", "17").param("limit", "1")),
+                ORDER_NO, "1", "23");
+        verify(ledger).page(ORDER_NO, 17L, 1);
+        verifyNoMoreInteractions(ledger);
+
+        client.perform(get(PATH))
+                .andExpect(status().isForbidden())
+                .andExpect(content().string(""));
+        verifyNoMoreInteractions(ledger);
+
+        assertSingleRefund(client.perform(get(PATH).header(HEADER, MEMBER)), otherOrder, "2", "45");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private static RefundPage singleRefundPage(String orderNo, String id, String nextCursor) {
+        var link = new Association("request-" + id, 7L, null, 1, "V2");
+        var evidence = new RefundEvidence("payment-" + id, "refund-" + id, orderNo, 42L,
+                BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, RefundType.PARTIAL,
+                "SUCCESS", Instant.parse("2026-01-01T00:00:00Z"), List.of(link), "{}");
+        return new RefundPage(List.of(evidence), nextCursor);
+    }
+
+    private static void assertSingleRefund(ResultActions response, String orderNo, String id,
+                                           String nextCursor) throws Exception {
+        response.andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].refundNo").value("refund-" + id))
+                .andExpect(jsonPath("$.data.items[0].orderNo").value(orderNo))
+                .andExpect(jsonPath("$.data.items[0].associations.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].associations[0].requestKey").value("request-" + id))
+                .andExpect(jsonPath("$.data.nextCursor").isString())
+                .andExpect(jsonPath("$.data.nextCursor").value(nextCursor));
+    }
+
     private void assertPage(ResultActions response, String nextCursor) throws Exception {
         response.andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
