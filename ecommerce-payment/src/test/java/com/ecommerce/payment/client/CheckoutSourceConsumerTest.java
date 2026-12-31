@@ -66,6 +66,25 @@ class CheckoutSourceConsumerTest {
     }
 
     @Test
+    void decodesCommittedV2SourceWithLargeStringIds() {
+        var client = client(200, """
+                {"code":200,"message":"success","data":{
+                  "orderNo":"C1001","userId":"9007199254740993","origin":"V2","phase":"ACCEPTED",
+                  "generation":null,"intentId":"intent-1","decision":"COMMIT","decisionVersion":"9007199254740995",
+                  "assetHashes":{
+                    "POINTS":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "COUPON":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  },"userCouponId":"9007199254740997","points":300}}
+                """);
+
+        assertSource(client.source("C1001", TOKEN), new CheckoutV2.Source(
+                "C1001", 9007199254740993L, CheckoutV2.Origin.V2, CheckoutV2.Phase.ACCEPTED,
+                null, "intent-1", CheckoutV2.Decision.COMMIT, 9007199254740995L,
+                Map.of(CheckoutV2.Asset.POINTS, "a".repeat(64), CheckoutV2.Asset.COUPON, "b".repeat(64)),
+                9007199254740997L, 300));
+    }
+
+    @Test
     void decodesCreatedLegacySource() {
         var client = client(200, """
                 {"code":200,"message":"success","data":{
