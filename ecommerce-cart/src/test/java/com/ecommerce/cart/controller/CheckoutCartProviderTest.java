@@ -4,6 +4,7 @@ import com.ecommerce.cart.service.CartService;
 import com.ecommerce.common.dto.CheckoutCartLine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
@@ -26,15 +27,21 @@ class CheckoutCartProviderTest {
     private final MockMvc mvc =
             MockMvcBuilders.standaloneSetup(new CheckoutCartController(service)).build();
 
-    @Test
-    void bindsPurchasedLinesInOrder() throws Exception {
-        var response = mvc.perform(cleanup().header("X-User-Id", "17"))
+    @ParameterizedTest
+    @CsvSource({
+            "17, 42",
+            "9007199254740993, 9007199254740995",
+            "9223372036854775807, 9007199254740995",
+            "9007199254740993, 9223372036854775807"
+    })
+    void bindsPurchasedLinesInOrder(long userId, long orderId) throws Exception {
+        var response = mvc.perform(cleanup(Long.toString(orderId)).header("X-User-Id", Long.toString(userId)))
                 .andExpect(status().isOk())
                 .andReturn().getResponse();
         assertSuccess(response.getContentAsByteArray());
         assertSuccess(new ClassPathResource("contracts/checkout-cart-success-v1.json").getContentAsByteArray());
 
-        verify(service).removePurchased(17L, 42L, List.of(
+        verify(service).removePurchased(userId, orderId, List.of(
                 new CheckoutCartLine(9007199254740993L, 2, "line-a", 0L),
                 new CheckoutCartLine(57L, 3, "line-b", 7L)));
         verifyNoMoreInteractions(service);
