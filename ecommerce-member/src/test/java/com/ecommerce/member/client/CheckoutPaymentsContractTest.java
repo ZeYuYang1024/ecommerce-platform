@@ -57,6 +57,20 @@ class CheckoutPaymentsContractTest {
     }
 
     @Test
+    void globalScanPreservesLargeCursorsAcrossPages() {
+        var response = FIRST_PAGE.replace("\"nextCursor\":\"23\"", "\"nextCursor\":\"9007199254740995\"");
+        var page = fetch(null, "9007199254740993", response, "cursor=9007199254740993", "limit=100");
+
+        assertThat(page.items()).isNotEmpty();
+        assertThat(page.nextCursor()).isEqualTo("9007199254740995");
+
+        var lastPage = fetch(null, page.nextCursor(), LAST_PAGE, "cursor=9007199254740995", "limit=100");
+
+        assertThat(lastPage.items()).isEmpty();
+        assertThat(lastPage.nextCursor()).isNull();
+    }
+
+    @Test
     void firstOrderScanOmitsMissingCursor() {
         fetch("O1", null, FIRST_PAGE, "orderNo=O1", "limit=100");
     }
