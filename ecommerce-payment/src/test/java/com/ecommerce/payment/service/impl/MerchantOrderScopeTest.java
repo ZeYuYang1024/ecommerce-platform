@@ -2,6 +2,7 @@ package com.ecommerce.payment.service.impl;
 
 import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.client.OrderClient;
+import com.ecommerce.payment.client.OrderClientFallback;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -26,6 +27,13 @@ class MerchantOrderScopeTest {
 
         assertThat(MerchantOrderScope.load(orderClient, 2001L)).isEmpty();
         verify(orderClient).listOrderNosByMerchant(2001L);
+    }
+
+    @Test
+    void returnsEmptyScopeOnOrderClientFallback() {
+        OrderClient fallback = new OrderClientFallback().create(new IllegalStateException());
+
+        assertThat(MerchantOrderScope.load(fallback, 2001L)).isEmpty();
     }
 
     @Test
