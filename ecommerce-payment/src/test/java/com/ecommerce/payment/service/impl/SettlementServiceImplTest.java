@@ -9,6 +9,7 @@ import com.ecommerce.payment.entity.Refund;
 import com.ecommerce.payment.entity.SettlementAdjustment;
 import com.ecommerce.payment.mapper.SettlementAdjustmentMapper;
 import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.mapper.DailySettlementMapper;
 import com.ecommerce.payment.mapper.PaymentMapper;
 import com.ecommerce.payment.mapper.RefundMapper;
@@ -30,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -158,9 +160,25 @@ class SettlementServiceImplTest {
         }
 
         @Test
+        void shouldRejectSettlementListOnFailedOrderScope() {
+            Result<List<String>> failure = Result.fail(500, "order lookup failed");
+            failure.setData(List.of("ORD001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+
+            var page = service.listByMerchant(2001L, 3, 17);
+
+            verify(orderClient).listOrderNosByMerchant(2001L);
+            verifyNoInteractions(paymentMapper, refundMapper);
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isZero();
+            assertThat(page.getRecords()).isEmpty();
+        }
+
+        @Test
         void shouldListSettlementsByMerchant() {
             when(orderClient.listOrderNosByMerchant(2001L))
-                    .thenReturn(com.ecommerce.common.result.Result.ok(List.of("ORD001")));
+                    .thenReturn(Result.ok(List.of("ORD001")));
 
             Payment payment = buildPayment(1L, new BigDecimal("500.00"), 1, LocalDateTime.of(2026, 5, 15, 10, 0));
             payment.setOrderNo("ORD001");
@@ -203,7 +221,7 @@ class SettlementServiceImplTest {
         @Test
         void shouldUseReadableStatusTextForMerchantSettlements() {
             when(orderClient.listOrderNosByMerchant(2001L))
-                    .thenReturn(com.ecommerce.common.result.Result.ok(List.of("ORD001")));
+                    .thenReturn(Result.ok(List.of("ORD001")));
 
             Payment payment = buildPayment(1L, new BigDecimal("500.00"), 1, LocalDateTime.of(2026, 5, 15, 10, 0));
             payment.setOrderNo("ORD001");
