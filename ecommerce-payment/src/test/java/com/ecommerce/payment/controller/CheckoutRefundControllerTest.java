@@ -124,17 +124,25 @@ class CheckoutRefundControllerTest {
         verifyNoMoreInteractions(ledger);
     }
 
+    private static List<Arguments> advancingCursorCases() {
+        return List.of(
+                Arguments.of(ORDER, 17L, "23"),
+                Arguments.of(MEMBER, 17L, "23"),
+                Arguments.of(ORDER, 9_007_199_254_740_993L, "9007199254740995"),
+                Arguments.of(MEMBER, 9_007_199_254_740_993L, "9007199254740995"));
+    }
+
     @ParameterizedTest
-    @MethodSource("callerTokens")
-    void returnsEvidenceAndAdvancingStringCursor(String token) throws Exception {
+    @MethodSource("advancingCursorCases")
+    void returnsEvidenceAndAdvancingStringCursor(String token, long cursor, String nextCursor) throws Exception {
         var link = new Association("request-1", 7L, null, 1, "V2");
         var evidence = new RefundEvidence("payment-1", "refund-1", ORDER_NO, 42L,
                 BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE, RefundType.PARTIAL,
                 "SUCCESS", Instant.parse("2026-01-01T00:00:00Z"), List.of(link), "{}");
-        when(ledger.page(ORDER_NO, 17L, 1)).thenReturn(new RefundPage(List.of(evidence), "23"));
+        when(ledger.page(ORDER_NO, cursor, 1)).thenReturn(new RefundPage(List.of(evidence), nextCursor));
 
         mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, token).param("orderNo", ORDER_NO)
-                        .param("cursor", "17").param("limit", "1"))
+                        .param("cursor", Long.toString(cursor)).param("limit", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.items.length()").value(1))
@@ -142,8 +150,8 @@ class CheckoutRefundControllerTest {
                 .andExpect(jsonPath("$.data.items[0].orderNo").value(ORDER_NO))
                 .andExpect(jsonPath("$.data.items[0].associations[0].requestKey").value("request-1"))
                 .andExpect(jsonPath("$.data.nextCursor").isString())
-                .andExpect(jsonPath("$.data.nextCursor").value("23"));
-        verify(ledger).page(ORDER_NO, 17L, 1);
+                .andExpect(jsonPath("$.data.nextCursor").value(nextCursor));
+        verify(ledger).page(ORDER_NO, cursor, 1);
         verifyNoMoreInteractions(ledger);
     }
 
