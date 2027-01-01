@@ -70,6 +70,21 @@ class CheckoutRefundControllerTest {
     }
 
     @Test
+    void fullRefundTerminalPageMatchesSharedContract() throws Exception {
+        var link = new Association("O2", null, null, null, "COMPENSATION");
+        var amount = new BigDecimal("100.00");
+        var evidence = new RefundEvidence("P2", "R2", "O2", 18L, amount, amount, amount,
+                RefundType.FULL, "SUCCESS", Instant.parse("2026-01-03T03:04:05Z"),
+                List.of(link), "{\"refundNo\":\"R2\",\"orderNo\":\"O2\",\"refundType\":\"FULL\"}");
+        when(ledger.page(null, 23L, 100)).thenReturn(new RefundPage(List.of(evidence), null));
+
+        assertSharedPage(get(PATH).header(HEADER, ORDER).param("cursor", "23").param("limit", "100"),
+                "checkout-refund-full-terminal-v1.json");
+        verify(ledger).page(null, 23L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
     void lastPageMatchesSharedContract() throws Exception {
         when(ledger.page("O1", 23L, 100)).thenReturn(new RefundPage(List.of(), null));
 

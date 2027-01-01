@@ -62,6 +62,19 @@ class CheckoutRefundConsumerTest {
     }
 
     @Test
+    void continuedGlobalScanDecodesFullRefundOnTerminalPage() {
+        var page = fetch(null, "23", readPage("checkout-refund-full-terminal-v1.json"), "cursor=23", "limit=100");
+
+        var amount = new BigDecimal("100.00");
+        assertThat(page.items()).containsExactly(new RefundEvidence(
+                "P2", "R2", "O2", 18L, amount, amount, amount,
+                RefundType.FULL, "SUCCESS", Instant.parse("2026-01-03T03:04:05Z"),
+                List.of(new Association("O2", null, null, null, "COMPENSATION")),
+                "{\"refundNo\":\"R2\",\"orderNo\":\"O2\",\"refundType\":\"FULL\"}"));
+        assertThat(page.nextCursor()).isNull();
+    }
+
+    @Test
     void globalScanPreservesExplicitZeroCursor() {
         fetch(null, "0", FIRST_PAGE, "cursor=0", "limit=100");
     }
