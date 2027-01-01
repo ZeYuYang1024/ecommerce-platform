@@ -242,7 +242,7 @@ public class ShippingServiceImpl implements ShippingService {
         if (orderNo != null && !orderNo.isEmpty()) wrapper.eq(ShippingOrder::getOrderNo, orderNo);
         if (shippingStatus != null) wrapper.eq(ShippingOrder::getShippingStatus, shippingStatus);
         if (merchantId != null) wrapper.eq(ShippingOrder::getMerchantId, merchantId);
-        wrapper.orderByDesc(ShippingOrder::getCreatedAt);
+        wrapper.orderByDesc(ShippingOrder::getCreatedAt, ShippingOrder::getId);
 
         Page<ShippingOrder> p = new Page<>(page, size);
         IPage<ShippingOrder> result = shippingOrderMapper.selectPage(p, wrapper);
