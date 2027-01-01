@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AdminPaymentListHttpTest {
 
     private static final Pattern STATUS_QUERY = Pattern.compile(
-            "\\(status = #\\{ew\\.paramNameValuePairs\\.(\\w+)\\}\\) ORDER BY created_at DESC");
+            "\\(status = #\\{ew\\.paramNameValuePairs\\.(\\w+)\\}\\) ORDER BY created_at DESC,id DESC");
 
     @BeforeAll
     static void initializePaymentMetadata() {
@@ -76,9 +76,9 @@ class AdminPaymentListHttpTest {
     }
 
     private static void assertQuery(LambdaQueryWrapper<Payment> wrapper, Integer filter) {
-        String sql = wrapper.getSqlSegment().trim().replaceAll("\\s+", " ");
+        String sql = wrapper.getSqlSegment().trim().replaceAll("\\s+", " ").replaceAll(" *, *", ",");
         if (filter == null) {
-            assertEquals("ORDER BY created_at DESC", sql);
+            assertEquals("ORDER BY created_at DESC,id DESC", sql);
             assertTrue(wrapper.getParamNameValuePairs().isEmpty());
             return;
         }

@@ -373,7 +373,7 @@ public class PaymentServiceImpl implements PaymentService {
         if (status != null) {
             wrapper.eq(Payment::getStatus, status);
         }
-        wrapper.orderByDesc(Payment::getCreatedAt);
+        wrapper.orderByDesc(Payment::getCreatedAt).orderByDesc(Payment::getId);
         Page<Payment> pageReq = new Page<>(page, size);
         paymentMapper.selectPage(pageReq, wrapper);
         return toPage(pageReq);
@@ -388,7 +388,8 @@ public class PaymentServiceImpl implements PaymentService {
         LambdaQueryWrapper<Payment> wrapper = new LambdaQueryWrapper<Payment>()
                 .in(Payment::getOrderNo, orderNos)
                 .eq(status != null, Payment::getStatus, status)
-                .orderByDesc(Payment::getCreatedAt);
+                .orderByDesc(Payment::getCreatedAt)
+                .orderByDesc(Payment::getId);
         Page<Payment> pageReq = new Page<>(page, size);
         paymentMapper.selectPage(pageReq, wrapper);
         return toPage(pageReq);
