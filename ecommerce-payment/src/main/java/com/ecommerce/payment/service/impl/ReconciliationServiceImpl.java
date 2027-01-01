@@ -99,12 +99,17 @@ public class ReconciliationServiceImpl implements ReconciliationService {
             orderNos.addAll(refundOrderNos);
             List<String> missing = orderNos.stream().filter(number -> !byOrder.containsKey(number)).toList();
             for (int startAt = 0; startAt < missing.size(); startAt += 100) {
-                var response = orderClient.getOrdersByNumberForRecon(
-                        missing.subList(startAt, Math.min(startAt + 100, missing.size())));
+                List<String> requested = missing.subList(startAt, Math.min(startAt + 100, missing.size()));
+                var response = orderClient.getOrdersByNumberForRecon(requested);
                 if (response == null || response.getCode() != 200 || response.getData() == null) {
-                    return failSource(batch);
+                    throw new IllegalStateException("Order source unavailable");
                 }
-                response.getData().forEach(row -> byOrder.put(row.getOrderNo(), row));
+                for (ReconOrderVO row : response.getData()) {
+                    if (row == null || row.getOrderNo() == null || !requested.contains(row.getOrderNo())) {
+                        throw new IllegalStateException("Invalid order in reconciliation batch");
+                    }
+                    byOrder.put(row.getOrderNo(), row);
+                }
             }
         } catch (RuntimeException unavailable) {
             return failSource(batch);
@@ -230,7 +235,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
 
     @Override
     public Page<ReconciliationVO> listByMerchant(Long merchantId, int page, int size) {
-        Set<String> merchantOrderNos = loadMerchantOrderNos(merchantId);
+        Set<String> merchantOrderNos = new HashSet<>(MerchantOrderScope.load(orderClient, merchantId));
         if (merchantOrderNos.isEmpty()) {
             return new Page<>(page, size, 0);
         }
@@ -240,13 +245,13 @@ public class ReconciliationServiceImpl implements ReconciliationService {
                 .map(rec -> toMerchantView(rec, merchantOrderNos, false))
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
-        int fromIndex = Math.max((page - 1) * size, 0);
-        if (fromIndex >= merchantViews.size()) {
+        long offset = Math.max(((long) page - 1) * size, 0L);
+        if (offset >= merchantViews.size()) {
             return new Page<>(page, size, merchantViews.size());
         }
-        int toIndex = Math.min(fromIndex + size, merchantViews.size());
+        long toIndex = Math.min(offset + size, (long) merchantViews.size());
         Page<ReconciliationVO> result = new Page<>(page, size, merchantViews.size());
-        result.setRecords(merchantViews.subList(fromIndex, toIndex));
+        result.setRecords(merchantViews.subList((int) offset, (int) toIndex));
         return result;
     }
 
@@ -256,7 +261,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
         if (rec == null) {
             return null;
         }
-        Set<String> merchantOrderNos = loadMerchantOrderNos(merchantId);
+        Set<String> merchantOrderNos = new HashSet<>(MerchantOrderScope.load(orderClient, merchantId));
         if (merchantOrderNos.isEmpty()) {
             return null;
         }
@@ -300,16 +305,6 @@ public class ReconciliationServiceImpl implements ReconciliationService {
     private String generateBatchNo() {
         return "REC" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                 + String.format("%04d", SnowflakeUtils.nextId() % 10000);
-    }
-
-    private Set<String> loadMerchantOrderNos(Long merchantId) {
-        try {
-            var response = orderClient.listOrderNosByMerchant(merchantId);
-            List<String> orderNos = response.getData() != null ? response.getData() : Collections.emptyList();
-            return new HashSet<>(orderNos);
-        } catch (Exception e) {
-            return Collections.emptySet();
-        }
     }
 
     private ReconciliationVO toMerchantView(Reconciliation rec, Set<String> merchantOrderNos, boolean includeDetails) {
