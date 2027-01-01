@@ -85,6 +85,16 @@ class CheckoutRefundControllerTest {
     }
 
     @Test
+    void acceptsNineteenDigitZeroPaddedCursorWithMinimumLimit() throws Exception {
+        when(ledger.page(null, 1L, 1)).thenReturn(new RefundPage(List.of(), "2"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER)
+                .param("cursor", "0000000000000000001").param("limit", "1")), "2");
+        verify(ledger).page(null, 1L, 1);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
     void memberQueriesOrderAtMaximumLengthAndPageSize() throws Exception {
         String orderNo = "1".repeat(32);
         when(ledger.page(orderNo, 42L, 500)).thenReturn(new RefundPage(List.of(), "678"));
@@ -212,6 +222,11 @@ class CheckoutRefundControllerTest {
     @Test
     void missingToken() throws Exception {
         assertForbidden(get(PATH));
+    }
+
+    @Test
+    void missingTokenTakesPrecedenceOverInvalidParameters() throws Exception {
+        assertForbidden(get(PATH).param("orderNo", " ").param("cursor", "invalid").param("limit", "0"));
     }
 
     @Test
