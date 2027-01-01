@@ -25,8 +25,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class MerchantOwnershipConsumerTest {
     @ParameterizedTest
-    @CsvSource({"owned,true", "denied,false"})
-    void merchantOwnershipV1(String state, boolean expected) throws Exception {
+    @CsvSource({
+            "owned,true,2001,2001",
+            "denied,false,2001,2001",
+            "owned,true,9007199254740993,9007199254740993",
+            "denied,false,9007199254740993,9007199254740993",
+            "owned,true,9223372036854775807,9223372036854775807",
+            "denied,false,9223372036854775807,9223372036854775807"
+    })
+    void merchantOwnershipV1(String state, boolean expected, String merchantIdText, Long merchantId) throws Exception {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class, FeignHttpMessageConverters.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var sample = Path.of("../ecommerce-order/src/test/resources/contracts/merchant-ownership-v1.json");
@@ -36,6 +43,7 @@ class MerchantOwnershipConsumerTest {
             assertThat(data.isBoolean()).isTrue();
             assertThat(data.booleanValue()).isEqualTo(expected);
             var query = contract.required("query");
+            assertThat(query.required("merchantId").stringValue()).isEqualTo("2001");
             var client = Feign.builder().contract(new SpringMvcContract())
                     .decoder(new SpringDecoder(context.getBeanProvider(FeignHttpMessageConverters.class)))
                     .client((request, options) -> {
@@ -47,14 +55,14 @@ class MerchantOwnershipConsumerTest {
                                 .map(parts -> Map.entry(URLDecoder.decode(parts[0], StandardCharsets.UTF_8),
                                         URLDecoder.decode(parts[1], StandardCharsets.UTF_8))).toList();
                         assertThat(params).containsExactlyInAnyOrder(
-                                Map.entry("merchantId", query.required("merchantId").stringValue()),
+                                Map.entry("merchantId", merchantIdText),
                                 Map.entry("orderNo", query.required("orderNo").stringValue()));
                         return Response.builder().request(request).status(200)
                                 .headers(Map.of("Content-Type", List.of("application/json")))
                                 .body(mapper.writeValueAsBytes(body)).build();
                     }).target(OrderClient.class, "http://order");
 
-            Result<Boolean> result = client.merchantOwnsEntireOrder(2001L, "ORDER-1");
+            Result<Boolean> result = client.merchantOwnsEntireOrder(merchantId, "ORDER-1");
             assertThat(result.getCode()).isEqualTo(200);
             assertThat(result.getMessage()).isEqualTo("success");
             assertThat(result.getData()).isInstanceOf(Boolean.class).isEqualTo(expected);

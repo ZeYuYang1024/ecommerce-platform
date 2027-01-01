@@ -18,3 +18,14 @@
 
 后续实现验收时离线运行上述三类测试，单独把样本 refundAmount 从 12.34 改为 12.35，确认三类均因金额不符失败，再恢复并复测。本次仅做静态审查，未执行变异测试。回滚仅涉及测试与样本，生产代码保持不变。
 本次审查针对远端 `origin/master` 的提交 `7ab0a0b8`，交付前需同步该上游提交。
+
+# 会员退款分页 Feign 契约审查
+
+**结论：通过。** 在 `f325b41b`，支付端 `CheckoutRefundControllerTest` 已覆盖 MVC，订单端 `CheckoutRefundConsumerTest` 验证的是订单客户端。会员端 `MemberLedgerTest` 和 `MemberOutcomeHttpTest` 模拟了 `CheckoutPayments`，无法发现该接口的请求注解或响应泛型回归。
+
+`CheckoutDriver.page` 调用 `refunds(order, cursor, 100, token)`，令牌位于末位，与订单接口顺序不同。建议仅新增会员 `CheckoutPaymentsContractTest`，用 SpringMvcContract 和内存 Client 驱动真实会员代理，核对以下契约。
+
+- 请求为 `GET /internal/checkout/v2/refunds`，仅一个 `X-Checkout-Token` 值且与传入值一致。逐项比对完整查询参数及重复次数。全局扫描省略 orderNo，按单补偿携带单号，null 游标省略，显式 0 和续页游标保留，均带 limit=100。
+- Jackson 按代理传入的实际返回类型解码，核对成功的 `Result<RefundPage>`、支付号、退款号、订单号、用户、三项金额、退款枚举、状态、时间、关联、原消息及 nextCursor。末页应为项目空列表且 nextCursor 为 null。
+
+方案可离线执行。代理测试中令牌和页大小由测试传入，无法验证驱动选取配置或生产解码器装配。
