@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -158,6 +159,32 @@ class CheckoutRefundControllerTest {
                 .andExpect(jsonPath("$.data").doesNotExist())
                 .andExpect(content().string(not(containsString(marker))));
         verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
+    void memberCanRetryFilteredQueryAtSameCursorAfterLedgerFailure() throws Exception {
+        String marker = "private-member-ledger-failure";
+        when(ledger.page(ORDER_NO, 17L, 1))
+                .thenThrow(new IllegalStateException(marker))
+                .thenReturn(singleRefundPage(ORDER_NO, "1", "23"));
+        MockMvc client = standaloneSetup(new CheckoutRefundController(ledger, ORDER, MEMBER))
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+        var request = get(PATH).header(HEADER, MEMBER)
+                .param("orderNo", ORDER_NO).param("cursor", "17").param("limit", "1");
+
+        client.perform(request)
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("Internal server error"))
+                .andExpect(jsonPath("$.data").doesNotExist())
+                .andExpect(content().string(not(containsString(marker))));
+        verify(ledger).page(ORDER_NO, 17L, 1);
+        verifyNoMoreInteractions(ledger);
+
+        assertSingleRefund(client.perform(request), ORDER_NO, "1", "23");
+        verify(ledger, times(2)).page(ORDER_NO, 17L, 1);
         verifyNoMoreInteractions(ledger);
     }
 
