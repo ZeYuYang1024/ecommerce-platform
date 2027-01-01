@@ -8,11 +8,15 @@ import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -21,88 +25,163 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ExtendWith(MockitoExtension.class)
 class RefundResultPublisherTest {
     private static final String TOPIC = "order-refunded";
-    private static final String JSON = """
-            {
-              "refundNo": "REF-42",
-              "orderNo": "ORD-7",
-              "userId": 23,
-              "refundAmount": 12.50,
-              "refundType": "PARTIAL",
-              "refundStatus": "FAILED",
-              "occurredAt": "2026-06-02 13:04:05",
-              "idempotencyKey": "payment-refund:ORD-7:REF-42",
-              "afterSaleId": 81,
-              "failureReason": "channel timeout",
-              "refundAttempt": 3,
-              "cumulativeRefundAmount": 47.75,
-              "manualRefundKey": "manual-17"
-            }
-            """;
+    private static final OutboxLease LEASE = new OutboxLease(42L, LocalDateTime.of(2026, 6, 3, 12, 5), 2);
 
-    private final OutboxService outbox = mock(OutboxService.class);
-    private final RocketMQTemplate mq = mock(RocketMQTemplate.class);
-    private final OutboxLease lease = new OutboxLease(42L, LocalDateTime.of(2026, 6, 2, 13, 6), 2);
+    @Mock
+    private OutboxService outboxService;
+    @Mock
+    private RocketMQTemplate rocketMQTemplate;
+
+    @ParameterizedTest
+    @EnumSource(value = SendStatus.class, names = {"SEND_OK", "FLUSH_DISK_TIMEOUT"})
+    void publishesManualPartialRefundWithDistinctAmountsAndKeys(SendStatus status) {
+        OrderRefundedMessage sent = publish(Delivery.valueOf(status.name()), "ORD-1:manual-2", """
+                {
+                  "refundNo":"REF-1", "orderNo":"ORD-1", "userId":"101",
+                  "refundAmount":12.30, "refundType":"PARTIAL", "refundStatus":"SUCCESS",
+                  "occurredAt":"2026-06-03 10:15:27", "idempotencyKey":"payment-refund:ORD-1:REF-1",
+                  "afterSaleId":null, "failureReason":null, "refundAttempt":0,
+                  "cumulativeRefundAmount":32.30, "manualRefundKey":"ORD-1:manual-2"
+                }
+                """);
+
+        assertThat(sent).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                "REF-1", "ORD-1", 101L, new BigDecimal("12.30"), "PARTIAL", "SUCCESS",
+                LocalDateTime.of(2026, 6, 3, 10, 15, 27), "payment-refund:ORD-1:REF-1",
+                null, null, 0, new BigDecimal("32.30"), "ORD-1:manual-2"));
+        assertThat(sent.cumulativeAmount()).isEqualTo(new BigDecimal("32.30"));
+    }
 
     @Test
-    void acknowledgedSendPreservesRefundFieldsAndCompletesLeaseOnce() {
-        when(outbox.markSent(lease)).thenReturn(true);
+    void marksAcknowledgedAfterSaleFailureAsSent() {
+        OrderRefundedMessage sent = publish(Delivery.SEND_OK, "802:2", """
+                {
+                  "refundNo":null, "orderNo":"ORD-2", "userId":"102",
+                  "refundAmount":null, "refundType":"FULL", "refundStatus":"FAILED",
+                  "occurredAt":"2026-06-03 11:05:31", "idempotencyKey":null,
+                  "afterSaleId":"802", "failureReason":"支付状态不支持此次退款", "refundAttempt":2,
+                  "cumulativeRefundAmount":null, "manualRefundKey":null
+                }
+                """);
 
-        OrderRefundedMessage result = publish(SendStatus.SEND_OK);
+        assertThat(sent).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                null, "ORD-2", 102L, null, "FULL", "FAILED",
+                LocalDateTime.of(2026, 6, 3, 11, 5, 31), null,
+                802L, "支付状态不支持此次退款", 2, null, null));
+        assertThat(sent.cumulativeAmount()).isNull();
+    }
 
-        assertThat(result.getRefundNo()).isEqualTo("REF-42");
-        assertThat(result.getOrderNo()).isEqualTo("ORD-7");
-        assertThat(result.getUserId()).isEqualTo(23L);
-        assertThat(result.getRefundAmount()).isEqualByComparingTo("12.50");
-        assertThat(result.getRefundType()).isEqualTo("PARTIAL");
-        assertThat(result.getRefundStatus()).isEqualTo("FAILED");
-        assertThat(result.getOccurredAt()).isEqualTo(LocalDateTime.of(2026, 6, 2, 13, 4, 5));
-        assertThat(result.getIdempotencyKey()).isEqualTo("payment-refund:ORD-7:REF-42");
-        assertThat(result.getAfterSaleId()).isEqualTo(81L);
-        assertThat(result.getFailureReason()).isEqualTo("channel timeout");
-        assertThat(result.getRefundAttempt()).isEqualTo(3);
-        assertThat(result.getCumulativeRefundAmount()).isEqualByComparingTo("47.75");
-        assertThat(result.getManualRefundKey()).isEqualTo("manual-17");
-        verify(outbox).markSent(same(lease));
-        verifyNoMoreInteractions(outbox);
+    @Test
+    void fallsBackToCurrentAmountWithoutPopulatingMissingLegacyFields() {
+        OrderRefundedMessage sent = publish(Delivery.SEND_OK, null, """
+                {
+                  "refundNo":"REF-3", "orderNo":"ORD-3", "userId":"103",
+                  "refundAmount":18.75, "refundType":"PARTIAL", "refundStatus":"SUCCESS",
+                  "occurredAt":"2026-06-02 09:30:15", "idempotencyKey":"payment-refund:ORD-3:REF-3",
+                  "afterSaleId":"803", "failureReason":null, "refundAttempt":1
+                }
+                """);
+
+        assertThat(sent).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                "REF-3", "ORD-3", 103L, new BigDecimal("18.75"), "PARTIAL", "SUCCESS",
+                LocalDateTime.of(2026, 6, 2, 9, 30, 15), "payment-refund:ORD-3:REF-3",
+                803L, null, 1, null, null));
+        assertThat(sent.cumulativeAmount()).isEqualTo(new BigDecimal("18.75"));
+    }
+
+    enum Delivery {
+        SEND_OK, FLUSH_DISK_TIMEOUT, FLUSH_SLAVE_TIMEOUT, SLAVE_NOT_AVAILABLE,
+        NULL_RESULT, NULL_STATUS, EXCEPTION
     }
 
     @ParameterizedTest
-    @EnumSource(value = SendStatus.class, mode = EnumSource.Mode.EXCLUDE, names = "SEND_OK")
-    void unconfirmedSendFailsLeaseOnceWithBrokerStatus(SendStatus status) {
-        String reason = "RocketMQ send unconfirmed: " + status;
-        when(outbox.markFailed(lease, reason)).thenReturn(true);
+    @EnumSource(Delivery.class)
+    void publishesAfterSaleSuccess(Delivery delivery) {
+        OrderRefundedMessage actual = publish(delivery, "253:1", """
+                {
+                  "refundNo":"REF-12", "orderNo":"ORD-41", "userId":81,
+                  "refundAmount":70.00, "refundType":"FULL", "refundStatus":"SUCCESS",
+                  "occurredAt":"2026-06-02 13:41:25", "idempotencyKey":"payment-refund:ORD-41:REF-12",
+                  "afterSaleId":253, "failureReason":null, "refundAttempt":1,
+                  "cumulativeRefundAmount":100.00, "manualRefundKey":null
+                }
+                """);
 
-        publish(status);
-
-        verify(outbox).markFailed(same(lease), eq(reason));
-        verifyNoMoreInteractions(outbox);
+        assertThat(actual).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                "REF-12", "ORD-41", 81L, new BigDecimal("70.00"), "FULL", "SUCCESS",
+                LocalDateTime.of(2026, 6, 2, 13, 41, 25), "payment-refund:ORD-41:REF-12",
+                253L, null, 1, new BigDecimal("100.00"), null));
     }
 
-    private OrderRefundedMessage publish(SendStatus status) {
+    @ParameterizedTest
+    @EnumSource(Delivery.class)
+    void publishesManualRefundFailure(Delivery delivery) {
+        OrderRefundedMessage actual = publish(delivery, "ORD-52:REQ-91", """
+                {
+                  "refundNo":null, "orderNo":"ORD-52", "userId":92,
+                  "refundAmount":null, "refundType":"FULL", "refundStatus":"FAILED",
+                  "occurredAt":"2026-06-03 14:52:36", "idempotencyKey":null,
+                  "afterSaleId":null, "failureReason":"支付状态不支持此次退款", "refundAttempt":0,
+                  "cumulativeRefundAmount":null, "manualRefundKey":"ORD-52:REQ-91"
+                }
+                """);
+
+        assertThat(actual).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                null, "ORD-52", 92L, null, "FULL", "FAILED",
+                LocalDateTime.of(2026, 6, 3, 14, 52, 36), null, null,
+                "支付状态不支持此次退款", 0, null, "ORD-52:REQ-91"));
+    }
+
+    private OrderRefundedMessage publish(Delivery delivery, String outcomeKey, String json) {
         OutboxMessage row = new OutboxMessage();
-        row.setId(lease.messageId());
+        row.setId(LEASE.messageId());
         row.setTopic(TOPIC);
-        row.setPayloadJson(JSON);
-        when(outbox.loadPendingBatch(20)).thenReturn(List.of(row));
-        when(outbox.markSending(row)).thenReturn(Optional.of(lease));
-        SendResult response = new SendResult();
-        response.setSendStatus(status);
-        when(mq.syncSend(eq(TOPIC), any(OrderRefundedMessage.class))).thenReturn(response);
+        row.setAggregateId(outcomeKey);
+        row.setPayloadJson(json);
+        when(outboxService.loadPendingBatch(20)).thenReturn(List.of(row));
+        when(outboxService.markSending(row)).thenReturn(Optional.of(LEASE));
 
-        new PaymentOutboxPublisher(outbox, mq, JsonMapper.builder().build()).publishPendingMessages();
+        var send = when(rocketMQTemplate.syncSend(eq(TOPIC), any(OrderRefundedMessage.class)));
+        switch (delivery) {
+            case EXCEPTION -> send.thenThrow(new IllegalStateException("mq down"));
+            case NULL_RESULT -> send.thenReturn(null);
+            default -> {
+                SendResult result = new SendResult();
+                result.setSendStatus(delivery == Delivery.NULL_STATUS ? null : SendStatus.valueOf(delivery.name()));
+                send.thenReturn(result);
+            }
+        }
+        String failure = switch (delivery) {
+            case SEND_OK -> null;
+            case EXCEPTION -> "mq down";
+            case NULL_RESULT, NULL_STATUS -> "RocketMQ send unconfirmed: null";
+            default -> "RocketMQ send unconfirmed: " + delivery;
+        };
+        if (failure == null) {
+            when(outboxService.markSent(LEASE)).thenReturn(true);
+        } else {
+            when(outboxService.markFailed(LEASE, failure)).thenReturn(true);
+        }
 
-        verify(outbox).loadPendingBatch(20);
-        verify(outbox).markSending(row);
+        new PaymentOutboxPublisher(outboxService, rocketMQTemplate, JsonMapper.builder().build()).publishPendingMessages();
+
         var payload = ArgumentCaptor.forClass(OrderRefundedMessage.class);
-        verify(mq).syncSend(eq(TOPIC), payload.capture());
-        verifyNoMoreInteractions(mq);
+        verify(rocketMQTemplate).syncSend(eq(TOPIC), payload.capture());
+        verify(outboxService).loadPendingBatch(20);
+        verify(outboxService).markSending(same(row));
+        if (failure == null) {
+            verify(outboxService).markSent(same(LEASE));
+        } else {
+            verify(outboxService).markFailed(same(LEASE), eq(failure));
+        }
+        verifyNoMoreInteractions(rocketMQTemplate, outboxService);
         return payload.getValue();
     }
 }
