@@ -85,6 +85,26 @@ class CheckoutRefundControllerTest {
     }
 
     @Test
+    void multiLinkTerminalPageMatchesSharedContract() throws Exception {
+        var evidence = new RefundEvidence(
+                "payA", "R3", "A", 701L,
+                new BigDecimal("17.00"), new BigDecimal("10.00"), new BigDecimal("17.00"),
+                RefundType.FULL, "SUCCESS", Instant.parse("2026-01-04T03:04:05Z"),
+                List.of(new Association("A:third", null, "A:third", null, "MANUAL"),
+                        new Association("A", null, null, null, "COMPENSATION"),
+                        new Association("9:2", 9L, null, 2, "AFTER_SALE")),
+                "{\"refundNo\":\"R3\",\"orderNo\":\"A\",\"refundAmount\":10,"
+                        + "\"refundType\":\"FULL\",\"refundStatus\":\"SUCCESS\",\"idempotencyKey\":\"payment-refund:A:R3\","
+                        + "\"refundAttempt\":0,\"cumulativeRefundAmount\":17,\"manualRefundKey\":\"A:third\"}");
+        when(ledger.page("A", 2L, 2)).thenReturn(new RefundPage(List.of(evidence), null));
+
+        assertSharedPage(get(PATH).header(HEADER, ORDER).param("orderNo", "A").param("cursor", "2").param("limit", "2"),
+                "checkout-refund-multi-link-v1.json");
+        verify(ledger).page("A", 2L, 2);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
     void lastPageMatchesSharedContract() throws Exception {
         when(ledger.page("O1", 23L, 100)).thenReturn(new RefundPage(List.of(), null));
 
@@ -110,6 +130,7 @@ class CheckoutRefundControllerTest {
             assertThat(expected.required("code")).isEqualTo(mapper.valueToTree(200));
             assertThat(actual.required("code")).isEqualTo(expected.required("code"));
             assertThat(actual.required("data")).isEqualTo(expected.required("data"));
+            assertThat(actual).isEqualTo(expected);
         }
     }
 

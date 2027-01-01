@@ -75,6 +75,24 @@ class CheckoutRefundConsumerTest {
     }
 
     @Test
+    void continuedOrderScanPreservesAllLinksAndOriginalManualRefund() {
+        var page = fetch("A", "2", readPage("checkout-refund-multi-link-v1.json"),
+                "orderNo=A", "cursor=2", "limit=100");
+
+        assertThat(page.items()).containsExactly(new RefundEvidence(
+                "payA", "R3", "A", 701L,
+                new BigDecimal("17.00"), new BigDecimal("10.00"), new BigDecimal("17.00"),
+                RefundType.FULL, "SUCCESS", Instant.parse("2026-01-04T03:04:05Z"),
+                List.of(new Association("A:third", null, "A:third", null, "MANUAL"),
+                        new Association("A", null, null, null, "COMPENSATION"),
+                        new Association("9:2", 9L, null, 2, "AFTER_SALE")),
+                "{\"refundNo\":\"R3\",\"orderNo\":\"A\",\"refundAmount\":10,"
+                        + "\"refundType\":\"FULL\",\"refundStatus\":\"SUCCESS\",\"idempotencyKey\":\"payment-refund:A:R3\","
+                        + "\"refundAttempt\":0,\"cumulativeRefundAmount\":17,\"manualRefundKey\":\"A:third\"}"));
+        assertThat(page.nextCursor()).isNull();
+    }
+
+    @Test
     void globalScanPreservesExplicitZeroCursor() {
         fetch(null, "0", FIRST_PAGE, "cursor=0", "limit=100");
     }
