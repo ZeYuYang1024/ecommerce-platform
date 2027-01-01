@@ -1,0 +1,10 @@
+{
+  "method": "GET",
+  "path": "/api/v1/internal/orders/merchant/order-nos",
+  "queries": {
+    "aboveSafeInteger": "merchantId=9007199254740993",
+    "maxLong": "merchantId=9223372036854775807"
+  },
+  "populated": {"code": 200, "message": "success", "data": ["000123", "9007199254740995"]},
+  "empty": {"code": 200, "message": "success", "data": []}
+}
