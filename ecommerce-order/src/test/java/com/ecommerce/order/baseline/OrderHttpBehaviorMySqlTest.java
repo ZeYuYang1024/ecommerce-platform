@@ -273,13 +273,13 @@ class OrderHttpBehaviorMySqlTest extends OrderMySqlFixture {
                 Arguments.of(
                         "platform list invalid page",
                         get("/api/v1/admin/orders").param("page", "bad"),
-                        500,
-                        500),
+                        400,
+                        400),
                 Arguments.of(
                         "platform cases invalid status",
                         get("/api/v1/admin/orders/after-sales").param("status", "bad"),
-                        500,
-                        500),
+                        400,
+                        400),
                 Arguments.of(
                         "merchant orders missing scope",
                         get("/api/v1/admin/merchant/orders"),
@@ -293,8 +293,8 @@ class OrderHttpBehaviorMySqlTest extends OrderMySqlFixture {
                 Arguments.of(
                         "outbox summary invalid status",
                         get("/api/v1/admin/orders/outbox/summary").param("status", "bad"),
-                        500,
-                        500),
+                        400,
+                        400),
                 Arguments.of(
                         "member snapshot missing order",
                         get("/api/v1/internal/orders/no/ABSENT/member"),
