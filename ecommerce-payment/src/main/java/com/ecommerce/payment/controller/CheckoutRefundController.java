@@ -37,6 +37,10 @@ public class CheckoutRefundController {
                 || CheckoutV2.authorized(memberToken, tokens.getFirst()))) {
             return ResponseEntity.status(403).build();
         }
+        String[] orderNumbers = request.getParameterValues("orderNo");
+        if (orderNumbers != null && orderNumbers.length > 1) {
+            return ResponseEntity.badRequest().build();
+        }
         if (orderNo != null && (orderNo.isBlank() || orderNo.length() > 32)
                 || !cursor.matches("[0-9]{1,19}") || !limit.matches("[1-9][0-9]{0,2}")) {
             return ResponseEntity.badRequest().build();
