@@ -33,13 +33,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CheckoutPaymentsContractTest {
     private static final String TOKEN = "refund-consumer-test-token-0123456789";
-    private static final String FIRST_PAGE = readFirstPage();
-    private static final String LAST_PAGE = """
-            {"code":200,"message":"success","data":{"items":[]}}
-            """;
+    private static final String FIRST_PAGE = readPage("checkout-refund-page-v1.json");
+    private static final String LAST_PAGE = readPage("checkout-refund-last-page-v1.json");
 
-    private static String readFirstPage() {
-        var resource = Path.of("ecommerce-payment/src/test/resources/contracts/checkout-refund-page-v1.json");
+    private static String readPage(String filename) {
+        var resource = Path.of("ecommerce-payment/src/test/resources/contracts", filename);
         var start = Path.of("").toAbsolutePath();
         for (var dir = start; dir != null; dir = dir.getParent()) {
             var file = dir.resolve(resource);
