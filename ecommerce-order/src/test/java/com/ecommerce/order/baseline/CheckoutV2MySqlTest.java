@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.ecommerce.common.checkout.CheckoutV2.*;
 import com.ecommerce.common.result.Result;
+import com.ecommerce.order.checkout.CheckoutRecovery;
 import com.ecommerce.order.checkout.RoutedCheckout;
 import com.ecommerce.order.client.CheckoutPeers;
 import com.ecommerce.order.settlement.CheckoutLedger;
@@ -20,7 +21,9 @@ import org.springframework.transaction.support.*;
 import org.springframework.web.context.request.*;
 import org.springframework.web.context.support.GenericWebApplicationContext;
 
+import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 @ResourceLock("order-phase1-sandbox")
 @EnabledIfEnvironmentVariable(named = "ORDER_CHECKOUT_TEST", matches = "1")
@@ -319,6 +322,144 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
         context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class).scan();
         assertEquals("COMMIT", v.attempt(BUYER, r.getClientRequestId(), false).state());
         assertEquals(1, countTopic("order-created"));
+    }
+
+    private static final String MEMBER_WORK = " where intent_id=? and kind='NOTIFY_MEMBER'";
+
+    private record MemberWork(
+            String state,
+            String owner,
+            long epoch,
+            int attempts,
+            LocalDateTime leaseUntil,
+            LocalDateTime nextAt,
+            long targetRevision,
+            long ackedRevision,
+            String receiptHash) {}
+
+    private MemberWork memberWork(String id) {
+        return independentJdbc.queryForObject(
+                "select * from checkout_work" + MEMBER_WORK,
+                org.springframework.jdbc.core.DataClassRowMapper.newInstance(MemberWork.class),
+                id);
+    }
+
+    private LocalDateTime databaseNow() {
+        return independentJdbc.queryForObject("select now(6)", LocalDateTime.class);
+    }
+
+    @Test
+    void memberFailureBacksOffCurrentLeaseAndRecovers() {
+        verifyMemberFailure(false);
+    }
+
+    @Test
+    void memberFailurePreservesSuccessorLeaseAndRecovers() {
+        verifyMemberFailure(true);
+    }
+
+    private void verifyMemberFailure(boolean takeover) {
+        var r = request(null, false);
+        r.setClientRequestId(
+                context.getBean(RoutedCheckout.class).issue(BUYER, "once", r).clientRequestId());
+        var order = checkout.place(BUYER, r);
+        String id =
+                jdbc.queryForObject(
+                        "select intent_id from checkout_outcome where order_no=?",
+                        String.class,
+                        order.getOrderNo());
+        var initial = memberWork(id);
+        assertEquals("READY", initial.state());
+        assertEquals(1, initial.targetRevision());
+        assertEquals(0, initial.ackedRevision());
+        assertNull(initial.receiptHash());
+
+        var member = context.getBean(CheckoutPeers.Member.class);
+        var beforeFailure = new AtomicReference<MemberWork>();
+        var failureTime = new AtomicReference<LocalDateTime>();
+        when(member.notifyOutcome(any(), any(), any()))
+                .thenAnswer(
+                        call -> {
+                            assertFalse(
+                                    TransactionSynchronizationManager.isActualTransactionActive());
+                            Outcome sent = call.getArgument(2);
+                            assertEquals(id, sent.intentId());
+                            var claimed = memberWork(id);
+                            assertEquals("RUNNING", claimed.state());
+                            assertNotNull(claimed.owner());
+                            assertEquals(initial.epoch() + 1, claimed.epoch());
+                            assertEquals(initial.attempts() + 1, claimed.attempts());
+                            assertTrue(claimed.leaseUntil().isAfter(databaseNow()));
+                            if (takeover) {
+                                assertEquals(
+                                        1,
+                                        independentJdbc.update(
+                                                """
+                                                update checkout_work set owner=?,epoch=epoch+1,
+                                                lease_until=now(6)+interval 1 minute,
+                                                next_at=now(6)+interval 1 hour
+                                                """ + MEMBER_WORK,
+                                                UUID.randomUUID().toString(),
+                                                id));
+                                var successor = memberWork(id);
+                                assertNotEquals(claimed.owner(), successor.owner());
+                                assertEquals(claimed.epoch() + 1, successor.epoch());
+                                beforeFailure.set(successor);
+                            } else {
+                                beforeFailure.set(claimed);
+                            }
+                            failureTime.set(databaseNow());
+                            throw new IllegalStateException("member unavailable");
+                        })
+                .thenAnswer(
+                        call -> {
+                            Outcome sent = call.getArgument(2);
+                            return Result.ok(
+                                    new Ack(
+                                            sent.orderNo(),
+                                            sent.intentId(),
+                                            sent.userId(),
+                                            Asset.POINTS,
+                                            sent.revision(),
+                                            "receipt"));
+                        });
+
+        var scanner = context.getBean(com.ecommerce.order.checkout.CheckoutRecovery.class);
+        scanner.scan();
+        var afterScan = databaseNow();
+        verify(member).notifyOutcome(any(), any(), any());
+        var failed = memberWork(id);
+        var lease = beforeFailure.get();
+        assertNotNull(lease);
+        assertEquals(takeover ? "RUNNING" : "READY", failed.state());
+        assertEquals(lease.attempts(), failed.attempts());
+        assertEquals(initial.targetRevision(), failed.targetRevision());
+        assertEquals(initial.ackedRevision(), failed.ackedRevision());
+        assertEquals(initial.receiptHash(), failed.receiptHash());
+        if (takeover) {
+            assertEquals(lease, failed);
+        } else {
+            int base = 1 << Math.min(lease.attempts(), 9);
+            assertFalse(failed.nextAt().isBefore(failureTime.get().plusSeconds(Math.min(300, base))));
+            assertFalse(failed.nextAt().isAfter(afterScan.plusSeconds(Math.min(300, base + 2))));
+        }
+
+        String dueColumn = takeover ? "lease_until" : "next_at";
+        assertEquals(
+                1,
+                jdbc.update(
+                        "update checkout_work set " + dueColumn + "=now(6)-interval 1 second"
+                                + MEMBER_WORK,
+                        id));
+        scanner.scan();
+        verify(member, times(2)).notifyOutcome(any(), any(), any());
+        var done = memberWork(id);
+        assertEquals("DONE", done.state());
+        assertEquals(lease.epoch() + 1, done.epoch());
+        assertEquals(lease.attempts() + 1, done.attempts());
+        assertEquals(initial.targetRevision(), done.targetRevision());
+        assertEquals(initial.targetRevision(), done.ackedRevision());
+        assertEquals(jdbc.queryForObject("select sha2('receipt',256)", String.class), done.receiptHash());
     }
 
     @Test
@@ -766,6 +907,68 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
     }
 
     @Test
+    void expiredRoutesAdvanceAndWrapAfterShortPage() {
+        var checkout = context.getBean(RoutedCheckout.class);
+        // Keep cursor state local to this test across all three scans.
+        var scanner = context.getAutowireCapableBeanFactory().createBean(CheckoutRecovery.class);
+        for (int i = 0; i < 102; i++)
+            checkout.issue(BUYER, "page-" + i, request(null, false));
+
+        var keys =
+                jdbc.queryForList(
+                        "select order_no from checkout_route order by order_no", String.class);
+        assertEquals(102, keys.size());
+        assertEquals(0, jdbc.queryForObject("select count(*) from checkout_intent", Integer.class));
+        assertExpiryPage(keys, 0, Set.copyOf(keys));
+
+        jdbc.update(
+                """
+update checkout_route set expires=if(order_no=?,now(6)+interval 1 day,now(6)-interval 1 day)
+""",
+                keys.getFirst());
+        scanner.scan();
+        assertExpiryPage(keys, 1, Set.of(keys.getFirst(), keys.getLast()));
+
+        // The newly expired first key is behind the cursor until the short page resets it.
+        assertEquals(
+                1,
+                jdbc.update(
+                        "update checkout_route set expires=now(6)-interval 1 day where order_no=?",
+                        keys.getFirst()));
+        scanner.scan();
+        assertExpiryPage(keys, 2, Set.of(keys.getFirst()));
+
+        scanner.scan();
+        assertExpiryPage(keys, 3, Set.of());
+    }
+
+    private void assertExpiryPage(List<String> keys, int round, Set<String> registered) {
+        var rows =
+                jdbc.queryForList(
+                        """
+select r.order_no, r.phase, i.intent_id, i.order_no as intent_order_no, i.decision, i.reason_code
+from checkout_route r left join checkout_intent i on i.intent_id=r.intent_id
+order by r.order_no
+""");
+        assertEquals(keys.size(), rows.size(), "scan " + round);
+        for (int i = 0; i < keys.size(); i++) {
+            var key = keys.get(i);
+            var row = rows.get(i);
+            var message = "scan " + round + " K" + (i + 1) + " " + key;
+            assertEquals(key, row.get("order_no"), message);
+            if (registered.contains(key)) {
+                assertEquals("REGISTERED", row.get("phase"), message);
+                assertNull(row.get("intent_id"), message);
+            } else {
+                assertEquals("CLOSED", row.get("phase"), message);
+                assertEquals(key, row.get("intent_order_no"), message);
+                assertEquals("ABORT", row.get("decision"), message);
+                assertEquals("EXPIRED", row.get("reason_code"), message);
+            }
+        }
+    }
+
+    @Test
     void repairFailureCannotSkipExpiry() {
         var v = context.getBean(RoutedCheckout.class);
         var a = v.issue(BUYER, "expire", request(null, false));
@@ -827,5 +1030,48 @@ class CheckoutV2MySqlTest extends OrderMySqlFixture {
             org.springframework.test.util.ReflectionTestUtils.invokeMethod(scanner, "decisions");
         }
         assertEquals(201, count("checkout_work"));
+    }
+
+    @Test
+    void decisionsRebuildMissingCouponNotificationsAtOutcomeRevision() {
+        jdbc.update(
+                """
+                insert into checkout_outcome(order_no,intent_id,revision,payload) values
+                ('order1','integer',3,'{"userCouponId":12}'),
+                ('order2','string',5,'{"userCouponId":"13"}'),
+                ('order3','missing',7,'{}'),
+                ('order4','null',9,'{"userCouponId":null}'),
+                ('order5','boolean',11,'{"userCouponId":true}'),
+                ('order6','existing',13,'{"userCouponId":14}')
+                """);
+        jdbc.update(
+                """
+                insert into checkout_work(intent_id,kind,state,target_revision,acked_revision,epoch)
+                values ('existing','NOTIFY_COUPON','DONE',8,8,4)
+                """);
+
+        var expected =
+                List.of(
+                        "boolean NOTIFY_MEMBER READY 11 0 0",
+                        "existing NOTIFY_COUPON DONE 8 8 4",
+                        "existing NOTIFY_MEMBER READY 13 0 0",
+                        "integer NOTIFY_COUPON READY 3 0 0",
+                        "integer NOTIFY_MEMBER READY 3 0 0",
+                        "missing NOTIFY_MEMBER READY 7 0 0",
+                        "null NOTIFY_MEMBER READY 9 0 0",
+                        "string NOTIFY_COUPON READY 5 0 0",
+                        "string NOTIFY_MEMBER READY 5 0 0");
+        var scanner = context.getBean(CheckoutRecovery.class);
+        for (int scan = 1; scan <= 2; scan++) {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(scanner, "decisions");
+            var actual =
+                    jdbc.queryForList(
+                            """
+                            select concat_ws(' ',intent_id,kind,state,target_revision,acked_revision,epoch)
+                            from checkout_work order by intent_id,kind
+                            """,
+                            String.class);
+            assertEquals(expected, actual, "decisions scan " + scan);
+        }
     }
 }
