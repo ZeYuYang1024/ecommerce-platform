@@ -488,12 +488,17 @@ class CheckoutRefundControllerTest {
 
     @ParameterizedTest
     @CsvSource({
+            "orderNo,A,A",
+            "orderNo,A,B",
+            "orderNo,'',B",
+            "orderNo,A,''",
+            "orderNo,'',''",
             "cursor,17,17",
             "cursor,17,23",
             "limit,1,1",
             "limit,1,2"
     })
-    void rejectsRepeatedPaginationParameterAfterAuthorization(String name, String first, String second)
+    void rejectsRepeatedQueryParameterAfterAuthorization(String name, String first, String second)
             throws Exception {
         assertForbidden(get(PATH).param(name, first, second));
 
@@ -501,5 +506,14 @@ class CheckoutRefundControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
+    }
+
+    @Test
+    void preservesCommaInSingleOrderNumber() throws Exception {
+        when(ledger.page("A,B", 0L, 100)).thenReturn(new RefundPage(List.of(), "123"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER).param("orderNo", "A,B")), "123");
+        verify(ledger).page("A,B", 0L, 100);
+        verifyNoMoreInteractions(ledger);
     }
 }
