@@ -9,3 +9,5 @@
 - `AdminPaymentListHttpTest` 的无状态 SQL 全等断言和有状态 `STATUS_QUERY` 正则全匹配都会失败。两处均需匹配完整双列排序，保留状态参数绑定校验。
 - `PaymentServiceImplTest` 的商家查询 `endsWith` 需覆盖有无状态两种分支，保留订单范围与参数校验。空范围不执行查询。`MerchantPaymentListHttpTest` 模拟服务，只验证 HTTP 层，无法发现排序回退。
 - 两组测试均应检查实际 wrapper 的 `getSqlSegment()`，统一逗号空白后严格匹配 `ORDER BY created_at DESC,id DESC`。后续分别移除各查询的次排序，确认对应测试失败，恢复后复测。此处仅做静态审查。
+
+如需回退，使用 `git revert` 按提交顺序从新到旧撤销本次分页排序实现及对应测试的提交，无需回退数据库结构。
