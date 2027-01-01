@@ -193,6 +193,52 @@ class ReconciliationServiceImplTest {
             assertThat(service.listReconciliations()).isEmpty();
         }
 
+        private void stubMixedMerchantBatches() {
+            when(orderClient.listOrderNosByMerchant(2001L))
+                    .thenReturn(Result.ok(List.of("ORD-A", "ORD-B", "ORD-C")));
+            List<Reconciliation> batches = new ArrayList<>();
+            var details = when(detailMapper.selectList(any(LambdaQueryWrapper.class)));
+            for (String batchNo : List.of("A", "X", "B", "C")) {
+                Reconciliation batch = new Reconciliation();
+                batch.setId(batches.size() + 1L);
+                batch.setBatchNo(batchNo);
+                batch.setStatus(1);
+                batches.add(batch);
+
+                ReconciliationDetail detail = new ReconciliationDetail();
+                detail.setReconciliationId(batch.getId());
+                detail.setOrderNo("ORD-" + batchNo);
+                detail.setRecordType("ORDER");
+                detail.setMatchStatus("MATCHED");
+                details = details.thenReturn(List.of(detail));
+            }
+            when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(batches);
+        }
+
+        @Test
+        void shouldReturnEmptyMerchantPageWhenOffsetExceedsIntegerRange() {
+            stubMixedMerchantBatches();
+
+            var page = service.listByMerchant(2001L, Integer.MAX_VALUE, 2);
+
+            assertThat(page.getCurrent()).isEqualTo(Integer.MAX_VALUE);
+            assertThat(page.getSize()).isEqualTo(2);
+            assertThat(page.getTotal()).isEqualTo(3);
+            assertThat(page.getRecords()).extracting(ReconciliationVO::getBatchNo).isEmpty();
+        }
+
+        @Test
+        void shouldPageAfterFilteringOtherMerchantsBatches() {
+            stubMixedMerchantBatches();
+
+            var page = service.listByMerchant(2001L, 2, 2);
+
+            assertThat(page.getCurrent()).isEqualTo(2);
+            assertThat(page.getSize()).isEqualTo(2);
+            assertThat(page.getTotal()).isEqualTo(3);
+            assertThat(page.getRecords()).extracting(ReconciliationVO::getBatchNo).containsExactly("C");
+        }
+
         @Test
         void shouldListReconciliationsByMerchant() {
             Reconciliation reconciliation = new Reconciliation();

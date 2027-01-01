@@ -235,13 +235,13 @@ public class ReconciliationServiceImpl implements ReconciliationService {
                 .map(rec -> toMerchantView(rec, merchantOrderNos, false))
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
-        int fromIndex = Math.max((page - 1) * size, 0);
-        if (fromIndex >= merchantViews.size()) {
+        long offset = Math.max(((long) page - 1) * size, 0L);
+        if (offset >= merchantViews.size()) {
             return new Page<>(page, size, merchantViews.size());
         }
-        int toIndex = Math.min(fromIndex + size, merchantViews.size());
+        long toIndex = Math.min(offset + size, (long) merchantViews.size());
         Page<ReconciliationVO> result = new Page<>(page, size, merchantViews.size());
-        result.setRecords(merchantViews.subList(fromIndex, toIndex));
+        result.setRecords(merchantViews.subList((int) offset, (int) toIndex));
         return result;
     }
 
