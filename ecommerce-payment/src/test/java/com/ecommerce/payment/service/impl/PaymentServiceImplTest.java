@@ -594,8 +594,8 @@ class PaymentServiceImplTest {
             assertThat(request.getValue().getCurrent()).isEqualTo(3);
             assertThat(request.getValue().getSize()).isEqualTo(17);
             var wrapper = query.getValue();
-            String sql = wrapper.getSqlSegment();
-            assertThat(sql).contains("order_no IN").endsWith("ORDER BY created_at DESC");
+            String sql = wrapper.getSqlSegment().trim().replaceAll("\\s+", " ").replaceAll(" *, *", ",");
+            assertThat(sql).contains("order_no IN").endsWith("ORDER BY created_at DESC,id DESC");
             var bindings = wrapper.getParamNameValuePairs().values();
             if (status == null) {
                 assertThat(sql).doesNotContain("status");
