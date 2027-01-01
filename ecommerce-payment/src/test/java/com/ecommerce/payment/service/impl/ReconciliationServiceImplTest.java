@@ -16,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -38,6 +40,25 @@ class ReconciliationServiceImplTest {
     @InjectMocks private ReconciliationServiceImpl service;
 
     private Payment payment1, payment2;
+
+    private enum OrderScopeFailure {
+        ERROR_WITH_DATA, NULL_RESPONSE, NULL_DATA, EMPTY_LIST, CLIENT_EXCEPTION
+    }
+
+    private void stubOrderScope(OrderScopeFailure failure) {
+        var lookup = when(orderClient.listOrderNosByMerchant(2001L));
+        switch (failure) {
+            case ERROR_WITH_DATA -> {
+                Result<List<String>> response = Result.fail(500, "order lookup failed");
+                response.setData(List.of("ORD001"));
+                lookup.thenReturn(response);
+            }
+            case NULL_RESPONSE -> lookup.thenReturn(null);
+            case NULL_DATA -> lookup.thenReturn(Result.ok());
+            case EMPTY_LIST -> lookup.thenReturn(Result.ok(List.of()));
+            case CLIENT_EXCEPTION -> lookup.thenThrow(new IllegalStateException("offline"));
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -193,11 +214,10 @@ class ReconciliationServiceImplTest {
             assertThat(service.listReconciliations()).isEmpty();
         }
 
-        @Test
-        void shouldRejectReconciliationListOnFailedOrderScope() {
-            Result<List<String>> failure = Result.fail(500, "order lookup failed");
-            failure.setData(List.of("ORD001"));
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+        @ParameterizedTest
+        @EnumSource(OrderScopeFailure.class)
+        void shouldRejectReconciliationListOnFailedOrderScope(OrderScopeFailure failure) {
+            stubOrderScope(failure);
 
             var page = service.listByMerchant(2001L, 3, 17);
 
@@ -263,14 +283,13 @@ class ReconciliationServiceImplTest {
             assertThat(service.getReconciliationDetail(999L)).isNull();
         }
 
-        @Test
-        void shouldRejectReconciliationDetailOnFailedOrderScope() {
+        @ParameterizedTest
+        @EnumSource(OrderScopeFailure.class)
+        void shouldRejectReconciliationDetailOnFailedOrderScope(OrderScopeFailure failure) {
             Reconciliation reconciliation = new Reconciliation();
             reconciliation.setId(1L);
             when(reconciliationMapper.selectById(1L)).thenReturn(reconciliation);
-            Result<List<String>> failure = Result.fail(500, "order lookup failed");
-            failure.setData(List.of("ORD001"));
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+            stubOrderScope(failure);
 
             assertThat(service.getReconciliationDetailByMerchant(2001L, 1L)).isNull();
 

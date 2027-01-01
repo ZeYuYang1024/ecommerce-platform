@@ -13,6 +13,8 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
@@ -80,9 +82,10 @@ class MerchantSettlementFilterTest {
                 });
     }
 
-    @Test
-    void skipsQueriesWhenMerchantHasNoOrders() {
-        when(orderClient.listOrderNosByMerchant(MERCHANT_ID)).thenReturn(Result.ok(List.of()));
+    @ParameterizedTest
+    @MethodSource("com.ecommerce.payment.service.impl.MerchantOrderScopeTest#emptyResponses")
+    void skipsQueriesWhenMerchantHasNoOrders(Result<List<String>> response) {
+        when(orderClient.listOrderNosByMerchant(MERCHANT_ID)).thenReturn(response);
         assertEmptyWithoutQueries();
     }
 
@@ -96,6 +99,8 @@ class MerchantSettlementFilterTest {
         var page = service.listByMerchant(MERCHANT_ID, 2, 10);
 
         verify(orderClient).listOrderNosByMerchant(MERCHANT_ID);
+        assertThat(page.getCurrent()).isEqualTo(2);
+        assertThat(page.getSize()).isEqualTo(10);
         assertThat(page.getTotal()).isZero();
         assertThat(page.getRecords()).isEmpty();
         verifyNoInteractions(paymentMapper, refundMapper);
