@@ -25,7 +25,6 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -148,7 +147,7 @@ public class SettlementServiceImpl implements SettlementService {
 
     @Override
     public Page<SettlementVO> listByMerchant(Long merchantId, int page, int size) {
-        List<String> orderNos = loadMerchantOrderNos(merchantId);
+        List<String> orderNos = MerchantOrderScope.load(orderClient, merchantId);
         if (orderNos.isEmpty()) {
             return new Page<>(page, size, 0);
         }
@@ -216,15 +215,6 @@ public class SettlementServiceImpl implements SettlementService {
         vo.setStatus(s.getStatus());
         vo.setStatusText(s.getStatus() == 1 ? "已确认" : "草稿");
         return vo;
-    }
-
-    private List<String> loadMerchantOrderNos(Long merchantId) {
-        try {
-            var response = orderClient.listOrderNosByMerchant(merchantId);
-            return response.getData() != null ? response.getData() : Collections.emptyList();
-        } catch (Exception e) {
-            return Collections.emptyList();
-        }
     }
 
     private LocalDate resolveDate(LocalDateTime createdAt, LocalDateTime fallback) {
