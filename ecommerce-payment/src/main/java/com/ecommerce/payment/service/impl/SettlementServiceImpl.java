@@ -182,13 +182,13 @@ public class SettlementServiceImpl implements SettlementService {
                 .sorted(Map.Entry.<LocalDate, SettlementAccumulator>comparingByKey(Comparator.reverseOrder()))
                 .forEach(entry -> records.add(toMerchantSettlement(entry.getKey(), entry.getValue())));
 
-        int fromIndex = Math.max((page - 1) * size, 0);
+        long fromIndex = Math.max((page - 1L) * size, 0L);
         if (fromIndex >= records.size()) {
             return new Page<>(page, size, records.size());
         }
-        int toIndex = Math.min(fromIndex + size, records.size());
+        long toIndex = Math.min(fromIndex + size, records.size());
         Page<SettlementVO> result = new Page<>(page, size, records.size());
-        result.setRecords(records.subList(fromIndex, toIndex));
+        result.setRecords(records.subList((int) fromIndex, (int) toIndex));
         return result;
     }
 

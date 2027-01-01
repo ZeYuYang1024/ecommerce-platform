@@ -180,6 +180,57 @@ class SettlementServiceImplTest {
         }
 
         @Test
+        void shouldPageMerchantSettlementsAfterGroupingByDate() {
+            LocalDate latest = LocalDate.now().minusDays(1);
+            when(orderClient.listOrderNosByMerchant(2001L))
+                    .thenReturn(com.ecommerce.common.result.Result.ok(List.of("ORD001", "ORD002", "ORD003", "ORD004")));
+            Payment middle = buildPayment(1L, new BigDecimal("30"), 1, latest.minusDays(1).atStartOfDay());
+            Payment first = buildPayment(2L, new BigDecimal("50"), 1, latest.atTime(9, 0));
+            Payment oldest = buildPayment(3L, new BigDecimal("20"), 1, latest.minusDays(2).atStartOfDay());
+            Payment second = buildPayment(4L, new BigDecimal("40"), 1, latest.atTime(10, 0));
+            middle.setOrderNo("ORD001");
+            first.setOrderNo("ORD002");
+            oldest.setOrderNo("ORD003");
+            second.setOrderNo("ORD004");
+            when(paymentMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(List.of(middle, first, oldest, second));
+            Refund refund = buildRefund(1L, new BigDecimal("10"), 1, latest.atTime(12, 0));
+            refund.setOrderNo("ORD002");
+            when(refundMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(refund));
+
+            Page<SettlementVO> page = merchantPage(1, 2, 3);
+            assertThat(page.getRecords()).extracting(SettlementVO::getSettlementDate)
+                    .containsExactly(latest, latest.minusDays(1));
+            SettlementVO daily = page.getRecords().get(0);
+            assertThat(daily.getTotalPaymentCount()).isEqualTo(2);
+            assertThat(daily.getTotalRefundCount()).isEqualTo(1);
+            assertThat(daily.getNetAmount()).isEqualByComparingTo("80");
+            assertThat(merchantPage(2, 2, 3).getRecords()).extracting(SettlementVO::getSettlementDate)
+                    .containsExactly(latest.minusDays(2));
+            assertThat(merchantPage(3, 2, 3).getRecords()).isEmpty();
+            assertThat(merchantPage(2, 3, 3).getRecords()).isEmpty();
+            assertThat(merchantPage(Integer.MAX_VALUE, 2, 3).getRecords()).isEmpty();
+        }
+
+        @Test
+        void shouldReturnEmptyPageWithoutMerchantTransactions() {
+            when(orderClient.listOrderNosByMerchant(2001L))
+                    .thenReturn(com.ecommerce.common.result.Result.ok(List.of("ORD001")));
+            when(paymentMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+            when(refundMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of());
+
+            assertThat(merchantPage(1, 2, 0).getRecords()).isEmpty();
+        }
+
+        private Page<SettlementVO> merchantPage(int page, int size, int expectedTotal) {
+            Page<SettlementVO> result = service.listByMerchant(2001L, page, size);
+            assertThat(result.getCurrent()).isEqualTo(page);
+            assertThat(result.getSize()).isEqualTo(size);
+            assertThat(result.getTotal()).isEqualTo(expectedTotal);
+            return result;
+        }
+
+        @Test
         void shouldUseReadableStatusTextForPlatformSettlements() {
             DailySettlement settlement = new DailySettlement();
             settlement.setId(1L);
