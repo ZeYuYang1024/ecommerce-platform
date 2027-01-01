@@ -194,12 +194,28 @@ class ReconciliationServiceImplTest {
         }
 
         @Test
+        void shouldRejectReconciliationListOnFailedOrderScope() {
+            Result<List<String>> failure = Result.fail(500, "order lookup failed");
+            failure.setData(List.of("ORD001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+
+            var page = service.listByMerchant(2001L, 3, 17);
+
+            verify(orderClient).listOrderNosByMerchant(2001L);
+            verifyNoInteractions(reconciliationMapper, detailMapper);
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isZero();
+            assertThat(page.getRecords()).isEmpty();
+        }
+
+        @Test
         void shouldListReconciliationsByMerchant() {
             Reconciliation reconciliation = new Reconciliation();
             reconciliation.setId(1L);
             reconciliation.setBatchNo("REC001");
             reconciliation.setStatus(1);
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001", "ORD001")));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
             when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class)))
                     .thenReturn(Collections.singletonList(reconciliation));
 
@@ -248,13 +264,31 @@ class ReconciliationServiceImplTest {
         }
 
         @Test
+        void shouldRejectReconciliationDetailOnFailedOrderScope() {
+            Reconciliation reconciliation = new Reconciliation();
+            reconciliation.setId(1L);
+            when(reconciliationMapper.selectById(1L)).thenReturn(reconciliation);
+            Result<List<String>> failure = Result.fail(500, "order lookup failed");
+            failure.setData(List.of("ORD001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failure);
+
+            assertThat(service.getReconciliationDetailByMerchant(2001L, 1L)).isNull();
+
+            var order = inOrder(reconciliationMapper, orderClient);
+            order.verify(reconciliationMapper).selectById(1L);
+            order.verify(orderClient).listOrderNosByMerchant(2001L);
+            verifyNoMoreInteractions(reconciliationMapper, orderClient);
+            verifyNoInteractions(detailMapper);
+        }
+
+        @Test
         void shouldOnlyReturnMerchantReconciliationDetails() {
             Reconciliation reconciliation = new Reconciliation();
             reconciliation.setId(1L);
             reconciliation.setBatchNo("REC001");
             reconciliation.setStatus(1);
             when(reconciliationMapper.selectById(1L)).thenReturn(reconciliation);
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001", "ORD001")));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
 
             ReconciliationDetail ownDetail = new ReconciliationDetail();
             ownDetail.setId(1L);
