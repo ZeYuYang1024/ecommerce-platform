@@ -94,12 +94,17 @@ public class ReconciliationServiceImpl implements ReconciliationService {
             orderNos.addAll(refundOrderNos);
             List<String> missing = orderNos.stream().filter(number -> !byOrder.containsKey(number)).toList();
             for (int startAt = 0; startAt < missing.size(); startAt += 100) {
-                var response = orderClient.getOrdersByNumberForRecon(
-                        missing.subList(startAt, Math.min(startAt + 100, missing.size())));
+                List<String> requested = missing.subList(startAt, Math.min(startAt + 100, missing.size()));
+                var response = orderClient.getOrdersByNumberForRecon(requested);
                 if (response == null || response.getCode() != 200 || response.getData() == null) {
-                    return failSource(batch);
+                    throw new IllegalStateException("Order source unavailable");
                 }
-                response.getData().forEach(row -> byOrder.put(row.getOrderNo(), row));
+                for (ReconOrderVO row : response.getData()) {
+                    if (row == null || row.getOrderNo() == null || !requested.contains(row.getOrderNo())) {
+                        throw new IllegalStateException("Invalid order in reconciliation batch");
+                    }
+                    byOrder.put(row.getOrderNo(), row);
+                }
             }
         } catch (RuntimeException unavailable) {
             return failSource(batch);
