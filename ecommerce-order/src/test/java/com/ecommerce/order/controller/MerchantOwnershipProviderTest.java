@@ -20,8 +20,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class MerchantOwnershipProviderTest {
     @ParameterizedTest
-    @CsvSource({"owned,true", "denied,false"})
-    void merchantOwnershipV1(String state, boolean expected) throws Exception {
+    @CsvSource({
+            "owned,true,2001,2001",
+            "denied,false,2001,2001",
+            "owned,true,9007199254740993,9007199254740993",
+            "denied,false,9007199254740993,9007199254740993",
+            "owned,true,9223372036854775807,9223372036854775807",
+            "denied,false,9223372036854775807,9223372036854775807"
+    })
+    void merchantOwnershipV1(String state, boolean expected, String merchantIdText, Long merchantId) throws Exception {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var sample = new ClassPathResource("contracts/merchant-ownership-v1.json");
@@ -31,20 +38,21 @@ class MerchantOwnershipProviderTest {
             assertThat(data.isBoolean()).isTrue();
             assertThat(data.booleanValue()).isEqualTo(expected);
             var query = contract.required("query");
+            assertThat(query.required("merchantId").stringValue()).isEqualTo("2001");
             assertThat(contract.required("method").stringValue()).isEqualTo("GET");
             var path = contract.required("path").stringValue();
             assertThat(path).isEqualTo("/api/v1/internal/orders/merchant/owns-entire-order");
             var api = mock(OrderInternalApi.class);
-            when(api.merchantOwnsEntireOrder(2001L, "ORDER-1")).thenReturn(expected);
+            when(api.merchantOwnsEntireOrder(merchantId, "ORDER-1")).thenReturn(expected);
             var mvc = MockMvcBuilders.standaloneSetup(new OrderInternalController(api))
                     .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper)).build();
 
             var response = mvc.perform(get(path)
-                            .param("merchantId", query.required("merchantId").stringValue())
+                            .param("merchantId", merchantIdText)
                             .param("orderNo", query.required("orderNo").stringValue()))
                     .andExpect(status().isOk()).andReturn().getResponse();
             assertThat(mapper.readTree(response.getContentAsByteArray())).isEqualTo(body);
-            verify(api).merchantOwnsEntireOrder(2001L, "ORDER-1");
+            verify(api).merchantOwnsEntireOrder(merchantId, "ORDER-1");
             verifyNoMoreInteractions(api);
         }
     }
