@@ -199,7 +199,7 @@ class ReconciliationServiceImplTest {
             reconciliation.setId(1L);
             reconciliation.setBatchNo("REC001");
             reconciliation.setStatus(1);
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001", "ORD001")));
             when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class)))
                     .thenReturn(Collections.singletonList(reconciliation));
 
@@ -254,7 +254,7 @@ class ReconciliationServiceImplTest {
             reconciliation.setBatchNo("REC001");
             reconciliation.setStatus(1);
             when(reconciliationMapper.selectById(1L)).thenReturn(reconciliation);
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001", "ORD001")));
 
             ReconciliationDetail ownDetail = new ReconciliationDetail();
             ownDetail.setId(1L);

@@ -298,13 +298,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
     }
 
     private Set<String> loadMerchantOrderNos(Long merchantId) {
-        try {
-            var response = orderClient.listOrderNosByMerchant(merchantId);
-            List<String> orderNos = response.getData() != null ? response.getData() : Collections.emptyList();
-            return new HashSet<>(orderNos);
-        } catch (Exception e) {
-            return Collections.emptySet();
-        }
+        return new HashSet<>(MerchantOrderScope.load(orderClient, merchantId));
     }
 
     private ReconciliationVO toMerchantView(Reconciliation rec, Set<String> merchantOrderNos, boolean includeDetails) {
