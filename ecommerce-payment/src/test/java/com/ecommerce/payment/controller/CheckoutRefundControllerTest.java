@@ -369,6 +369,21 @@ class CheckoutRefundControllerTest {
         assertForbidden(get(PATH).header(HEADER, ORDER, MEMBER));
     }
 
+    private static List<Arguments> mixedValidAndWrongTokens() {
+        return List.of(Arguments.of(ORDER, WRONG), Arguments.of(WRONG, ORDER),
+                Arguments.of(MEMBER, WRONG), Arguments.of(WRONG, MEMBER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("mixedValidAndWrongTokens")
+    void rejectsMixedValidAndWrongTokensBeforePaginationValidation(String first, String second) throws Exception {
+        assertForbidden(get(PATH).header(HEADER, first, second));
+        assertForbidden(get(PATH).header(HEADER, first, second).param("cursor", "17", "17"));
+        assertForbidden(get(PATH).header(HEADER, first, second).param("cursor", "17", "23"));
+        assertForbidden(get(PATH).header(HEADER, first, second).param("limit", "1", "1"));
+        assertForbidden(get(PATH).header(HEADER, first, second).param("limit", "1", "2"));
+    }
+
     @Test
     void rejectsCommaJoinedTokensInOneHeader() throws Exception {
         assertForbidden(get(PATH).header(HEADER, ORDER + "," + MEMBER));
