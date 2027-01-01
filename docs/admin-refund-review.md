@@ -1,27 +1,24 @@
-# 管理端退款 HTTP 契约审查
+# 管理端退款 HTTP 业务异常复审
 
-**结论：设计可行，建议在迁移前补齐控制器测试。** 基线 `7fec00df` 的 `AdminPaymentController` 已分别委派普通退款和发货后退款。支付模块的 `AdminPaymentControllerTest` 与 `AdminPaymentControllerValidationTest` 均只覆盖 Outbox，无法发现发货后退款误调普通退款、查询参数互换或退款校验失效。
+## 双基线与冲突处理
 
-## 成功路径
+本地原基线 `7fec00df` 的两份 `AdminPaymentController*Test` 只测 Outbox。本地工作树 `7f242bb8` 已新增 `AdminRefundHttpTest.java`，覆盖两路 POST 成功、缺省字段、三类非法输入和 GET 查询。用 `git show origin/master:<路径>` 对照发现，远端 `cefc7ac7` 独立新增了同名文件，覆盖范围更广。
 
-用 standalone MockMvc、真实 Bean Validation、公共模块的 `GlobalExceptionHandler` 和模拟的 `PaymentService`。固定以下公开路径，每次请求只允许表中调用一次，并用 `verifyNoMoreInteractions` 排除额外调用。成功均断言 HTTP 200 和 `$.code == 200`。
+合并时完整保留远端支付模块 `controller/AdminRefundHttpTest.java` 的 23 例（每路 3 个成功、8 个校验拒绝，另有 1 个双标识 GET），包括字段上下界与缺省值。不要拼接本地重复用例。检索远端测试中的 `AdminPaymentController`、管理端退款路径及 `refundAfterShipment`，两份旧控制器测试仍只测 Outbox，同名新测试未模拟退款服务抛出 `BusinessException`。缺口是合法请求通过校验后，业务拒绝能否原样返回。
 
-| 请求 | PaymentService 调用 |
-| --- | --- |
-| POST `/api/v1/admin/payment/{orderNo}/refund` | `refund(orderNo, request)` |
-| POST `/api/v1/admin/payment/{orderNo}/refund-after-shipment` | `refundAfterShipment(orderNo, request)` |
-| GET `/api/v1/admin/payment/{orderNo}/refund-requests/{requestId}` | `manualRefundResult(orderNo, requestId)` |
+## 两个可达的拒绝场景
 
-两条 POST 各测完整 JSON 和仅传 `reason`。核对路径订单号及捕获的 `RefundRequest` 中的 `reason`、`amount`（按 BigDecimal 数值比较）、`clientRequestId`，缺省时后两项均为 null。两路返回不同的 `PaymentVO`，核对 `$.data` 中的 `paymentNo`、`orderNo` 和 `status`。GET 使用不同的订单号和请求号，按顺序验证入参，逐项断言 `ManualRefundResult` 的 `status`、`refundNo`、`failureReason`，用非空值防止漏字段。
+两基线的 `AdminPaymentController` 均在服务返回后才调用 `Result.ok`。`PaymentServiceImpl` 的两个入口分别以 `false` 和 `true` 调用 `requestManualRefund`，共享下列检查。选用不同错误便于发现响应串用，两种错误在两路都可达。
 
-## 拒绝路径与边界
+在 `/api/v1/admin/payment/ORDER-42` 后追加表中路径，发送 JSON。两例均应返回 **HTTP 200**。
 
-两条 POST 各用合法 JSON 单独引入一项错误，共六例。每例确认 `@Valid` 触发 `MethodArgumentNotValidException`、HTTP 400、`$.code == 400` 和 `verifyNoInteractions(paymentService)`。检查 `$.message` 的字段前缀，避免依赖默认译文或误把 JSON 解析失败当作校验成功。
-
-| 字段 | 实际约束 | 非法值与消息断言 |
+| POST 后缀与唯一服务方法 | 合法请求及真实触发条件 | PaymentErrorCode 与精确响应体 |
 | --- | --- | --- |
-| reason | 非空白，最长 256 字符 | 纯空格，前缀 `reason:` |
-| amount | 至少 0.01，整数最多 8 位、小数最多 2 位 | 数字 0，精确匹配 `amount: amount must be greater than 0` |
-| clientRequestId | `[A-Za-z0-9_-]{1,64}` | `bad/id`，前缀 `clientRequestId:` |
+| `/refund` → `refund` | `{"reason":"duplicate"}`。查到支付记录，状态为 0，不属于允许的 1、3 | `PAYMENT_NOT_PAID` → `{"code":50010003,"message":"订单未支付，无法退款"}` |
+| `/refund-after-shipment` → `refundAfterShipment` | `{"reason":"damaged","amount":10.01,"clientRequestId":"key-42"}`。状态为 1，来源校验通过，支付金额为 10.00。请求金额符合 DTO 约束但超过支付金额 | `REFUND_AMOUNT_INVALID` → `{"code":50010005,"message":"退款金额不合法"}` |
 
-仅限本地离线验证。后续应确认临时错路由及移除校验均使对应测试失败，恢复后重跑模块回归。本审查未执行变异或回归，控制器测试也无法证明网关鉴权、真实退款状态流转或持久化正确。
+## 合并后验收
+
+复用远端 standalone MockMvc 和真实 `GlobalExceptionHandler`，仅模拟对应的 `PaymentService` 方法抛出 `new BusinessException(PaymentErrorCode.…)`。表中支付状态和金额用于说明可达性，无需构造数据库或订单服务。每例验证订单号和请求字段、正确方法恰好一次，并用 `verifyNoMoreInteractions(paymentService)` 排除重试和跨路调用。
+
+`handleBusinessException` 返回 `Result.fail(e.getErrorCode())`，未改变 HTTP 状态。`Result` 按 `NON_NULL` 省略空数据。断言表中固定数字和公开消息，并用 `jsonPath("$.data").doesNotHaveJsonPath()` 排除显式 null 和成功数据。原有 HTTP 400 校验拒绝仍应零委派。合并树上离线运行支付回归，并确认临时吞异常返回成功会使新增用例失败，恢复后复测。本次复审仅核对源码与测试，不涉及生产操作。
