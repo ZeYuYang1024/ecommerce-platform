@@ -224,7 +224,7 @@ class ReconciliationServiceImplTest {
             assertThat(page.getCurrent()).isEqualTo(Integer.MAX_VALUE);
             assertThat(page.getSize()).isEqualTo(2);
             assertThat(page.getTotal()).isEqualTo(3);
-            assertThat(page.getRecords()).extracting(ReconciliationVO::getBatchNo).isEmpty();
+            assertThat(page.getRecords()).isEmpty();
         }
 
         @Test
