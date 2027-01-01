@@ -35,3 +35,11 @@
 支付 MockMvc 使用 JacksonConfig 提供的 JsonMapper，完整 data 比对通过，确认 userId 和 afterSaleId 均为字符串，refundAttempt 和三项金额为数字。订单和会员直接解码样本原文，大游标用例修改 JSON 树时使用 BigDecimal 并保留尾零。
 
 离线运行三类测试共 56 项通过。仅将样本 refundAmount 改为 12.35，使用 -Dmaven.test.failure.ignore=true 让依赖模块继续执行，逐份核对 Surefire 报告，三端各有一项因 12.34 与 12.35 不符而失败。恢复样本并去掉该选项后 56 项全部通过。
+
+## 空末页共享契约复核
+
+在 `27ca1a99` 上，订单和会员的 `LAST_PAGE` 均为 `{"code":200,"message":"success","data":{"items":[]}}`。两端都在订单 O1 的游标 23 和无订单过滤的大游标 9007199254740995 后使用它，并断言空列表及游标为 null。支付的 `acceptsMaximumBoundsAndReturnsLastPage` 使用 `doesNotExist()`，该断言允许字段缺失或显式 null。现有测试无法锁定三端共用的末页 JSON 形态。
+
+建议共享。先用首屏的 JacksonConfig 和 MockMvc 配置取得真实响应，账本独立返回 `new RefundPage(List.of(), null)`。若实际输出包含 `"nextCursor":null`，共享样本须保留该字段。支付在首屏资源旁维护唯一末页文件，校验 HTTP 200、数字 code 200 和完整 data 树，严格区分缺失与 null。两客户端复用首屏寻址逻辑读取同一文件，无内联回退，保留两条路径的请求参数、空列表和终止断言，以及支付的双令牌最大边界测试。
+
+验收时仅把样本 data.nextCursor 设为字符串 "24"，检查支付因 data 不一致、订单和会员因游标非空分别失败。还原后重新运行三端测试并核对 Surefire 报告。
