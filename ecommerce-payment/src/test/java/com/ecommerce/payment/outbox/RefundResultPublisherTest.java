@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -23,6 +24,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -137,6 +139,53 @@ class RefundResultPublisherTest {
                 null, "ORD-52", 92L, null, "FULL", "FAILED",
                 LocalDateTime.of(2026, 6, 3, 14, 52, 36), null, null,
                 "支付状态不支持此次退款", 0, null, "ORD-52:REQ-91"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void continuesBatchAfterMalformedRefund(boolean failureRecorded) {
+        OutboxMessage broken = new OutboxMessage();
+        broken.setId(LEASE.messageId());
+        broken.setTopic(TOPIC);
+        broken.setAggregateId("801:1");
+        broken.setPayloadJson("{");
+
+        var nextLease = new OutboxLease(43L, LocalDateTime.of(2026, 6, 3, 12, 6), 1);
+        OutboxMessage next = new OutboxMessage();
+        next.setId(nextLease.messageId());
+        next.setTopic(TOPIC);
+        next.setAggregateId("802:2");
+        next.setPayloadJson("""
+                {
+                  "refundNo":"REF-2", "orderNo":"ORD-2", "userId":102,
+                  "refundAmount":12.30, "refundType":"FULL", "refundStatus":"SUCCESS",
+                  "occurredAt":"2026-06-03 11:05:31", "idempotencyKey":"payment-refund:ORD-2:REF-2",
+                  "afterSaleId":802, "refundAttempt":2, "cumulativeRefundAmount":12.30
+                }
+                """);
+        when(outboxService.loadPendingBatch(20)).thenReturn(List.of(broken, next));
+        when(outboxService.markSending(broken)).thenReturn(Optional.of(LEASE));
+        when(outboxService.markSending(next)).thenReturn(Optional.of(nextLease));
+        when(outboxService.markFailed(same(LEASE), anyString())).thenReturn(failureRecorded);
+        var result = new SendResult();
+        result.setSendStatus(SendStatus.SEND_OK);
+        when(rocketMQTemplate.syncSend(eq(TOPIC), any(OrderRefundedMessage.class))).thenReturn(result);
+        when(outboxService.markSent(nextLease)).thenReturn(true);
+
+        new PaymentOutboxPublisher(outboxService, rocketMQTemplate, JsonMapper.builder().build()).publishPendingMessages();
+
+        verify(outboxService).loadPendingBatch(20);
+        verify(outboxService).markSending(same(broken));
+        verify(outboxService).markFailed(same(LEASE), anyString());
+        verify(outboxService).markSending(same(next));
+        var payload = ArgumentCaptor.forClass(OrderRefundedMessage.class);
+        verify(rocketMQTemplate).syncSend(eq(TOPIC), payload.capture());
+        assertThat(payload.getValue()).usingRecursiveComparison().isEqualTo(new OrderRefundedMessage(
+                "REF-2", "ORD-2", 102L, new BigDecimal("12.30"), "FULL", "SUCCESS",
+                LocalDateTime.of(2026, 6, 3, 11, 5, 31), "payment-refund:ORD-2:REF-2",
+                802L, null, 2, new BigDecimal("12.30"), null));
+        verify(outboxService).markSent(same(nextLease));
+        verifyNoMoreInteractions(rocketMQTemplate, outboxService);
     }
 
     private OrderRefundedMessage publish(Delivery delivery, String outcomeKey, String json) {
