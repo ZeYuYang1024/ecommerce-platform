@@ -18,6 +18,7 @@ import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.client.OrderClient;
+import com.ecommerce.payment.client.OrderClientFallback;
 import com.ecommerce.payment.common.PaymentErrorCode;
 import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
@@ -61,6 +62,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -144,6 +146,60 @@ class PaymentServiceImplTest {
             assertThat(body.path("afterShipment").isBoolean()).isTrue();
             assertThat(afterShipment ? body.path("amount").isNumber() : body.path("amount").isNull()).isTrue();
             assertThat(body).isEqualTo(mapper.readTree(Files.readAllBytes(sample)).path(afterShipment ? "after" : "before"));
+        }
+    }
+
+    @Nested
+    class ManualRefundSubmissionFailureTests {
+        // Keep stubbed retries visible to verifyNoMoreInteractions under Mockito strict stubbing.
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void nullReplyReportsUnavailable(boolean afterShipment) {
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenReturn(null);
+            assertSubmissionFailure(afterShipment, "null-reply", 50010007, "订单服务暂不可用，请重试");
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void preservesFallbackError(boolean afterShipment) {
+            var fallback = new OrderClientFallback().create(new IllegalStateException());
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenAnswer(invocation ->
+                    fallback.requestManualRefund(invocation.getArgument(0), invocation.getArgument(1)));
+            assertSubmissionFailure(afterShipment, "fallback", 503, "订单服务暂不可用，请重试");
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void preservesOrderRejection(boolean afterShipment) {
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenReturn(Result.fail(409, "订单状态不允许退款"));
+            assertSubmissionFailure(afterShipment, "rejected", 409, "订单状态不允许退款");
+        }
+
+        private void assertSubmissionFailure(boolean afterShipment, String scenario, int code, String message) {
+            when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            String orderNo = payment.getOrderNo();
+            String requestId = scenario + (afterShipment ? "-after" : "-before");
+            BigDecimal amount = afterShipment ? new BigDecimal("12.34") : null;
+            var expected = new ManualRefundCommand(requestId, "damaged item", amount, afterShipment);
+            var request = new RefundRequest();
+            request.setClientRequestId(requestId);
+            request.setReason("  damaged item  ");
+            request.setAmount(amount);
+
+            var error = assertThrows(BusinessException.class, () -> {
+                if (afterShipment) {
+                    service.refundAfterShipment(orderNo, request);
+                } else {
+                    service.refund(orderNo, request);
+                }
+            });
+            assertThat(error.getErrorCode().getCode()).isEqualTo(code);
+            assertThat(error.getMessage()).isEqualTo(message);
+            verify(orderClient).requestManualRefund(orderNo, expected);
+            verifyNoMoreInteractions(orderClient);
+            verify(paymentMapper).selectOne(any(LambdaQueryWrapper.class));
+            verifyNoMoreInteractions(paymentMapper);
+            verifyNoInteractions(refundMapper, outboxService);
         }
     }
 
