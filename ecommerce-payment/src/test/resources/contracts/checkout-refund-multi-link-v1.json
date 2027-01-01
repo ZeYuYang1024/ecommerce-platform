@@ -1,0 +1,45 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "items": [
+      {
+        "paymentNo": "payA",
+        "refundNo": "R3",
+        "orderNo": "A",
+        "userId": "701",
+        "paidAmount": 17.00,
+        "refundAmount": 10.00,
+        "cumulativeRefundAmount": 17.00,
+        "refundType": "FULL",
+        "refundStatus": "SUCCESS",
+        "occurredAt": "2026-01-04T03:04:05Z",
+        "associations": [
+          {
+            "requestKey": "A:third",
+            "afterSaleId": null,
+            "manualRefundKey": "A:third",
+            "refundAttempt": null,
+            "origin": "MANUAL"
+          },
+          {
+            "requestKey": "A",
+            "afterSaleId": null,
+            "manualRefundKey": null,
+            "refundAttempt": null,
+            "origin": "COMPENSATION"
+          },
+          {
+            "requestKey": "9:2",
+            "afterSaleId": "9",
+            "manualRefundKey": null,
+            "refundAttempt": 2,
+            "origin": "AFTER_SALE"
+          }
+        ],
+        "originalMessage": "{\"refundNo\":\"R3\",\"orderNo\":\"A\",\"refundAmount\":10,\"refundType\":\"FULL\",\"refundStatus\":\"SUCCESS\",\"idempotencyKey\":\"payment-refund:A:R3\",\"refundAttempt\":0,\"cumulativeRefundAmount\":17,\"manualRefundKey\":\"A:third\"}"
+      }
+    ],
+    "nextCursor": null
+  }
+}
