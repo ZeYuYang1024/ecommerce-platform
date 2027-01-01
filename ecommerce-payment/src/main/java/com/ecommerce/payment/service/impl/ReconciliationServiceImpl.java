@@ -69,6 +69,11 @@ public class ReconciliationServiceImpl implements ReconciliationService {
                 throw new IllegalStateException("Order source unavailable");
             }
             orders = response.getData();
+            for (ReconOrderVO order : orders) {
+                if (order == null || order.getOrderNo() == null || order.getOrderNo().isBlank()) {
+                    throw new IllegalStateException("Invalid order in reconciliation window");
+                }
+            }
         } catch (RuntimeException unavailable) {
             return failSource(batch);
         }
