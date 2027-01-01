@@ -64,23 +64,38 @@ class CheckoutRefundControllerTest {
                 List.of(link), "refund confirmed");
         when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(evidence), "23"));
 
+        assertSharedPage(get(PATH).header(HEADER, ORDER), "checkout-refund-page-v1.json");
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    @Test
+    void lastPageMatchesSharedContract() throws Exception {
+        when(ledger.page("O1", 23L, 100)).thenReturn(new RefundPage(List.of(), null));
+
+        assertSharedPage(get(PATH).header(HEADER, ORDER)
+                .param("orderNo", "O1").param("cursor", "23").param("limit", "100"),
+                "checkout-refund-last-page-v1.json");
+        verify(ledger).page("O1", 23L, 100);
+        verifyNoMoreInteractions(ledger);
+    }
+
+    private void assertSharedPage(MockHttpServletRequestBuilder request, String filename) throws Exception {
         try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
             var mapper = context.getBean(JsonMapper.class);
             var client = standaloneSetup(new CheckoutRefundController(ledger, ORDER, MEMBER))
                     .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
                     .build();
-            var body = client.perform(get(PATH).header(HEADER, ORDER))
+            var body = client.perform(request)
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
             var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
-            var sample = new ClassPathResource("contracts/checkout-refund-page-v1.json");
+            var sample = new ClassPathResource("contracts/" + filename);
             var expected = reader.readTree(sample.getContentAsByteArray());
             var actual = reader.readTree(body);
             assertThat(expected.required("code")).isEqualTo(mapper.valueToTree(200));
             assertThat(actual.required("code")).isEqualTo(expected.required("code"));
             assertThat(actual.required("data")).isEqualTo(expected.required("data"));
         }
-        verify(ledger).page(null, 0L, 100);
-        verifyNoMoreInteractions(ledger);
     }
 
     @Test
