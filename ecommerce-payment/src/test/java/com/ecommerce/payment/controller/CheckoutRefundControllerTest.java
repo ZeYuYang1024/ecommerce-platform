@@ -4,6 +4,7 @@ import com.ecommerce.common.checkout.CheckoutV2.Association;
 import com.ecommerce.common.checkout.CheckoutV2.RefundEvidence;
 import com.ecommerce.common.checkout.CheckoutV2.RefundPage;
 import com.ecommerce.common.checkout.CheckoutV2.RefundType;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.payment.service.RefundLedger;
 import org.junit.jupiter.api.Test;
@@ -11,14 +12,21 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.mock;
@@ -45,6 +53,34 @@ class CheckoutRefundControllerTest {
 
     private MockMvc mvc(String orderToken, String memberToken) {
         return standaloneSetup(new CheckoutRefundController(ledger, orderToken, memberToken)).build();
+    }
+
+    @Test
+    void firstPageMatchesSharedContract() throws Exception {
+        var link = new Association("req1", 41L, "manual1", 2, "V2");
+        var evidence = new RefundEvidence("P1", "R1", "O1", 17L,
+                new BigDecimal("100.00"), new BigDecimal("12.34"), new BigDecimal("42.34"),
+                RefundType.PARTIAL, "SUCCESS", Instant.parse("2026-01-02T03:04:05Z"),
+                List.of(link), "refund confirmed");
+        when(ledger.page(null, 0L, 100)).thenReturn(new RefundPage(List.of(evidence), "23"));
+
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            var client = standaloneSetup(new CheckoutRefundController(ledger, ORDER, MEMBER))
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build();
+            var body = client.perform(get(PATH).header(HEADER, ORDER))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+            var reader = mapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+            var sample = new ClassPathResource("contracts/checkout-refund-page-v1.json");
+            var expected = reader.readTree(sample.getContentAsByteArray());
+            var actual = reader.readTree(body);
+            assertThat(expected.required("code")).isEqualTo(mapper.valueToTree(200));
+            assertThat(actual.required("code")).isEqualTo(expected.required("code"));
+            assertThat(actual.required("data")).isEqualTo(expected.required("data"));
+        }
+        verify(ledger).page(null, 0L, 100);
+        verifyNoMoreInteractions(ledger);
     }
 
     @Test

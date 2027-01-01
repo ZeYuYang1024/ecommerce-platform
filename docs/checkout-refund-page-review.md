@@ -29,3 +29,9 @@
 - Jackson 按代理传入的实际返回类型解码，核对成功的 `Result<RefundPage>`、支付号、退款号、订单号、用户、三项金额、退款枚举、状态、时间、关联、原消息及 nextCursor。末页应为项目空列表且 nextCursor 为 null。
 
 方案可离线执行。代理测试中令牌和页大小由测试传入，无法验证驱动选取配置或生产解码器装配。
+
+## 同步 7ab0a0b8 后的实现验收
+
+支付 MockMvc 使用 JacksonConfig 提供的 JsonMapper，完整 data 比对通过，确认 userId 和 afterSaleId 均为字符串，refundAttempt 和三项金额为数字。订单和会员直接解码样本原文，大游标用例修改 JSON 树时使用 BigDecimal 并保留尾零。
+
+离线运行三类测试共 56 项通过。仅将样本 refundAmount 改为 12.35，使用 -Dmaven.test.failure.ignore=true 让依赖模块继续执行，逐份核对 Surefire 报告，三端各有一项因 12.34 与 12.35 不符而失败。恢复样本并去掉该选项后 56 项全部通过。

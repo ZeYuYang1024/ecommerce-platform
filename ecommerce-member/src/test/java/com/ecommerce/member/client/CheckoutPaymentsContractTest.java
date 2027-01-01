@@ -13,11 +13,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.ParameterizedTypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,19 +33,26 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class CheckoutPaymentsContractTest {
     private static final String TOKEN = "refund-consumer-test-token-0123456789";
-    private static final String FIRST_PAGE = """
-            {"code":200,"message":"success","data":{"items":[{
-              "paymentNo":"P1","refundNo":"R1","orderNo":"O1","userId":17,
-              "paidAmount":100.00,"refundAmount":12.34,"cumulativeRefundAmount":42.34,
-              "refundType":"PARTIAL","refundStatus":"SUCCESS","occurredAt":"2026-01-02T03:04:05Z",
-              "associations":[{"requestKey":"req1","afterSaleId":41,"manualRefundKey":"manual1",
-                               "refundAttempt":2,"origin":"V2"}],
-              "originalMessage":"refund confirmed"
-            }],"nextCursor":"23"}}
-            """;
+    private static final String FIRST_PAGE = readFirstPage();
     private static final String LAST_PAGE = """
             {"code":200,"message":"success","data":{"items":[]}}
             """;
+
+    private static String readFirstPage() {
+        var resource = Path.of("ecommerce-payment/src/test/resources/contracts/checkout-refund-page-v1.json");
+        var start = Path.of("").toAbsolutePath();
+        for (var dir = start; dir != null; dir = dir.getParent()) {
+            var file = dir.resolve(resource);
+            if (Files.isRegularFile(file)) {
+                try {
+                    return Files.readString(file);
+                } catch (IOException e) {
+                    throw new UncheckedIOException("Cannot read " + file, e);
+                }
+            }
+        }
+        throw new AssertionError("Missing " + resource + " searching upwards from " + start);
+    }
 
     @Test
     void globalScanOmitsMissingOrderAndCursor() {
@@ -58,7 +72,13 @@ class CheckoutPaymentsContractTest {
 
     @Test
     void globalScanPreservesLargeCursorsAcrossPages() {
-        var response = FIRST_PAGE.replace("\"nextCursor\":\"23\"", "\"nextCursor\":\"9007199254740995\"");
+        var mapper = JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+                .build();
+        var root = mapper.readTree(FIRST_PAGE);
+        ((ObjectNode) root.required("data")).put("nextCursor", "9007199254740995");
+        var response = mapper.writeValueAsString(root);
         var page = fetch(null, "9007199254740993", response, "cursor=9007199254740993", "limit=100");
 
         assertThat(page.items()).isNotEmpty();
