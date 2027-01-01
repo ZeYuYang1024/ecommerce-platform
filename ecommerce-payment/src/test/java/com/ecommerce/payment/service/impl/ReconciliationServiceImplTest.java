@@ -1,5 +1,7 @@
 package com.ecommerce.payment.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecommerce.common.dto.ReconOrderVO;
 import com.ecommerce.common.result.Result;
@@ -12,12 +14,16 @@ import com.ecommerce.payment.entity.Refund;
 import com.ecommerce.payment.mapper.PaymentMapper;
 import com.ecommerce.payment.mapper.ReconciliationDetailMapper;
 import com.ecommerce.payment.mapper.ReconciliationMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -38,6 +44,14 @@ class ReconciliationServiceImplTest {
     @Mock private com.ecommerce.payment.mapper.RefundMapper refundMapper;
     @Mock private OrderClient orderClient;
     @InjectMocks private ReconciliationServiceImpl service;
+
+    @Captor private ArgumentCaptor<LambdaQueryWrapper<Reconciliation>> batchQuery;
+
+    @BeforeAll
+    static void initializeBatchMetadata() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(),
+                Reconciliation.class.getName()), Reconciliation.class);
+    }
 
     private Payment payment1, payment2;
 
@@ -196,6 +210,11 @@ class ReconciliationServiceImplTest {
 
     @Nested
     class ListTests {
+        private void verifyBatchOrder() {
+            verify(reconciliationMapper).selectList(batchQuery.capture());
+            assertThat(batchQuery.getValue().getSqlSegment().trim()).isEqualTo("ORDER BY created_at DESC,id DESC");
+        }
+
         @Test
         void shouldListReconciliations() {
             Reconciliation r = new Reconciliation();
@@ -203,6 +222,7 @@ class ReconciliationServiceImplTest {
             when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class)))
                     .thenReturn(Collections.singletonList(r));
             List<ReconciliationVO> list = service.listReconciliations();
+            verifyBatchOrder();
             assertThat(list).hasSize(1);
             assertThat(list.get(0).getStatusText()).isEqualTo("已完成");
         }
@@ -261,7 +281,7 @@ class ReconciliationServiceImplTest {
             var details = when(detailMapper.selectList(any(LambdaQueryWrapper.class)));
             for (String batchNo : List.of("A", "X", "B", "C")) {
                 Reconciliation batch = new Reconciliation();
-                batch.setId(batches.size() + 1L);
+                batch.setId(4L - batches.size());
                 batch.setBatchNo(batchNo);
                 batch.setStatus(1);
                 batches.add(batch);
@@ -293,6 +313,7 @@ class ReconciliationServiceImplTest {
             stubMixedMerchantBatches();
 
             var page = service.listByMerchant(2001L, 2, 2);
+            verifyBatchOrder();
 
             assertThat(page.getCurrent()).isEqualTo(2);
             assertThat(page.getSize()).isEqualTo(2);

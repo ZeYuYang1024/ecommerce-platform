@@ -89,7 +89,7 @@ class AdminReconciliationQueryTest {
         verifyNoInteractions(details);
         assertThat(page.getValue().getCurrent()).isEqualTo(current);
         assertThat(page.getValue().getSize()).isEqualTo(size);
-        assertThat(batchQuery.getValue().getSqlSegment().trim()).isEqualTo("ORDER BY created_at DESC");
+        assertThat(batchQuery.getValue().getSqlSegment().trim()).isEqualTo("ORDER BY created_at DESC,id DESC");
         assertThat(result.getCurrent()).isEqualTo(current);
         assertThat(result.getSize()).isEqualTo(size);
         assertThat(result.getTotal()).isEqualTo(total);
