@@ -193,6 +193,31 @@ class ReconciliationServiceImplTest {
             assertThat(service.listReconciliations()).isEmpty();
         }
 
+        @Test
+        void shouldListReconciliationsByMerchant() {
+            Reconciliation reconciliation = new Reconciliation();
+            reconciliation.setId(1L);
+            reconciliation.setBatchNo("REC001");
+            reconciliation.setStatus(1);
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
+            when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(Collections.singletonList(reconciliation));
+
+            ReconciliationDetail detail = new ReconciliationDetail();
+            detail.setId(1L);
+            detail.setReconciliationId(1L);
+            detail.setOrderNo("ORD001");
+            detail.setRecordType("ORDER");
+            detail.setMatchStatus("MATCHED");
+            when(detailMapper.selectList(any(LambdaQueryWrapper.class)))
+                    .thenReturn(Collections.singletonList(detail));
+
+            var page = service.listByMerchant(2001L, 1, 10);
+
+            assertThat(page.getRecords()).hasSize(1);
+            assertThat(page.getRecords().get(0).getBatchNo()).isEqualTo("REC001");
+        }
+
         private void stubMixedMerchantBatches() {
             when(orderClient.listOrderNosByMerchant(2001L))
                     .thenReturn(Result.ok(List.of("ORD-A", "ORD-B", "ORD-C")));
@@ -237,31 +262,6 @@ class ReconciliationServiceImplTest {
             assertThat(page.getSize()).isEqualTo(2);
             assertThat(page.getTotal()).isEqualTo(3);
             assertThat(page.getRecords()).extracting(ReconciliationVO::getBatchNo).containsExactly("C");
-        }
-
-        @Test
-        void shouldListReconciliationsByMerchant() {
-            Reconciliation reconciliation = new Reconciliation();
-            reconciliation.setId(1L);
-            reconciliation.setBatchNo("REC001");
-            reconciliation.setStatus(1);
-            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of("ORD001")));
-            when(reconciliationMapper.selectList(any(LambdaQueryWrapper.class)))
-                    .thenReturn(Collections.singletonList(reconciliation));
-
-            ReconciliationDetail detail = new ReconciliationDetail();
-            detail.setId(1L);
-            detail.setReconciliationId(1L);
-            detail.setOrderNo("ORD001");
-            detail.setRecordType("ORDER");
-            detail.setMatchStatus("MATCHED");
-            when(detailMapper.selectList(any(LambdaQueryWrapper.class)))
-                    .thenReturn(Collections.singletonList(detail));
-
-            var page = service.listByMerchant(2001L, 1, 10);
-
-            assertThat(page.getRecords()).hasSize(1);
-            assertThat(page.getRecords().get(0).getBatchNo()).isEqualTo("REC001");
         }
     }
 
