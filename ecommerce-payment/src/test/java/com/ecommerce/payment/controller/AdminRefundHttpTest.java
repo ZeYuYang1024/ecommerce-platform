@@ -1,6 +1,8 @@
 package com.ecommerce.payment.controller;
 
 import com.ecommerce.common.exception.GlobalExceptionHandler;
+import com.ecommerce.common.result.BusinessException;
+import com.ecommerce.payment.common.PaymentErrorCode;
 import com.ecommerce.payment.dto.request.RefundRequest;
 import com.ecommerce.payment.dto.response.ManualRefundResult;
 import com.ecommerce.payment.dto.response.PaymentVO;
@@ -11,21 +13,19 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-import org.springframework.web.bind.MethodArgumentNotValidException;
 
 import java.math.BigDecimal;
 import java.util.stream.Stream;
 
-import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -39,13 +39,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @ExtendWith(MockitoExtension.class)
 class AdminRefundHttpTest {
-
-    private static final String REFUND = "/api/v1/admin/payment/{orderNo}/refund";
-    private static final String AFTER_SHIPMENT = "/api/v1/admin/payment/{orderNo}/refund-after-shipment";
+    private static final String BASE = "/api/v1/admin/payment/{orderNo}";
+    private static final String ORDER = "ORDER-42";
+    private static final String REFUND = "/refund";
+    private static final String AFTER_SHIPMENT = "/refund-after-shipment";
 
     @Mock
     private PaymentService paymentService;
-
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -55,118 +55,134 @@ class AdminRefundHttpTest {
                 .build();
     }
 
-    static Stream<Arguments> refundRequests() {
-        return Stream.of(
-                Arguments.of("""
-                        {"reason":"damaged","amount":12.50,"clientRequestId":"req_1-A"}
-                        """, "damaged", new BigDecimal("12.50"), "req_1-A"),
-                Arguments.of("""
-                        {"reason":"cancelled"}
-                        """, "cancelled", null, null));
+    private static String body(String reason, String amount, String requestId) {
+        return """
+                {"reason":"%s","amount":%s,"clientRequestId":"%s"}
+                """.formatted(reason, amount, requestId);
     }
 
-    @ParameterizedTest
-    @MethodSource("refundRequests")
-    void refund(String body, String reason, BigDecimal amount, String clientRequestId) throws Exception {
-        PaymentVO payment = payment("PAY-1", "ORD-1", 3);
-        when(paymentService.refund(eq("ORD-1"), any(RefundRequest.class))).thenReturn(payment);
-
-        assertPaymentResponse(REFUND, "ORD-1", body, payment);
-
-        ArgumentCaptor<RefundRequest> request = ArgumentCaptor.forClass(RefundRequest.class);
-        verify(paymentService).refund(eq("ORD-1"), request.capture());
-        verifyNoMoreInteractions(paymentService);
-        assertRequest(request.getValue(), reason, amount, clientRequestId);
+    static Stream<Arguments> validRefunds() {
+        String longestReason = "r".repeat(256);
+        String longestKey = "K_9-".repeat(16);
+        return Stream.of(REFUND, AFTER_SHIPMENT).flatMap(path -> Stream.of(
+                Arguments.of(path, body("damaged", "0.01", "a"), "damaged", new BigDecimal("0.01"), "a"),
+                Arguments.of(path, body(longestReason, "99999999.99", longestKey),
+                        longestReason, new BigDecimal("99999999.99"), longestKey),
+                Arguments.of(path, "{\"reason\":\"duplicate\"}", "duplicate", null, null)));
     }
 
-    @ParameterizedTest
-    @MethodSource("refundRequests")
-    void refundAfterShipment(String body, String reason, BigDecimal amount, String clientRequestId) throws Exception {
-        PaymentVO payment = payment("PAY-2", "ORD-2", 4);
-        when(paymentService.refundAfterShipment(eq("ORD-2"), any(RefundRequest.class))).thenReturn(payment);
-
-        assertPaymentResponse(AFTER_SHIPMENT, "ORD-2", body, payment);
-
-        ArgumentCaptor<RefundRequest> request = ArgumentCaptor.forClass(RefundRequest.class);
-        verify(paymentService).refundAfterShipment(eq("ORD-2"), request.capture());
-        verifyNoMoreInteractions(paymentService);
-        assertRequest(request.getValue(), reason, amount, clientRequestId);
-    }
-
-    private static PaymentVO payment(String paymentNo, String orderNo, int status) {
+    @ParameterizedTest(name = "{index} {0}")
+    @MethodSource("validRefunds")
+    void shouldDelegateOnlyToMatchingRefundMethod(String path, String json, String reason,
+                                                  BigDecimal amount, String requestId) throws Exception {
         PaymentVO payment = new PaymentVO();
-        payment.setPaymentNo(paymentNo);
-        payment.setOrderNo(orderNo);
-        payment.setStatus(status);
-        return payment;
-    }
+        payment.setPaymentNo("PAY-77");
+        payment.setOrderNo(ORDER);
+        payment.setAmount(new BigDecimal("123.45"));
+        payment.setStatus(3);
+        if (REFUND.equals(path)) {
+            when(paymentService.refund(eq(ORDER), any(RefundRequest.class))).thenReturn(payment);
+        } else {
+            when(paymentService.refundAfterShipment(eq(ORDER), any(RefundRequest.class))).thenReturn(payment);
+        }
 
-    private void assertPaymentResponse(String path, String orderNo, String body, PaymentVO payment) throws Exception {
-        mockMvc.perform(post(path, orderNo).contentType(MediaType.APPLICATION_JSON).content(body))
+        mockMvc.perform(post(BASE + path, ORDER).contentType(MediaType.APPLICATION_JSON).content(json))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.paymentNo").value(payment.getPaymentNo()))
-                .andExpect(jsonPath("$.data.orderNo").value(payment.getOrderNo()))
-                .andExpect(jsonPath("$.data.status").value(payment.getStatus()));
-    }
+                .andExpect(jsonPath("$.data.paymentNo").value("PAY-77"))
+                .andExpect(jsonPath("$.data.orderNo").value(ORDER))
+                .andExpect(jsonPath("$.data.amount").value(123.45))
+                .andExpect(jsonPath("$.data.status").value(3));
 
-    private static void assertRequest(RefundRequest request, String reason, BigDecimal amount, String clientRequestId) {
-        assertThat(request.getReason()).isEqualTo(reason);
-        assertThat(request.getClientRequestId()).isEqualTo(clientRequestId);
-        if (amount == null) {
-            assertThat(request.getAmount()).isNull();
+        var request = ArgumentCaptor.forClass(RefundRequest.class);
+        if (REFUND.equals(path)) {
+            verify(paymentService).refund(eq(ORDER), request.capture());
         } else {
-            assertThat(request.getAmount()).isEqualByComparingTo(amount);
+            verify(paymentService).refundAfterShipment(eq(ORDER), request.capture());
         }
+        verifyNoMoreInteractions(paymentService);
+        assertEquals(reason, request.getValue().getReason());
+        assertEquals(amount, request.getValue().getAmount());
+        assertEquals(requestId, request.getValue().getClientRequestId());
     }
 
     @Test
-    void manualRefundResultUsesOrderAndRequestId() throws Exception {
-        when(paymentService.manualRefundResult("ORD-3", "REQ-9"))
-                .thenReturn(new ManualRefundResult("FAILED", "RF-7", "provider declined"));
+    void shouldQueryRefundByOrderThenRequestId() throws Exception {
+        String requestId = "request_88";
+        when(paymentService.manualRefundResult(ORDER, requestId))
+                .thenReturn(new ManualRefundResult("FAILED", "RF-23", "declined"));
 
-        mockMvc.perform(get("/api/v1/admin/payment/{orderNo}/refund-requests/{requestId}", "ORD-3", "REQ-9"))
+        mockMvc.perform(get(BASE + "/refund-requests/{requestId}", ORDER, requestId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.status").value("FAILED"))
-                .andExpect(jsonPath("$.data.refundNo").value("RF-7"))
-                .andExpect(jsonPath("$.data.failureReason").value("provider declined"));
+                .andExpect(jsonPath("$.data.refundNo").value("RF-23"))
+                .andExpect(jsonPath("$.data.failureReason").value("declined"));
 
-        verify(paymentService).manualRefundResult("ORD-3", "REQ-9");
+        verify(paymentService).manualRefundResult(ORDER, requestId);
         verifyNoMoreInteractions(paymentService);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {REFUND, AFTER_SHIPMENT})
-    void rejectsBlankReason(String path) throws Exception {
-        assertInvalid(path, """
-                {"reason":"   ","amount":12.50,"clientRequestId":"req_1-A"}
-                """).andExpect(jsonPath("$.message").value(startsWith("reason:")));
+    static Stream<Arguments> invalidRefunds() {
+        return Stream.of(REFUND, AFTER_SHIPMENT).flatMap(path -> Stream.of(
+                Arguments.of(path, "reason", body("   ", "1.25", "key")),
+                Arguments.of(path, "reason", body("r".repeat(257), "1.25", "key")),
+                Arguments.of(path, "amount", body("damaged", "0.00", "key")),
+                Arguments.of(path, "amount", body("damaged", "100000000", "key")),
+                Arguments.of(path, "amount", body("damaged", "1.251", "key")),
+                Arguments.of(path, "clientRequestId", body("damaged", "1.25", "")),
+                Arguments.of(path, "clientRequestId", body("damaged", "1.25", "bad/key")),
+                Arguments.of(path, "clientRequestId", body("damaged", "1.25", "k".repeat(65)))));
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {REFUND, AFTER_SHIPMENT})
-    void rejectsZeroAmount(String path) throws Exception {
-        assertInvalid(path, """
-                {"reason":"damaged","amount":0,"clientRequestId":"req_1-A"}
-                """).andExpect(jsonPath("$.message").value("amount: amount must be greater than 0"));
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {REFUND, AFTER_SHIPMENT})
-    void rejectsInvalidClientRequestId(String path) throws Exception {
-        assertInvalid(path, """
-                {"reason":"damaged","amount":12.50,"clientRequestId":"bad/id"}
-                """).andExpect(jsonPath("$.message").value(startsWith("clientRequestId:")));
-    }
-
-    private ResultActions assertInvalid(String path, String body) throws Exception {
-        var response = mockMvc.perform(post(path, "ORD-1").contentType(MediaType.APPLICATION_JSON).content(body))
+    @ParameterizedTest(name = "{index} {0} invalid {1}")
+    @MethodSource("invalidRefunds")
+    void shouldRejectInvalidFieldBeforeDelegating(String path, String field, String json) throws Exception {
+        mockMvc.perform(post(BASE + path, ORDER).contentType(MediaType.APPLICATION_JSON).content(json))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
-                .andExpect(result -> assertThat(result.getResolvedException())
-                        .isInstanceOf(MethodArgumentNotValidException.class));
+                .andExpect(jsonPath("$.message", startsWith(field + ": ")));
+
         verifyNoInteractions(paymentService);
-        return response;
+    }
+
+    @Test
+    void shouldReturnPaymentNotPaidForUnpaidOrderRefund() throws Exception {
+        when(paymentService.refund(eq(ORDER), any(RefundRequest.class)))
+                .thenThrow(new BusinessException(PaymentErrorCode.PAYMENT_NOT_PAID));
+
+        mockMvc.perform(post(BASE + REFUND, ORDER).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"duplicate\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(50010003))
+                .andExpect(jsonPath("$.message").value("订单未支付，无法退款"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
+
+        var request = ArgumentCaptor.forClass(RefundRequest.class);
+        verify(paymentService).refund(eq(ORDER), request.capture());
+        verifyNoMoreInteractions(paymentService);
+        assertEquals("duplicate", request.getValue().getReason());
+        assertNull(request.getValue().getAmount());
+        assertNull(request.getValue().getClientRequestId());
+    }
+
+    @Test
+    void shouldReturnInvalidAmountForExcessiveRefundAfterShipment() throws Exception {
+        when(paymentService.refundAfterShipment(eq(ORDER), any(RefundRequest.class)))
+                .thenThrow(new BusinessException(PaymentErrorCode.REFUND_AMOUNT_INVALID));
+
+        mockMvc.perform(post(BASE + AFTER_SHIPMENT, ORDER).contentType(MediaType.APPLICATION_JSON)
+                        .content(body("damaged", "10.01", "key-42")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(50010005))
+                .andExpect(jsonPath("$.message").value("退款金额不合法"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
+
+        var request = ArgumentCaptor.forClass(RefundRequest.class);
+        verify(paymentService).refundAfterShipment(eq(ORDER), request.capture());
+        verifyNoMoreInteractions(paymentService);
+        assertEquals("damaged", request.getValue().getReason());
+        assertEquals(new BigDecimal("10.01"), request.getValue().getAmount());
+        assertEquals("key-42", request.getValue().getClientRequestId());
     }
 }
