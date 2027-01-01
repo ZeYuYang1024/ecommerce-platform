@@ -70,7 +70,7 @@ class OrderQueriesImpl implements OrderQueries, OrderQueries.Management {
                 new LambdaQueryWrapper<Order>()
                         .eq(Order::getUserId, userId)
                         .eq(status != null, Order::getStatus, status)
-                        .orderByDesc(Order::getCreatedAt));
+                        .orderByDesc(Order::getCreatedAt).orderByDesc(Order::getId));
         Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
         Map<Long, FulfillmentSummaryVO> fulfillmentMap = loadFulfillmentSummaryMap(result.getRecords());
         List<OrderVO> vos = result.getRecords().stream().map(o -> views.detail(o, itemsMap.getOrDefault(o.getId(), List.of()), fulfillmentMap.get(o.getId()))).collect(Collectors.toList());
@@ -85,7 +85,7 @@ class OrderQueriesImpl implements OrderQueries, OrderQueries.Management {
         Page<Order> result = orderMapper.selectPage(new Page<>(1, size),
                 new LambdaQueryWrapper<Order>()
                         .eq(Order::getUserId, userId)
-                        .orderByDesc(Order::getCreatedAt));
+                        .orderByDesc(Order::getCreatedAt).orderByDesc(Order::getId));
         if (result.getRecords().isEmpty()) {
             return Collections.emptyList();
         }
@@ -101,7 +101,7 @@ class OrderQueriesImpl implements OrderQueries, OrderQueries.Management {
         if (status != null) {
             wrapper.eq(Order::getStatus, status);
         }
-        wrapper.orderByDesc(Order::getCreatedAt);
+        wrapper.orderByDesc(Order::getCreatedAt).orderByDesc(Order::getId);
         Page<Order> pageReq = new Page<>(page, size);
         Page<Order> result = orderMapper.selectPage(pageReq, wrapper);
         Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());
@@ -120,7 +120,7 @@ class OrderQueriesImpl implements OrderQueries, OrderQueries.Management {
         LambdaQueryWrapper<Order> wrapper = new LambdaQueryWrapper<Order>()
                 .in(Order::getId, orderIds)
                 .eq(status != null, Order::getStatus, status)
-                .orderByDesc(Order::getCreatedAt);
+                .orderByDesc(Order::getCreatedAt).orderByDesc(Order::getId);
         Page<Order> pageReq = new Page<>(page, size);
         Page<Order> result = orderMapper.selectPage(pageReq, wrapper);
         Map<Long, List<OrderItem>> itemsMap = loadItemsForOrders(result.getRecords());

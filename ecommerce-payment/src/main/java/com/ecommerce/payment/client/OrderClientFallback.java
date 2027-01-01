@@ -7,7 +7,6 @@ import com.ecommerce.common.dto.ReconOrderVO;
 import org.springframework.cloud.openfeign.FallbackFactory;
 import org.springframework.stereotype.Component;
 
-import java.util.Collections;
 import java.util.List;
 
 @Component
@@ -21,7 +20,7 @@ public class OrderClientFallback implements FallbackFactory<OrderClient> {
             }
             @Override
             public Result<List<String>> listOrderNosByMerchant(Long merchantId) {
-                return Result.ok(Collections.emptyList());
+                return Result.fail(503, "order service unavailable");
             }
             @Override
             public Result<Boolean> merchantOwnsEntireOrder(Long merchantId, String orderNo) {
