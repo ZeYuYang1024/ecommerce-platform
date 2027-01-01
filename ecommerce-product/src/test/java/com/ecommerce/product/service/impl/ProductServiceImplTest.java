@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.dto.ProductCreatedMessage;
 import com.ecommerce.common.dto.ProductSearchSyncMessage;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
@@ -205,20 +206,54 @@ class ProductServiceImplTest {
             CreateProductRequest.SkuRequest skuReq = new CreateProductRequest.SkuRequest();
             skuReq.setName("新SKU");
             skuReq.setPrice(price);
-            request.setSkus(Collections.singletonList(skuReq));
+            CreateProductRequest.SkuRequest second = new CreateProductRequest.SkuRequest();
+            second.setName("第二款");
+            second.setPrice("88.00");
+            request.setSkus(List.of(skuReq, second));
 
-            when(spuMapper.insert(any(Spu.class))).thenReturn(1);
-            when(skuMapper.insert(any(Sku.class))).thenReturn(1);
+            long spuId = 5_000_000_001L;
+            long firstId = 6_000_000_002L;
+            long secondId = 7_000_000_003L;
+            when(spuMapper.insert(any(Spu.class))).thenAnswer(call -> {
+                call.getArgument(0, Spu.class).setId(spuId);
+                return 1;
+            });
+            when(skuMapper.insert(any(Sku.class))).thenAnswer(call -> {
+                Sku inserted = call.getArgument(0);
+                inserted.setId("新SKU".equals(inserted.getName()) ? firstId : secondId);
+                return 1;
+            });
 
             Spu result = productService.createProduct(request);
 
             assertThat(result.getName()).isEqualTo("新品");
+            assertThat(result.getId()).isEqualTo(spuId);
             verify(spuMapper).insert(any(Spu.class));
             ArgumentCaptor<Sku> captor = ArgumentCaptor.forClass(Sku.class);
-            verify(skuMapper).insert(captor.capture());
-            assertThat(captor.getValue().getPrice()).isEqualByComparingTo(price);
-            verify(outboxService).enqueue(eq("product"), any(String.class), eq("product-created"),
-                    any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+            verify(skuMapper, times(2)).insert(captor.capture());
+            assertThat(captor.getAllValues())
+                    .extracting(Sku::getName, Sku::getSpuId, Sku::getId)
+                    .containsExactlyInAnyOrder(tuple("新SKU", spuId, firstId), tuple("第二款", spuId, secondId));
+            assertThat(captor.getAllValues()).filteredOn(item -> "新SKU".equals(item.getName()))
+                    .singleElement().satisfies(item -> assertThat(item.getPrice()).isEqualByComparingTo(price));
+            verifyProductCreatedEvents(spuId, firstId, secondId);
+        }
+
+        private void verifyProductCreatedEvents(long spuId, Long... skuIds) {
+            ArgumentCaptor<String> types = ArgumentCaptor.forClass(String.class);
+            ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
+            ArgumentCaptor<Object> payloads = ArgumentCaptor.forClass(Object.class);
+            verify(outboxService, times(skuIds.length)).enqueue(
+                    types.capture(), keys.capture(), eq("product-created"), payloads.capture());
+
+            assertThat(types.getAllValues()).containsOnly("product");
+            assertThat(keys.getAllValues()).containsOnly(Long.toString(spuId));
+            assertThat(payloads.getAllValues()).allSatisfy(payload ->
+                    assertThat(payload).isInstanceOfSatisfying(ProductCreatedMessage.class,
+                            message -> assertThat(message.getSpuId()).isEqualTo(spuId)));
+            assertThat(payloads.getAllValues())
+                    .extracting(payload -> ((ProductCreatedMessage) payload).getSkuId())
+                    .containsExactlyInAnyOrder(skuIds);
         }
 
         @ParameterizedTest
@@ -312,9 +347,16 @@ class ProductServiceImplTest {
             newRequest.setName("新增 SKU");
             newRequest.setPrice("0");
 
+            long spuId = 8_000_000_004L;
+            long newId = 9_000_000_005L;
+            spu.setId(spuId);
+            sku.setSpuId(spuId);
             when(spuMapper.updateById(any(Spu.class))).thenReturn(1);
             when(skuMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(sku));
-            when(skuMapper.insert(any(Sku.class))).thenReturn(1);
+            when(skuMapper.insert(any(Sku.class))).thenAnswer(call -> {
+                call.getArgument(0, Sku.class).setId(newId);
+                return 1;
+            });
 
             productService.updateProduct(spu, List.of(existingRequest, newRequest));
 
@@ -323,10 +365,12 @@ class ProductServiceImplTest {
             verify(skuMapper).updateById(sku);
             ArgumentCaptor<Sku> captor = ArgumentCaptor.forClass(Sku.class);
             verify(skuMapper).insert(captor.capture());
+            assertThat(captor.getValue().getName()).isEqualTo("新增 SKU");
+            assertThat(captor.getValue().getSpuId()).isEqualTo(spuId);
+            assertThat(captor.getValue().getId()).isEqualTo(newId);
             assertThat(captor.getValue().getPrice()).isEqualByComparingTo("0");
             verify(skuMapper, never()).deleteById(100L);
-            verify(outboxService).enqueue(eq("product"), eq("1"), eq("product-created"),
-                    any(com.ecommerce.common.dto.ProductCreatedMessage.class));
+            verifyProductCreatedEvents(spuId, newId);
         }
 
         @ParameterizedTest

@@ -1,15 +1,37 @@
-# 支付退款证据查询 HTTP 静态复核
+# 退款证据分页 HTTP 复核
 
-工作分支与本地 master 基线均为 `7fec00df`。订单和会员客户端都调用 `GET /internal/checkout/v2/refunds`。计划与 `CheckoutRefundController` 的行为一致，未发现阻塞项。
+初审基线为 `7fec00d`。本次合并以 `origin/master` 的 `72f3854` 为准，完整保留其 20 个用例。双配置下的订单和会员默认分页、边界参数、退款证据和续页游标、鉴权优先级及非法参数均沿用远端测试。远端另有双空配置拒绝非空订单令牌的用例。
 
-## 既有覆盖
+订单侧 `RefundRecovery` 和会员侧 `CheckoutDriver` 都按全量或指定订单读取，每页请求 100 条，依赖 `nextCursor` 续读。两个令牌的配置默认值均为空字符串，因此需要分别验证只配置一方时的访问行为。
 
-`RefundLedgerMySqlTest.accessAndBounds` 直接调用控制器，断言缺头、会员令牌成功、limit 为 501、重复有效头四种状态。参数由测试手填，无法发现 MVC 默认值、路由或 JSON 变化。`GatewayRouteConfigTest` 检查网关路径，也未验证支付端绑定和账本调用。
+## 本次新增 8 个用例
 
-## 回归建议
+通过 standalone MockMvc 请求 `GET /internal/checkout/v2/refunds`，使用合成令牌。空头值表示显式传入空字符串，与远端已有的缺头用例分开验证。
 
-- 用 standalone MockMvc 挂载真实控制器，模拟 `RefundLedger`。固定路径和头名 `X-Checkout-Token`，用两个不同的有效令牌分别验证订单、会员调用。核对 `page(null, 0, 100)` 和 32 字符订单号、`Long.MAX_VALUE`、500 的实参。用默认游标返回非空页，断言 HTTP 200、`code=200`、`data.items[0].refundNo` 和字符串型 `data.nextCursor`。
-- 缺头、错值、重复有效头均应返回 403。无效配置可让请求头与 31 字符配置完全相同，另一路令牌保持不同，验证 `CheckoutV2.authorized` 的长度限制。无权且参数非法仍应返回 403。
-- 授权后分别验证空白或 33 字符订单号、负游标、游标 `9223372036854775808`、limit 为 0 或 501 均返回 400。该溢出值能通过 19 位格式检查，覆盖解析异常分支。所有拒绝用例均断言账本零交互。
+| 已配置令牌 | 返回 200 的 X-Checkout-Token | 返回 403 的 X-Checkout-Token |
+| --- | --- | --- |
+| 仅订单 | 订单令牌 | 会员令牌、空字符串 |
+| 仅会员 | 会员令牌 | 订单令牌、空字符串 |
+| 均未配置 | 无 | 空字符串 |
 
-本次仅静态审查。MockMvc 方案不验证部署配置、完整过滤器链或实际 SQL 分页。
+两个成功用例均验证仅调用一次 `RefundLedger.page(null, 0L, 100)`，检查成功响应包装、空列表和字符串游标。五个拒绝用例均验证账本零交互。
+双配置下，使用有效会员令牌传入 `limit=abc`，验证返回 HTTP 400 且账本零交互。
+
+## 离线验证
+
+```sh
+mvn -o -pl ecommerce-payment -am -Dtest=CheckoutRefundControllerTest -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+28 个用例全部通过，失败、错误、跳过均为 0。验证范围限于控制器 HTTP 契约，未连接数据库或外部服务。
+
+## bf11abd4 鉴权优先级复核
+
+控制器先鉴权再校验参数。错误令牌搭配非法参数的测试仅覆盖 `cursor=invalid`，无法发现单独提前校验 `limit` 或 `orderNo` 的回归。建议分别用错误令牌搭配 `limit=abc` 和 33 位订单号，断言返回 403 且账本零交互。现有有效会员令牌用例已对这三组相同输入断言返回 400 且账本零交互。
+
+## 12df2fe1 合并复核
+
+对照控制器和支付模块现有测试，确认两项 HTTP 组合尚未覆盖。
+
+- 缺头用例未带非法参数，非法参数优先级用例均带错误令牌。缺少同时省略令牌头并传入非法参数时返回 403、响应体为空且账本零交互的断言。
+- 已覆盖 `limit=1` 成功、20 位前导零游标格式不合法和 19 位数值溢出。缺少有效令牌下 `cursor=0000000000000000001`（19 位）与 `limit=1` 返回 200 且仅调用一次 `RefundLedger.page(null, 1L, 1)` 的断言。
