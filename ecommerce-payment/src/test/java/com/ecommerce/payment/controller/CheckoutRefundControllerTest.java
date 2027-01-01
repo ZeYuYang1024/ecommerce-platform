@@ -470,4 +470,21 @@ class CheckoutRefundControllerTest {
                 .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
     }
+
+    @ParameterizedTest
+    @CsvSource({
+            "cursor,17,17",
+            "cursor,17,23",
+            "limit,1,1",
+            "limit,1,2"
+    })
+    void rejectsRepeatedPaginationParameterAfterAuthorization(String name, String first, String second)
+            throws Exception {
+        assertForbidden(get(PATH).param(name, first, second));
+
+        mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, MEMBER).param(name, first, second))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().bytes(new byte[0]));
+        verifyNoInteractions(ledger);
+    }
 }
