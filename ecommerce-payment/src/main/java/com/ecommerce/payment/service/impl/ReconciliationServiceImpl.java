@@ -163,18 +163,22 @@ public class ReconciliationServiceImpl implements ReconciliationService {
         return toVO(batch);
     }
 
+    private LambdaQueryWrapper<Reconciliation> orderedBatchQuery() {
+        return new LambdaQueryWrapper<Reconciliation>()
+                .orderByDesc(Reconciliation::getCreatedAt)
+                .orderByDesc(Reconciliation::getId);
+    }
+
     @Override
     public List<ReconciliationVO> listReconciliations() {
-        List<Reconciliation> list = reconciliationMapper.selectList(
-                new LambdaQueryWrapper<Reconciliation>().orderByDesc(Reconciliation::getCreatedAt));
+        List<Reconciliation> list = reconciliationMapper.selectList(orderedBatchQuery());
         return list.stream().map(this::toVO).collect(Collectors.toList());
     }
 
     @Override
     public Page<ReconciliationVO> listReconciliations(int page, int size) {
         IPage<Reconciliation> ipage = reconciliationMapper.selectPage(
-                new Page<>(page, size),
-                new LambdaQueryWrapper<Reconciliation>().orderByDesc(Reconciliation::getCreatedAt));
+                new Page<>(page, size), orderedBatchQuery());
         Page<ReconciliationVO> result = new Page<>(page, size);
         result.setTotal(ipage.getTotal());
         result.setRecords(ipage.getRecords().stream().map(this::toVO).collect(Collectors.toList()));
@@ -199,8 +203,7 @@ public class ReconciliationServiceImpl implements ReconciliationService {
         if (merchantOrderNos.isEmpty()) {
             return new Page<>(page, size, 0);
         }
-        List<Reconciliation> list = reconciliationMapper.selectList(
-                new LambdaQueryWrapper<Reconciliation>().orderByDesc(Reconciliation::getCreatedAt));
+        List<Reconciliation> list = reconciliationMapper.selectList(orderedBatchQuery());
         List<ReconciliationVO> merchantViews = list.stream()
                 .map(rec -> toMerchantView(rec, merchantOrderNos, false))
                 .filter(Objects::nonNull)
