@@ -1,6 +1,7 @@
 package com.ecommerce.payment.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.payment.dto.response.ReconciliationVO;
 import com.ecommerce.payment.service.ReconciliationService;
@@ -12,11 +13,16 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import java.util.Collections;
 
+import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -39,9 +45,13 @@ class MerchantReconciliationControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new MerchantReconciliationController(reconciliationService))
-                .setControllerAdvice(new GlobalExceptionHandler())
-                .build();
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            mockMvc = MockMvcBuilders.standaloneSetup(new MerchantReconciliationController(reconciliationService))
+                    .setControllerAdvice(new GlobalExceptionHandler())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build();
+        }
     }
 
     @Test
@@ -56,7 +66,8 @@ class MerchantReconciliationControllerTest {
         mockMvc.perform(get("/api/v1/admin/merchant/reconciliation")
                         .header("X-Merchant-Id", 2001L))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.records[0].id", is("1")))
                 .andExpect(jsonPath("$.data.records[0].batchNo").value("REC001"));
 
         verify(reconciliationService).listByMerchant(2001L, 1, 10);
@@ -72,7 +83,8 @@ class MerchantReconciliationControllerTest {
         mockMvc.perform(get("/api/v1/admin/merchant/reconciliation/1")
                         .header("X-Merchant-Id", 2001L))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.id", is("1")))
                 .andExpect(jsonPath("$.data.batchNo").value("REC001"));
 
         verify(reconciliationService).getReconciliationDetailByMerchant(2001L, 1L);
@@ -85,7 +97,7 @@ class MerchantReconciliationControllerTest {
         mockMvc.perform(get("/api/v1/admin/merchant/reconciliation/99")
                         .header("X-Merchant-Id", 2001L))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(50010006));
+                .andExpect(jsonPath("$.code", is(50010006)));
 
         verify(reconciliationService).getReconciliationDetailByMerchant(2001L, 99L);
     }
@@ -105,9 +117,10 @@ class MerchantReconciliationControllerTest {
                         .param("page", "3")
                         .param("size", "17"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.current").value(3))
-                .andExpect(jsonPath("$.data.size").value(17))
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.current", is("3")))
+                .andExpect(jsonPath("$.data.size", is("17")))
+                .andExpect(jsonPath("$.data.records[0].id", is("73")))
                 .andExpect(jsonPath("$.data.records[0].batchNo").value("REC073"));
 
         verify(reconciliationService, only()).listByMerchant(HEADER_MERCHANT_ID, 3, 17);
@@ -125,8 +138,8 @@ class MerchantReconciliationControllerTest {
                         .header("X-Merchant-Id", HEADER_MERCHANT_ID)
                         .param("merchantId", "2001"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.id").value(73))
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.id", is("73")))
                 .andExpect(jsonPath("$.data.batchNo").value("REC073"));
 
         verify(reconciliationService, only()).getReconciliationDetailByMerchant(HEADER_MERCHANT_ID, 73L);
@@ -145,7 +158,9 @@ class MerchantReconciliationControllerTest {
                         .param("page", page)
                         .param("size", size))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)))
+                .andExpect(jsonPath("$.message", is("Invalid request parameter type")))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
 
         verifyNoInteractions(reconciliationService);
     }
@@ -156,7 +171,9 @@ class MerchantReconciliationControllerTest {
         mockMvc.perform(get(LIST + "/{id}", id)
                         .header("X-Merchant-Id", HEADER_MERCHANT_ID))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)))
+                .andExpect(jsonPath("$.message", is("Invalid request parameter type")))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
 
         verifyNoInteractions(reconciliationService);
     }
@@ -172,8 +189,8 @@ class MerchantReconciliationControllerTest {
         mockMvc.perform(get(LIST + "/{id}", id)
                         .header("X-Merchant-Id", HEADER_MERCHANT_ID))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.id").value(id));
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.id", is("4294967302")));
 
         verify(reconciliationService, only()).getReconciliationDetailByMerchant(HEADER_MERCHANT_ID, id);
     }
@@ -183,19 +200,26 @@ class MerchantReconciliationControllerTest {
     void shouldRejectQueryMerchantWithoutMerchantHeader(String path) throws Exception {
         mockMvc.perform(get(path).param("merchantId", "2001"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)));
 
         verifyNoInteractions(reconciliationService);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {LIST, DETAIL})
-    void shouldReturnBadRequestForNonNumericMerchantHeader(String path) throws Exception {
+    @CsvSource({
+            LIST + ", invalid",
+            LIST + ", 9223372036854775808",
+            DETAIL + ", invalid",
+            DETAIL + ", 9223372036854775808"
+    })
+    void shouldRejectInvalidMerchantHeaderDespiteValidQueryMerchant(String path, String header) throws Exception {
         mockMvc.perform(get(path)
-                        .header("X-Merchant-Id", "invalid")
+                        .header("X-Merchant-Id", header)
                         .param("merchantId", "2001"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)))
+                .andExpect(jsonPath("$.message", is("Invalid request parameter type")))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
 
         verifyNoInteractions(reconciliationService);
     }
