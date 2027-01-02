@@ -79,6 +79,8 @@ class AdminSettlementControllerTest {
             "date,   2024-02-29, date[], 2024-02-28",
             "date,   2024-02-29, date[], 2024-02-29",
             "date,   2024-02-29, date[], ''",
+            "date,   '',         date,   ''",
+            "date[], '',         date[], ''",
             "date,   '',         date[], 2024-02-29",
             "date,   '',         date[], ''"
     })
