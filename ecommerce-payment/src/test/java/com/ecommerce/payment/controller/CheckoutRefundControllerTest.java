@@ -527,7 +527,17 @@ class CheckoutRefundControllerTest {
 
     @ParameterizedTest
     @MethodSource("ambiguousAliases")
-    @CsvSource({"cursor,cursor[],'',''", "limit,limit[],'',''"})
+    @CsvSource({
+            "cursor,cursor[],'',''",
+            "limit,limit[],'',''",
+            "orderNo,orderNo[],'',''",
+            "orderNo,orderNo[],'',1",
+            "orderNo[],orderNo,'',1",
+            "cursor,cursor[],'',1",
+            "cursor[],cursor,'',1",
+            "limit,limit[],'',1",
+            "limit[],limit,'',1"
+    })
     void rejectsAmbiguousAliasesAfterAuthorization(String firstName, String secondName, String first, String second)
             throws Exception {
         var request = get(PATH).param(firstName, first).param(secondName, second);
