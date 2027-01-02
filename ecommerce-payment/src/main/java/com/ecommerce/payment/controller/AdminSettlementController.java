@@ -21,16 +21,10 @@ public class AdminSettlementController {
 
     @PostMapping("/settlements")
     public Result<SettlementVO> generate(@RequestParam(required = false) String date, HttpServletRequest request) {
-        // Spring binds date[] only when date is absent, so count both names before generating.
-        if (valueCount(request, "date") + valueCount(request, "date[]") > 1) {
+        if (SingleValueParameter.isRepeated(request, "date")) {
             throw new BusinessException(PaymentErrorCode.SETTLEMENT_DATE_INVALID);
         }
         return Result.ok(settlementService.generateSettlement(date));
-    }
-
-    private static int valueCount(HttpServletRequest request, String name) {
-        String[] values = request.getParameterValues(name);
-        return values == null ? 0 : values.length;
     }
 
     @GetMapping("/settlements")
