@@ -588,6 +588,62 @@ class PaymentServiceImplTest {
             verify(refundMapper, never()).insert(any(Refund.class));
         }
 
+        @Nested
+        class ManualRefundSubmissionFailures {
+            private final RefundRequest request = new RefundRequest();
+            private final ManualRefundCommand command = new ManualRefundCommand(
+                    "partial-1", "partial refund", new BigDecimal("1000.00"), false);
+            private String orderNo;
+
+            @BeforeEach
+            void prepareRefund() {
+                orderNo = payment.getOrderNo();
+                request.setClientRequestId("partial-1");
+                request.setReason("  partial refund  ");
+                request.setAmount(new BigDecimal("1000.00"));
+                lenient().when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            }
+
+            @Test
+            void nullReplyReportsRefundRequestUnavailable() {
+                lenient().when(orderClient.requestManualRefund(orderNo, command)).thenReturn(null);
+                var error = PaymentErrorCode.REFUND_REQUEST_UNAVAILABLE;
+                assertRefundError(error.getCode(), error.getMessage());
+            }
+
+            @Test
+            void preservesOrderRejectionCodeAndMessage() {
+                lenient().when(orderClient.requestManualRefund(orderNo, command))
+                        .thenReturn(Result.fail(47921, "订单已关闭，拒绝手工退款"));
+                assertRefundError(47921, "订单已关闭，拒绝手工退款");
+            }
+
+            @Test
+            void propagatesOriginalClientException() {
+                var failure = new IllegalStateException("order client unavailable");
+                lenient().when(orderClient.requestManualRefund(orderNo, command)).thenThrow(failure);
+                assertThatThrownBy(() -> service.refund(orderNo, request)).isSameAs(failure);
+                verifySingleSubmission();
+            }
+
+            private void assertRefundError(int code, String message) {
+                assertThatThrownBy(() -> service.refund(orderNo, request))
+                        .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                            assertThat(ex.getErrorCode().getCode()).isEqualTo(code);
+                            assertThat(ex.getMessage()).isEqualTo(message);
+                        });
+                verifySingleSubmission();
+            }
+
+            private void verifySingleSubmission() {
+                ArgumentCaptor<LambdaQueryWrapper<Payment>> lookup = ArgumentCaptor.captor();
+                verify(paymentMapper).selectOne(lookup.capture());
+                verify(orderClient).requestManualRefund(orderNo, command);
+                verifyNoMoreInteractions(paymentMapper, orderClient);
+                verifyNoInteractions(refundMapper, outboxService, rocketMQTemplate);
+            }
+        }
+
         @Test
         void duplicateCompensationForPaidOrderWritesOneRefundAndOneResult() {
             var request = new CompensationRefundRequest(payment.getOrderNo(), "库存不足");
