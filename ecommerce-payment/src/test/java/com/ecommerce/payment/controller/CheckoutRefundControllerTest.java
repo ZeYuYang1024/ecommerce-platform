@@ -499,6 +499,10 @@ class CheckoutRefundControllerTest {
             "orderNo,'',B",
             "orderNo,A,''",
             "orderNo,'',''",
+            "cursor,'',''",
+            "limit,'',''",
+            "cursor[],'',''",
+            "limit[],'',''",
             "cursor,17,17",
             "cursor,17,23",
             "limit,1,1",
@@ -517,15 +521,16 @@ class CheckoutRefundControllerTest {
     private static Stream<Arguments> ambiguousAliases() {
         return Stream.of("orderNo", "cursor", "limit").flatMap(name ->
                 Stream.of("2", "1", "").flatMap(second -> Stream.of(
-                        Arguments.of(name + "[]", name + "[]", second),
-                        Arguments.of(name, name + "[]", second))));
+                        Arguments.of(name + "[]", name + "[]", "1", second),
+                        Arguments.of(name, name + "[]", "1", second))));
     }
 
     @ParameterizedTest
     @MethodSource("ambiguousAliases")
-    void rejectsAmbiguousAliasesAfterAuthorization(String firstName, String secondName, String second)
+    @CsvSource({"cursor,cursor[],'',''", "limit,limit[],'',''"})
+    void rejectsAmbiguousAliasesAfterAuthorization(String firstName, String secondName, String first, String second)
             throws Exception {
-        var request = get(PATH).param(firstName, "1").param(secondName, second);
+        var request = get(PATH).param(firstName, first).param(secondName, second);
         assertForbidden(request);
 
         mvc(ORDER, MEMBER).perform(request.header(HEADER, MEMBER))
