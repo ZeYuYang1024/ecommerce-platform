@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.checkout.CheckoutV2;
 import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.dto.CompensationRefundRequest;
 import com.ecommerce.common.dto.OrderInternalVO;
@@ -18,6 +19,7 @@ import com.ecommerce.common.outbox.OutboxService;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.common.result.Result;
 import com.ecommerce.payment.client.OrderClient;
+import com.ecommerce.payment.client.OrderClientFallback;
 import com.ecommerce.payment.common.PaymentErrorCode;
 import com.ecommerce.payment.dto.request.PayRequest;
 import com.ecommerce.payment.dto.request.RefundRequest;
@@ -28,6 +30,7 @@ import com.ecommerce.payment.entity.Payment;
 import com.ecommerce.payment.entity.Refund;
 import com.ecommerce.payment.mapper.PaymentMapper;
 import com.ecommerce.payment.mapper.RefundMapper;
+import com.ecommerce.payment.service.RefundLedger;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -45,6 +49,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -61,6 +66,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -144,6 +150,60 @@ class PaymentServiceImplTest {
             assertThat(body.path("afterShipment").isBoolean()).isTrue();
             assertThat(afterShipment ? body.path("amount").isNumber() : body.path("amount").isNull()).isTrue();
             assertThat(body).isEqualTo(mapper.readTree(Files.readAllBytes(sample)).path(afterShipment ? "after" : "before"));
+        }
+    }
+
+    @Nested
+    class ManualRefundSubmissionFailureTests {
+        // Keep stubbed retries visible to verifyNoMoreInteractions under Mockito strict stubbing.
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void nullReplyReportsUnavailable(boolean afterShipment) {
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenReturn(null);
+            assertSubmissionFailure(afterShipment, "null-reply", 50010007, "订单服务暂不可用，请重试");
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void preservesFallbackError(boolean afterShipment) {
+            var fallback = new OrderClientFallback().create(new IllegalStateException());
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenAnswer(invocation ->
+                    fallback.requestManualRefund(invocation.getArgument(0), invocation.getArgument(1)));
+            assertSubmissionFailure(afterShipment, "fallback", 503, "订单服务暂不可用，请重试");
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void preservesOrderRejection(boolean afterShipment) {
+            lenient().when(orderClient.requestManualRefund(anyString(), any())).thenReturn(Result.fail(409, "订单状态不允许退款"));
+            assertSubmissionFailure(afterShipment, "rejected", 409, "订单状态不允许退款");
+        }
+
+        private void assertSubmissionFailure(boolean afterShipment, String scenario, int code, String message) {
+            when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(payment);
+            String orderNo = payment.getOrderNo();
+            String requestId = scenario + (afterShipment ? "-after" : "-before");
+            BigDecimal amount = afterShipment ? new BigDecimal("12.34") : null;
+            var expected = new ManualRefundCommand(requestId, "damaged item", amount, afterShipment);
+            var request = new RefundRequest();
+            request.setClientRequestId(requestId);
+            request.setReason("  damaged item  ");
+            request.setAmount(amount);
+
+            var error = assertThrows(BusinessException.class, () -> {
+                if (afterShipment) {
+                    service.refundAfterShipment(orderNo, request);
+                } else {
+                    service.refund(orderNo, request);
+                }
+            });
+            assertThat(error.getErrorCode().getCode()).isEqualTo(code);
+            assertThat(error.getMessage()).isEqualTo(message);
+            verify(orderClient).requestManualRefund(orderNo, expected);
+            verifyNoMoreInteractions(orderClient);
+            verify(paymentMapper).selectOne(any(LambdaQueryWrapper.class));
+            verifyNoMoreInteractions(paymentMapper);
+            verifyNoInteractions(refundMapper, outboxService);
         }
     }
 
@@ -264,20 +324,91 @@ class PaymentServiceImplTest {
 
     @Nested
     class PayTests {
-        @Test
-        void shouldCreatePaymentAndEnqueueOrderPaidMessage() {
-            when(paymentMapper.selectOne(any(LambdaQueryWrapper.class))).thenReturn(null);
-            when(paymentMapper.insert(any(Payment.class))).thenReturn(1);
-            when(orderClient.getOrderByOrderNo("202605091200000001", 1L))
-                    .thenReturn(Result.ok(buildOrder("202605091200000001", 1L, new BigDecimal("6999.00"), 0)));
+        @Mock
+        private RefundLedger ledger;
 
+        @Mock
+        private PlatformTransactionManager manager;
+
+        private PayRequest preparePayment(boolean v2, Result<OrderInternalVO> response) {
+            service.configure(ledger, manager);
+            if (v2) {
+                when(ledger.verify(payment.getOrderNo(), 1L)).thenReturn(new CheckoutV2.Source(
+                        payment.getOrderNo(), 1L, CheckoutV2.Origin.V2, CheckoutV2.Phase.ACCEPTED,
+                        null, "intent", CheckoutV2.Decision.COMMIT, 1L, Map.of(), null, 0));
+            }
+            when(orderClient.getOrderByOrderNo(payment.getOrderNo(), 1L)).thenReturn(response);
             PayRequest req = new PayRequest();
-            req.setOrderNo("202605091200000001");
-            req.setOrderId(1L);
-            req.setAmount(new BigDecimal("6999.00"));
+            req.setOrderNo(payment.getOrderNo());
+            req.setOrderId(payment.getOrderId());
+            req.setAmount(payment.getAmount());
+            return req;
+        }
+
+        private OrderInternalVO payableOrder() {
+            var order = buildOrder(payment.getOrderNo(), payment.getOrderId(), payment.getAmount(), 0);
+            order.setPaymentExpiresAt(java.time.LocalDateTime.now().plusHours(1));
+            return order;
+        }
+
+        private void assertRejected(PayRequest req) {
+            assertThatThrownBy(() -> service.pay(1L, req))
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND));
+            verify(orderClient).getOrderByOrderNo(payment.getOrderNo(), 1L);
+            verify(paymentMapper, never()).insert(any(Payment.class));
+            verifyNoInteractions(manager, outboxService);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectFailedResponseWithPayableOrder(boolean v2) {
+            var response = Result.ok(payableOrder());
+            response.setCode(500);
+            assertRejected(preparePayment(v2, response));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectWrongOrderNumber(boolean v2) {
+            var order = payableOrder();
+            order.setOrderNo("another-order");
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectWrongBuyer(boolean v2) {
+            var order = payableOrder();
+            order.setUserId(2L);
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectMissingOrderNumber(boolean v2) {
+            var order = payableOrder();
+            order.setOrderNo(null);
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldRejectMissingBuyer(boolean v2) {
+            var order = payableOrder();
+            order.setUserId(null);
+            assertRejected(preparePayment(v2, Result.ok(order)));
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void shouldCreatePaymentAndEnqueueOrderPaidMessage(boolean v2) {
+            PayRequest req = preparePayment(v2, Result.ok(payableOrder()));
+            when(paymentMapper.insert(any(Payment.class))).thenReturn(1);
 
             PaymentVO vo = service.pay(1L, req);
 
+            verify(paymentMapper).insert(any(Payment.class));
             assertThat(vo.getPaymentNo()).isNotNull();
             assertThat(vo.getStatus()).isEqualTo(1);
             assertThat(vo.getStatusText()).isEqualTo("已支付");
@@ -319,7 +450,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("6999.00"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND));
         }
 
         @Test
@@ -333,7 +465,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("0.01"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.REFUND_AMOUNT_INVALID));
         }
 
         @Test
@@ -347,7 +480,8 @@ class PaymentServiceImplTest {
             req.setAmount(new BigDecimal("6999.00"));
 
             assertThatThrownBy(() -> service.pay(1L, req))
-                    .isInstanceOf(BusinessException.class);
+                    .isInstanceOfSatisfying(BusinessException.class, ex ->
+                            assertThat(ex.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_PAID));
         }
 
         @Test
@@ -453,21 +587,83 @@ class PaymentServiceImplTest {
         }
 
         @Test
-        void shouldListPaymentsByMerchant() {
-            when(orderClient.listOrderNosByMerchant(2001L))
-                    .thenReturn(Result.ok(List.of("202605091200000001")));
+        void shouldIgnoreOrderNosFromFailedResponse() {
+            Result<List<String>> failed = Result.fail(503, "unavailable");
+            failed.setData(List.of("202605091200000001"));
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(failed);
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleMissingMerchantOrderResponse() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(null);
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleMissingMerchantOrderData() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok());
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleEmptyMerchantOrders() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(List.of()));
+            assertEmptyMerchantPage();
+        }
+
+        @Test
+        void shouldHandleMerchantOrderLookupException() {
+            when(orderClient.listOrderNosByMerchant(2001L)).thenThrow(new IllegalStateException());
+            assertEmptyMerchantPage();
+        }
+
+        private void assertEmptyMerchantPage() {
+            Page<PaymentVO> page = service.listByMerchant(2001L, 1, 3, 17);
+
+            verifyNoInteractions(paymentMapper);
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isZero();
+            assertThat(page.getRecords()).isEmpty();
+        }
+
+        @ParameterizedTest
+        @NullSource
+        @ValueSource(ints = 1)
+        void shouldListPaymentsByMerchant(Integer status) {
+            List<String> orderNos = List.of("202605091200000001", "202605091200000002");
+            when(orderClient.listOrderNosByMerchant(2001L)).thenReturn(Result.ok(orderNos));
             when(paymentMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
                     .thenAnswer(invocation -> {
                         Page<Payment> page = invocation.getArgument(0);
                         page.setRecords(Collections.singletonList(payment));
-                        page.setTotal(1);
+                        page.setTotal(35);
                         return page;
                     });
 
-            Page<PaymentVO> page = service.listByMerchant(2001L, null, 1, 10);
+            Page<PaymentVO> page = service.listByMerchant(2001L, status, 3, 17);
 
-            assertThat(page.getRecords()).hasSize(1);
-            assertThat(page.getRecords().get(0).getOrderNo()).isEqualTo("202605091200000001");
+            ArgumentCaptor<Page<Payment>> request = ArgumentCaptor.captor();
+            ArgumentCaptor<LambdaQueryWrapper<Payment>> query = ArgumentCaptor.captor();
+            verify(paymentMapper).selectPage(request.capture(), query.capture());
+            assertThat(request.getValue().getCurrent()).isEqualTo(3);
+            assertThat(request.getValue().getSize()).isEqualTo(17);
+            var wrapper = query.getValue();
+            String sql = wrapper.getSqlSegment().trim().replaceAll("\\s+", " ").replaceAll(" *, *", ",");
+            assertThat(sql).contains("order_no IN").endsWith("ORDER BY created_at DESC,id DESC");
+            var bindings = wrapper.getParamNameValuePairs().values();
+            if (status == null) {
+                assertThat(sql).doesNotContain("status");
+                assertThat(bindings).containsExactlyInAnyOrderElementsOf(orderNos);
+            } else {
+                assertThat(sql).contains("AND status =");
+                assertThat(bindings).containsExactlyInAnyOrder(orderNos.get(0), orderNos.get(1), status);
+            }
+            assertThat(page.getCurrent()).isEqualTo(3);
+            assertThat(page.getSize()).isEqualTo(17);
+            assertThat(page.getTotal()).isEqualTo(35);
+            assertThat(page.getRecords()).extracting(PaymentVO::getOrderNo).containsExactly(orderNos.get(0));
         }
     }
 
@@ -749,6 +945,7 @@ class PaymentServiceImplTest {
     private OrderInternalVO buildOrder(String orderNo, Long id, BigDecimal totalAmount, Integer status) {
         OrderInternalVO order = new OrderInternalVO();
         order.setId(id);
+        order.setUserId(1L);
         order.setOrderNo(orderNo);
         order.setTotalAmount(totalAmount);
         order.setStatus(status);
