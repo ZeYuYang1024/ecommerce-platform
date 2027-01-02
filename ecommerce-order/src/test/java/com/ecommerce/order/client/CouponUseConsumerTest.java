@@ -43,4 +43,28 @@ class CouponUseConsumerTest {
             assertThat(mapper.readTree(request.body())).isEqualTo(mapper.readTree(Files.readAllBytes(sample)));
         }
     }
+
+    @Test
+    void decodesCouponAlreadyUsedFailure() throws IOException {
+        var sample = Path.of("../ecommerce-coupon/src/test/resources/contracts/coupon-use-already-used-v1.json");
+        var bytes = Files.readAllBytes(sample);
+        try (var context = JsonClientTestSupport.clientContext()) {
+            var mapper = context.getBean(JsonMapper.class);
+            assertThat(mapper.readTree(bytes).has("data")).as("/data").isFalse();
+
+            var client = Feign.builder()
+                    .contract(new SpringMvcContract())
+                    .encoder(JsonClientTestSupport.encoder(context))
+                    .client((request, options) -> Response.builder().request(request).status(200).reason("OK")
+                            .body(bytes).build())
+                    .decoder((response, type) -> mapper.readValue(
+                            response.body().asInputStream(), mapper.getTypeFactory().constructType(type)))
+                    .target(CouponClient.class, "http://ecommerce-coupon");
+
+            var result = client.use(new CouponUseRequest(9007199254740993L, "ORD-42"));
+            assertThat(result.getCode()).isEqualTo(70010006);
+            assertThat(result.getMessage()).isEqualTo("优惠券已使用");
+            assertThat(result.getData()).isNull();
+        }
+    }
 }
