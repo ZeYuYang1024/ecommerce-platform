@@ -25,6 +25,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -389,17 +390,19 @@ class CheckoutRefundControllerTest {
         assertForbidden(get(PATH).header(HEADER, ORDER + "," + MEMBER));
     }
 
-    private static final String SHORT_TOKEN = "s".repeat(31);
-
-    private static List<Arguments> shortTokenConfigurations() {
-        return List.of(Arguments.of(SHORT_TOKEN, MEMBER, MEMBER), Arguments.of(ORDER, SHORT_TOKEN, ORDER));
+    private static Stream<Arguments> invalidTokenConfigurations() {
+        return Stream.of("s".repeat(31), "x".repeat(257), ORDER + "," + MEMBER, ORDER + " " + MEMBER)
+                .flatMap(invalid -> Stream.of(
+                        Arguments.of(invalid, MEMBER, invalid, MEMBER),
+                        Arguments.of(ORDER, invalid, invalid, ORDER)));
     }
 
     @ParameterizedTest
-    @MethodSource("shortTokenConfigurations")
-    void rejectsMatchingShortTokenButAcceptsOtherCaller(String order, String member, String valid) throws Exception {
+    @MethodSource("invalidTokenConfigurations")
+    void rejectsMatchingInvalidTokenButAcceptsOtherCaller(String order, String member,
+                                                         String invalid, String valid) throws Exception {
         MockMvc client = mvc(order, member);
-        client.perform(get(PATH).header(HEADER, SHORT_TOKEN)).andExpect(status().isForbidden())
+        client.perform(get(PATH).header(HEADER, invalid)).andExpect(status().isForbidden())
                 .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
 
@@ -410,7 +413,9 @@ class CheckoutRefundControllerTest {
     }
 
     private static List<Arguments> singleTokenConfigurations() {
-        return List.of(Arguments.of(ORDER, "", ORDER), Arguments.of("", MEMBER, MEMBER));
+        String maxToken = "x".repeat(256);
+        return List.of(Arguments.of(ORDER, "", ORDER), Arguments.of("", MEMBER, MEMBER),
+                Arguments.of(maxToken, "", maxToken), Arguments.of("", maxToken, maxToken));
     }
 
     @ParameterizedTest
