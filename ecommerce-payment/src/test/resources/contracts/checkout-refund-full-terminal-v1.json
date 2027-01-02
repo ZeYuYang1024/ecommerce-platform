@@ -1,0 +1,31 @@
+{
+  "code": 200,
+  "message": "success",
+  "data": {
+    "items": [
+      {
+        "paymentNo": "P2",
+        "refundNo": "R2",
+        "orderNo": "O2",
+        "userId": "18",
+        "paidAmount": 100.00,
+        "refundAmount": 100.00,
+        "cumulativeRefundAmount": 100.00,
+        "refundType": "FULL",
+        "refundStatus": "SUCCESS",
+        "occurredAt": "2026-01-03T03:04:05Z",
+        "associations": [
+          {
+            "requestKey": "O2",
+            "afterSaleId": null,
+            "manualRefundKey": null,
+            "refundAttempt": null,
+            "origin": "COMPENSATION"
+          }
+        ],
+        "originalMessage": "{\"refundNo\":\"R2\",\"orderNo\":\"O2\",\"refundType\":\"FULL\"}"
+      }
+    ],
+    "nextCursor": null
+  }
+}

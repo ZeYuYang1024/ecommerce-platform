@@ -7,6 +7,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -36,6 +38,38 @@ class GlobalExceptionHandlerTest {
 
         assertThat(result.getCode()).isEqualTo(400);
         assertThat(result.getMessage()).isEqualTo("retry batch requires a filter");
+    }
+
+    @Test
+    void argumentTypeMismatchShouldReturnBadRequestWithoutEchoingInput() {
+        var exception = new MethodArgumentTypeMismatchException(
+                "private-value", Long.class, "X-Merchant-Id", null, new NumberFormatException("private-value"));
+
+        var response = handler.handleArgumentTypeMismatch(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().getCode()).isEqualTo(400);
+        assertThat(response.getBody().getMessage()).isEqualTo("Invalid request parameter type");
+    }
+
+    @Test
+    void errorResponseShouldPreserveStatusAndMessage() {
+        var exception = new ResponseStatusException(HttpStatus.NOT_FOUND, "Missing resource");
+
+        var response = handler.handleException(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody().getCode()).isEqualTo(404);
+        assertThat(response.getBody().getMessage()).isEqualTo(exception.getMessage());
+    }
+
+    @Test
+    void internalExceptionShouldReturnGenericServerError() {
+        var response = handler.handleException(new IllegalStateException("private details"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(response.getBody().getCode()).isEqualTo(500);
+        assertThat(response.getBody().getMessage()).isEqualTo("Internal server error");
     }
 
     private static final class StubHttpInputMessage implements HttpInputMessage {
