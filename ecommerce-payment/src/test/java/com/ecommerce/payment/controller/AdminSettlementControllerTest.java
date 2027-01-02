@@ -1,6 +1,7 @@
 package com.ecommerce.payment.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.payment.common.PaymentErrorCode;
@@ -10,16 +11,20 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.List;
 
+import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -41,9 +46,13 @@ class AdminSettlementControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new AdminSettlementController(settlementService))
-                .setControllerAdvice(new GlobalExceptionHandler())
-                .build();
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            mockMvc = MockMvcBuilders.standaloneSetup(new AdminSettlementController(settlementService))
+                    .setControllerAdvice(new GlobalExceptionHandler())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build();
+        }
     }
 
     @Test
@@ -61,8 +70,8 @@ class AdminSettlementControllerTest {
 
         mockMvc.perform(request)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.netAmount").value(123.45));
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.netAmount", is(123.45)));
 
         verify(settlementService, only()).generateSettlement(date);
     }
@@ -74,7 +83,7 @@ class AdminSettlementControllerTest {
 
         mockMvc.perform(post(URL).param("date", "2024-02-30"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(50010008));
+                .andExpect(jsonPath("$.code", is(50010008)));
 
         verify(settlementService, only()).generateSettlement("2024-02-30");
     }
@@ -96,21 +105,28 @@ class AdminSettlementControllerTest {
 
         mockMvc.perform(request)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.current").value(page))
-                .andExpect(jsonPath("$.data.size").value(size))
-                .andExpect(jsonPath("$.data.total").value(15))
-                .andExpect(jsonPath("$.data.records[0].netAmount").value(123.45));
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.current", is(Integer.toString(page))))
+                .andExpect(jsonPath("$.data.size", is(Integer.toString(size))))
+                .andExpect(jsonPath("$.data.total", is("15")))
+                .andExpect(jsonPath("$.data.records[0].netAmount", is(123.45)));
 
         verify(settlementService, only()).listSettlements(page, size);
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"page", "size"})
-    void shouldReturnBadRequestForNonNumericPagination(String parameter) throws Exception {
-        mockMvc.perform(get(URL).param(parameter, "abc"))
+    @CsvSource({
+            "page, abc",
+            "page, 2147483648",
+            "size, abc",
+            "size, 2147483648"
+    })
+    void shouldRejectInvalidPagination(String parameter, String value) throws Exception {
+        mockMvc.perform(get(URL).param(parameter, value))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)))
+                .andExpect(jsonPath("$.message").value("Invalid request parameter type"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
 
         verifyNoInteractions(settlementService);
     }

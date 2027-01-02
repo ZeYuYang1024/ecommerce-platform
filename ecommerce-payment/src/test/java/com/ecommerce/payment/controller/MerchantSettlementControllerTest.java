@@ -1,6 +1,7 @@
 package com.ecommerce.payment.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.ecommerce.common.config.JacksonConfig;
 import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.payment.dto.response.SettlementVO;
 import com.ecommerce.payment.service.SettlementService;
@@ -11,12 +12,16 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDate;
 import java.util.Collections;
 
+import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -35,9 +40,13 @@ class MerchantSettlementControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new MerchantSettlementController(settlementService))
-                .setControllerAdvice(new GlobalExceptionHandler())
-                .build();
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mapper = context.getBean(JsonMapper.class);
+            mockMvc = MockMvcBuilders.standaloneSetup(new MerchantSettlementController(settlementService))
+                    .setControllerAdvice(new GlobalExceptionHandler())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(mapper))
+                    .build();
+        }
     }
 
     @Test
@@ -51,7 +60,7 @@ class MerchantSettlementControllerTest {
         mockMvc.perform(get("/api/v1/admin/merchant/settlement")
                         .header("X-Merchant-Id", 2001L))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.code", is(200)))
                 .andExpect(jsonPath("$.data.records[0].settlementDate").value("2026-05-15"));
 
         verify(settlementService).listByMerchant(2001L, 1, 10);
@@ -77,10 +86,10 @@ class MerchantSettlementControllerTest {
                         .param("page", Integer.toString(page))
                         .param("size", Integer.toString(size)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.current").value(page))
-                .andExpect(jsonPath("$.data.size").value(size))
-                .andExpect(jsonPath("$.data.records[0].id").value(501));
+                .andExpect(jsonPath("$.code", is(200)))
+                .andExpect(jsonPath("$.data.current", is(Integer.toString(page))))
+                .andExpect(jsonPath("$.data.size", is(Integer.toString(size))))
+                .andExpect(jsonPath("$.data.records[0].id", is("501")));
 
         verify(settlementService).listByMerchant(headerId, page, size);
         verifyNoMoreInteractions(settlementService);
@@ -91,7 +100,7 @@ class MerchantSettlementControllerTest {
         mockMvc.perform(get("/api/v1/admin/merchant/settlement")
                         .param("merchantId", "3101"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)));
 
         verifyNoInteractions(settlementService);
     }
@@ -112,7 +121,9 @@ class MerchantSettlementControllerTest {
                         .param("page", page)
                         .param("size", size))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value(400));
+                .andExpect(jsonPath("$.code", is(400)))
+                .andExpect(jsonPath("$.message").value("Invalid request parameter type"))
+                .andExpect(jsonPath("$.data").doesNotHaveJsonPath());
 
         verifyNoInteractions(settlementService);
     }
