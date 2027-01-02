@@ -105,6 +105,7 @@ class OrderQueriesMerchantTest {
                     .thenReturn(orderPage);
 
             var result = queries.merchantOrders(100L, 1, 10, null);
+            OrderQueriesFixture.assertStableOrder(orderMapper);
             assertThat(result.getTotal()).isEqualTo(1);
             assertThat(result.getRecords().get(0).getOrderNo()).isEqualTo("ORD001");
         }
