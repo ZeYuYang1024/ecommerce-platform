@@ -16,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -63,6 +65,31 @@ class AdminSettlementControllerTest {
     @Test
     void shouldPassNullWhenDateIsOmitted() throws Exception {
         assertGeneration(post(URL), null);
+    }
+
+    @Test
+    void shouldForwardSingleBracketedDate() throws Exception {
+        assertGeneration(post(URL).param("date[]", "2024-02-29"), "2024-02-29");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "date,   2024-02-29, date,   2024-02-28",
+            "date[], 2024-02-29, date[], 2024-02-28",
+            "date,   2024-02-29, date[], 2024-02-28",
+            "date,   2024-02-29, date[], 2024-02-29",
+            "date,   2024-02-29, date[], ''",
+            "date,   '',         date[], 2024-02-29",
+            "date,   '',         date[], ''"
+    })
+    void shouldRejectMultipleDates(String firstName, String first, String secondName, String second) throws Exception {
+        mockMvc.perform(post(URL).param(firstName, first).param(secondName, second))
+                .andExpect(status().isOk())
+                .andExpect(content().json("""
+                        {"code":50010008,"message":"请选择已结束的结算日期"}
+                        """, JsonCompareMode.STRICT));
+
+        verifyNoInteractions(settlementService);
     }
 
     @Test
