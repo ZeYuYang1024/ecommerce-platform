@@ -59,6 +59,25 @@ class RefundLedgerPageTest {
     }
 
     @Test
+    void orderPagesKeepAllPartialRefundLinksAndExactCursorBeyondDoublePrecision() {
+        var partial = new RefundEvidence(
+                "pay-A", "r1", "A", 701L, money(17), money(3), money(3), RefundType.PARTIAL,
+                "SUCCESS", Instant.ofEpochMilli(1700000000123L),
+                List.of(new Association("A:first", null, "A:first", null, "MANUAL"),
+                        new Association("8:1", 8L, null, 1, "AFTER_SALE")), PARTIAL.originalMessage());
+        jdbc.add(9_007_199_254_740_993L, partial);
+        jdbc.add(9_007_199_254_740_995L, FULL);
+        var first = ledger.page("A", 0L, 1);
+        assertArrayEquals(new Object[]{0L, "A", 2}, jdbc.args);
+        assertEquals(new RefundPage(List.of(partial), "9007199254740993"), first);
+
+        jdbc.add(9_007_199_254_740_995L, FULL);
+        var next = ledger.page("A", Long.parseLong(first.nextCursor()), 1);
+        assertArrayEquals(new Object[]{9_007_199_254_740_993L, "A", 2}, jdbc.args);
+        assertEquals(new RefundPage(List.of(FULL), null), next);
+    }
+
+    @Test
     void exactlyFullOrderPageHasNoCursorDespiteExtraLinks() {
         jdbc.add(5_000_000_011L, PARTIAL);
         jdbc.add(5_000_000_079L, FULL);
