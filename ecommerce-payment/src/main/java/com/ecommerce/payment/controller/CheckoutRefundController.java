@@ -37,6 +37,11 @@ public class CheckoutRefundController {
                 || CheckoutV2.authorized(memberToken, tokens.getFirst()))) {
             return ResponseEntity.status(403).build();
         }
+        if (SingleValueParameter.isRepeated(request, "orderNo")
+                || SingleValueParameter.isRepeated(request, "cursor")
+                || SingleValueParameter.isRepeated(request, "limit")) {
+            return ResponseEntity.badRequest().build();
+        }
         if (orderNo != null && (orderNo.isBlank() || orderNo.length() > 32)
                 || !cursor.matches("[0-9]{1,19}") || !limit.matches("[1-9][0-9]{0,2}")) {
             return ResponseEntity.badRequest().build();
