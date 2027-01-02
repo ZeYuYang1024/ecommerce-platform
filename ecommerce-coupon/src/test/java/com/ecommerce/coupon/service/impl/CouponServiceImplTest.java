@@ -23,10 +23,12 @@ import static org.mockito.Mockito.times;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class CouponServiceImplTest {
@@ -65,6 +67,69 @@ class CouponServiceImplTest {
         couponService.use(11L, "order-1");
 
         verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+    }
+
+    @Test
+    void use_shouldAllowSameOrderWhenRereadShowsUsed() {
+        stubMissedCouponUpdate(couponSnapshot(1, "order-1"));
+
+        couponService.use(11L, "order-1");
+
+        verifyMissedCouponUpdate();
+    }
+
+    @Test
+    void use_shouldRejectOtherOrderWhenRereadShowsUsed() {
+        assertMissedCouponUpdateRejected(couponSnapshot(1, "order-2"));
+    }
+
+    @Test
+    void use_shouldRejectSameOrderWhenRereadShowsUnused() {
+        assertMissedCouponUpdateRejected(couponSnapshot(0, "order-1"));
+    }
+
+    @Test
+    void use_shouldRejectMissingCouponOnReread() {
+        assertMissedCouponUpdateRejected(null);
+    }
+
+    private void assertMissedCouponUpdateRejected(UserCoupon current) {
+        stubMissedCouponUpdate(current);
+
+        assertThatThrownBy(() -> couponService.use(11L, "order-1"))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(CouponErrorCode.COUPON_ALREADY_USED));
+
+        verifyMissedCouponUpdate();
+    }
+
+    private UserCoupon couponSnapshot(int status, String orderNo) {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setId(11L);
+        coupon.setTemplateId(21L);
+        coupon.setStatus(status);
+        coupon.setOrderNo(orderNo);
+        return coupon;
+    }
+
+    private void stubMissedCouponUpdate(UserCoupon current) {
+        CouponTemplate template = new CouponTemplate();
+        template.setId(21L);
+        template.setStatus(1);
+        when(userCouponMapper.selectById(11L)).thenReturn(couponSnapshot(0, null), current);
+        when(templateMapper.selectById(21L)).thenReturn(template);
+        when(userCouponMapper.markUsedIfAvailable(11L, "order-1")).thenReturn(0);
+    }
+
+    private void verifyMissedCouponUpdate() {
+        var order = inOrder(userCouponMapper, templateMapper);
+        order.verify(userCouponMapper).selectById(11L);
+        order.verify(templateMapper).selectById(21L);
+        order.verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+        order.verify(userCouponMapper).selectById(11L);
+        verify(userCouponMapper, times(2)).selectById(11L);
+        verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+        verifyNoMoreInteractions(userCouponMapper, templateMapper);
     }
 
     @Test
