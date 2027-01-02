@@ -234,6 +234,59 @@ class CouponServiceImplTest {
     }
 
     @Test
+    void updateTemplate_shouldRejectMerchantTotalBelowIssuedCount() {
+        CouponTemplate edit = merchantEditWithThreeIssued(2);
+
+        assertThatThrownBy(() -> couponService.updateTemplate(edit, 2001L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isSameAs(CouponErrorCode.COUPON_TOTAL_BELOW_ISSUED));
+
+        verify(templateMapper, never()).updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3, 3, 0", ", 10, 7"})
+    void updateTemplate_shouldPreserveMerchantAndRecomputeRemaining(
+            Integer requestedTotal, int expectedTotal, int expectedRemaining) {
+        CouponTemplate edit = merchantEditWithThreeIssued(requestedTotal);
+        when(templateMapper.updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any())).thenAnswer(invocation -> {
+            assertMerchantTemplate(invocation.getArgument(0), expectedTotal, expectedRemaining);
+            return 1;
+        });
+
+        CouponTemplate result = couponService.updateTemplate(edit, 2001L);
+
+        verify(templateMapper).updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any());
+        assertMerchantTemplate(result, expectedTotal, expectedRemaining);
+    }
+
+    private CouponTemplate merchantEditWithThreeIssued(Integer requestedTotal) {
+        CouponTemplate existing = new CouponTemplate();
+        existing.setId(1001L);
+        existing.setMerchantId(2001L);
+        existing.setType("FLAT");
+        existing.setDiscountAmount(new BigDecimal("5.00"));
+        existing.setTotalCount(10);
+        existing.setRemainingCount(4);
+        when(templateMapper.selectOne(any())).thenReturn(existing);
+        when(userCouponMapper.selectCount(any())).thenReturn(3L);
+
+        CouponTemplate edit = new CouponTemplate();
+        edit.setId(1001L);
+        edit.setMerchantId(3002L);
+        edit.setTotalCount(requestedTotal);
+        edit.setRemainingCount(100);
+        return edit;
+    }
+
+    private static void assertMerchantTemplate(CouponTemplate template, int total, int remaining) {
+        assertThat(template.getId()).isEqualTo(1001L);
+        assertThat(template.getMerchantId()).isEqualTo(2001L);
+        assertThat(template.getTotalCount()).isEqualTo(total);
+        assertThat(template.getRemainingCount()).isEqualTo(remaining);
+    }
+
+    @Test
     void issuanceIgnoresClientRemainingCountAndPreservesIssuedQuantityOnUpdate() {
         CouponTemplate template = new CouponTemplate();
         template.setType("FLAT");
