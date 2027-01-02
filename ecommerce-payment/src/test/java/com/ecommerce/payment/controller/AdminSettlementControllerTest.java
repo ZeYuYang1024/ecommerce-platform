@@ -17,13 +17,18 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.verify;
@@ -71,7 +76,7 @@ class AdminSettlementControllerTest {
         mockMvc.perform(request)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code", is(200)))
-                .andExpect(jsonPath("$.data.netAmount", is(123.45)));
+                .andExpect(settlementAt("/data"));
 
         verify(settlementService, only()).generateSettlement(date);
     }
@@ -109,7 +114,7 @@ class AdminSettlementControllerTest {
                 .andExpect(jsonPath("$.data.current", is(Integer.toString(page))))
                 .andExpect(jsonPath("$.data.size", is(Integer.toString(size))))
                 .andExpect(jsonPath("$.data.total", is("15")))
-                .andExpect(jsonPath("$.data.records[0].netAmount", is(123.45)));
+                .andExpect(settlementAt("/data/records/0"));
 
         verify(settlementService, only()).listSettlements(page, size);
     }
@@ -131,8 +136,53 @@ class AdminSettlementControllerTest {
         verifyNoInteractions(settlementService);
     }
 
+    private static ResultMatcher settlementAt(String pointer) {
+        var reader = JsonMapper.builder().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).build().reader();
+        return result -> {
+            var body = reader.readTree(result.getResponse().getContentAsByteArray());
+            JsonNode data = body.requiredAt(pointer);
+            assertThat(data.required("id").stringValue()).isEqualTo("9007199254740993");
+            assertThat(data.required("settlementDate").stringValue()).isEqualTo("2024-02-29");
+            assertThat(data.required("statusText").stringValue()).isEqualTo("已确认");
+            assertInteger(data, "totalOrderCount", 12);
+            assertInteger(data, "totalPaymentCount", 10);
+            assertInteger(data, "totalRefundCount", 3);
+            assertInteger(data, "adjustmentCount", 2);
+            assertInteger(data, "status", 1);
+            assertAmount(data, "totalOrderAmount", "200.99");
+            assertAmount(data, "totalPaymentAmount", "150.67");
+            assertAmount(data, "totalRefundAmount", "30.22");
+            assertAmount(data, "baseNetAmount", "120.45");
+            assertAmount(data, "netAmount", "123.45");
+        };
+    }
+
+    private static void assertInteger(JsonNode data, String field, int expected) {
+        var value = data.required(field);
+        assertThat(value.isIntegralNumber()).as(field).isTrue();
+        assertThat(value.decimalValue()).as(field).isEqualByComparingTo(BigDecimal.valueOf(expected));
+    }
+
+    private static void assertAmount(JsonNode data, String field, String expected) {
+        var value = data.required(field);
+        assertThat(value.isNumber()).as(field).isTrue();
+        assertThat(value.decimalValue()).as(field).isEqualByComparingTo(expected);
+    }
+
     private SettlementVO settlement() {
         SettlementVO settlement = new SettlementVO();
+        settlement.setId(9007199254740993L);
+        settlement.setSettlementDate(LocalDate.of(2024, 2, 29));
+        settlement.setTotalOrderCount(12);
+        settlement.setTotalOrderAmount(new BigDecimal("200.99"));
+        settlement.setTotalPaymentCount(10);
+        settlement.setTotalPaymentAmount(new BigDecimal("150.67"));
+        settlement.setTotalRefundCount(3);
+        settlement.setTotalRefundAmount(new BigDecimal("30.22"));
+        settlement.setAdjustmentCount(2);
+        settlement.setStatus(1);
+        settlement.setStatusText("已确认");
+        settlement.setBaseNetAmount(new BigDecimal("120.45"));
         settlement.setNetAmount(new BigDecimal("123.45"));
         return settlement;
     }
