@@ -1,5 +1,9 @@
 package com.ecommerce.coupon.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.coupon.common.CouponErrorCode;
 import com.ecommerce.coupon.dto.response.CouponVO;
 import com.ecommerce.common.result.BusinessException;
@@ -7,7 +11,13 @@ import com.ecommerce.coupon.entity.CouponTemplate;
 import com.ecommerce.coupon.entity.UserCoupon;
 import com.ecommerce.coupon.mapper.CouponTemplateMapper;
 import com.ecommerce.coupon.mapper.UserCouponMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -23,10 +33,12 @@ import static org.mockito.Mockito.times;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class CouponServiceImplTest {
@@ -49,6 +61,53 @@ class CouponServiceImplTest {
                 org.mockito.ArgumentMatchers.eq(Integer.class))).thenReturn(0);
     }
 
+    @Captor
+    private ArgumentCaptor<Page<CouponTemplate>> pageCaptor;
+
+    @Captor
+    private ArgumentCaptor<LambdaQueryWrapper<CouponTemplate>> queryCaptor;
+
+    @BeforeAll
+    static void initTemplateMetadata() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), CouponTemplate.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            ", , ''",
+            ", 0, '(status = 0)'",
+            "2001, , '(merchant_id = 2001)'",
+            "2001, 0, '(merchant_id = 2001 AND status = 0)'"
+    })
+    void listTemplates_shouldPreserveScopeAndStablePagination(Long merchantId, Integer status, String filters) {
+        Page<CouponTemplate> result = new Page<>();
+        when(templateMapper.selectPage(any(), any())).thenReturn(result);
+
+        Page<CouponTemplate> actual = merchantId == null
+                ? couponService.listTemplates(status, 3, 17)
+                : couponService.listTemplates(status, 3, 17, merchantId);
+
+        assertThat(actual).isSameAs(result);
+        verify(templateMapper).selectPage(pageCaptor.capture(), queryCaptor.capture());
+        assertThat(pageCaptor.getValue().getCurrent()).isEqualTo(3);
+        assertThat(pageCaptor.getValue().getSize()).isEqualTo(17);
+        LambdaQueryWrapper<CouponTemplate> query = queryCaptor.getValue();
+        String sql = query.getSqlSegment();
+        for (var parameter : query.getParamNameValuePairs().entrySet()) {
+            sql = sql.replace("#{ew.paramNameValuePairs." + parameter.getKey() + "}", parameter.getValue().toString());
+        }
+        assertThat(sql.trim().replaceAll(",\\s*", ", "))
+                .isEqualTo((filters + " ORDER BY created_at DESC, id DESC").trim());
+    }
+
+    @Test
+    void listTemplates_shouldRejectMissingMerchantBeforeQuery() {
+        assertThatThrownBy(() -> couponService.listTemplates(0, 3, 17, null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isSameAs(CouponErrorCode.COUPON_FORBIDDEN));
+        verifyNoInteractions(templateMapper, userCouponMapper, db);
+    }
+
     @Test
     void use_shouldMarkCouponWithConditionalAtomicUpdate() {
         UserCoupon coupon = new UserCoupon();
@@ -65,6 +124,69 @@ class CouponServiceImplTest {
         couponService.use(11L, "order-1");
 
         verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+    }
+
+    @Test
+    void use_shouldAllowSameOrderWhenRereadShowsUsed() {
+        stubMissedCouponUpdate(couponSnapshot(1, "order-1"));
+
+        couponService.use(11L, "order-1");
+
+        verifyMissedCouponUpdate();
+    }
+
+    @Test
+    void use_shouldRejectOtherOrderWhenRereadShowsUsed() {
+        assertMissedCouponUpdateRejected(couponSnapshot(1, "order-2"));
+    }
+
+    @Test
+    void use_shouldRejectSameOrderWhenRereadShowsUnused() {
+        assertMissedCouponUpdateRejected(couponSnapshot(0, "order-1"));
+    }
+
+    @Test
+    void use_shouldRejectMissingCouponOnReread() {
+        assertMissedCouponUpdateRejected(null);
+    }
+
+    private void assertMissedCouponUpdateRejected(UserCoupon current) {
+        stubMissedCouponUpdate(current);
+
+        assertThatThrownBy(() -> couponService.use(11L, "order-1"))
+                .isInstanceOfSatisfying(BusinessException.class, error ->
+                        assertThat(error.getErrorCode()).isEqualTo(CouponErrorCode.COUPON_ALREADY_USED));
+
+        verifyMissedCouponUpdate();
+    }
+
+    private UserCoupon couponSnapshot(int status, String orderNo) {
+        UserCoupon coupon = new UserCoupon();
+        coupon.setId(11L);
+        coupon.setTemplateId(21L);
+        coupon.setStatus(status);
+        coupon.setOrderNo(orderNo);
+        return coupon;
+    }
+
+    private void stubMissedCouponUpdate(UserCoupon current) {
+        CouponTemplate template = new CouponTemplate();
+        template.setId(21L);
+        template.setStatus(1);
+        when(userCouponMapper.selectById(11L)).thenReturn(couponSnapshot(0, null), current);
+        when(templateMapper.selectById(21L)).thenReturn(template);
+        when(userCouponMapper.markUsedIfAvailable(11L, "order-1")).thenReturn(0);
+    }
+
+    private void verifyMissedCouponUpdate() {
+        var order = inOrder(userCouponMapper, templateMapper);
+        order.verify(userCouponMapper).selectById(11L);
+        order.verify(templateMapper).selectById(21L);
+        order.verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+        order.verify(userCouponMapper).selectById(11L);
+        verify(userCouponMapper, times(2)).selectById(11L);
+        verify(userCouponMapper).markUsedIfAvailable(11L, "order-1");
+        verifyNoMoreInteractions(userCouponMapper, templateMapper);
     }
 
     @Test
@@ -109,6 +231,59 @@ class CouponServiceImplTest {
                 .isInstanceOf(BusinessException.class);
 
         verify(templateMapper, never()).updateById(any(CouponTemplate.class));
+    }
+
+    @Test
+    void updateTemplate_shouldRejectMerchantTotalBelowIssuedCount() {
+        CouponTemplate edit = merchantEditWithThreeIssued(2);
+
+        assertThatThrownBy(() -> couponService.updateTemplate(edit, 2001L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isSameAs(CouponErrorCode.COUPON_TOTAL_BELOW_ISSUED));
+
+        verify(templateMapper, never()).updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3, 3, 0", ", 10, 7"})
+    void updateTemplate_shouldPreserveMerchantAndRecomputeRemaining(
+            Integer requestedTotal, int expectedTotal, int expectedRemaining) {
+        CouponTemplate edit = merchantEditWithThreeIssued(requestedTotal);
+        when(templateMapper.updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any())).thenAnswer(invocation -> {
+            assertMerchantTemplate(invocation.getArgument(0), expectedTotal, expectedRemaining);
+            return 1;
+        });
+
+        CouponTemplate result = couponService.updateTemplate(edit, 2001L);
+
+        verify(templateMapper).updateById(org.mockito.ArgumentMatchers.<CouponTemplate>any());
+        assertMerchantTemplate(result, expectedTotal, expectedRemaining);
+    }
+
+    private CouponTemplate merchantEditWithThreeIssued(Integer requestedTotal) {
+        CouponTemplate existing = new CouponTemplate();
+        existing.setId(1001L);
+        existing.setMerchantId(2001L);
+        existing.setType("FLAT");
+        existing.setDiscountAmount(new BigDecimal("5.00"));
+        existing.setTotalCount(10);
+        existing.setRemainingCount(4);
+        when(templateMapper.selectOne(any())).thenReturn(existing);
+        when(userCouponMapper.selectCount(any())).thenReturn(3L);
+
+        CouponTemplate edit = new CouponTemplate();
+        edit.setId(1001L);
+        edit.setMerchantId(3002L);
+        edit.setTotalCount(requestedTotal);
+        edit.setRemainingCount(100);
+        return edit;
+    }
+
+    private static void assertMerchantTemplate(CouponTemplate template, int total, int remaining) {
+        assertThat(template.getId()).isEqualTo(1001L);
+        assertThat(template.getMerchantId()).isEqualTo(2001L);
+        assertThat(template.getTotalCount()).isEqualTo(total);
+        assertThat(template.getRemainingCount()).isEqualTo(remaining);
     }
 
     @Test

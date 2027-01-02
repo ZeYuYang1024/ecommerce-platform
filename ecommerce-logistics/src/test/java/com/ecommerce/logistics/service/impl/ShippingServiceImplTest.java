@@ -1,7 +1,9 @@
 package com.ecommerce.logistics.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.common.constant.WarehouseStockMode;
 import com.ecommerce.common.dto.OrderDeliveredMessage;
@@ -28,10 +30,12 @@ import com.ecommerce.logistics.mapper.ShippingOrderMapper;
 import com.ecommerce.logistics.mapper.TrackingRecordMapper;
 import com.ecommerce.logistics.provider.AggregationProvider;
 import com.ecommerce.logistics.provider.dto.TrackingQueryResponse;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -41,6 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -750,6 +755,33 @@ class ShippingServiceImplTest {
     @Nested
     class ListShippingTests {
 
+        private LambdaQueryWrapper<ShippingOrder> captureQuery(int page, int size) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ShippingOrder.class);
+            ArgumentCaptor<Page<ShippingOrder>> pages = ArgumentCaptor.captor();
+            ArgumentCaptor<LambdaQueryWrapper<ShippingOrder>> queries = ArgumentCaptor.captor();
+            verify(shippingOrderMapper).selectPage(pages.capture(), queries.capture());
+            assertThat(pages.getValue().getCurrent()).isEqualTo(page);
+            assertThat(pages.getValue().getSize()).isEqualTo(size);
+            return queries.getValue();
+        }
+
+        @Test
+        void shouldOrderFilteredPageByCreationTimeThenId() {
+            when(shippingOrderMapper.selectPage(any(Page.class), any(LambdaQueryWrapper.class)))
+                    .thenReturn(new Page<>());
+
+            service.listShipping(3, 17, "ORD001", 2, 91L);
+
+            var query = captureQuery(3, 17);
+            String sql = query.getSqlSegment().replaceAll("\\s+", " ");
+            var binding = Pattern.compile("#\\{ew\\.paramNameValuePairs\\.(\\w+)}");
+            var params = query.getParamNameValuePairs();
+            assertThat(params).hasSize(3);
+            String resolved = binding.matcher(sql).replaceAll(match -> String.valueOf(params.get(match.group(1))));
+            assertThat(resolved).isEqualTo("(order_no = ORD001 AND shipping_status = 2 AND merchant_id = 91)"
+                    + " ORDER BY created_at DESC,id DESC");
+        }
+
         @Test
         void shouldListShippingWithPagination() {
             ShippingOrder order = buildShippingOrder(1L, ShippingStatus.DISPATCHED);
@@ -795,6 +827,10 @@ class ShippingServiceImplTest {
 
             assertThat(result.getRecords()).isEmpty();
             assertThat(result.getTotal()).isZero();
+
+            var query = captureQuery(1, 10);
+            assertThat(query.getSqlSegment().trim()).isEqualTo("ORDER BY created_at DESC,id DESC");
+            assertThat(query.getParamNameValuePairs()).isEmpty();
         }
     }
 
