@@ -2,6 +2,7 @@
 
 基于 `a079fc11`，建议按方案补测。`CouponServiceImplTest` 已验证跨商家请求抛出业务异常且不更新，以及平台将总量改为 5、已发 3 时返回余量 2。`CouponClaimTest` 覆盖领券扣减。两者均未验证同商家改量时的下限和实际写入归属。
 
+> 本次实际审查的远端基线 `a079fc11` 包含领券测试 `CouponClaimTest.java`，本地基线 `7fec00df` 中没有该文件。
 同商家调用 `updateTemplate(edit, merchantId)`，锁定的有效模板原总量为 10，已发 3。请求体填入其他商家 ID 和虚高余量。
 
 | 请求总量 | 预期结果 |
