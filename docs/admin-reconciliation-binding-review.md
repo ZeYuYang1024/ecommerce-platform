@@ -18,6 +18,8 @@
 
 公共模块的 `AutoConfiguration.imports` 列出 `GlobalExceptionHandler`。其 `handleArgumentTypeMismatch` 将 `MethodArgumentTypeMismatchException` 映射为 HTTP 400，响应体应含数字 `code=400` 和固定 `message="Invalid request parameter type"`。`Result` 使用 `NON_NULL`，每例应以 `doesNotHaveJsonPath()` 确认 `$.data` 完全缺失，并以 `verifyNoInteractions` 检查整个 `ReconciliationService` mock。只检查 HTTP 状态会漏掉错误体退化。
 
+固定错误文本是客户端响应契约的一部分。无论哪个参数转换失败，客户端都能收到一致的提示，无需解析框架异常。六个用例都应精确匹配完整的 `message`，确保提示不回显用户输入，也不附带底层转换异常的细节。
+
 ## 离线验证边界
 
 新类 `AdminReconciliationBindingTest` 使用真实控制器、standalone MockMvc 和显式注册的共享 advice，沿用旧测试从 `JacksonConfig` 获取的 `JsonMapper` 与 `JacksonJsonHttpMessageConverter`。用同一配置请求详情 `/api/v1/admin/reconciliation/42`，让 mock 返回 ID 为 42、批次号为 `REC042` 的对象。检查 HTTP 200、数字 `code=200`、`message="success"`、字符串 `data.id="42"` 和批次号，并用 Mockito `only()` 验证仅调用一次 `getReconciliationDetail(42L)`。平台将 Long 序列化为字符串。
