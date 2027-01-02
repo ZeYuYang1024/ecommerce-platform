@@ -1,9 +1,22 @@
-# 支付退款分页 HTTP 审查
+# 支付退款分页 HTTP 复审
 
-基线 `7fec00df` 存在覆盖缺口，建议按 B、C 补测。支付模块未发现针对 `GET /internal/checkout/v2/refunds` 的 HTTP 用例。`RefundLedgerMySqlTest.accessAndBounds` 直接调用控制器，仅核对缺头、会员凭据成功、limit=501 和重复头的状态码。手传分页值绕过了 Spring 绑定，也未验证响应 JSON 或拒绝时的账本访问。
+按设计最后修订，以 `origin/master` 的 `c13441d8` 为准。`CheckoutRefundControllerTest` 已用 standalone MockMvc 覆盖凭据、分页边界和响应契约。保留现有实现和测试，仅补充 `GET /internal/checkout/v2/refunds` 的混用参数用例。
 
-建议用 standalone MockMvc 和模拟的 RefundLedger 离线验证，无需数据库、真实凭据或生产改动。
+## 实现与缺口
 
-- 分别用两个不同的合法合成凭据验证订单和会员调用成功。缺失、错误、重复的 X-Checkout-Token、两端均未配置及错误凭据叠加非法参数均应返回 403。重复头用同一合法值发送两次，以单独验证数量限制。
-- 省略参数时核对 page(null, 0, 100)，再组合 32 字符订单号、Long.MAX_VALUE 和 limit=500 核对实参。两次均检查 200、成功标识、items 和字符串 nextCursor。
-- 用合法凭据逐项验证空白或超长订单号、负游标、溢出游标、limit=0 或 501 返回 400。溢出值用 9223372036854775808，确保通过位数检查并触发解析异常。所有 400 和 403 均断言账本零交互。
+`SingleValueParameter.isRepeated` 将普通名和方括号别名的值数组长度相加，空字符串也计一次，总数大于 1 即拒绝。`CheckoutRefundController.refunds` 先鉴权，再检查重复，最后校验值并调用账本。当前实现已阻止混用。
+
+`ambiguousAliases` 固定首值为 `"1"`，已覆盖普通名有效、别名为空。额外的 `@CsvSource` 只覆盖 cursor 和 limit 两名均空。同名重复的双空测试无法证明跨名称计数。
+
+## 补测建议
+
+复用 `rejectsAmbiguousAliasesAfterAuthorization`，对 orderNo、cursor、limit 分别按以下顺序传参，另补 `orderNo=&orderNo[]=`。
+
+| 首个参数 | 第二个参数 |
+| --- | --- |
+| 普通名为空 | 方括号别名为 1 |
+| 方括号别名为空 | 普通名为 1 |
+
+每组先不带凭据断言 403，再带合法会员凭据断言 400。两次均检查空响应体及账本零交互。
+
+Spring 优先绑定普通名。若漏计空普通名，cursor 和 limit 可能分别回落到 0 和 100，导致查询账本。建议隔离变异时重点核对这两例。空 orderNo 还有空白校验，单凭 400 无法证明重复检查生效。变异还原后离线运行完整测试类。
