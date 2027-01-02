@@ -3,8 +3,11 @@ package com.ecommerce.payment.service.impl;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.ecommerce.common.config.JacksonConfig;
+import com.ecommerce.common.exception.GlobalExceptionHandler;
 import com.ecommerce.common.result.BusinessException;
 import com.ecommerce.payment.common.PaymentErrorCode;
+import com.ecommerce.payment.controller.PaymentController;
 import com.ecommerce.payment.dto.response.PaymentVO;
 import com.ecommerce.payment.entity.Payment;
 import com.ecommerce.payment.mapper.PaymentMapper;
@@ -12,11 +15,18 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
+import org.springframework.test.json.JsonCompareMode;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -27,7 +37,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentUserQueryTest {
@@ -77,6 +91,30 @@ class PaymentUserQueryTest {
                 .isInstanceOfSatisfying(BusinessException.class, error ->
                         assertThat(error.getErrorCode().getCode()).isEqualTo(PaymentErrorCode.PAYMENT_NOT_FOUND.getCode()));
         assertBuyerAndOrderQuery(userId, orderNo);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/v1/payment/{orderNo}", "/api/v1/payment/orders/{orderNo}"})
+    void returnsOnlyPaymentNotFoundWhenHeaderBuyerAndOrderDoNotMatch(String path) throws Exception {
+        Long userId = 82L;
+        String orderNo = "202605101300000091";
+        when(paymentMapper.selectOne(any())).thenReturn(null);
+
+        try (var context = new AnnotationConfigApplicationContext(JacksonConfig.class)) {
+            var mockMvc = MockMvcBuilders.standaloneSetup(new PaymentController(service))
+                    .setControllerAdvice(new GlobalExceptionHandler())
+                    .setMessageConverters(new JacksonJsonHttpMessageConverter(context.getBean(JsonMapper.class)))
+                    .build();
+
+            mockMvc.perform(get(path, orderNo).header("X-User-Id", userId).param("userId", "91"))
+                    .andExpect(status().isOk())
+                    .andExpect(content().json("""
+                            {"code":50010001,"message":"支付记录不存在"}
+                            """, JsonCompareMode.STRICT));
+        }
+
+        assertBuyerAndOrderQuery(userId, orderNo);
+        verifyNoMoreInteractions(paymentMapper);
     }
 
     private void assertBuyerAndOrderQuery(Long userId, String orderNo) {
