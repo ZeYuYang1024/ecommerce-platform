@@ -472,6 +472,7 @@ class CheckoutRefundControllerTest {
     @CsvSource({
             "orderNo,''",
             "orderNo,'   '",
+            "orderNo[],'   '",
             "orderNo,123456789012345678901234567890123",
             "cursor,invalid",
             "cursor,１２",
@@ -511,6 +512,37 @@ class CheckoutRefundControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(content().bytes(new byte[0]));
         verifyNoInteractions(ledger);
+    }
+
+    private static Stream<Arguments> ambiguousAliases() {
+        return Stream.of("orderNo", "cursor", "limit").flatMap(name ->
+                Stream.of("2", "1", "").flatMap(second -> Stream.of(
+                        Arguments.of(name + "[]", name + "[]", second),
+                        Arguments.of(name, name + "[]", second))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("ambiguousAliases")
+    void rejectsAmbiguousAliasesAfterAuthorization(String firstName, String secondName, String second)
+            throws Exception {
+        var request = get(PATH).param(firstName, "1").param(secondName, second);
+        assertForbidden(request);
+
+        mvc(ORDER, MEMBER).perform(request.header(HEADER, MEMBER))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().bytes(new byte[0]));
+        verifyNoInteractions(ledger);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"17,2,17,2", "'','',0,100"})
+    void acceptsSingleAliases(String cursor, String limit, long offset, int size) throws Exception {
+        when(ledger.page("A,B", offset, size)).thenReturn(new RefundPage(List.of(), "123"));
+
+        assertPage(mvc(ORDER, MEMBER).perform(get(PATH).header(HEADER, ORDER)
+                .param("orderNo[]", "A,B").param("cursor[]", cursor).param("limit[]", limit)), "123");
+        verify(ledger).page("A,B", offset, size);
+        verifyNoMoreInteractions(ledger);
     }
 
     @Test
