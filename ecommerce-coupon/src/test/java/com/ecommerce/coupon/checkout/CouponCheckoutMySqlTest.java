@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -213,6 +214,73 @@ class CouponCheckoutMySqlTest {
         legacy.retry();
         assertEquals("DONE",db.queryForObject("SELECT state FROM checkout_coupon_inbox",String.class));
         assertNull(ledger.binding(901,false).order());
+    }
+
+    private record Inbox(String state, int attempts, LocalDateTime nextTry) {}
+
+    private Inbox inbox(String no) {
+        return db.queryForObject("""
+                SELECT state,attempts,next_try FROM checkout_coupon_inbox WHERE order_no=? AND resource_id=901
+                """,(rs,n) -> new Inbox(rs.getString(1),rs.getInt(2),rs.getObject(3,LocalDateTime.class)),no);
+    }
+
+    @Test
+    void retryIsolatesFailuresAndDuplicateEnqueuePreservesBackoffAndCompletion() {
+        when(facts.source("success",token)).thenReturn(Result.ok(source("success",Phase.LEGACY_READY)));
+        legacy.use("success",901,"g");
+        var held = ledger.binding(901,false);
+        assertEquals(1,held.status());
+        assertEquals("success",held.order());
+        when(facts.source("failure",token)).thenThrow(new IllegalStateException("source unavailable"));
+        when(facts.source("success",token)).thenReturn(Result.ok(source("success",Phase.CREATED)));
+        var snapshot = new com.ecommerce.common.dto.OrderMemberVO();
+        snapshot.setOrderNo("success");
+        snapshot.setUserId(701L);
+        snapshot.setStatus(com.ecommerce.common.constant.OrderStatus.CANCELLED);
+        when(facts.snapshot("success")).thenReturn(Result.ok(snapshot));
+        clearInvocations(facts);
+
+        for (String no : List.of("success","failure","future","done")) legacy.enqueue(no,901);
+        db.update("""
+                UPDATE checkout_coupon_inbox SET attempts=2,
+                    state=IF(order_no='done','DONE','PENDING'),
+                    next_try=CASE order_no
+                        WHEN 'failure' THEN NOW(6)-INTERVAL 2 MINUTE
+                        WHEN 'success' THEN NOW(6)-INTERVAL 1 MINUTE
+                        WHEN 'future' THEN NOW(6)+INTERVAL 1 HOUR
+                        WHEN 'done' THEN NOW(6)-INTERVAL 3 MINUTE END
+                WHERE resource_id=901
+                """);
+        var future = inbox("future");
+        var done = inbox("done");
+        String deadline = "SELECT NOW(6)+INTERVAL 30 SECOND";
+        var earliest = db.queryForObject(deadline,LocalDateTime.class);
+        legacy.retry();
+        var latest = db.queryForObject(deadline,LocalDateTime.class);
+
+        var calls = inOrder(facts);
+        calls.verify(facts).source("failure",token);
+        calls.verify(facts).source("success",token);
+        calls.verify(facts).snapshot("success");
+        verifyNoMoreInteractions(facts);
+        var failure = inbox("failure");
+        var success = inbox("success");
+        assertEquals("PENDING",failure.state());
+        assertEquals(3,failure.attempts());
+        assertFalse(failure.nextTry().isBefore(earliest));
+        assertFalse(failure.nextTry().isAfter(latest));
+        assertEquals("DONE",success.state());
+        assertEquals(3,success.attempts());
+        var released = ledger.binding(901,false);
+        assertEquals(0,released.status());
+        assertNull(released.order());
+        assertEquals(future,inbox("future"));
+        assertEquals(done,inbox("done"));
+
+        legacy.enqueue("failure",901);
+        legacy.enqueue("success",901);
+        assertEquals(failure,inbox("failure"));
+        assertEquals(success,inbox("success"));
     }
 
     @Test
