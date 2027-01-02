@@ -178,24 +178,24 @@ public class CouponServiceImpl implements CouponService {
 
     @Override
     public Page<CouponTemplate> listTemplates(Integer status, int page, int size) {
-        LambdaQueryWrapper<CouponTemplate> query = new LambdaQueryWrapper<>();
-        if (status != null) {
-            query.eq(CouponTemplate::getStatus, status);
-        }
-        query.orderByDesc(CouponTemplate::getCreatedAt);
-        return templateMapper.selectPage(new Page<>(page, size), query);
+        return templateMapper.selectPage(new Page<>(page, size), templateQuery(status, null));
     }
 
     @Override
     public Page<CouponTemplate> listTemplates(Integer status, int page, int size, Long merchantId) {
         Long scopedMerchantId = MerchantTenantSupport.requireMerchantId(merchantId, CouponErrorCode.COUPON_FORBIDDEN);
+        return templateMapper.selectPage(new Page<>(page, size), templateQuery(status, scopedMerchantId));
+    }
+
+    private LambdaQueryWrapper<CouponTemplate> templateQuery(Integer status, Long merchantId) {
         LambdaQueryWrapper<CouponTemplate> query = new LambdaQueryWrapper<>();
-        query.eq(CouponTemplate::getMerchantId, scopedMerchantId);
+        if (merchantId != null) {
+            query.eq(CouponTemplate::getMerchantId, merchantId);
+        }
         if (status != null) {
             query.eq(CouponTemplate::getStatus, status);
         }
-        query.orderByDesc(CouponTemplate::getCreatedAt);
-        return templateMapper.selectPage(new Page<>(page, size), query);
+        return query.orderByDesc(CouponTemplate::getCreatedAt).orderByDesc(CouponTemplate::getId);
     }
 
     @Override

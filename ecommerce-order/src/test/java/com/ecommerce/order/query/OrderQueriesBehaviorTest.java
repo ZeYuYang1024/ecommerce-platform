@@ -122,6 +122,7 @@ class OrderQueriesBehaviorTest {
                 .thenReturn(Result.ok(List.of(buildFulfillmentSummary(1L, "DISPATCHED", "已发货"))));
 
         Page<OrderVO> result = queries.buyerOrders(1L, 1, 10, null);
+        OrderQueriesFixture.assertStableOrder(orderMapper);
 
         assertThat(result.getRecords()).hasSize(1);
         assertThat(result.getTotal()).isEqualTo(1);
@@ -147,6 +148,7 @@ class OrderQueriesBehaviorTest {
                 .thenReturn(List.of(firstItem, secondItem));
 
         List<OrderSummaryVO> result = queries.buyerSummaries(1L, 2);
+        OrderQueriesFixture.assertStableOrder(orderMapper);
 
         assertThat(result).hasSize(1);
         assertThat(result.getFirst().getOrderNo()).isEqualTo("202605091200000001");
@@ -176,6 +178,7 @@ class OrderQueriesBehaviorTest {
                 .thenReturn(mockPage);
 
         Page<OrderVO> result = management.platformOrders(1, 10, 0);
+        OrderQueriesFixture.assertStableOrder(orderMapper);
 
         assertThat(result.getRecords()).hasSize(1);
     }
