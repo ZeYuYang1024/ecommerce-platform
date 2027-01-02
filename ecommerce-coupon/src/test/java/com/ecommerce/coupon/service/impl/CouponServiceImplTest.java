@@ -1,5 +1,9 @@
 package com.ecommerce.coupon.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.ecommerce.coupon.common.CouponErrorCode;
 import com.ecommerce.coupon.dto.response.CouponVO;
 import com.ecommerce.common.result.BusinessException;
@@ -7,7 +11,13 @@ import com.ecommerce.coupon.entity.CouponTemplate;
 import com.ecommerce.coupon.entity.UserCoupon;
 import com.ecommerce.coupon.mapper.CouponTemplateMapper;
 import com.ecommerce.coupon.mapper.UserCouponMapper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -47,6 +57,53 @@ class CouponServiceImplTest {
     void unguardedSchema() {
         org.mockito.Mockito.lenient().when(db.queryForObject(any(String.class),
                 org.mockito.ArgumentMatchers.eq(Integer.class))).thenReturn(0);
+    }
+
+    @Captor
+    private ArgumentCaptor<Page<CouponTemplate>> pageCaptor;
+
+    @Captor
+    private ArgumentCaptor<LambdaQueryWrapper<CouponTemplate>> queryCaptor;
+
+    @BeforeAll
+    static void initTemplateMetadata() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), CouponTemplate.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            ", , ''",
+            ", 0, '(status = 0)'",
+            "2001, , '(merchant_id = 2001)'",
+            "2001, 0, '(merchant_id = 2001 AND status = 0)'"
+    })
+    void listTemplates_shouldPreserveScopeAndStablePagination(Long merchantId, Integer status, String filters) {
+        Page<CouponTemplate> result = new Page<>();
+        when(templateMapper.selectPage(any(), any())).thenReturn(result);
+
+        Page<CouponTemplate> actual = merchantId == null
+                ? couponService.listTemplates(status, 3, 17)
+                : couponService.listTemplates(status, 3, 17, merchantId);
+
+        assertThat(actual).isSameAs(result);
+        verify(templateMapper).selectPage(pageCaptor.capture(), queryCaptor.capture());
+        assertThat(pageCaptor.getValue().getCurrent()).isEqualTo(3);
+        assertThat(pageCaptor.getValue().getSize()).isEqualTo(17);
+        LambdaQueryWrapper<CouponTemplate> query = queryCaptor.getValue();
+        String sql = query.getSqlSegment();
+        for (var parameter : query.getParamNameValuePairs().entrySet()) {
+            sql = sql.replace("#{ew.paramNameValuePairs." + parameter.getKey() + "}", parameter.getValue().toString());
+        }
+        assertThat(sql.trim().replaceAll(",\\s*", ", "))
+                .isEqualTo((filters + " ORDER BY created_at DESC, id DESC").trim());
+    }
+
+    @Test
+    void listTemplates_shouldRejectMissingMerchantBeforeQuery() {
+        assertThatThrownBy(() -> couponService.listTemplates(0, 3, 17, null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isSameAs(CouponErrorCode.COUPON_FORBIDDEN));
+        verifyNoInteractions(templateMapper, userCouponMapper, db);
     }
 
     @Test
