@@ -37,8 +37,7 @@ public class CheckoutRefundController {
                 || CheckoutV2.authorized(memberToken, tokens.getFirst()))) {
             return ResponseEntity.status(403).build();
         }
-        String[] orderNumbers = request.getParameterValues("orderNo");
-        if (orderNumbers != null && orderNumbers.length > 1) {
+        if (isRepeated(request, "orderNo") || isRepeated(request, "cursor") || isRepeated(request, "limit")) {
             return ResponseEntity.badRequest().build();
         }
         if (orderNo != null && (orderNo.isBlank() || orderNo.length() > 32)
@@ -54,5 +53,11 @@ public class CheckoutRefundController {
         int size = Integer.parseInt(limit);
         if (size > 500) return ResponseEntity.badRequest().build();
         return ResponseEntity.ok(Result.ok(ledger.page(orderNo, offset, size)));
+    }
+
+    private static boolean isRepeated(HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        String[] aliases = request.getParameterValues(name + "[]");
+        return (values == null ? 0 : values.length) + (aliases == null ? 0 : aliases.length) > 1;
     }
 }
